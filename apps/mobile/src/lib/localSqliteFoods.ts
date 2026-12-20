@@ -24,6 +24,7 @@ type SqliteFoodRow = {
   serving_label: string | null;
 };
 
+let activeDb: SQLiteDatabase | null = null;
 let dbPromise: Promise<SQLiteDatabase | null> | null = null;
 let opQueue: Promise<unknown> = Promise.resolve();
 
@@ -46,14 +47,12 @@ async function initNativeDb(forceOverwrite = false): Promise<SQLiteDatabase | nu
     return await openAndVerifyDb(forceOverwrite);
   } catch {
     if (forceOverwrite) {
-      dbPromise = null;
       return null;
     }
     // Recover once if an interrupted prior copy left a truncated/corrupt DB file on disk.
     try {
       return await openAndVerifyDb(true);
     } catch {
-      dbPromise = null;
       return null;
     }
   }
@@ -65,17 +64,20 @@ function getNativeDb(forceReload = false): Promise<SQLiteDatabase | null> {
   }
 
   const next = opQueue.then(async (): Promise<SQLiteDatabase | null> => {
-    if (!forceReload && dbPromise) {
-      return dbPromise;
+    if (!forceReload && activeDb) {
+      return activeDb;
     }
-    if (dbPromise) {
-      const prev = await dbPromise.catch(() => null);
+    if (activeDb) {
+      const prev = activeDb;
+      activeDb = null;
+      await prev.closeAsync().catch(() => {});
+    }
+    const opened = await initNativeDb(forceReload);
+    activeDb = opened;
+    if (!opened && dbPromise === next) {
       dbPromise = null;
-      if (prev) {
-        await prev.closeAsync().catch(() => {});
-      }
     }
-    return initNativeDb(forceReload);
+    return opened;
   });
 
   opQueue = next.catch(() => {});

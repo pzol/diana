@@ -1,6 +1,10 @@
 # Changelog
 
-## Build 17 — unpushed
+## Build 18 — 2026-12-20
+
+- Fixed Android startup freeze and crash on the splash screen caused by a self-referencing promise cycle in the offline SQLite food database preloader.
+
+## Build 17 — 2026-12-20
 
 - Added a second Home Screen Widget (**Diana Calories & Weight**) for Android and iOS displaying today's logged calories (with adherence-neutral progress bar and 7-day avg / Dynamic TDEE) alongside your 7-day EMA weight trend and sparkline.
 - Hardened persistence, math, Health Connect, SQLite, CSV, and UI reliability from our 4-domain code review: defensive per-item storage hydration (never wipes logs on schema mismatch), clamped target/goal sync, feedback-loop-free Dynamic TDEE target trajectory, dedicated Health Connect privacy rationale activity, serialized offline SQLite reload with `ESCAPE` search & UPC-A/EAN-13 barcode matching, AM/PM & thousands-separator CSV parsing with Blob downloads, WCAG AA contrast fixes, and safe unit switching in Entry Edit.
