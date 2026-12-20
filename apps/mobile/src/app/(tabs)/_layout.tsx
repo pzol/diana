@@ -83,7 +83,7 @@ function DianaTabBar({ state }: BottomTabBarProps) {
   };
 
   return (
-    <View style={[st.outer, { paddingBottom: Math.max(insets.bottom, space.xs) }]}>
+    <View nativeID="diana-tab-bar" style={[st.outer, { paddingBottom: Math.max(insets.bottom, space.xs) }]}>
       <View style={st.bar}>
         {renderTab("index", "/", "Dashboard", "dashboard")}
         {renderTab("food-log", "/food-log", "Food Log", "timeline")}

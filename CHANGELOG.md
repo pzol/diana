@@ -1,6 +1,11 @@
 # Changelog
 
-## Build 7 — unpushed
+## Build 8 — unpushed
+
+- Searching for food in Add Food now resets the results list scroll position to the top whenever the query changes.
+- Fixed iPhone standalone PWA full-height layout (removed bottom blank gap by using `100dvh` + `position: fixed; inset: 0` and extending the bottom tab bar surface into `env(safe-area-inset-bottom)`), removed browser focus white box inside search inputs, and cleaned up duplicate gram labels in food rows.
+
+## Build 7 — 2026-12-20
 
 - Fixed iPhone Safari / iOS PWA viewport overflow and horizontal scroll: locked viewport scale & fixed root bounds with iOS safe-area insets, enforced `16px` input font-size on web to prevent Safari auto-zoom, added `minWidth: 0` on flex text inputs, and clipped chart/screen wrappers cleanly.
 - Fixed mobile web double-tap issue in Add Food: deferred search-input `onBlur` layout restoration so first-tap clicks on `+` quick-add buttons, food rows, and the inline `Log (N)` button fire immediately without mid-tap layout shifts or button unmounting.

@@ -475,6 +475,7 @@ function AddFoodSheetContent({
   const c = useColors();
   const insets = useSafeAreaInsets();
   const searchInputRef = useRef<ComponentRef<typeof TextInput>>(null);
+  const resultsScrollRef = useRef<ComponentRef<typeof ScrollView>>(null);
 
   const [mode, setMode] = useState<EntryMode>("search");
   const [targetHour, setTargetHour] = useState<Hour>(initialHour);
@@ -540,6 +541,11 @@ function AddFoodSheetContent({
   const searchSeqRef = useRef(0);
   const trimmedQuery = query.trim();
   const shouldFetchRemote = visible && mode === "search" && onlineFoodDbEnabled && trimmedQuery.length >= 2;
+
+  useEffect(() => {
+    if (mode !== "search") return;
+    resultsScrollRef.current?.scrollTo({ y: 0, animated: false });
+  }, [trimmedQuery, mode]);
 
   useEffect(() => {
     if (!shouldFetchRemote) return;
@@ -931,7 +937,12 @@ function AddFoodSheetContent({
 
       {/* Scrollable food results / forms */}
       {mode === "search" ? (
-        <ScrollView style={{ flex: 1 }} contentContainerStyle={st.scrollContent} keyboardShouldPersistTaps="handled">
+        <ScrollView
+          ref={resultsScrollRef}
+          style={{ flex: 1 }}
+          contentContainerStyle={st.scrollContent}
+          keyboardShouldPersistTaps="handled"
+        >
           {looksLikeBarcode ? (
             <Card tone="brand" style={{ gap: space.sm }}>
               <Text variant="smallStrong" color="primary">

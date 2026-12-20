@@ -73,7 +73,11 @@ export function formatAmountLabel(amount: number, servingLabel: string, totalGra
   if (servingLabel === "g" || servingLabel === "ml") {
     return `${cleanAmount} ${servingLabel}`;
   }
-  return `${cleanAmount} × ${servingLabel} (${formatGrams(totalGrams)} g)`;
+  const gramsSuffix = `(${formatGrams(totalGrams)} g)`;
+  if (servingLabel.includes(gramsSuffix)) {
+    return `${cleanAmount} × ${servingLabel}`;
+  }
+  return `${cleanAmount} × ${servingLabel} ${gramsSuffix}`;
 }
 
 export function clampHour(value: number): Hour {
