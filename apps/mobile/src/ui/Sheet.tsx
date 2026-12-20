@@ -1,10 +1,53 @@
-import type { ReactNode } from "react";
+import { useEffect, useState, type ReactNode } from "react";
 import { KeyboardAvoidingView, Modal, Platform, Pressable, View } from "react-native";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 import { IconButton } from "./Button";
 import { Heading, Text } from "./Text";
 import { themedStyles } from "./theme";
 import { layout, radius, space } from "./tokens";
+
+function readWebVisualViewport(): { height: number; offsetTop: number } | null {
+  if (Platform.OS !== "web" || typeof window === "undefined") return null;
+  const vv = window.visualViewport;
+  if (!vv || vv.height <= 0) return null;
+  return { height: Math.round(vv.height), offsetTop: Math.round(vv.offsetTop) };
+}
+
+/**
+ * Keeps full-screen web/PWA modal sheets pinned to the active visual viewport
+ * so opening the soft keyboard on iOS Safari / Android Chrome resizes the sheet
+ * instead of panning the header and top search results off the top of the screen.
+ */
+function useWebVisualViewport(enabled: boolean): { height: number; offsetTop: number } | null {
+  const [vp, setVp] = useState<{ height: number; offsetTop: number } | null>(() =>
+    enabled ? readWebVisualViewport() : null,
+  );
+
+  useEffect(() => {
+    if (!enabled || Platform.OS !== "web" || typeof window === "undefined") return;
+    const vv = window.visualViewport;
+    if (!vv) return;
+
+    const sync = () => {
+      const next = readWebVisualViewport();
+      if (!next) return;
+      setVp((prev) => (prev && prev.height === next.height && prev.offsetTop === next.offsetTop ? prev : next));
+    };
+
+    const raf = window.requestAnimationFrame(sync);
+    vv.addEventListener("resize", sync);
+    vv.addEventListener("scroll", sync);
+    window.addEventListener("resize", sync);
+    return () => {
+      window.cancelAnimationFrame(raf);
+      vv.removeEventListener("resize", sync);
+      vv.removeEventListener("scroll", sync);
+      window.removeEventListener("resize", sync);
+    };
+  }, [enabled]);
+
+  return enabled && Platform.OS === "web" ? vp : null;
+}
 
 const useSt = themedStyles((c) => ({
   backdrop: {
@@ -33,6 +76,8 @@ const useSt = themedStyles((c) => ({
   },
   fullContainer: {
     flex: 1,
+    minHeight: 0,
+    overflow: "hidden",
     backgroundColor: c.page,
     width: "100%",
     ...(Platform.OS === "web" ? { maxWidth: layout.maxContent } : {}),
@@ -94,6 +139,7 @@ export function Sheet({
 }) {
   const st = useSt();
   const insets = useSafeAreaInsets();
+  const webVp = useWebVisualViewport(visible && variant === "full");
 
   if (!visible) return null;
 
@@ -107,36 +153,52 @@ export function Sheet({
         navigationBarTranslucent
         onRequestClose={onClose}
       >
-        <KeyboardAvoidingView style={st.fullRoot} behavior="padding">
-          <View
-            testID={footer ? "diana-full-sheet-footered" : "diana-full-sheet"}
-            style={[st.fullContainer, { paddingTop: Platform.OS === "ios" ? space.sm : insets.top }]}
+        <View style={st.fullRoot}>
+          <KeyboardAvoidingView
+            style={
+              webVp
+                ? {
+                    position: "absolute",
+                    top: webVp.offsetTop,
+                    left: 0,
+                    right: 0,
+                    height: webVp.height,
+                    overflow: "hidden",
+                  }
+                : st.fullRoot
+            }
+            behavior="padding"
           >
-            <View style={st.header}>
-              <View style={st.headerText}>
-                <Heading level={2} numberOfLines={1}>
-                  {title}
-                </Heading>
-                {subtitle ? (
-                  <Text variant="small" color="textMuted" numberOfLines={1}>
-                    {subtitle}
-                  </Text>
-                ) : null}
+            <View
+              testID={footer ? "diana-full-sheet-footered" : "diana-full-sheet"}
+              style={[st.fullContainer, { paddingTop: Platform.OS === "ios" ? space.sm : insets.top }]}
+            >
+              <View style={st.header}>
+                <View style={st.headerText}>
+                  <Heading level={2} numberOfLines={1}>
+                    {title}
+                  </Heading>
+                  {subtitle ? (
+                    <Text variant="small" color="textMuted" numberOfLines={1}>
+                      {subtitle}
+                    </Text>
+                  ) : null}
+                </View>
+                {headerRight}
+                <IconButton icon="close" label="Close" onPress={onClose} />
               </View>
-              {headerRight}
-              <IconButton icon="close" label="Close" onPress={onClose} />
+              <View style={{ flex: 1, minHeight: 0 }}>{children}</View>
+              {footer ? (
+                <View
+                  testID="diana-sheet-footer"
+                  style={[st.footer, { paddingBottom: Math.max(insets.bottom, space.md) }]}
+                >
+                  {footer}
+                </View>
+              ) : null}
             </View>
-            <View style={{ flex: 1 }}>{children}</View>
-            {footer ? (
-              <View
-                testID="diana-sheet-footer"
-                style={[st.footer, { paddingBottom: Math.max(insets.bottom, space.md) }]}
-              >
-                {footer}
-              </View>
-            ) : null}
-          </View>
-        </KeyboardAvoidingView>
+          </KeyboardAvoidingView>
+        </View>
       </Modal>
     );
   }

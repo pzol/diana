@@ -111,6 +111,14 @@ function mapOffProduct(product: OffProduct): FoodItem | null {
   };
 }
 
+function offRequestHeaders(): Record<string, string> {
+  // Browsers forbid overriding User-Agent and sending it triggers unnecessary CORS preflights.
+  if (Platform.OS === "web") {
+    return { Accept: "application/json" };
+  }
+  return { "User-Agent": USER_AGENT, Accept: "application/json" };
+}
+
 async function fetchJsonWithTimeout(
   url: string,
   timeoutMs: number,
@@ -174,10 +182,11 @@ export async function searchRemotePolishFoods(
       page_size: String(pageSize),
       fields: OFF_SEARCH_FIELDS,
     });
-    const payload = (await fetchJsonWithTimeout(`${OFF_SEARCH_BASE}?${params.toString()}`, 5500, {
-      "User-Agent": USER_AGENT,
-      Accept: "application/json",
-    })) as { hits?: OffProduct[]; products?: OffProduct[] };
+    const payload = (await fetchJsonWithTimeout(
+      `${OFF_SEARCH_BASE}?${params.toString()}`,
+      5500,
+      offRequestHeaders(),
+    )) as { hits?: OffProduct[]; products?: OffProduct[] };
     return payload.hits ?? payload.products ?? [];
   };
 
@@ -252,17 +261,27 @@ export async function lookupBarcodePolish(
     }
   }
 
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), 5000);
   try {
     const fields = "code,product_name,product_name_pl,brands,nutriments,serving_size,serving_quantity";
-    const payload = (await fetchJsonWithTimeout(
-      `${OFF_PL_BASE}/api/v2/product/${encodeURIComponent(clean)}.json?fields=${fields}`,
-      4500,
-      { "User-Agent": USER_AGENT, Accept: "application/json" },
-    )) as { status?: number; product?: OffProduct };
+    const res = await fetch(`${OFF_PL_BASE}/api/v2/product/${encodeURIComponent(clean)}.json?fields=${fields}`, {
+      signal: controller.signal,
+      headers: offRequestHeaders(),
+    });
+    if (res.status === 404) {
+      return { item: null, status: "ok" };
+    }
+    if (!res.ok) {
+      return { item: null, status: "degraded" };
+    }
+    const payload = (await res.json()) as { status?: number; product?: OffProduct };
     const item = payload.status === 1 && payload.product ? mapOffProduct(payload.product) : null;
     return { item, status: "ok" };
   } catch {
     return { item: null, status: "degraded" };
+  } finally {
+    clearTimeout(timer);
   }
 }
 

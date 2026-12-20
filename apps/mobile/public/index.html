@@ -5,7 +5,7 @@
     <meta http-equiv="X-UA-Compatible" content="IE=edge" />
     <meta
       name="viewport"
-      content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no, viewport-fit=cover"
+      content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no, viewport-fit=cover, interactive-widget=resizes-content"
     />
     <title>Diana — Calorie &amp; Macro Tracker</title>
     <meta name="theme-color" content="#0E1116" />
@@ -83,6 +83,9 @@
       }
       [data-testid="diana-sheet-footer"] {
         padding-bottom: max(12px, env(safe-area-inset-bottom)) !important;
+      }
+      [data-testid="diana-search-results"] {
+        overflow-anchor: none;
       }
       input,
       textarea {

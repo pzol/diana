@@ -21,7 +21,7 @@ const useSt = themedStyles((c) => ({
   },
   cameraBox: {
     flex: 1,
-    minHeight: 280,
+    minHeight: 160,
     maxHeight: 420,
     borderRadius: radius.xl,
     overflow: "hidden",
@@ -82,19 +82,32 @@ type WebBarcodeWindow = {
  * Web camera scanner using getUserMedia + browser BarcodeDetector when available,
  * with clean fallback messaging if unsupported or camera permission is denied.
  */
-function WebCameraScanner({ active, onScanned }: { active: boolean; onScanned: (code: string) => void }) {
+function WebCameraScanner({
+  open,
+  scanning,
+  onScanned,
+}: {
+  open: boolean;
+  scanning: boolean;
+  onScanned: (code: string) => void;
+}) {
   const st = useSt();
   const [status, setStatus] = useState<"starting" | "scanning" | "unsupported" | "error">("starting");
   const [errorText, setErrorText] = useState<string | null>(null);
   const videoContainerRef = useRef<ComponentRef<typeof View>>(null);
   const onScannedRef = useRef(onScanned);
+  const scanningRef = useRef(scanning);
 
   useEffect(() => {
     onScannedRef.current = onScanned;
   }, [onScanned]);
 
   useEffect(() => {
-    if (!active || Platform.OS !== "web") return;
+    scanningRef.current = scanning;
+  }, [scanning]);
+
+  useEffect(() => {
+    if (!open || Platform.OS !== "web") return;
     let cancelled = false;
     let stream: MediaStream | null = null;
     let timer: ReturnType<typeof setInterval> | null = null;
@@ -121,6 +134,8 @@ function WebCameraScanner({ active, onScanned }: { active: boolean; onScanned: (
 
         videoEl = doc.createElement("video");
         videoEl.srcObject = stream;
+        videoEl.autoplay = true;
+        videoEl.playsInline = true;
         videoEl.setAttribute("playsinline", "true");
         videoEl.muted = true;
         videoEl.style.width = "100%";
@@ -141,12 +156,12 @@ function WebCameraScanner({ active, onScanned }: { active: boolean; onScanned: (
         setStatus("scanning");
 
         timer = setInterval(() => {
-          if (!videoEl || videoEl.readyState < 2) return;
+          if (!scanningRef.current || !videoEl || videoEl.readyState < 2) return;
           void detector
             .detect(videoEl)
             .then((hits) => {
               const code = hits[0]?.rawValue?.trim();
-              if (code && !cancelled) onScannedRef.current(code);
+              if (code && !cancelled && scanningRef.current) onScannedRef.current(code);
             })
             .catch(() => {
               // Ignore single-frame detection errors.
@@ -171,7 +186,7 @@ function WebCameraScanner({ active, onScanned }: { active: boolean; onScanned: (
         videoEl.remove();
       }
     };
-  }, [active]);
+  }, [open]);
 
   return (
     <View style={st.cameraBox}>
@@ -297,7 +312,7 @@ function BarcodeScannerSheetContent({ visible, onClose, onFoodFound }: BarcodeSc
     >
       <View style={st.body}>
         {Platform.OS === "web" ? (
-          <WebCameraScanner active={scannerActive} onScanned={(code) => void performLookup(code)} />
+          <WebCameraScanner open={visible} scanning={scannerActive} onScanned={(code) => void performLookup(code)} />
         ) : !permission ? (
           <View style={st.cameraBox}>
             <ActivityIndicator color={c.primary} />

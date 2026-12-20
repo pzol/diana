@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef, useState, type ComponentRef } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState, type ComponentRef } from "react";
 import { ActivityIndicator, Keyboard, Platform, ScrollView, TextInput, View } from "react-native";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 import {
@@ -542,10 +542,35 @@ function AddFoodSheetContent({
   const trimmedQuery = query.trim();
   const shouldFetchRemote = visible && mode === "search" && onlineFoodDbEnabled && trimmedQuery.length >= 2;
 
+  const scrollResultsToTop = useCallback(() => {
+    const node = resultsScrollRef.current;
+    if (!node) return;
+    node.scrollTo({ y: 0, animated: false });
+    if (Platform.OS === "web") {
+      const dom = (node as unknown as { getScrollableNode?: () => HTMLElement | null }).getScrollableNode?.();
+      if (dom) dom.scrollTop = 0;
+    }
+  }, []);
+
   useEffect(() => {
     if (mode !== "search") return;
-    resultsScrollRef.current?.scrollTo({ y: 0, animated: false });
-  }, [trimmedQuery, mode]);
+    scrollResultsToTop();
+    const raf =
+      typeof requestAnimationFrame === "function" ? requestAnimationFrame(() => scrollResultsToTop()) : undefined;
+    return () => {
+      if (raf !== undefined && typeof cancelAnimationFrame === "function") cancelAnimationFrame(raf);
+    };
+  }, [trimmedQuery, mode, remoteState.forQuery, scrollResultsToTop]);
+
+  useEffect(() => {
+    if (!searchFocused || mode !== "search") return;
+    scrollResultsToTop();
+    const raf =
+      typeof requestAnimationFrame === "function" ? requestAnimationFrame(() => scrollResultsToTop()) : undefined;
+    return () => {
+      if (raf !== undefined && typeof cancelAnimationFrame === "function") cancelAnimationFrame(raf);
+    };
+  }, [searchFocused, mode, scrollResultsToTop]);
 
   useEffect(() => {
     if (!shouldFetchRemote) return;
@@ -939,7 +964,8 @@ function AddFoodSheetContent({
       {mode === "search" ? (
         <ScrollView
           ref={resultsScrollRef}
-          style={{ flex: 1 }}
+          testID="diana-search-results"
+          style={{ flex: 1, minHeight: 0 }}
           contentContainerStyle={st.scrollContent}
           keyboardShouldPersistTaps="handled"
         >
@@ -1448,7 +1474,7 @@ function AddFoodSheetContent({
                   }
                   Keyboard.dismiss();
                   searchInputRef.current?.blur();
-                  resultsScrollRef.current?.scrollTo({ y: 0, animated: true });
+                  scrollResultsToTop();
                 }}
                 style={st.prominentInput}
                 accessibilityLabel="Search or enter food to add to meal"

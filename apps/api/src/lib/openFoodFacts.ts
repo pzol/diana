@@ -311,6 +311,10 @@ export async function lookupPolishBarcode(
         signal: controller.signal,
       },
     );
+    if (res.status === 404) {
+      setCached(barcodeCache, cleanCode, null, BARCODE_CACHE_TTL_MS, now);
+      return { barcode: cleanCode, item: null, remoteStatus: "ok" };
+    }
     if (!res.ok) {
       return { barcode: cleanCode, item: null, remoteStatus: "degraded" };
     }

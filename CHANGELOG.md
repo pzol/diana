@@ -1,5 +1,10 @@
 # Changelog
 
+## Build 10 — 2026-12-20
+
+- Fixed barcode scanner on web/PWA: kept the live camera preview running during lookups instead of tearing down the video stream into a blank box, treated Open Food Facts HTTP 404 responses as "not found" instead of a database connection error, and omitted the forbidden `User-Agent` header on browser `fetch` calls.
+- Fixed mobile web / PWA search results scrolling to top reliably: pinned full-screen modal sheets to `window.visualViewport` (plus `interactive-widget=resizes-content`) so the soft keyboard resizes the sheet instead of pushing the header and top results off-screen, disabled CSS `overflow-anchor` on the results list, and reset scroll position on search focus, query change, and async SQLite/OFF result arrival.
+
 ## Build 9 — 2026-12-20
 
 - Tapping the keyboard Search button when searching for foods (in Add Food or Edit Meal) now dismisses the keyboard and keeps the results list open to browse instead of auto-selecting the first match.

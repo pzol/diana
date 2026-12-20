@@ -103,4 +103,16 @@ describe("Open Food Facts Poland adapter", () => {
     expect(second.item?.name).toBe("Serek wiejski");
     expect(calls).toBe(1);
   });
+
+  it("treats Open Food Facts HTTP 404 barcode lookup as not-found (ok), not degraded", async () => {
+    const notFoundFetch: typeof fetch = async () =>
+      new Response(JSON.stringify({ code: "5905555", status: 0, status_verbose: "product not found" }), {
+        status: 404,
+        headers: { "Content-Type": "application/json" },
+      });
+
+    const res = await lookupPolishBarcode("5905555", { fetchImpl: notFoundFetch, now: 1000 });
+    expect(res.item).toBeNull();
+    expect(res.remoteStatus).toBe("ok");
+  });
 });
