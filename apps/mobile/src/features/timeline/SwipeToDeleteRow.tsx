@@ -1,10 +1,39 @@
 import { useMemo, useState, type ReactNode } from "react";
-import { Animated, PanResponder, View } from "react-native";
+import { Animated, PanResponder, Platform, View } from "react-native";
+import * as Haptics from "expo-haptics";
 import { Icon, Tappable, Text, themedStyles, radius, space } from "@/ui";
 
 const ACTION_WIDTH = 86;
 const SNAP_OPEN_THRESHOLD = -48;
 const FULL_DELETE_THRESHOLD = -150;
+
+function fireHaptic(kind: "snap" | "threshold" | "delete"): void {
+  if (Platform.OS === "web") return;
+  if (kind === "snap") {
+    void Haptics.selectionAsync().catch(() => {});
+  } else if (kind === "threshold") {
+    void Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Medium).catch(() => {});
+  } else {
+    void Haptics.notificationAsync(Haptics.NotificationFeedbackType.Warning).catch(() => {});
+  }
+}
+
+function createSwipeHapticTracker() {
+  let crossed = false;
+  return {
+    reset() {
+      crossed = false;
+    },
+    onDragX(nextX: number) {
+      if (nextX <= FULL_DELETE_THRESHOLD && !crossed) {
+        crossed = true;
+        fireHaptic("threshold");
+      } else if (nextX > FULL_DELETE_THRESHOLD + 12 && crossed) {
+        crossed = false;
+      }
+    },
+  };
+}
 
 const useSt = themedStyles((c) => ({
   container: {
@@ -53,6 +82,8 @@ export function SwipeToDeleteRow({
   const [isOpen, setIsOpen] = useState(false);
 
   const panResponder = useMemo(() => {
+    const hapticTracker = createSwipeHapticTracker();
+
     const animateTo = (toValue: number) => {
       Animated.spring(translateX, {
         toValue,
@@ -63,6 +94,7 @@ export function SwipeToDeleteRow({
     };
 
     const triggerDelete = () => {
+      fireHaptic("delete");
       Animated.timing(translateX, {
         toValue: -360,
         duration: 150,
@@ -80,12 +112,17 @@ export function SwipeToDeleteRow({
         if (!isHorizontal) return false;
         return gesture.dx < 0 || isOpen;
       },
+      onPanResponderGrant: () => {
+        hapticTracker.reset();
+      },
       onPanResponderMove: (_evt, gesture) => {
         const base = isOpen ? -ACTION_WIDTH : 0;
         const next = Math.min(0, Math.max(-240, base + gesture.dx));
+        hapticTracker.onDragX(next);
         translateX.setValue(next);
       },
       onPanResponderRelease: (_evt, gesture) => {
+        hapticTracker.reset();
         const base = isOpen ? -ACTION_WIDTH : 0;
         const finalX = base + gesture.dx;
         if (finalX <= FULL_DELETE_THRESHOLD || (gesture.vx < -1.1 && finalX < -80)) {
@@ -93,6 +130,7 @@ export function SwipeToDeleteRow({
           return;
         }
         if (finalX <= SNAP_OPEN_THRESHOLD) {
+          if (!isOpen) fireHaptic("snap");
           setIsOpen(true);
           animateTo(-ACTION_WIDTH);
         } else {
@@ -101,6 +139,7 @@ export function SwipeToDeleteRow({
         }
       },
       onPanResponderTerminate: () => {
+        hapticTracker.reset();
         setIsOpen(false);
         animateTo(0);
       },
@@ -108,6 +147,7 @@ export function SwipeToDeleteRow({
   }, [translateX, disabled, isOpen, onDelete]);
 
   const handleDeletePress = () => {
+    fireHaptic("delete");
     Animated.timing(translateX, {
       toValue: -360,
       duration: 150,

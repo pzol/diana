@@ -1,6 +1,10 @@
 # Changelog
 
-## Build 4 — unpushed
+## Build 5 — unpushed
+
+- Added tactile haptic feedback (`expo-haptics`) when swiping food items left to delete (selection tick on reveal, medium impact when crossing full-swipe delete threshold, and warning haptic on delete).
+
+## Build 4 — 2026-12-20
 
 - While entering food in Add Food, hides the bottom mode tabs, top hour rail, and expanded Meal Plate card—showing a compact inline `Log (N)` button on the same row as the search input—so the food results list gets maximum space above the keyboard.
 
