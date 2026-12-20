@@ -144,12 +144,12 @@ export function hydrateFoodLog(): Promise<void> {
           return;
         }
       }
-      // First launch: seed a couple of sample Polish days so timeline & calendar feel alive immediately.
-      const seeded = seedSamplePolishDays(createInitialFoodLogState(), toDateKey(new Date()));
-      snapshot = { ...snapshot, loading: false, state: seeded };
+      // First launch: start completely empty with no pre-seeded entries or recents.
+      const initial = createInitialFoodLogState();
+      snapshot = { ...snapshot, loading: false, state: initial };
       emit();
-      persist(seeded);
-      syncWidget(seeded);
+      persist(initial);
+      syncWidget(initial);
     } catch {
       snapshot = { ...snapshot, loading: false };
       emit();

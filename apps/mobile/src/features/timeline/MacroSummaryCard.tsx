@@ -61,6 +61,7 @@ const useSt = themedStyles((c) => ({
     borderRadius: radius.pill,
     backgroundColor: c.surfaceMuted,
     overflow: "hidden",
+    position: "relative",
   },
 }));
 
@@ -72,17 +73,20 @@ function clampRatio(value: number, target: number): number {
 function MacroColumn({
   label,
   value,
+  plannedValue = 0,
   target,
   colorToken,
 }: {
   label: string;
   value: number;
+  plannedValue?: number;
   target: number;
   colorToken: ColorToken;
 }) {
   const st = useSt();
   const c = useColors();
   const pct = clampRatio(value, target) * 100;
+  const combinedPct = clampRatio(value + plannedValue, target) * 100;
 
   return (
     <View style={st.macroCol}>
@@ -95,6 +99,9 @@ function MacroColumn({
         </Text>
       </View>
       <View style={st.miniTrack}>
+        {plannedValue > 0 ? (
+          <View style={[st.plannedFill, { width: `${combinedPct}%`, backgroundColor: c[colorToken] }]} />
+        ) : null}
         <View style={[st.fill, { width: `${pct}%`, backgroundColor: c[colorToken] }]} />
       </View>
     </View>
@@ -113,11 +120,13 @@ export function MacroSummaryCard({
   const st = useSt();
   const c = useColors();
   const plannedKcal = planned?.kcal ?? 0;
-  const diff = targets.kcal - totals.kcal;
+  const committedKcal = totals.kcal + plannedKcal;
+  const diff = targets.kcal - committedKcal;
   const over = diff < 0;
+  const eatenOver = totals.kcal > targets.kcal;
   const pct = clampRatio(totals.kcal, targets.kcal) * 100;
-  const combinedPct = clampRatio(totals.kcal + plannedKcal, targets.kcal) * 100;
-  const barColor = over ? c.danger : c.primary;
+  const combinedPct = clampRatio(committedKcal, targets.kcal) * 100;
+  const barColor = eatenOver ? c.danger : c.primary;
 
   return (
     <Card style={st.card}>
@@ -149,15 +158,27 @@ export function MacroSummaryCard({
 
       <View style={st.track}>
         {plannedKcal > 0 ? (
-          <View style={[st.plannedFill, { width: `${combinedPct}%`, backgroundColor: c.warning }]} />
+          <View style={[st.plannedFill, { width: `${combinedPct}%`, backgroundColor: over ? c.danger : c.warning }]} />
         ) : null}
         <View style={[st.fill, { width: `${pct}%`, backgroundColor: barColor }]} />
       </View>
 
       <View style={st.macroRow}>
-        <MacroColumn label="Protein" value={totals.protein} target={targets.protein} colorToken="protein" />
-        <MacroColumn label="Fat" value={totals.fat} target={targets.fat} colorToken="fat" />
-        <MacroColumn label="Carbs" value={totals.carbs} target={targets.carbs} colorToken="carbs" />
+        <MacroColumn
+          label="Protein"
+          value={totals.protein}
+          plannedValue={planned?.protein}
+          target={targets.protein}
+          colorToken="protein"
+        />
+        <MacroColumn label="Fat" value={totals.fat} plannedValue={planned?.fat} target={targets.fat} colorToken="fat" />
+        <MacroColumn
+          label="Carbs"
+          value={totals.carbs}
+          plannedValue={planned?.carbs}
+          target={targets.carbs}
+          colorToken="carbs"
+        />
       </View>
     </Card>
   );

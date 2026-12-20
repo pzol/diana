@@ -1,5 +1,10 @@
 # Changelog
 
+## Build 11 — 2026-12-20
+
+- Food Log remaining calories now deduct planned kcal (`target - consumed - planned`) on days with planned meals, and macro progress bars show planned fill alongside consumed totals.
+- First app launch now starts completely empty without pre-seeding sample food entries or recents.
+
 ## Build 10 — 2026-12-20
 
 - Fixed barcode scanner on web/PWA: kept the live camera preview running during lookups instead of tearing down the video stream into a blank box, treated Open Food Facts HTTP 404 responses as "not found" instead of a database connection error, and omitted the forbidden `User-Agent` header on browser `fetch` calls.
