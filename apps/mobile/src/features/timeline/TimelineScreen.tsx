@@ -15,8 +15,10 @@ import {
   type FoodEntry,
   type Hour,
 } from "@diana/contracts";
+import { EditMealSheet, type EditMealDraft } from "@/features/plan/EditMealSheet";
 import { openAddFoodModal } from "@/store/addFoodModalStore";
 import {
+  buildMealBundleFromEntries,
   dayCaloriesMap,
   dayMacros,
   dayPlannedMacros,
@@ -249,6 +251,7 @@ export function TimelineScreen() {
   const currentHour = clampHour(new Date().getHours());
 
   const [editingEntry, setEditingEntry] = useState<FoodEntry | null>(null);
+  const [mealDraft, setMealDraft] = useState<EditMealDraft | null>(null);
   const [selectionMode, setSelectionMode] = useState(false);
   const [selectedIds, setSelectedIds] = useState<Set<string>>(() => new Set());
   const [copyMoveReq, setCopyMoveReq] = useState<CopyMoveRequest | null>(null);
@@ -514,23 +517,28 @@ export function TimelineScreen() {
                               </Text>
                             </Tappable>
                           ) : null}
+                          {(() => {
+                            const hourBundle = buildMealBundleFromEntries(items, selectedDate, hour, state.savedMeals);
+                            return (
+                              <Tappable
+                                label={
+                                  hourBundle.saved
+                                    ? `Edit saved meal for ${formatHour(hour)}`
+                                    : `Save ${formatHour(hour)} as meal`
+                                }
+                                onPress={() => setMealDraft({ kind: "bundle", bundle: hourBundle })}
+                                style={st.miniIconBtn}
+                              >
+                                <Icon
+                                  name={hourBundle.saved ? "bookmarkCheck" : "bookmark"}
+                                  size={16}
+                                  color={hourBundle.saved ? "primary" : "textMuted"}
+                                />
+                              </Tappable>
+                            );
+                          })()}
                           <Tappable
-                            label={`Move all items from ${formatHour(hour)}`}
-                            onPress={() =>
-                              setCopyMoveReq({
-                                kind: "hour",
-                                mode: "move",
-                                sourceDate: selectedDate,
-                                sourceHour: hour,
-                                label: `${formatHour(hour)} (${items.length} items)`,
-                              })
-                            }
-                            style={st.miniIconBtn}
-                          >
-                            <Icon name="move" size={15} color="textMuted" />
-                          </Tappable>
-                          <Tappable
-                            label={`Copy all items from ${formatHour(hour)}`}
+                            label={`Copy or move all items from ${formatHour(hour)}`}
                             onPress={() =>
                               setCopyMoveReq({
                                 kind: "hour",
@@ -751,6 +759,16 @@ export function TimelineScreen() {
           })
         }
         onDelete={(entryId) => foodLogActions.deleteEntries([entryId])}
+      />
+
+      <EditMealSheet
+        draft={mealDraft}
+        recents={state.recents}
+        customFoods={state.customFoods}
+        onlineFoodDbEnabled={state.onlineFoodDbEnabled}
+        onClose={() => setMealDraft(null)}
+        onSave={(meal) => foodLogActions.saveMeal(meal)}
+        onDelete={(mealId) => foodLogActions.deleteSavedMeal(mealId)}
       />
 
       <CopyMoveSheet

@@ -1,5 +1,9 @@
 # Changelog
 
+## Build 12 — 2026-12-20
+
+- Replaced the per-hour Move button on the Food Log timeline with a Save as Meal bookmark button (opens the editable Save & Edit Meal sheet prefilled with that hour's foods; highlights in emerald if already saved), while keeping the Copy button (which still offers Copy/Move switching).
+
 ## Build 11 — 2026-12-20
 
 - Food Log remaining calories now deduct planned kcal (`target - consumed - planned`) on days with planned meals, and macro progress bars show planned fill alongside consumed totals.

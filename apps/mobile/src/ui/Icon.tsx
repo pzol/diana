@@ -27,6 +27,8 @@ const ICONS = {
   history: "history",
   copy: "content-copy",
   move: "arrow-right-bold-box-outline",
+  bookmark: "bookmark-plus-outline",
+  bookmarkCheck: "bookmark-check-outline",
   trash: "trash-can-outline",
   dots: "dots-horizontal",
   pencil: "pencil-outline",

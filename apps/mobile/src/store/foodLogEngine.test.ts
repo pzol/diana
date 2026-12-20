@@ -3,6 +3,7 @@ import { describe, test } from "node:test";
 import * as fc from "fast-check";
 import { POLISH_FOOD_STAPLES, type Hour } from "@diana/contracts";
 import {
+  buildMealBundleFromEntries,
   confirmEntriesEaten,
   confirmHourEaten,
   copyDay,
@@ -299,6 +300,34 @@ describe("foodLogEngine", () => {
     assert.equal(removed.entries.length, seeded.entries.length - 1);
     const restored = restoreEntries(removed, [firstEntry]);
     assert.equal(restored.entries.length, seeded.entries.length);
+  });
+
+  test("builds a save-as-meal draft from a logged hour and recognizes already-saved matches", () => {
+    const seeded = seedSamplePolishDays(createInitialFoodLogState(), "2026-12-20");
+    const today8 = seeded.entries.filter((e) => e.date === "2026-12-20" && e.hour === 8);
+    assert.ok(today8.length >= 2);
+
+    const draft = buildMealBundleFromEntries(today8, "2026-12-20", 8, seeded.savedMeals);
+    assert.equal(draft.saved, false);
+    assert.equal(draft.typicalHour, 8);
+    assert.equal(draft.items.length, today8.length);
+    assert.equal(
+      draft.totals.kcal,
+      today8.reduce((s, e) => s + e.kcal, 0),
+    );
+
+    const savedState = saveMeal(seeded, {
+      id: "saved-morning-bowl",
+      title: "Morning Skyr Bowl",
+      typicalHour: 8,
+      sourceSignature: draft.signature,
+      updatedAt: "2026-12-20T09:00:00.000Z",
+      items: draft.items.map((i, idx) => ({ id: `i-${idx}`, ...i })),
+    });
+    const matchedDraft = buildMealBundleFromEntries(today8, "2026-12-20", 8, savedState.savedMeals);
+    assert.equal(matchedDraft.saved, true);
+    assert.equal(matchedDraft.savedMealId, "saved-morning-bowl");
+    assert.equal(matchedDraft.title, "Morning Skyr Bowl");
   });
 
   test("property: moving entries on the same day always conserves total daily calories", () => {

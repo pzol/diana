@@ -686,6 +686,51 @@ function bundleSignatureForFoodIds(foodIds: readonly string[]): string {
 }
 
 /**
+ * Converts a logged hour's entries into an editable meal bundle draft so the user
+ * can save (or update) that meal directly from the Food Log timeline.
+ */
+export function buildMealBundleFromEntries(
+  entries: readonly FoodEntry[],
+  date: DateKey,
+  hour: Hour,
+  savedMeals: readonly SavedMeal[] = [],
+): FrequentMealBundle {
+  const signature = bundleSignatureForFoodIds(entries.map((e) => e.foodId));
+  const matchingSaved = savedMeals.find(
+    (m) => m.sourceSignature === signature || bundleSignatureForFoodIds(m.items.map((i) => i.foodId)) === signature,
+  );
+  const existingLabel = entries.find((e) => e.mealLabel?.trim())?.mealLabel?.trim();
+  const items: FrequentMealItemSnapshot[] = entries.map((e) => ({
+    foodId: e.foodId,
+    name: e.name,
+    ...(e.brand ? { brand: e.brand } : {}),
+    source: e.source,
+    servingId: e.servingId,
+    servingLabel: e.servingLabel,
+    servingGrams: e.servingGrams,
+    amount: e.amount,
+    totalGrams: e.totalGrams,
+    kcal: e.kcal,
+    protein: e.protein,
+    fat: e.fat,
+    carbs: e.carbs,
+  }));
+
+  return {
+    id: matchingSaved ? `saved-${matchingSaved.id}` : `hour-${date}-${hour}`,
+    signature,
+    saved: Boolean(matchingSaved),
+    ...(matchingSaved ? { savedMealId: matchingSaved.id } : {}),
+    title: matchingSaved?.title ?? existingLabel ?? defaultMealTitleForHour(hour),
+    typicalHour: matchingSaved?.typicalHour ?? hour,
+    timesLogged: 1,
+    lastLoggedDate: date,
+    totals: sumMacros(entries),
+    items,
+  };
+}
+
+/**
  * Extracts user-saved meals merged with most frequently logged bundled meals
  * (multi-item meals grouped by `mealId` or `(date, hour)`).
  * Saved meals override matching auto-detected bundles while preserving their use count.
