@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useRef, useState } from "react";
-import { ActivityIndicator, ScrollView, View } from "react-native";
+import { ActivityIndicator, Keyboard, ScrollView, View } from "react-native";
 import {
   computeEntryNutrition,
   computeTotalGrams,
@@ -524,8 +524,7 @@ function EditMealSheetContent({
                   void handleBarcodeLookup();
                   return;
                 }
-                const first = autocompleteHits[0];
-                if (first && trimmedQuery.length > 0) addFood(first.food);
+                Keyboard.dismiss();
               }}
             />
             <IconButton

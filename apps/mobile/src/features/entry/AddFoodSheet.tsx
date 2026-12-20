@@ -1446,10 +1446,9 @@ function AddFoodSheetContent({
                     void handleBarcodeLookup();
                     return;
                   }
-                  const firstHit = matchingRecents[0]?.food ?? localCatalogHits[0] ?? remoteItems[0];
-                  if (firstHit && trimmedQuery.length > 0) {
-                    stageFoodItem(firstHit);
-                  }
+                  Keyboard.dismiss();
+                  searchInputRef.current?.blur();
+                  resultsScrollRef.current?.scrollTo({ y: 0, animated: true });
                 }}
                 style={st.prominentInput}
                 accessibilityLabel="Search or enter food to add to meal"

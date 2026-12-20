@@ -108,7 +108,10 @@ export function Sheet({
         onRequestClose={onClose}
       >
         <KeyboardAvoidingView style={st.fullRoot} behavior="padding">
-          <View style={[st.fullContainer, { paddingTop: Platform.OS === "ios" ? space.sm : insets.top }]}>
+          <View
+            testID={footer ? "diana-full-sheet-footered" : "diana-full-sheet"}
+            style={[st.fullContainer, { paddingTop: Platform.OS === "ios" ? space.sm : insets.top }]}
+          >
             <View style={st.header}>
               <View style={st.headerText}>
                 <Heading level={2} numberOfLines={1}>
@@ -125,7 +128,12 @@ export function Sheet({
             </View>
             <View style={{ flex: 1 }}>{children}</View>
             {footer ? (
-              <View style={[st.footer, { paddingBottom: Math.max(insets.bottom, space.md) }]}>{footer}</View>
+              <View
+                testID="diana-sheet-footer"
+                style={[st.footer, { paddingBottom: Math.max(insets.bottom, space.md) }]}
+              >
+                {footer}
+              </View>
             ) : null}
           </View>
         </KeyboardAvoidingView>
@@ -142,14 +150,17 @@ export function Sheet({
       navigationBarTranslucent
       onRequestClose={onClose}
     >
-      <KeyboardAvoidingView style={st.backdrop} behavior="padding">
+      <KeyboardAvoidingView testID="diana-sheet-backdrop" style={st.backdrop} behavior="padding">
         <Pressable
           accessibilityRole="button"
           accessibilityLabel="Dismiss sheet"
           style={st.dismissArea}
           onPress={onClose}
         />
-        <View style={[st.container, { paddingBottom: footer ? 0 : Math.max(insets.bottom, space.lg) }]}>
+        <View
+          testID={footer ? "diana-bottom-sheet-footered" : "diana-bottom-sheet"}
+          style={[st.container, { paddingBottom: footer ? 0 : Math.max(insets.bottom, space.lg) }]}
+        >
           <View style={st.handleRow}>
             <View style={st.handle} />
           </View>
@@ -169,7 +180,9 @@ export function Sheet({
           </View>
           <View style={st.body}>{children}</View>
           {footer ? (
-            <View style={[st.footer, { paddingBottom: Math.max(insets.bottom, space.md) }]}>{footer}</View>
+            <View testID="diana-sheet-footer" style={[st.footer, { paddingBottom: Math.max(insets.bottom, space.md) }]}>
+              {footer}
+            </View>
           ) : null}
         </View>
       </KeyboardAvoidingView>

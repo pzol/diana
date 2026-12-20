@@ -1,6 +1,11 @@
 # Changelog
 
-## Build 8 — unpushed
+## Build 9 — 2026-12-20
+
+- Tapping the keyboard Search button when searching for foods (in Add Food or Edit Meal) now dismisses the keyboard and keeps the results list open to browse instead of auto-selecting the first match.
+- Fixed iPhone standalone PWA safe-area overlap on modal sheets (`Add Food to Meal`, `Edit Meal`, `Barcode Scanner`, and bottom sheets) so the top header and `X` close button stay below the iPhone status bar / Dynamic Island and sheet footers clear the home indicator.
+
+## Build 8 — 2026-12-20
 
 - Searching for food in Add Food now resets the results list scroll position to the top whenever the query changes.
 - Fixed iPhone standalone PWA full-height layout (removed bottom blank gap by using `100dvh` + `position: fixed; inset: 0` and extending the bottom tab bar surface into `env(safe-area-inset-bottom)`), removed browser focus white box inside search inputs, and cleaned up duplicate gram labels in food rows.
