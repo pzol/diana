@@ -1,12 +1,41 @@
 import { View } from "react-native";
 import { formatGrams, formatKcal, type DailyTargets, type Macros } from "@diana/contracts";
-import { Badge, Card, Text, themedStyles, useColors, radius, space, type ColorToken } from "@/ui";
+import { Badge, Card, Tappable, Text, themedStyles, useColors, radius, space, type ColorToken } from "@/ui";
 
 const useSt = themedStyles((c) => ({
   card: {
-    gap: space.md,
-    paddingVertical: space.md,
+    gap: space.sm,
+    paddingVertical: space.sm + 2,
     paddingHorizontal: space.lg,
+  },
+  compactCard: {
+    gap: 6,
+    paddingVertical: space.xs + 2,
+    paddingHorizontal: space.md,
+  },
+  compactRow: {
+    flexDirection: "row",
+    alignItems: "center",
+    justifyContent: "space-between",
+    gap: space.sm,
+  },
+  compactLeft: {
+    flexDirection: "row",
+    alignItems: "baseline",
+    gap: 4,
+    flexShrink: 1,
+  },
+  compactMacros: {
+    flexDirection: "row",
+    alignItems: "center",
+    gap: 6,
+  },
+  compactTrack: {
+    height: 4,
+    borderRadius: radius.pill,
+    backgroundColor: c.surfaceMuted,
+    overflow: "hidden",
+    position: "relative",
   },
   topRow: {
     flexDirection: "row",
@@ -112,10 +141,14 @@ export function MacroSummaryCard({
   totals,
   planned,
   targets,
+  compact = false,
+  onPress,
 }: {
   totals: Macros;
   planned?: Macros;
   targets: DailyTargets;
+  compact?: boolean;
+  onPress?: () => void;
 }) {
   const st = useSt();
   const c = useColors();
@@ -128,7 +161,62 @@ export function MacroSummaryCard({
   const combinedPct = clampRatio(committedKcal, targets.kcal) * 100;
   const barColor = eatenOver ? c.danger : c.primary;
 
-  return (
+  if (compact) {
+    const compactBody = (
+      <Card style={st.compactCard}>
+        <View style={st.compactRow}>
+          <View style={st.compactLeft}>
+            <Text variant="bodyStrong" tabular>
+              {formatKcal(totals.kcal)}
+            </Text>
+            <Text variant="caption" color="textMuted" tabular>
+              / {formatKcal(targets.kcal)}
+            </Text>
+            {plannedKcal > 0 ? (
+              <Text variant="caption" color="warning" tabular>
+                +{formatKcal(plannedKcal)}
+              </Text>
+            ) : null}
+          </View>
+
+          <View style={st.compactMacros}>
+            <Text variant="caption" color="protein" tabular>
+              P{Math.round(totals.protein)}
+            </Text>
+            <Text variant="caption" color="fat" tabular>
+              F{Math.round(totals.fat)}
+            </Text>
+            <Text variant="caption" color="carbs" tabular>
+              C{Math.round(totals.carbs)}
+            </Text>
+          </View>
+
+          <Text variant="smallStrong" color={over ? "danger" : "primary"} tabular>
+            {over ? `+${formatKcal(Math.abs(diff))}` : `${formatKcal(diff)} left`}
+          </Text>
+        </View>
+
+        <View style={st.compactTrack}>
+          {plannedKcal > 0 ? (
+            <View
+              style={[st.plannedFill, { width: `${combinedPct}%`, backgroundColor: over ? c.danger : c.warning }]}
+            />
+          ) : null}
+          <View style={[st.fill, { width: `${pct}%`, backgroundColor: barColor }]} />
+        </View>
+      </Card>
+    );
+
+    return onPress ? (
+      <Tappable label="Expand daily calories and macros summary" onPress={onPress}>
+        {compactBody}
+      </Tappable>
+    ) : (
+      compactBody
+    );
+  }
+
+  const expandedBody = (
     <Card style={st.card}>
       <View style={st.topRow}>
         <View style={{ flex: 1 }}>
@@ -181,5 +269,13 @@ export function MacroSummaryCard({
         />
       </View>
     </Card>
+  );
+
+  return onPress ? (
+    <Tappable label="Collapse daily calories and macros summary" onPress={onPress}>
+      {expandedBody}
+    </Tappable>
+  ) : (
+    expandedBody
   );
 }

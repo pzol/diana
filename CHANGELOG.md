@@ -1,5 +1,9 @@
 # Changelog
 
+## Build 13 — 2026-12-20
+
+- Food Log daily calories/macros summary card now auto-collapses into a slim single-row bar (`kcal / target`, compact `P / F / C`, remaining kcal, and 4px progress bar) when scrolling down the hourly timeline, and expands back at the top or on tap.
+
 ## Build 12 — 2026-12-20
 
 - Replaced the per-hour Move button on the Food Log timeline with a Save as Meal bookmark button (opens the editable Save & Edit Meal sheet prefilled with that hour's foods; highlights in emerald if already saved), while keeping the Copy button (which still offers Copy/Move switching).

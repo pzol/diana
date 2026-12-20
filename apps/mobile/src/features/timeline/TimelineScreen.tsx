@@ -1,5 +1,5 @@
-import { useEffect, useMemo, useRef, useState } from "react";
-import { ScrollView, View } from "react-native";
+import { useEffect, useMemo, useRef, useState, type ComponentRef } from "react";
+import { ScrollView, View, type NativeScrollEvent, type NativeSyntheticEvent } from "react-native";
 import { router } from "expo-router";
 import {
   clampHour,
@@ -67,6 +67,10 @@ const useSt = themedStyles((c) => ({
   summaryWrap: {
     paddingHorizontal: space.lg,
     paddingBottom: space.sm,
+  },
+  summaryWrapCompact: {
+    paddingHorizontal: space.lg,
+    paddingBottom: space.xs,
   },
   timelineContent: {
     paddingHorizontal: space.lg,
@@ -256,8 +260,21 @@ export function TimelineScreen() {
   const [selectedIds, setSelectedIds] = useState<Set<string>>(() => new Set());
   const [copyMoveReq, setCopyMoveReq] = useState<CopyMoveRequest | null>(null);
   const [showEarlyHours, setShowEarlyHours] = useState(false);
+  const [summaryCollapsed, setSummaryCollapsed] = useState(false);
   const [undoEntry, setUndoEntry] = useState<FoodEntry | null>(null);
   const undoTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const timelineScrollRef = useRef<ComponentRef<typeof ScrollView>>(null);
+
+  const handleTimelineScroll = (event: NativeSyntheticEvent<NativeScrollEvent>) => {
+    const { contentOffset, contentSize, layoutMeasurement } = event.nativeEvent;
+    const y = contentOffset.y;
+    const maxScroll = contentSize.height - layoutMeasurement.height;
+    if (!summaryCollapsed && y > 56 && maxScroll > 140) {
+      setSummaryCollapsed(true);
+    } else if (summaryCollapsed && y <= 12) {
+      setSummaryCollapsed(false);
+    }
+  };
 
   useEffect(() => {
     return () => {
@@ -419,15 +436,28 @@ export function TimelineScreen() {
         targetKcal={state.targets.kcal}
         onSelectDate={(date) => {
           exitSelection();
+          setSummaryCollapsed(false);
+          timelineScrollRef.current?.scrollTo({ y: 0, animated: false });
           foodLogActions.setSelectedDate(date);
         }}
       />
 
-      <View style={st.summaryWrap}>
-        <MacroSummaryCard totals={totals} planned={plannedTotals} targets={state.targets} />
+      <View style={summaryCollapsed ? st.summaryWrapCompact : st.summaryWrap}>
+        <MacroSummaryCard
+          totals={totals}
+          planned={plannedTotals}
+          targets={state.targets}
+          compact={summaryCollapsed}
+          onPress={() => setSummaryCollapsed((v) => !v)}
+        />
       </View>
 
-      <ScrollView contentContainerStyle={st.timelineContent}>
+      <ScrollView
+        ref={timelineScrollRef}
+        contentContainerStyle={st.timelineContent}
+        onScroll={handleTimelineScroll}
+        scrollEventThrottle={16}
+      >
         {!hasEntriesToday && frequentMeals.length > 0 ? (
           <FrequentMealsCard
             bundles={frequentMeals}
