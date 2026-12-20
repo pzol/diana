@@ -1,6 +1,10 @@
 # Changelog
 
-## Build 3 — unpushed
+## Build 4 — unpushed
+
+- While entering food in Add Food, hides the bottom mode tabs, top hour rail, and expanded Meal Plate card—showing a compact inline `Log (N)` button on the same row as the search input—so the food results list gets maximum space above the keyboard.
+
+## Build 3 — 2026-12-20
 
 - Redesigned Diana 4x2 Home Screen Widget (deep slate surface, emerald calorie ring with target, color-coded rose/amber/sky macro progress bars, and separated rounded-square action tiles with highlighted emerald middle camera barcode scanner button) + fixed Android nested-modal conflict so tapping the widget barcode button opens the live camera scanner directly.
 - Switching between servings and grams (`g`) is now supported when editing already-logged food items and saved frequent meal ingredients.

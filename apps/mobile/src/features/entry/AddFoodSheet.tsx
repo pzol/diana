@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useRef, useState, type ComponentRef } from "react";
-import { ActivityIndicator, ScrollView, TextInput, View } from "react-native";
+import { ActivityIndicator, Keyboard, Platform, ScrollView, TextInput, View } from "react-native";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 import {
   computeEntryNutrition,
@@ -197,6 +197,19 @@ const useSt = themedStyles((c) => ({
     backgroundColor: c.primarySoft,
     padding: space.sm,
     gap: space.sm,
+  },
+  entryRowInline: {
+    flexDirection: "row",
+    alignItems: "center",
+    gap: space.xs,
+  },
+  inlineLogBtn: {
+    minHeight: 54,
+    paddingHorizontal: space.md,
+    borderRadius: radius.lg,
+    backgroundColor: c.primary,
+    alignItems: "center",
+    justifyContent: "center",
   },
   plateHeader: {
     flexDirection: "row",
@@ -478,6 +491,19 @@ function AddFoodSheetContent({
   const [barcodeLoading, setBarcodeLoading] = useState(false);
   const [barcodeError, setBarcodeError] = useState<string | null>(null);
   const [scannerOpen, setScannerOpen] = useState(Boolean(initialOpenScanner));
+  const [keyboardOpen, setKeyboardOpen] = useState(false);
+  const [searchFocused, setSearchFocused] = useState(false);
+
+  useEffect(() => {
+    const showEvent = Platform.OS === "ios" ? "keyboardWillShow" : "keyboardDidShow";
+    const hideEvent = Platform.OS === "ios" ? "keyboardWillHide" : "keyboardDidHide";
+    const subShow = Keyboard.addListener(showEvent, () => setKeyboardOpen(true));
+    const subHide = Keyboard.addListener(hideEvent, () => setKeyboardOpen(false));
+    return () => {
+      subShow.remove();
+      subHide.remove();
+    };
+  }, []);
 
   // Portion adjuster sub-view
   const [selectedFood, setSelectedFood] = useState<{ food: FoodItem; servingId: string; amountText: string } | null>(
@@ -842,6 +868,7 @@ function AddFoodSheetContent({
   );
   const canStageQuick = (Number(quickKcal.replace(",", ".")) || macroEstimatedKcal) > 0;
   const canCreateCustom = Boolean(customName.trim() && customKcal.trim());
+  const isEnteringFood = mode === "search" && (keyboardOpen || searchFocused || trimmedQuery.length > 0);
 
   return (
     <Sheet
@@ -850,28 +877,45 @@ function AddFoodSheetContent({
       onClose={onClose}
       title="Add Food to Meal"
       subtitle={`${date} · ${formatHour(targetHour)}`}
+      headerRight={
+        isEnteringFood && plate.length > 0 ? (
+          <Button
+            title={`Plate (${plate.length})`}
+            variant="ghost"
+            size="sm"
+            onPress={() => {
+              Keyboard.dismiss();
+              searchInputRef.current?.blur();
+              setSearchFocused(false);
+              setPlateExpanded(true);
+            }}
+          />
+        ) : undefined
+      }
     >
-      {/* Compact top hour rail */}
-      <View style={st.topBar}>
-        <ScrollView horizontal showsHorizontalScrollIndicator={false} contentContainerStyle={st.hourStrip}>
-          {HOURS.map((h) => {
-            const active = targetHour === h;
-            return (
-              <Tappable
-                key={h}
-                label={`Select hour ${formatHour(h)}`}
-                selected={active}
-                onPress={() => setTargetHour(h)}
-                style={[st.hourChip, active ? st.hourChipActive : null]}
-              >
-                <Text variant="caption" color={active ? "primary" : "textMuted"} tabular>
-                  {formatHour(h)}
-                </Text>
-              </Tappable>
-            );
-          })}
-        </ScrollView>
-      </View>
+      {/* Compact top hour rail (hidden while typing to maximize food list visibility) */}
+      {!isEnteringFood ? (
+        <View style={st.topBar}>
+          <ScrollView horizontal showsHorizontalScrollIndicator={false} contentContainerStyle={st.hourStrip}>
+            {HOURS.map((h) => {
+              const active = targetHour === h;
+              return (
+                <Tappable
+                  key={h}
+                  label={`Select hour ${formatHour(h)}`}
+                  selected={active}
+                  onPress={() => setTargetHour(h)}
+                  style={[st.hourChip, active ? st.hourChipActive : null]}
+                >
+                  <Text variant="caption" color={active ? "primary" : "textMuted"} tabular>
+                    {formatHour(h)}
+                  </Text>
+                </Tappable>
+              );
+            })}
+          </ScrollView>
+        </View>
+      ) : null}
 
       {/* Scrollable food results / forms */}
       {mode === "search" ? (
@@ -1205,8 +1249,17 @@ function AddFoodSheetContent({
       )}
 
       {/* PROMINENT BOTTOM ENTRY DOCK + LIVE MEAL PLATE */}
-      <View style={[st.bottomDock, { paddingBottom: Math.max(insets.bottom, space.md) }]}>
-        {plate.length > 0 ? (
+      <View
+        style={[
+          st.bottomDock,
+          {
+            paddingTop: isEnteringFood ? space.xs : space.sm,
+            gap: isEnteringFood ? space.xs : space.sm,
+            paddingBottom: keyboardOpen ? space.xs : Math.max(insets.bottom, space.md),
+          },
+        ]}
+      >
+        {plate.length > 0 && !isEnteringFood ? (
           <View style={st.plateCard}>
             <Tappable
               label={plateExpanded ? "Collapse meal plate" : "Expand meal plate"}
@@ -1336,73 +1389,93 @@ function AddFoodSheetContent({
           </View>
         ) : null}
 
-        {/* Prominent bottom entry bar */}
+        {/* Prominent bottom entry bar (+ inline Log button while typing so food list stays tall) */}
         {mode === "search" ? (
-          <View style={st.prominentEntryBox}>
-            <Icon name="search" size={22} color="primary" />
-            <TextInput
-              ref={searchInputRef}
-              value={query}
-              onChangeText={(text) => {
-                setQuery(text);
-                setBarcodeError(null);
-              }}
-              placeholder="Enter food: twaróg, kurczak, Skyr, EAN…"
-              placeholderTextColor={c.textSubtle}
-              autoFocus
-              returnKeyType="search"
-              onSubmitEditing={() => {
-                if (looksLikeBarcode) {
-                  void handleBarcodeLookup();
-                  return;
-                }
-                const firstHit = matchingRecents[0]?.food ?? localCatalogHits[0] ?? remoteItems[0];
-                if (firstHit && trimmedQuery.length > 0) {
-                  stageFoodItem(firstHit);
-                }
-              }}
-              style={st.prominentInput}
-              accessibilityLabel="Search or enter food to add to meal"
-            />
-            {query.length > 0 ? (
-              <IconButton icon="close" label="Clear entry" size={18} color="textMuted" onPress={() => setQuery("")} />
+          <View style={st.entryRowInline}>
+            <View style={[st.prominentEntryBox, { flex: 1 }]}>
+              <Icon name="search" size={20} color="primary" />
+              <TextInput
+                ref={searchInputRef}
+                value={query}
+                onChangeText={(text) => {
+                  setQuery(text);
+                  setBarcodeError(null);
+                }}
+                onFocus={() => setSearchFocused(true)}
+                onBlur={() => setSearchFocused(false)}
+                placeholder="Enter food: twaróg, kurczak, Skyr…"
+                placeholderTextColor={c.textSubtle}
+                autoFocus
+                returnKeyType="search"
+                onSubmitEditing={() => {
+                  if (looksLikeBarcode) {
+                    void handleBarcodeLookup();
+                    return;
+                  }
+                  const firstHit = matchingRecents[0]?.food ?? localCatalogHits[0] ?? remoteItems[0];
+                  if (firstHit && trimmedQuery.length > 0) {
+                    stageFoodItem(firstHit);
+                  }
+                }}
+                style={st.prominentInput}
+                accessibilityLabel="Search or enter food to add to meal"
+              />
+              {query.length > 0 ? (
+                <IconButton icon="close" label="Clear entry" size={18} color="textMuted" onPress={() => setQuery("")} />
+              ) : null}
+              <IconButton
+                icon="barcode"
+                label="Scan product barcode with camera"
+                variant="surface"
+                size={20}
+                color="primary"
+                onPress={() => setScannerOpen(true)}
+              />
+            </View>
+            {isEnteringFood && plate.length > 0 ? (
+              <Tappable
+                label={`Log ${plate.length} items (${formatKcal(plateTotals.kcal)} kcal)`}
+                onPress={handleLogWholeMeal}
+                style={st.inlineLogBtn}
+              >
+                <Text variant="smallStrong" color="onPrimary" tabular>
+                  Log ({plate.length})
+                </Text>
+                <Text variant="caption" color="onPrimary" tabular>
+                  {formatKcal(plateTotals.kcal)}
+                </Text>
+              </Tappable>
             ) : null}
-            <IconButton
-              icon="barcode"
-              label="Scan product barcode with camera"
-              variant="surface"
-              size={22}
-              color="primary"
-              onPress={() => setScannerOpen(true)}
-            />
           </View>
         ) : null}
 
-        <View style={st.modeRow}>
-          {(
-            [
-              { id: "search", label: "Recents & PL", icon: "history" },
-              { id: "quick", label: "Quick Add", icon: "bolt" },
-              { id: "custom", label: "Custom", icon: "pencil" },
-            ] as const
-          ).map((tab) => {
-            const active = mode === tab.id;
-            return (
-              <Tappable
-                key={tab.id}
-                label={tab.label}
-                selected={active}
-                onPress={() => setMode(tab.id)}
-                style={[st.modeTab, active ? st.modeTabActive : null]}
-              >
-                <Icon name={tab.icon} size={15} color={active ? "primary" : "textMuted"} />
-                <Text variant="smallStrong" color={active ? "primary" : "textMuted"}>
-                  {tab.label}
-                </Text>
-              </Tappable>
-            );
-          })}
-        </View>
+        {!isEnteringFood ? (
+          <View style={st.modeRow}>
+            {(
+              [
+                { id: "search", label: "Recents & PL", icon: "history" },
+                { id: "quick", label: "Quick Add", icon: "bolt" },
+                { id: "custom", label: "Custom", icon: "pencil" },
+              ] as const
+            ).map((tab) => {
+              const active = mode === tab.id;
+              return (
+                <Tappable
+                  key={tab.id}
+                  label={tab.label}
+                  selected={active}
+                  onPress={() => setMode(tab.id)}
+                  style={[st.modeTab, active ? st.modeTabActive : null]}
+                >
+                  <Icon name={tab.icon} size={15} color={active ? "primary" : "textMuted"} />
+                  <Text variant="smallStrong" color={active ? "primary" : "textMuted"}>
+                    {tab.label}
+                  </Text>
+                </Tappable>
+              );
+            })}
+          </View>
+        ) : null}
       </View>
     </Sheet>
   );
