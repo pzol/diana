@@ -258,6 +258,7 @@ const useSt = themedStyles((c) => ({
   },
   prominentInput: {
     flex: 1,
+    minWidth: 0,
     ...typography.h3,
     color: c.text,
     paddingVertical: space.sm,
@@ -493,6 +494,14 @@ function AddFoodSheetContent({
   const [scannerOpen, setScannerOpen] = useState(Boolean(initialOpenScanner));
   const [keyboardOpen, setKeyboardOpen] = useState(false);
   const [searchFocused, setSearchFocused] = useState(false);
+  const blurTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+
+  const clearBlurTimer = () => {
+    if (blurTimerRef.current) {
+      clearTimeout(blurTimerRef.current);
+      blurTimerRef.current = null;
+    }
+  };
 
   useEffect(() => {
     const showEvent = Platform.OS === "ios" ? "keyboardWillShow" : "keyboardDidShow";
@@ -502,6 +511,7 @@ function AddFoodSheetContent({
     return () => {
       subShow.remove();
       subHide.remove();
+      if (blurTimerRef.current) clearTimeout(blurTimerRef.current);
     };
   }, []);
 
@@ -615,6 +625,7 @@ function AddFoodSheetContent({
       },
     ]);
     // Clear search & keep focus on the bottom entry box so user can immediately add the next food!
+    clearBlurTimer();
     if (query.length > 0) setQuery("");
     setBarcodeError(null);
     searchInputRef.current?.focus();
@@ -884,6 +895,7 @@ function AddFoodSheetContent({
             variant="ghost"
             size="sm"
             onPress={() => {
+              clearBlurTimer();
               Keyboard.dismiss();
               searchInputRef.current?.blur();
               setSearchFocused(false);
@@ -1401,8 +1413,19 @@ function AddFoodSheetContent({
                   setQuery(text);
                   setBarcodeError(null);
                 }}
-                onFocus={() => setSearchFocused(true)}
-                onBlur={() => setSearchFocused(false)}
+                onFocus={() => {
+                  clearBlurTimer();
+                  setSearchFocused(true);
+                }}
+                onBlur={() => {
+                  clearBlurTimer();
+                  // Defer collapsing compact entry mode so taps on `+`, food rows, or inline `Log`
+                  // complete their click event before any layout shift or button unmount on mobile web.
+                  blurTimerRef.current = setTimeout(() => {
+                    blurTimerRef.current = null;
+                    setSearchFocused(false);
+                  }, 280);
+                }}
                 placeholder="Enter food: twaróg, kurczak, Skyr…"
                 placeholderTextColor={c.textSubtle}
                 autoFocus

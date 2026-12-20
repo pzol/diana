@@ -1,6 +1,11 @@
 # Changelog
 
-## Build 6 — unpushed
+## Build 7 — unpushed
+
+- Fixed iPhone Safari / iOS PWA viewport overflow and horizontal scroll: locked viewport scale & fixed root bounds with iOS safe-area insets, enforced `16px` input font-size on web to prevent Safari auto-zoom, added `minWidth: 0` on flex text inputs, and clipped chart/screen wrappers cleanly.
+- Fixed mobile web double-tap issue in Add Food: deferred search-input `onBlur` layout restoration so first-tap clicks on `+` quick-add buttons, food rows, and the inline `Log (N)` button fire immediately without mid-tap layout shifts or button unmounting.
+
+## Build 6 — 2026-12-20
 
 - Added installable Progressive Web App (PWA) support (`manifest.json`, 192px/512px/180px icons, offline app-shell `sw.js`, dark standalone HTML shell), in-browser SQLite-WASM (`sql.js`) serving all 37,447 Polish Open Food Facts products offline (`foods-pl.sqlite.gz`, 2.32 MB), and GitHub Pages auto-deploy workflow (`.github/workflows/deploy-pages.yml` publishing to `https://pzol.github.io/diana/`).
 

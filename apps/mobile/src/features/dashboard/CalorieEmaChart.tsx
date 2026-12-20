@@ -55,6 +55,7 @@ const useSt = themedStyles((c) => ({
   chartWrap: {
     width: "100%",
     height: CHART_HEIGHT,
+    overflow: "hidden",
   },
   legendRow: {
     flexDirection: "row",

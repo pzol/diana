@@ -7,11 +7,14 @@ import { layout } from "./tokens";
 const useSt = themedStyles((c) => ({
   root: {
     flex: 1,
+    width: "100%",
+    overflow: "hidden",
     backgroundColor: c.page,
   },
   inner: {
     flex: 1,
     width: "100%",
+    overflow: "hidden",
     ...(Platform.OS === "web" ? { maxWidth: layout.maxContent } : {}),
     alignSelf: "center",
   },

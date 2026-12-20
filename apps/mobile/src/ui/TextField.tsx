@@ -7,12 +7,14 @@ import { layout, radius, space, typography } from "./tokens";
 const useSt = themedStyles((c) => ({
   wrapper: {
     gap: space.xs,
+    minWidth: 0,
   },
   row: {
     flexDirection: "row",
     alignItems: "center",
     gap: space.sm,
     minHeight: layout.touch,
+    minWidth: 0,
     paddingHorizontal: space.md,
     borderRadius: radius.md,
     borderWidth: 1,
@@ -21,6 +23,7 @@ const useSt = themedStyles((c) => ({
   },
   input: {
     flex: 1,
+    minWidth: 0,
     ...typography.body,
     color: c.text,
     paddingVertical: space.sm,
