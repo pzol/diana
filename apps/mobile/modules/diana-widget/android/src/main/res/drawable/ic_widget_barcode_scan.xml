@@ -4,17 +4,16 @@
   android:height="24dp"
   android:viewportWidth="24"
   android:viewportHeight="24">
-  <!-- 4 corner viewfinder brackets -->
+  <!-- Viewfinder corners -->
   <path
     android:fillColor="#00000000"
-    android:pathData="M4,8V5.5C4,4.67 4.67,4 5.5,4H8M16,4H18.5C19.33,4 20,4.67 20,5.5V8M20,16V18.5C20,19.33 19.33,20 18.5,20H16M8,20H5.5C4.67,20 4,19.33 4,18.5V16"
-    android:strokeColor="#FFFFFF"
+    android:pathData="M3.5,8.5V5.5C3.5,4.4 4.4,3.5 5.5,3.5H8.5M15.5,3.5H18.5C19.6,3.5 20.5,4.4 20.5,5.5V8.5M20.5,15.5V18.5C20.5,19.6 19.6,20.5 18.5,20.5H15.5M8.5,20.5H5.5C4.4,20.5 3.5,19.6 3.5,18.5V15.5"
+    android:strokeColor="#071510"
     android:strokeLineCap="round"
     android:strokeLineJoin="round"
-    android:strokeWidth="1.9" />
-  <!-- Inner barcode/nutrition card -->
+    android:strokeWidth="2.1" />
+  <!-- Crisp vertical barcode stripes -->
   <path
-    android:fillColor="#FFFFFF"
-    android:fillType="evenOdd"
-    android:pathData="M8.5,6.8H15.5C16.33,6.8 17,7.47 17,8.3V15.7C17,16.53 16.33,17.2 15.5,17.2H8.5C7.67,17.2 7,16.53 7,15.7V8.3C7,7.47 7.67,6.8 8.5,6.8ZM9.5,9.5V10.9H14.5V9.5H9.5ZM9.5,12.1V13.5H14.5V12.1H9.5ZM9.5,14.6V15.6H12.8V14.6H9.5Z" />
+    android:fillColor="#071510"
+    android:pathData="M6.8,7.8H8.4V16.2H6.8Z M9.6,7.8H10.6V16.2H9.6Z M11.8,7.8H13.6V16.2H11.8Z M14.8,7.8H15.6V16.2H14.8Z M16.4,7.8H17.4V16.2H16.4Z" />
 </vector>

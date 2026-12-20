@@ -233,6 +233,15 @@ function BarcodeScannerSheetContent({ visible, onClose, onFoodFound }: BarcodeSc
   >({ kind: "idle" });
 
   const lockedRef = useRef(false);
+  const autoRequestedPermRef = useRef(false);
+
+  useEffect(() => {
+    if (Platform.OS === "web") return;
+    if (permission && !permission.granted && permission.canAskAgain && !autoRequestedPermRef.current) {
+      autoRequestedPermRef.current = true;
+      void requestPermission();
+    }
+  }, [permission, requestPermission]);
 
   const performLookup = useCallback(async (rawCode: string) => {
     const clean = rawCode.replace(/\D/g, "");

@@ -1,14 +1,19 @@
-import { useState } from "react";
+import { useMemo, useState } from "react";
 import { ScrollView, View } from "react-native";
 import {
+  computeTotalGrams,
   formatAmountLabel,
   formatGrams,
   formatHour,
   formatKcal,
+  POLISH_FOOD_STAPLES,
   roundKcal,
   roundMacro,
   type FoodEntry,
+  type FoodItem,
   type Hour,
+  type RecentFood,
+  type ServingOption,
 } from "@diana/contracts";
 import { Badge, Button, Card, Sheet, Tappable, Text, TextField, themedStyles, radius, space } from "@/ui";
 
@@ -59,11 +64,16 @@ const HOURS: readonly Hour[] = Array.from({ length: 24 }, (_, i) => i as Hour);
 
 type EntryEditProps = {
   entry: FoodEntry;
+  recents?: readonly RecentFood[];
+  customFoods?: readonly FoodItem[];
   onClose: () => void;
   onSave: (
     entryId: string,
     patch: {
       amount?: number;
+      servingId?: string;
+      servingLabel?: string;
+      servingGrams?: number;
       hour: Hour;
       kcal?: number;
       protein?: number;
@@ -77,13 +87,52 @@ type EntryEditProps = {
   onDelete: (entryId: string) => void;
 };
 
+function buildServingOptions(
+  entry: FoodEntry,
+  recents: readonly RecentFood[],
+  customFoods: readonly FoodItem[],
+): ServingOption[] {
+  const matchedFood =
+    customFoods.find((f) => f.id === entry.foodId) ??
+    recents.find((r) => r.food.id === entry.foodId)?.food ??
+    POLISH_FOOD_STAPLES.find((f) => f.id === entry.foodId);
+
+  const options: ServingOption[] = [];
+  const seen = new Set<string>();
+  const add = (opt: ServingOption) => {
+    const key = `${opt.id}:${opt.grams}`;
+    if (seen.has(key) || seen.has(opt.id)) return;
+    seen.add(key);
+    seen.add(opt.id);
+    options.push(opt);
+  };
+
+  add({ id: entry.servingId, label: entry.servingLabel, grams: entry.servingGrams });
+  if (matchedFood) {
+    for (const s of matchedFood.servings) add(s);
+  }
+  add({ id: "g", label: "g", grams: 1 });
+  return options;
+}
+
 export function EntryEditSheet(props: Omit<EntryEditProps, "entry"> & { entry: FoodEntry | null }) {
   if (!props.entry) return null;
   return <EntryEditSheetContent key={props.entry.id} {...props} entry={props.entry} />;
 }
 
-function EntryEditSheetContent({ entry, onClose, onSave, onCopy, onMove, onDelete }: EntryEditProps) {
+function EntryEditSheetContent({
+  entry,
+  recents = [],
+  customFoods = [],
+  onClose,
+  onSave,
+  onCopy,
+  onMove,
+  onDelete,
+}: EntryEditProps) {
   const st = useSt();
+  const servingOptions = useMemo(() => buildServingOptions(entry, recents, customFoods), [entry, recents, customFoods]);
+  const [selectedServingId, setSelectedServingId] = useState(entry.servingId);
   const [amountText, setAmountText] = useState(String(entry.amount));
   const [hour, setHour] = useState<Hour>(entry.hour);
   const [name, setName] = useState(entry.name);
@@ -93,8 +142,12 @@ function EntryEditSheetContent({ entry, onClose, onSave, onCopy, onMove, onDelet
   const [carbsText, setCarbsText] = useState(String(entry.carbs));
 
   const isQuickAdd = entry.source === "quick-add";
+  const activeServing = servingOptions.find((s) => s.id === selectedServingId) ??
+    servingOptions[0] ?? { id: entry.servingId, label: entry.servingLabel, grams: entry.servingGrams };
+
   const parsedAmount = Math.max(0.1, Number(amountText.replace(",", ".")) || entry.amount);
-  const ratio = entry.amount > 0 ? parsedAmount / entry.amount : 1;
+  const nextTotalGrams = Math.max(0.1, computeTotalGrams(activeServing.grams, parsedAmount));
+  const ratio = entry.totalGrams > 0 ? nextTotalGrams / entry.totalGrams : 1;
 
   const previewKcal = isQuickAdd ? roundKcal(Number(kcalText.replace(",", ".")) || 0) : roundKcal(entry.kcal * ratio);
   const previewP = isQuickAdd
@@ -103,7 +156,19 @@ function EntryEditSheetContent({ entry, onClose, onSave, onCopy, onMove, onDelet
   const previewF = isQuickAdd ? roundMacro(Number(fatText.replace(",", ".")) || 0) : roundMacro(entry.fat * ratio);
   const previewC = isQuickAdd ? roundMacro(Number(carbsText.replace(",", ".")) || 0) : roundMacro(entry.carbs * ratio);
 
-  const presets = entry.servingLabel === "g" ? [50, 100, 150, 200, 250] : [0.5, 1, 1.5, 2, 3];
+  const isGramUnit = activeServing.id === "g" || activeServing.label === "g";
+  const presets = isGramUnit ? [50, 100, 150, 200, 250] : [0.5, 1, 1.5, 2, 3];
+
+  const handleSelectServing = (next: ServingOption) => {
+    if (next.id === activeServing.id) return;
+    const converted = next.grams > 0 ? nextTotalGrams / next.grams : parsedAmount;
+    const rounded =
+      next.id === "g" || next.label === "g"
+        ? Math.max(1, Math.round(converted))
+        : Math.max(0.1, Math.round(converted * 10) / 10);
+    setSelectedServingId(next.id);
+    setAmountText(String(rounded));
+  };
 
   const handleSave = () => {
     if (isQuickAdd) {
@@ -116,7 +181,13 @@ function EntryEditSheetContent({ entry, onClose, onSave, onCopy, onMove, onDelet
         carbs: previewC,
       });
     } else {
-      onSave(entry.id, { amount: parsedAmount, hour });
+      onSave(entry.id, {
+        amount: parsedAmount,
+        servingId: activeServing.id,
+        servingLabel: activeServing.label,
+        servingGrams: activeServing.grams,
+        hour,
+      });
     }
     onClose();
   };
@@ -137,7 +208,7 @@ function EntryEditSheetContent({ entry, onClose, onSave, onCopy, onMove, onDelet
             </Text>
             {!isQuickAdd ? (
               <Text variant="small" color="textMuted" tabular>
-                {formatAmountLabel(parsedAmount, entry.servingLabel, entry.servingGrams * parsedAmount)}
+                {formatAmountLabel(parsedAmount, activeServing.label, nextTotalGrams)}
               </Text>
             ) : null}
           </View>
@@ -178,12 +249,39 @@ function EntryEditSheetContent({ entry, onClose, onSave, onCopy, onMove, onDelet
           </View>
         ) : (
           <View style={{ gap: space.sm }}>
+            {servingOptions.length > 1 ? (
+              <View style={{ gap: space.xs }}>
+                <Text variant="smallStrong" color="textMuted">
+                  SERVING / UNIT
+                </Text>
+                <View style={st.presetRow}>
+                  {servingOptions.map((opt) => {
+                    const active = opt.id === activeServing.id;
+                    const chipLabel =
+                      opt.id === "g" || opt.label === "g" ? "g (grams)" : `${opt.label} (${opt.grams} g)`;
+                    return (
+                      <Tappable
+                        key={opt.id}
+                        label={`Switch unit to ${chipLabel}`}
+                        selected={active}
+                        onPress={() => handleSelectServing(opt)}
+                        style={[st.chip, active ? st.chipActive : null]}
+                      >
+                        <Text variant="smallStrong" color={active ? "primary" : "textBody"} tabular>
+                          {chipLabel}
+                        </Text>
+                      </Tappable>
+                    );
+                  })}
+                </View>
+              </View>
+            ) : null}
             <TextField
-              label={`Amount (${entry.servingLabel})`}
+              label={`Amount (${activeServing.label})`}
               value={amountText}
               onChangeText={setAmountText}
               keyboardType="decimal-pad"
-              suffix={entry.servingLabel}
+              suffix={activeServing.label}
             />
             <View style={st.presetRow}>
               {presets.map((val) => {
@@ -191,13 +289,13 @@ function EntryEditSheetContent({ entry, onClose, onSave, onCopy, onMove, onDelet
                 return (
                   <Tappable
                     key={val}
-                    label={`Set amount to ${val} ${entry.servingLabel}`}
+                    label={`Set amount to ${val} ${activeServing.label}`}
                     selected={active}
                     onPress={() => setAmountText(String(val))}
                     style={[st.chip, active ? st.chipActive : null]}
                   >
                     <Text variant="smallStrong" color={active ? "primary" : "textBody"} tabular>
-                      {val} {entry.servingLabel === "g" ? "g" : "×"}
+                      {val} {isGramUnit ? "g" : "×"}
                     </Text>
                   </Tappable>
                 );

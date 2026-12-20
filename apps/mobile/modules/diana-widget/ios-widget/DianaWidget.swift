@@ -135,22 +135,37 @@ private extension Color {
   }
 }
 
-private struct MacroRowView: View {
+private struct MacroBarRowView: View {
   let label: String
-  let pct: Int
   let grams: Int
+  let pct: Int
+  let labelColor: Color
+  let barColor: Color
 
   var body: some View {
-    VStack(alignment: .leading, spacing: 2) {
-      Text(label)
-        .font(.system(size: 12, weight: .regular))
-        .foregroundColor(Color(hex: 0x9AA1AE))
-      Text("\(pct)% \u{2022} \(grams) g")
-        .font(.system(size: 14, weight: .bold))
-        .foregroundColor(.white)
-        .monospacedDigit()
-        .lineLimit(1)
-        .minimumScaleFactor(0.85)
+    VStack(alignment: .leading, spacing: 3) {
+      HStack {
+        Text(label)
+          .font(.system(size: 11, weight: .bold))
+          .foregroundColor(labelColor)
+        Spacer(minLength: 4)
+        Text("\(grams)g \u{00B7} \(pct)%")
+          .font(.system(size: 11, weight: .bold))
+          .foregroundColor(Color(hex: 0xF8FAFC))
+          .monospacedDigit()
+          .lineLimit(1)
+          .minimumScaleFactor(0.85)
+      }
+      GeometryReader { geo in
+        ZStack(alignment: .leading) {
+          Capsule()
+            .fill(Color(hex: 0x1E293B))
+          Capsule()
+            .fill(barColor)
+            .frame(width: max(0, geo.size.width * CGFloat(min(100, max(0, pct))) / 100.0))
+        }
+      }
+      .frame(height: 5)
     }
   }
 }
@@ -158,108 +173,129 @@ private struct MacroRowView: View {
 private struct DianaWidgetView: View {
   let entry: DianaWidgetEntry
 
-  private let trackColor = Color(hex: 0x2A2F3A)
-  private let accentColor = Color(hex: 0x5B7CFF)
-  private let pillColor = Color(hex: 0x1C2028)
-  private let dividerColor = Color(hex: 0x2E333E)
-  private let mutedColor = Color(hex: 0x9AA1AE)
+  private let cardBg = Color(hex: 0x10161F)
+  private let trackColor = Color(hex: 0x1E293B)
+  private let emeraldAccent = Color(hex: 0x10B981)
+  private let tileBg = Color(hex: 0x1A2332)
+  private let tileBorder = Color(hex: 0x273549)
+  private let mutedColor = Color(hex: 0x64748B)
 
   private let foodLogUrl = URL(string: "diana://food-log")!
   private let scanUrl = URL(string: "diana://add-food?scan=1")!
   private let searchUrl = URL(string: "diana://add-food")!
 
   var body: some View {
-    HStack(spacing: 14) {
-      // Left + Middle: Calorie progress ring & stacked macros (opens Food Log)
+    HStack(spacing: 12) {
+      // Left + Middle: Emerald calorie ring & color-coded macro progress bars
       Link(destination: foodLogUrl) {
-        HStack(spacing: 14) {
+        HStack(spacing: 12) {
           ZStack {
             Circle()
-              .stroke(trackColor, lineWidth: 11)
+              .stroke(trackColor, lineWidth: 10)
 
             if entry.kcalProgress > 0 {
               Circle()
                 .trim(from: 0, to: CGFloat(min(1.0, max(0.0, entry.kcalProgress))))
                 .stroke(
-                  accentColor,
-                  style: StrokeStyle(lineWidth: 11, lineCap: .round)
+                  emeraldAccent,
+                  style: StrokeStyle(lineWidth: 10, lineCap: .round)
                 )
                 .rotationEffect(.degrees(-90))
             }
 
             VStack(spacing: 1) {
               Text("\(entry.kcal)")
-                .font(.system(size: 22, weight: .bold))
-                .foregroundColor(.white)
+                .font(.system(size: 20, weight: .bold))
+                .foregroundColor(Color(hex: 0xF8FAFC))
                 .monospacedDigit()
                 .lineLimit(1)
                 .minimumScaleFactor(0.75)
-              Text("kcal")
-                .font(.system(size: 12, weight: .regular))
+              Text("/ \(entry.kcalTarget)")
+                .font(.system(size: 10, weight: .medium))
                 .foregroundColor(mutedColor)
+                .monospacedDigit()
             }
-            .padding(.horizontal, 12)
+            .padding(.horizontal, 10)
           }
-          .frame(width: 112, height: 112)
+          .frame(width: 96, height: 96)
 
           VStack(alignment: .leading, spacing: 8) {
-            MacroRowView(label: "Protein", pct: entry.proteinPct, grams: entry.protein)
-            MacroRowView(label: "Fat", pct: entry.fatPct, grams: entry.fat)
-            MacroRowView(label: "Carbs", pct: entry.carbsPct, grams: entry.carbs)
+            MacroBarRowView(
+              label: "Protein",
+              grams: entry.protein,
+              pct: entry.proteinPct,
+              labelColor: Color(hex: 0xFDA4AF),
+              barColor: Color(hex: 0xF43F5E)
+            )
+            MacroBarRowView(
+              label: "Fat",
+              grams: entry.fat,
+              pct: entry.fatPct,
+              labelColor: Color(hex: 0xFCD34D),
+              barColor: Color(hex: 0xF59E0B)
+            )
+            MacroBarRowView(
+              label: "Carbs",
+              grams: entry.carbs,
+              pct: entry.carbsPct,
+              labelColor: Color(hex: 0x7DD3FC),
+              barColor: Color(hex: 0x38BDF8)
+            )
           }
           .frame(maxWidth: .infinity, alignment: .leading)
         }
       }
 
-      // Right: Vertical rounded pill with 3 quick-action icon buttons
-      VStack(spacing: 0) {
+      // Right: 3 Separate Rounded-Square Action Tiles (Emerald Camera Scan in Middle)
+      VStack(spacing: 6) {
         Link(destination: foodLogUrl) {
-          ZStack {
-            Image(systemName: "house.fill")
-              .font(.system(size: 18, weight: .semibold))
-              .foregroundColor(.white)
-            Image(systemName: "fork.knife")
-              .font(.system(size: 9, weight: .bold))
-              .foregroundColor(pillColor)
-              .offset(y: 2)
-          }
-          .frame(maxWidth: .infinity, maxHeight: .infinity)
+          Image(systemName: "fork.knife")
+            .font(.system(size: 15, weight: .semibold))
+            .foregroundColor(Color(hex: 0xF8FAFC))
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
+            .background(
+              RoundedRectangle(cornerRadius: 12, style: .continuous)
+                .fill(tileBg)
+                .overlay(
+                  RoundedRectangle(cornerRadius: 12, style: .continuous)
+                    .stroke(tileBorder, lineWidth: 1)
+                )
+            )
         }
-
-        Rectangle()
-          .fill(dividerColor)
-          .frame(height: 1)
-          .padding(.horizontal, 9)
 
         Link(destination: scanUrl) {
           Image(systemName: "barcode.viewfinder")
-            .font(.system(size: 19, weight: .semibold))
-            .foregroundColor(.white)
+            .font(.system(size: 18, weight: .bold))
+            .foregroundColor(Color(hex: 0x071510))
             .frame(maxWidth: .infinity, maxHeight: .infinity)
+            .background(
+              RoundedRectangle(cornerRadius: 12, style: .continuous)
+                .fill(emeraldAccent)
+            )
         }
-
-        Rectangle()
-          .fill(dividerColor)
-          .frame(height: 1)
-          .padding(.horizontal, 9)
 
         Link(destination: searchUrl) {
           Image(systemName: "magnifyingglass")
-            .font(.system(size: 18, weight: .semibold))
-            .foregroundColor(.white)
+            .font(.system(size: 15, weight: .semibold))
+            .foregroundColor(Color(hex: 0xF8FAFC))
             .frame(maxWidth: .infinity, maxHeight: .infinity)
+            .background(
+              RoundedRectangle(cornerRadius: 12, style: .continuous)
+                .fill(tileBg)
+                .overlay(
+                  RoundedRectangle(cornerRadius: 12, style: .continuous)
+                    .stroke(tileBorder, lineWidth: 1)
+                )
+            )
         }
       }
-      .frame(width: 46)
+      .frame(width: 44)
       .frame(maxHeight: .infinity)
-      .background(
-        RoundedRectangle(cornerRadius: 22, style: .continuous)
-          .fill(pillColor)
-      )
     }
     .padding(.horizontal, 14)
-    .padding(.vertical, 12)
+    .padding(.vertical, 10)
     .frame(maxWidth: .infinity, maxHeight: .infinity)
+    .background(cardBg)
     .widgetURL(foodLogUrl)
   }
 }
@@ -281,10 +317,10 @@ struct DianaWidget: Widget {
     StaticConfiguration(kind: kind, provider: DianaWidgetProvider()) { entry in
       if #available(iOSApplicationExtension 17.0, *) {
         DianaWidgetView(entry: entry)
-          .containerBackground(Color.black, for: .widget)
+          .containerBackground(Color(hex: 0x10161F), for: .widget)
       } else {
         DianaWidgetView(entry: entry)
-          .background(Color.black)
+          .background(Color(hex: 0x10161F))
       }
     }
     .configurationDisplayName("Diana Calories")

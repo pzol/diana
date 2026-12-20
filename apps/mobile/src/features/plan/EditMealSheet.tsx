@@ -287,6 +287,55 @@ function EditMealSheetContent({
     );
   };
 
+  const cycleItemUnit = (itemId: string) => {
+    setItems((prev) =>
+      prev.map((item) => {
+        if (item.id !== itemId || item.source === "quick-add") return item;
+        const matchedFood =
+          customFoods.find((f) => f.id === item.foodId) ??
+          recents.find((r) => r.food.id === item.foodId)?.food ??
+          POLISH_FOOD_STAPLES.find((f) => f.id === item.foodId);
+
+        const options: { id: string; label: string; grams: number }[] = [];
+        const seen = new Set<string>();
+        const pushOpt = (opt: { id: string; label: string; grams: number }) => {
+          if (seen.has(opt.id)) return;
+          seen.add(opt.id);
+          options.push(opt);
+        };
+        pushOpt({ id: item.servingId, label: item.servingLabel, grams: item.servingGrams });
+        if (matchedFood) {
+          for (const s of matchedFood.servings) pushOpt(s);
+        }
+        pushOpt({ id: "g", label: "g", grams: 1 });
+        if (options.length <= 1) return item;
+
+        const currentIdx = options.findIndex((o) => o.id === item.servingId);
+        const nextOpt = options[(currentIdx + 1) % options.length]!;
+        const converted = nextOpt.grams > 0 ? item.totalGrams / nextOpt.grams : item.amount;
+        const nextAmount =
+          nextOpt.id === "g" || nextOpt.label === "g"
+            ? Math.max(1, Math.round(converted))
+            : Math.max(0.1, Math.round(converted * 10) / 10);
+        const nextTotalGrams = Math.max(0.1, computeTotalGrams(nextOpt.grams, nextAmount));
+        const ratio = item.totalGrams > 0 ? nextTotalGrams / item.totalGrams : 1;
+
+        return {
+          ...item,
+          servingId: nextOpt.id,
+          servingLabel: nextOpt.label,
+          servingGrams: nextOpt.grams,
+          amount: nextAmount,
+          totalGrams: nextTotalGrams,
+          kcal: roundKcal(item.kcal * ratio),
+          protein: roundMacro(item.protein * ratio),
+          fat: roundMacro(item.fat * ratio),
+          carbs: roundMacro(item.carbs * ratio),
+        };
+      }),
+    );
+  };
+
   const removeItem = (itemId: string) => {
     setItems((prev) => prev.filter((item) => item.id !== itemId));
   };
@@ -311,6 +360,10 @@ function EditMealSheetContent({
     onSave(savedMeal);
     onClose();
   };
+
+  if (scannerOpen) {
+    return <BarcodeScannerSheet visible onClose={() => setScannerOpen(false)} onFoodFound={(food) => addFood(food)} />;
+  }
 
   return (
     <Sheet
@@ -399,9 +452,23 @@ function EditMealSheetContent({
                   <Text variant="bodyStrong" numberOfLines={1}>
                     {item.name}
                   </Text>
-                  <Text variant="caption" color="textMuted" tabular>
-                    {formatAmountLabel(item.amount, item.servingLabel, item.totalGrams)} · {formatKcal(item.kcal)} kcal
-                  </Text>
+                  <View style={{ flexDirection: "row", alignItems: "center", gap: space.xs, flexWrap: "wrap" }}>
+                    <Text variant="caption" color="textMuted" tabular>
+                      {formatAmountLabel(item.amount, item.servingLabel, item.totalGrams)} · {formatKcal(item.kcal)}{" "}
+                      kcal
+                    </Text>
+                    {item.source !== "quick-add" ? (
+                      <Tappable
+                        label={`Switch unit for ${item.name}`}
+                        onPress={() => cycleItemUnit(item.id)}
+                        style={st.hourChip}
+                      >
+                        <Text variant="caption" color="primary">
+                          {item.servingId === "g" ? "g ⇄" : `${item.servingLabel} ⇄`}
+                        </Text>
+                      </Tappable>
+                    ) : null}
+                  </View>
                 </View>
                 <View style={{ flexDirection: "row", alignItems: "center", gap: 2 }}>
                   <IconButton
@@ -520,12 +587,6 @@ function EditMealSheetContent({
           )}
         </Card>
       </ScrollView>
-
-      <BarcodeScannerSheet
-        visible={scannerOpen}
-        onClose={() => setScannerOpen(false)}
-        onFoodFound={(food) => addFood(food)}
-      />
     </Sheet>
   );
 }

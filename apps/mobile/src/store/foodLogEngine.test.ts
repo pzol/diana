@@ -155,6 +155,17 @@ describe("foodLogEngine", () => {
     const s2 = updateEntry(s1, entry.id, { amount: 2, food: skyr });
     assert.equal(dayMacros(s2, "2026-12-20").kcal, entry.kcal * 2);
 
+    // Switch serving from opakowanie (150 g) to grams (200 g)
+    const inGrams = updateEntry(s1, entry.id, {
+      amount: 200,
+      servingId: "g",
+      servingLabel: "g",
+      servingGrams: 1,
+    });
+    assert.equal(inGrams.entries[0]?.servingId, "g");
+    assert.equal(inGrams.entries[0]?.totalGrams, 200);
+    assert.equal(inGrams.entries[0]?.kcal, Math.round((entry.kcal * 200) / entry.totalGrams));
+
     const s3 = deleteEntries(s2, [entry.id]);
     assert.equal(dayMacros(s3, "2026-12-20").kcal, 0);
   });

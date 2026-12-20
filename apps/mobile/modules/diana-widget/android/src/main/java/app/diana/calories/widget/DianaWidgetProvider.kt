@@ -46,10 +46,10 @@ class DianaWidgetProvider : AppWidgetProvider() {
     private const val PREFS_NAME = "diana_widget_prefs"
     private const val KEY_SNAPSHOT_JSON = "snapshot_json"
 
-    private const val RING_TRACK_COLOR = 0xFF2A2F3A.toInt()
-    private const val RING_ACCENT_COLOR = 0xFF5B7CFF.toInt()
-    private const val RING_SIZE_DP = 92f
-    private const val RING_STROKE_DP = 10f
+    private const val RING_TRACK_COLOR = 0xFF1E293B.toInt()
+    private const val RING_ACCENT_COLOR = 0xFF10B981.toInt()
+    private const val RING_SIZE_DP = 90f
+    private const val RING_STROKE_DP = 9.5f
     private const val MAX_RING_BITMAP_PX = 280
 
     private const val REQ_SUMMARY = 1001
@@ -174,10 +174,16 @@ class DianaWidgetProvider : AppWidgetProvider() {
       val ringBitmap = renderProgressRingBitmap(context, data.kcalProgress)
       views.setImageViewBitmap(R.id.widget_ring_image, ringBitmap)
       views.setTextViewText(R.id.widget_kcal_value, data.kcal.toString())
+      views.setTextViewText(R.id.widget_kcal_target, "/ ${data.kcalTarget}")
 
-      views.setTextViewText(R.id.widget_protein_value, "${data.proteinPct}% \u2022 ${data.protein} g")
-      views.setTextViewText(R.id.widget_fat_value, "${data.fatPct}% \u2022 ${data.fat} g")
-      views.setTextViewText(R.id.widget_carbs_value, "${data.carbsPct}% \u2022 ${data.carbs} g")
+      views.setTextViewText(R.id.widget_protein_value, "${data.protein}g \u00B7 ${data.proteinPct}%")
+      views.setProgressBar(R.id.widget_protein_bar, 100, min(100, data.proteinPct), false)
+
+      views.setTextViewText(R.id.widget_fat_value, "${data.fat}g \u00B7 ${data.fatPct}%")
+      views.setProgressBar(R.id.widget_fat_bar, 100, min(100, data.fatPct), false)
+
+      views.setTextViewText(R.id.widget_carbs_value, "${data.carbs}g \u00B7 ${data.carbsPct}%")
+      views.setProgressBar(R.id.widget_carbs_bar, 100, min(100, data.carbsPct), false)
 
       views.setOnClickPendingIntent(
         R.id.widget_summary_area,

@@ -712,6 +712,17 @@ function AddFoodSheetContent({
     setMode("search");
   };
 
+  // Camera barcode scanner sub-view — rendered as the single active modal (avoids nested Modal conflicts on Android/iOS)
+  if (scannerOpen) {
+    return (
+      <BarcodeScannerSheet
+        visible={visible}
+        onClose={() => setScannerOpen(false)}
+        onFoodFound={(food) => stageFoodItem(food)}
+      />
+    );
+  }
+
   // Portion adjuster sub-view -> adds to the Meal Plate and returns to rapid entry!
   if (selectedFood) {
     const { food, servingId, amountText } = selectedFood;
@@ -1393,12 +1404,6 @@ function AddFoodSheetContent({
           })}
         </View>
       </View>
-
-      <BarcodeScannerSheet
-        visible={scannerOpen}
-        onClose={() => setScannerOpen(false)}
-        onFoodFound={(food) => stageFoodItem(food)}
-      />
     </Sheet>
   );
 }

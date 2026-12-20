@@ -1,7 +1,11 @@
 # Changelog
 
-## Build 2 — unpushed
+## Build 3 — unpushed
 
+- Redesigned Diana 4x2 Home Screen Widget (deep slate surface, emerald calorie ring with target, color-coded rose/amber/sky macro progress bars, and separated rounded-square action tiles with highlighted emerald middle camera barcode scanner button) + fixed Android nested-modal conflict so tapping the widget barcode button opens the live camera scanner directly.
+- Switching between servings and grams (`g`) is now supported when editing already-logged food items and saved frequent meal ingredients.
+
+## Build 2 — 2026-12-20
 - Copying items, hours, or full days to a future date or a future hour today automatically marks them as `planned` (1-tap confirm when eaten).
 - Weight & Calorie Goal Planner in More → Targets: enter current weight, target weight, target date (with quick horizon presets), macro priority (High Protein, Balanced, Low Carb, High Carb), and activity level to calculate and apply daily calorie & macro goals, with a live Goal Plan card (pace, days remaining, and 7d EMA vs plan) on the Dashboard.
 - Multi-word Polish food search including manufacturer and retailer names (e.g. `twaróg Piątnica`, `ciabatta lidl`, diacritic-insensitive) via Open Food Facts Search-a-licious, plus full-bleed dark layout on foldables and Android soft-keyboard avoidance in bottom/full sheets.

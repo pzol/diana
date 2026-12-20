@@ -728,6 +728,8 @@ export function TimelineScreen() {
 
       <EntryEditSheet
         entry={editingEntry}
+        recents={state.recents}
+        customFoods={state.customFoods}
         onClose={() => setEditingEntry(null)}
         onSave={(entryId, patch) => foodLogActions.updateEntry(entryId, patch)}
         onCopy={(entry) =>
