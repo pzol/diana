@@ -17,6 +17,7 @@ import {
   type RemoteSourceStatus,
   type ServingOption,
 } from "@diana/contracts";
+import { lookupWebSqliteBarcode, searchWebSqliteFoods } from "./webSqliteFoods";
 
 const OFF_PL_BASE = "https://pl.openfoodfacts.org";
 const OFF_SEARCH_BASE = "https://search.openfoodfacts.org/search";
@@ -32,6 +33,13 @@ export function resolveApiBaseUrl(): string {
     return configured.replace("localhost", "10.0.2.2");
   }
   return configured.replace(/\/+$/, "");
+}
+
+function shouldSkipLocalBff(apiBase: string): boolean {
+  if (Platform.OS !== "web") return false;
+  const loc = (globalThis as { location?: { protocol?: string } }).location;
+  // Static HTTPS hosts (e.g. GitHub Pages) cannot call http://localhost BFF due to mixed-content blocking.
+  return loc?.protocol === "https:" && /^http:\/\/(localhost|127\.0\.0\.1)(:|\/|$)/i.test(apiBase);
 }
 
 type OffProduct = {
@@ -130,22 +138,36 @@ export async function searchRemotePolishFoods(
   const limit = options?.limit ?? 20;
 
   // 1. Try @diana/api BFF first (cached, fast, unified)
-  try {
-    const apiBase = resolveApiBaseUrl();
-    const raw = await fetchJsonWithTimeout(
-      `${apiBase}/api/foods/search?q=${encodeURIComponent(trimmed)}&limit=${limit}`,
-      2500,
-    );
-    const parsed = FoodSearchResponseSchema.safeParse(raw);
-    if (parsed.success) {
-      const remoteOnly = parsed.data.items.filter((i) => i.source === "openfoodfacts-pl");
-      return { items: remoteOnly, status: parsed.data.sources.remoteStatus };
+  const apiBase = resolveApiBaseUrl();
+  if (!shouldSkipLocalBff(apiBase)) {
+    try {
+      const raw = await fetchJsonWithTimeout(
+        `${apiBase}/api/foods/search?q=${encodeURIComponent(trimmed)}&limit=${limit}`,
+        2500,
+      );
+      const parsed = FoodSearchResponseSchema.safeParse(raw);
+      if (parsed.success) {
+        const remoteOnly = parsed.data.items.filter((i) => i.source === "openfoodfacts-pl");
+        return { items: remoteOnly, status: parsed.data.sources.remoteStatus };
+      }
+    } catch {
+      // BFF not running locally; fall back directly to Open Food Facts Search-a-licious.
     }
-  } catch {
-    // BFF not running locally; fall back directly to Open Food Facts Poland.
   }
 
-  // 2. Direct Open Food Facts Search-a-licious API (supports multi-word + manufacturer/store queries)
+  // 2. Try in-browser SQLite-WASM Polish food database (37,447 products, ~12ms offline on Web PWA)
+  if (Platform.OS === "web") {
+    try {
+      const wasmHits = await searchWebSqliteFoods(trimmed, limit);
+      if (wasmHits.length > 0) {
+        return { items: wasmHits, status: "ok" };
+      }
+    } catch {
+      // Fall through to Open Food Facts Search-a-licious.
+    }
+  }
+
+  // 3. Direct Open Food Facts Search-a-licious API (supports multi-word + manufacturer/store queries)
   const fetchOffHits = async (luceneQuery: string, pageSize: number): Promise<OffProduct[]> => {
     const params = new URLSearchParams({
       q: luceneQuery,
@@ -206,15 +228,28 @@ export async function lookupBarcodePolish(
   const clean = barcode.replace(/\D/g, "");
   if (clean.length < 4) return { item: null, status: "skipped" };
 
-  try {
-    const apiBase = resolveApiBaseUrl();
-    const raw = await fetchJsonWithTimeout(`${apiBase}/api/foods/barcode/${encodeURIComponent(clean)}`, 2500);
-    const parsed = BarcodeLookupResponseSchema.safeParse(raw);
-    if (parsed.success) {
-      return { item: parsed.data.item, status: parsed.data.remoteStatus };
+  const apiBase = resolveApiBaseUrl();
+  if (!shouldSkipLocalBff(apiBase)) {
+    try {
+      const raw = await fetchJsonWithTimeout(`${apiBase}/api/foods/barcode/${encodeURIComponent(clean)}`, 2500);
+      const parsed = BarcodeLookupResponseSchema.safeParse(raw);
+      if (parsed.success) {
+        return { item: parsed.data.item, status: parsed.data.remoteStatus };
+      }
+    } catch {
+      // Direct fallback below.
     }
-  } catch {
-    // Direct fallback below.
+  }
+
+  if (Platform.OS === "web") {
+    try {
+      const wasmHit = await lookupWebSqliteBarcode(clean);
+      if (wasmHit) {
+        return { item: wasmHit, status: "ok" };
+      }
+    } catch {
+      // Fall through to direct Open Food Facts lookup.
+    }
   }
 
   try {

@@ -16,6 +16,7 @@ export default ({ config }: ConfigContext): ExpoConfig => {
   const build = buildNumber();
   const apiUrl =
     process.env.EXPO_PUBLIC_API_URL?.trim() || (config.extra?.apiUrl as string | undefined) || "http://localhost:8000";
+  const baseUrl = process.env.EXPO_PUBLIC_BASE_URL?.trim();
 
   return {
     ...config,
@@ -28,6 +29,10 @@ export default ({ config }: ConfigContext): ExpoConfig => {
     android: {
       ...config.android,
       versionCode: build,
+    },
+    experiments: {
+      ...config.experiments,
+      ...(baseUrl ? { baseUrl } : {}),
     },
     extra: {
       ...config.extra,

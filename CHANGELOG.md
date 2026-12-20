@@ -1,6 +1,10 @@
 # Changelog
 
-## Build 5 — unpushed
+## Build 6 — unpushed
+
+- Added installable Progressive Web App (PWA) support (`manifest.json`, 192px/512px/180px icons, offline app-shell `sw.js`, dark standalone HTML shell), in-browser SQLite-WASM (`sql.js`) serving all 37,447 Polish Open Food Facts products offline (`foods-pl.sqlite.gz`, 2.32 MB), and GitHub Pages auto-deploy workflow (`.github/workflows/deploy-pages.yml` publishing to `https://pzol.github.io/diana/`).
+
+## Build 5 — 2026-12-20
 
 - Added tactile haptic feedback (`expo-haptics`) when swiping food items left to delete (selection tick on reveal, medium impact when crossing full-swipe delete threshold, and warning haptic on delete).
 

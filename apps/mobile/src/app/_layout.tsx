@@ -6,6 +6,7 @@ import { StatusBar } from "expo-status-bar";
 import * as SystemUI from "expo-system-ui";
 import { GestureHandlerRootView } from "react-native-gesture-handler";
 import { AddFoodHost } from "@/features/entry/AddFoodHost";
+import { preloadWebSqliteFoods } from "@/lib/webSqliteFoods";
 import { hydrateFoodLog, syncFoodLogWidget } from "@/store/foodLogStore";
 import { ThemeProvider, useAppFonts, useAppearance, useColors, useScheme, type Palette, type Scheme } from "@/ui";
 
@@ -60,6 +61,7 @@ export default function RootLayout() {
 
   useEffect(() => {
     void hydrateFoodLog();
+    preloadWebSqliteFoods();
     const sub = AppState.addEventListener("change", (nextState) => {
       if (nextState === "active") {
         syncFoodLogWidget();
