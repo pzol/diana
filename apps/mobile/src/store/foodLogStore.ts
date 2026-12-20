@@ -8,15 +8,19 @@ import {
   RecentFoodSchema,
   SavedMealSchema,
   toDateKey,
+  WeightEntrySchema,
   type DailyTargets,
   type DateKey,
   type FoodEntry,
   type FoodItem,
   type GoalPlan,
   type Hour,
+  type ParsedMacroFactorRow,
   type SavedMeal,
+  type WeightEntry,
 } from "@diana/contracts";
 import { z } from "zod";
+import type { WeightReplaceWindow } from "@/lib/weightSync";
 import { computeWidgetSnapshot, serializeWidgetSnapshot } from "@/lib/widgetSnapshot";
 import { syncWidgetSnapshot } from "../../modules/diana-widget";
 import {
@@ -31,9 +35,14 @@ import {
   deleteCustomFood as engineDeleteCustomFood,
   deleteEntries as engineDeleteEntries,
   deleteSavedMeal as engineDeleteSavedMeal,
+  hideFrequentMeal as engineHideFrequentMeal,
+  importMacroFactorRows as engineImportMacroFactorRows,
+  unhideFrequentMeal as engineUnhideFrequentMeal,
   logFoodItem as engineLogFoodItem,
+  logManualWeight as engineLogManualWeight,
   logMealBatch as engineLogMealBatch,
   logQuickAdd as engineLogQuickAdd,
+  mergeSyncedWeightEntries as engineMergeSyncedWeightEntries,
   moveEntries as engineMoveEntries,
   moveHour as engineMoveHour,
   planMealBundle as enginePlanMealBundle,
@@ -43,9 +52,13 @@ import {
   saveCustomFood as engineSaveCustomFood,
   saveMeal as engineSaveMeal,
   seedSamplePolishDays,
+  setHealthConnectEnabled as engineSetHealthConnectEnabled,
+  syncWeightToGoalPlan as engineSyncWeightToGoalPlan,
   updateEntry as engineUpdateEntry,
   updateTargets as engineUpdateTargets,
   updateTimelinePrefs as engineUpdateTimelinePrefs,
+  type CsvImportClearMode,
+  type CsvImportResult,
   type FoodLogState,
   type FrequentMealBundle,
   type StagedMealItem,
@@ -53,18 +66,48 @@ import {
 
 const STORAGE_KEY = "diana.foodlog.v1";
 
-const PersistedSchema = z.object({
-  entries: z.array(FoodEntrySchema).default([]),
-  recents: z.array(RecentFoodSchema).default([]),
-  customFoods: z.array(FoodItemSchema).default([]),
-  savedMeals: z.array(SavedMealSchema).default([]),
-  targets: DailyTargetsSchema.optional(),
-  goalPlan: GoalPlanSchema.optional(),
-  timelineStartHour: z.number().int().min(0).max(23).optional(),
-  timelineEndHour: z.number().int().min(0).max(23).optional(),
-  showAllHours: z.boolean().optional(),
-  onlineFoodDbEnabled: z.boolean().optional(),
-});
+function filterValidItems<T>(raw: unknown, schema: z.ZodType<T>): T[] {
+  if (!Array.isArray(raw)) return [];
+  const valid: T[] = [];
+  for (const item of raw) {
+    const parsed = schema.safeParse(item);
+    if (parsed.success) valid.push(parsed.data);
+  }
+  return valid;
+}
+
+function parsePersistedStateDefensively(rawJson: unknown): FoodLogState | null {
+  if (!rawJson || typeof rawJson !== "object" || Array.isArray(rawJson)) {
+    return null;
+  }
+  const obj = rawJson as Record<string, unknown>;
+  const base = createInitialFoodLogState();
+  const parsedTargets = DailyTargetsSchema.safeParse(obj.targets);
+  const parsedGoalPlan = GoalPlanSchema.safeParse(obj.goalPlan);
+  const startH = z.number().int().min(0).max(23).safeParse(obj.timelineStartHour);
+  const endH = z.number().int().min(0).max(23).safeParse(obj.timelineEndHour);
+  const lastSynced = z.string().min(1).safeParse(obj.healthConnectLastSyncedAt);
+
+  return {
+    ...base,
+    entries: filterValidItems(obj.entries, FoodEntrySchema),
+    recents: filterValidItems(obj.recents, RecentFoodSchema),
+    customFoods: filterValidItems(obj.customFoods, FoodItemSchema),
+    savedMeals: filterValidItems(obj.savedMeals, SavedMealSchema),
+    hiddenMealSignatures: filterValidItems(obj.hiddenMealSignatures, z.string()),
+    targets: parsedTargets.success ? parsedTargets.data : base.targets,
+    ...(parsedGoalPlan.success ? { goalPlan: parsedGoalPlan.data } : {}),
+    timelineStartHour: (startH.success ? startH.data : base.timelineStartHour) as Hour,
+    timelineEndHour: (endH.success ? endH.data : base.timelineEndHour) as Hour,
+    showAllHours: typeof obj.showAllHours === "boolean" ? obj.showAllHours : base.showAllHours,
+    onlineFoodDbEnabled:
+      typeof obj.onlineFoodDbEnabled === "boolean" ? obj.onlineFoodDbEnabled : base.onlineFoodDbEnabled,
+    weightEntries: filterValidItems(obj.weightEntries, WeightEntrySchema),
+    healthConnectEnabled:
+      typeof obj.healthConnectEnabled === "boolean" ? obj.healthConnectEnabled : base.healthConnectEnabled,
+    ...(lastSynced.success ? { healthConnectLastSyncedAt: lastSynced.data } : {}),
+  };
+}
 
 export type StoreSnapshot = {
   loading: boolean;
@@ -79,6 +122,7 @@ let snapshot: StoreSnapshot = {
 };
 
 let hydratePromise: Promise<void> | null = null;
+let didMutateBeforeHydration = false;
 const listeners = new Set<() => void>();
 
 function emit() {
@@ -96,6 +140,8 @@ function syncWidget(state: FoodLogState) {
     entries: state.entries,
     targets: state.targets,
     dateKey: toDateKey(new Date()),
+    weightEntries: state.weightEntries,
+    goalPlan: state.goalPlan,
   });
   syncWidgetSnapshot(serializeWidgetSnapshot(widgetSnap));
 }
@@ -106,6 +152,9 @@ export function syncFoodLogWidget(): void {
 }
 
 function commit(updater: (prev: FoodLogState) => FoodLogState) {
+  if (snapshot.loading) {
+    didMutateBeforeHydration = true;
+  }
   const nextState = updater(snapshot.state);
   snapshot = { ...snapshot, loading: false, state: nextState };
   emit();
@@ -118,33 +167,39 @@ export function hydrateFoodLog(): Promise<void> {
   hydratePromise = (async () => {
     try {
       const raw = await AsyncStorage.getItem(STORAGE_KEY);
+      // If a mutation already committed before AsyncStorage resolved, do not overwrite it.
+      if (didMutateBeforeHydration) {
+        snapshot = { ...snapshot, loading: false };
+        emit();
+        return;
+      }
       if (raw) {
-        const parsed = PersistedSchema.safeParse(JSON.parse(raw));
-        if (parsed.success) {
-          const base = createInitialFoodLogState();
+        let parsedJson: unknown;
+        try {
+          parsedJson = JSON.parse(raw);
+        } catch {
+          // Corrupted JSON on disk: never overwrite raw storage with an empty state.
+          snapshot = { ...snapshot, loading: false };
+          emit();
+          return;
+        }
+        const recovered = parsePersistedStateDefensively(parsedJson);
+        if (recovered) {
           snapshot = {
             ...snapshot,
             loading: false,
-            state: {
-              ...base,
-              entries: parsed.data.entries,
-              recents: parsed.data.recents,
-              customFoods: parsed.data.customFoods,
-              savedMeals: parsed.data.savedMeals,
-              targets: parsed.data.targets ?? base.targets,
-              ...(parsed.data.goalPlan ? { goalPlan: parsed.data.goalPlan } : {}),
-              timelineStartHour: (parsed.data.timelineStartHour ?? base.timelineStartHour) as Hour,
-              timelineEndHour: (parsed.data.timelineEndHour ?? base.timelineEndHour) as Hour,
-              showAllHours: parsed.data.showAllHours ?? base.showAllHours,
-              onlineFoodDbEnabled: parsed.data.onlineFoodDbEnabled ?? base.onlineFoodDbEnabled,
-            },
+            state: recovered,
           };
           emit();
           syncWidget(snapshot.state);
           return;
         }
+        // Unrecognized non-object payload: leave storage untouched instead of wiping.
+        snapshot = { ...snapshot, loading: false };
+        emit();
+        return;
       }
-      // First launch: start completely empty with no pre-seeded entries or recents.
+      // Genuine first launch (no stored key): start completely empty.
       const initial = createInitialFoodLogState();
       snapshot = { ...snapshot, loading: false, state: initial };
       emit();
@@ -160,6 +215,10 @@ export function hydrateFoodLog(): Promise<void> {
 
 export function getSelectedDateSnapshot(): DateKey {
   return snapshot.selectedDate;
+}
+
+export function getFoodLogStateSnapshot(): FoodLogState {
+  return snapshot.state;
 }
 
 export function setSelectedDate(date: DateKey): void {
@@ -255,6 +314,12 @@ export const foodLogActions = {
   deleteSavedMeal(mealId: string) {
     commit((prev) => engineDeleteSavedMeal(prev, mealId));
   },
+  hideFrequentMeal(signature: string) {
+    commit((prev) => engineHideFrequentMeal(prev, signature));
+  },
+  unhideFrequentMeal(signature: string) {
+    commit((prev) => engineUnhideFrequentMeal(prev, signature));
+  },
   updateTargets(targets: DailyTargets) {
     commit((prev) => engineUpdateTargets(prev, targets));
   },
@@ -268,10 +333,46 @@ export const foodLogActions = {
     commit((prev) => engineUpdateTimelinePrefs(prev, prefs));
   },
   seedSampleDays() {
-    commit((prev) => seedSamplePolishDays({ ...prev, entries: [], recents: [] }, toDateKey(new Date())));
+    commit((prev) =>
+      seedSamplePolishDays({ ...prev, entries: [], recents: [], hiddenMealSignatures: [] }, toDateKey(new Date())),
+    );
   },
   clearAllLogs() {
-    commit((prev) => ({ ...prev, entries: [], recents: [] }));
+    commit((prev) => ({ ...prev, entries: [], recents: [], hiddenMealSignatures: [] }));
+  },
+  importCsvRows(rows: readonly ParsedMacroFactorRow[], mode: CsvImportClearMode): Omit<CsvImportResult, "state"> {
+    let summary: Omit<CsvImportResult, "state"> = { importedCount: 0, importedDays: 0, clearedDays: 0 };
+    commit((prev) => {
+      const res = engineImportMacroFactorRows(prev, rows, mode);
+      summary = {
+        importedCount: res.importedCount,
+        importedDays: res.importedDays,
+        clearedDays: res.clearedDays,
+      };
+      return res.state;
+    });
+    return summary;
+  },
+  mergeWeightEntries(
+    entries: readonly WeightEntry[],
+    options?: { syncedAt?: string; replaceWindow?: WeightReplaceWindow },
+  ) {
+    commit((prev) => engineMergeSyncedWeightEntries(prev, entries, options));
+  },
+  logManualWeight(input: { weightKg: number; date?: DateKey; recordedAt?: string; id?: string }): WeightEntry {
+    let created: WeightEntry | undefined;
+    commit((prev) => {
+      const res = engineLogManualWeight(prev, input);
+      created = res.entry;
+      return res.state;
+    });
+    return created!;
+  },
+  setHealthConnectEnabled(enabled: boolean) {
+    commit((prev) => engineSetHealthConnectEnabled(prev, enabled));
+  },
+  syncWeightToGoalPlan(weightKg: number) {
+    commit((prev) => engineSyncWeightToGoalPlan(prev, weightKg, toDateKey(new Date())));
   },
 };
 

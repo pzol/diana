@@ -1,7 +1,9 @@
 import {
   computeEntryNutrition,
+  computeGoalPlan,
   computeTotalGrams,
   DEFAULT_DAILY_TARGETS,
+  normalizePolish,
   POLISH_FOOD_STAPLES,
   resolveServing,
   roundKcal,
@@ -16,22 +18,30 @@ import {
   type GoalPlan,
   type Hour,
   type Macros,
+  type ParsedMacroFactorRow,
   type RecentFood,
   type SavedMeal,
   type SavedMealItem,
+  type ServingOption,
+  type WeightEntry,
 } from "@diana/contracts";
+import { mergeWeightEntries, roundWeightKg, type WeightReplaceWindow } from "../lib/weightSync";
 
 export type FoodLogState = {
   entries: FoodEntry[];
   recents: RecentFood[];
   customFoods: FoodItem[];
   savedMeals: SavedMeal[];
+  hiddenMealSignatures: string[];
   targets: DailyTargets;
   goalPlan?: GoalPlan;
   timelineStartHour: Hour;
   timelineEndHour: Hour;
   showAllHours: boolean;
   onlineFoodDbEnabled: boolean;
+  weightEntries: WeightEntry[];
+  healthConnectEnabled: boolean;
+  healthConnectLastSyncedAt?: string;
 };
 
 export const MAX_RECENTS = 100;
@@ -42,11 +52,14 @@ export function createInitialFoodLogState(): FoodLogState {
     recents: [],
     customFoods: [],
     savedMeals: [],
+    hiddenMealSignatures: [],
     targets: { ...DEFAULT_DAILY_TARGETS },
     timelineStartHour: 6,
     timelineEndHour: 23,
     showAllHours: false,
     onlineFoodDbEnabled: true,
+    weightEntries: [],
+    healthConnectEnabled: false,
   };
 }
 
@@ -64,13 +77,20 @@ function upsertRecent(
   nowIso: string,
 ): RecentFood[] {
   const existing = recents.find((r) => r.food.id === food.id);
-  const nextItem: RecentFood = {
-    food,
-    lastServingId: servingId,
-    lastAmount: amount,
-    lastUsedAt: nowIso,
-    useCount: (existing?.useCount ?? 0) + 1,
-  };
+  const keepExistingDetails = existing ? existing.lastUsedAt.localeCompare(nowIso) > 0 : false;
+  const nextItem: RecentFood =
+    keepExistingDetails && existing
+      ? {
+          ...existing,
+          useCount: existing.useCount + 1,
+        }
+      : {
+          food,
+          lastServingId: servingId,
+          lastAmount: amount,
+          lastUsedAt: nowIso,
+          useCount: (existing?.useCount ?? 0) + 1,
+        };
   const rest = recents.filter((r) => r.food.id !== food.id);
   return [nextItem, ...rest].sort((a, b) => b.lastUsedAt.localeCompare(a.lastUsedAt)).slice(0, MAX_RECENTS);
 }
@@ -496,16 +516,47 @@ export function saveMeal(state: FoodLogState, meal: SavedMeal): FoodLogState {
   const filtered = state.savedMeals.filter(
     (m) => m.id !== meal.id && (!meal.sourceSignature || m.sourceSignature !== meal.sourceSignature),
   );
+  const currentSig = bundleSignatureForFoodIds(meal.items.map((i) => i.foodId));
+  const unhideSet = new Set([currentSig, ...(meal.sourceSignature ? [meal.sourceSignature] : [])]);
   return {
     ...state,
     savedMeals: [meal, ...filtered],
+    hiddenMealSignatures: state.hiddenMealSignatures.filter((sig) => !unhideSet.has(sig)),
   };
 }
 
 export function deleteSavedMeal(state: FoodLogState, mealId: string): FoodLogState {
+  const removed = state.savedMeals.find((m) => m.id === mealId);
+  const nextHidden = new Set(state.hiddenMealSignatures);
+  if (removed) {
+    if (removed.sourceSignature) {
+      nextHidden.add(removed.sourceSignature);
+    }
+    const currentSig = bundleSignatureForFoodIds(removed.items.map((i) => i.foodId));
+    if (currentSig) {
+      nextHidden.add(currentSig);
+    }
+  }
   return {
     ...state,
     savedMeals: state.savedMeals.filter((m) => m.id !== mealId),
+    hiddenMealSignatures: Array.from(nextHidden),
+  };
+}
+
+export function hideFrequentMeal(state: FoodLogState, signature: string): FoodLogState {
+  if (!signature || state.hiddenMealSignatures.includes(signature)) return state;
+  return {
+    ...state,
+    hiddenMealSignatures: [...state.hiddenMealSignatures, signature],
+  };
+}
+
+export function unhideFrequentMeal(state: FoodLogState, signature: string): FoodLogState {
+  if (!state.hiddenMealSignatures.includes(signature)) return state;
+  return {
+    ...state,
+    hiddenMealSignatures: state.hiddenMealSignatures.filter((s) => s !== signature),
   };
 }
 
@@ -553,7 +604,24 @@ export function stagedItemsToSavedMealItems(items: readonly StagedMealItem[]): S
 }
 
 export function updateTargets(state: FoodLogState, targets: DailyTargets): FoodLogState {
-  return { ...state, targets };
+  if (!state.goalPlan) {
+    return { ...state, targets };
+  }
+  const rawDelta = roundKcal(targets.kcal) - roundKcal(state.goalPlan.estimatedMaintenanceKcal);
+  const dailyDeltaKcal = Math.max(-4000, Math.min(4000, rawDelta));
+  const rawWeekly = Math.round(((dailyDeltaKcal * 7) / 7700) * 100) / 100;
+  const weeklyRateKg = Math.max(-5, Math.min(5, rawWeekly));
+  return {
+    ...state,
+    targets,
+    goalPlan: {
+      ...state.goalPlan,
+      plannedTargets: { ...targets },
+      dailyDeltaKcal,
+      weeklyRateKg,
+      updatedAt: new Date().toISOString(),
+    },
+  };
 }
 
 export function applyGoalPlan(state: FoodLogState, goalPlan: GoalPlan): FoodLogState {
@@ -605,6 +673,15 @@ export function dayCaloriesMap(state: FoodLogState): Record<DateKey, number> {
   const totals: Record<DateKey, number> = {};
   for (const entry of state.entries) {
     if (entry.status === "planned") continue;
+    totals[entry.date] = roundKcal((totals[entry.date] ?? 0) + entry.kcal);
+  }
+  return totals;
+}
+
+export function dayPlannedCaloriesMap(state: FoodLogState): Record<DateKey, number> {
+  const totals: Record<DateKey, number> = {};
+  for (const entry of state.entries) {
+    if (entry.status !== "planned") continue;
     totals[entry.date] = roundKcal((totals[entry.date] ?? 0) + entry.kcal);
   }
   return totals;
@@ -825,8 +902,10 @@ export function extractFrequentMeals(state: FoodLogState, limit = 6): FrequentMe
     });
   }
 
+  const hiddenSignatures = new Set(state.hiddenMealSignatures);
   for (const acc of bySignature.values()) {
-    if (overriddenSignatures.has(acc.signature)) continue;
+    if (acc.timesLogged < 2) continue;
+    if (overriddenSignatures.has(acc.signature) || hiddenSignatures.has(acc.signature)) continue;
     const typicalHour = Math.max(0, Math.min(23, Math.round(acc.hourSum / acc.timesLogged))) as Hour;
     const items: FrequentMealItemSnapshot[] = acc.latestEntries.map((e) => ({
       foodId: e.foodId,
@@ -1029,6 +1108,174 @@ export function confirmHourEaten(state: FoodLogState, date: DateKey, hour: Hour)
   return confirmEntriesEaten(state, ids);
 }
 
+export type CsvImportClearMode = "clear-imported-days" | "merge" | "clear-all";
+
+export type CsvImportResult = {
+  state: FoodLogState;
+  importedCount: number;
+  importedDays: number;
+  clearedDays: number;
+};
+
+function makeImportedFoodId(name: string): string {
+  const slug = normalizePolish(name)
+    .replace(/[^a-z0-9]+/g, "-")
+    .replace(/^-|-$/g, "")
+    .slice(0, 64);
+  return `mf-${slug || "item"}`;
+}
+
+function makeImportedServingId(label: string, grams: number): string {
+  const trimmed = label.trim().toLowerCase();
+  if ((trimmed === "g" || trimmed === "gram" || trimmed === "grams") && Math.abs(grams - 1) < 0.01) {
+    return "g";
+  }
+  const slug = normalizePolish(trimmed)
+    .replace(/[^a-z0-9]+/g, "-")
+    .replace(/^-|-$/g, "")
+    .slice(0, 32);
+  return slug ? `srv-${slug}` : "serving";
+}
+
+/**
+ * Imports parsed MacroFactor CSV rows into the food log.
+ * Supports clearing only overlapping dates ("clear-imported-days"), merging alongside existing entries ("merge"),
+ * or clearing all existing logs before import ("clear-all").
+ */
+export function importMacroFactorRows(
+  state: FoodLogState,
+  rows: readonly ParsedMacroFactorRow[],
+  mode: CsvImportClearMode,
+): CsvImportResult {
+  if (rows.length === 0) {
+    return { state, importedCount: 0, importedDays: 0, clearedDays: 0 };
+  }
+
+  const importedDates = new Set<DateKey>(rows.map((r) => r.date));
+  let baseEntries: FoodEntry[];
+  let recents: RecentFood[];
+  let clearedDays = 0;
+
+  if (mode === "clear-all") {
+    clearedDays = new Set(state.entries.map((e) => e.date)).size;
+    baseEntries = [];
+    recents = [];
+  } else if (mode === "clear-imported-days") {
+    const overlappingDates = new Set<DateKey>();
+    baseEntries = [];
+    for (const entry of state.entries) {
+      if (importedDates.has(entry.date)) {
+        overlappingDates.add(entry.date);
+      } else {
+        baseEntries.push(entry);
+      }
+    }
+    clearedDays = overlappingDates.size;
+    recents = [...state.recents];
+  } else {
+    baseEntries = [...state.entries];
+    recents = [...state.recents];
+  }
+
+  const sortedRows = [...rows].sort((a, b) => a.date.localeCompare(b.date) || a.time.localeCompare(b.time));
+  const existingCounts = new Map<string, number>();
+  if (mode === "merge") {
+    for (const entry of baseEntries) {
+      const sig = `${entry.date}|${entry.hour}|${entry.foodId}|${Math.round(entry.totalGrams * 10)}|${Math.round(entry.kcal)}`;
+      existingCounts.set(sig, (existingCounts.get(sig) ?? 0) + 1);
+    }
+  }
+
+  const importedEntries: FoodEntry[] = [];
+  for (let i = 0; i < sortedRows.length; i += 1) {
+    const row = sortedRows[i]!;
+    const foodId = makeImportedFoodId(row.name);
+    if (mode === "merge") {
+      const sig = `${row.date}|${row.hour}|${foodId}|${Math.round(row.totalGrams * 10)}|${Math.round(row.kcal)}`;
+      const remaining = existingCounts.get(sig) ?? 0;
+      if (remaining > 0) {
+        existingCounts.set(sig, remaining - 1);
+        continue;
+      }
+    }
+
+    const servingId = makeImportedServingId(row.servingLabel, row.servingGrams);
+    const factor = row.totalGrams > 0 ? 100 / row.totalGrams : 1;
+    const per100g: Macros = {
+      kcal: Math.min(10_000, roundKcal(Math.max(0, Number.isFinite(row.kcal * factor) ? row.kcal * factor : 0))),
+      protein: Math.min(
+        1000,
+        roundMacro(Math.max(0, Number.isFinite(row.protein * factor) ? row.protein * factor : 0)),
+      ),
+      fat: Math.min(1000, roundMacro(Math.max(0, Number.isFinite(row.fat * factor) ? row.fat * factor : 0))),
+      carbs: Math.min(1000, roundMacro(Math.max(0, Number.isFinite(row.carbs * factor) ? row.carbs * factor : 0))),
+    };
+    const servings: ServingOption[] = [{ id: servingId, label: row.servingLabel, grams: row.servingGrams }];
+    if (servingId !== "g") {
+      servings.push({ id: "g", label: "g", grams: 1 });
+    }
+
+    const food: FoodItem = {
+      id: foodId,
+      name: row.name,
+      source: "custom",
+      per100g,
+      servings,
+      defaultServingId: servingId,
+      defaultAmount: row.amount,
+    };
+
+    const [yStr, mStr, dStr] = row.date.split("-");
+    const [hhStr, mmStr] = row.time.split(":");
+    const localDate = new Date(
+      Number(yStr),
+      Number(mStr) - 1,
+      Number(dStr),
+      Number(hhStr) || row.hour,
+      Number(mmStr) || 0,
+      0,
+      i % 1000,
+    );
+    const loggedAt = Number.isNaN(localDate.getTime())
+      ? `${row.date}T${row.time}:00.${String(i % 1000).padStart(3, "0")}Z`
+      : localDate.toISOString();
+
+    importedEntries.push({
+      id: generateId("imp"),
+      date: row.date,
+      hour: row.hour,
+      status: "eaten",
+      foodId,
+      name: row.name,
+      source: "custom",
+      servingId,
+      servingLabel: row.servingLabel,
+      servingGrams: row.servingGrams,
+      amount: row.amount,
+      totalGrams: row.totalGrams,
+      kcal: row.kcal,
+      protein: row.protein,
+      fat: row.fat,
+      carbs: row.carbs,
+      loggedAt,
+    });
+
+    recents = upsertRecent(recents, food, servingId, row.amount, loggedAt);
+  }
+
+  return {
+    state: {
+      ...state,
+      entries: [...baseEntries, ...importedEntries],
+      recents,
+      ...(mode === "clear-all" ? { hiddenMealSignatures: [] } : {}),
+    },
+    importedCount: importedEntries.length,
+    importedDays: importedDates.size,
+    clearedDays,
+  };
+}
+
 /** Seeds 7 realistic Polish days around `today` with recurring bundled meals so frequent meals & charts work immediately. */
 export function seedSamplePolishDays(state: FoodLogState, today: DateKey): FoodLogState {
   const byId = new Map(POLISH_FOOD_STAPLES.map((f) => [f.id, f]));
@@ -1118,4 +1365,76 @@ export function seedSamplePolishDays(state: FoodLogState, today: DateKey): FoodL
     next = res.state;
   }
   return next;
+}
+
+export function mergeSyncedWeightEntries(
+  state: FoodLogState,
+  incoming: readonly WeightEntry[],
+  options?: { syncedAt?: string; replaceWindow?: WeightReplaceWindow },
+): FoodLogState {
+  return {
+    ...state,
+    weightEntries: mergeWeightEntries(
+      state.weightEntries,
+      incoming,
+      options?.replaceWindow ? { replaceWindow: options.replaceWindow } : undefined,
+    ),
+    ...(options?.syncedAt ? { healthConnectLastSyncedAt: options.syncedAt } : {}),
+  };
+}
+
+export function logManualWeight(
+  state: FoodLogState,
+  input: {
+    weightKg: number;
+    date?: DateKey;
+    recordedAt?: string;
+    id?: string;
+  },
+): { state: FoodLogState; entry: WeightEntry } {
+  const safeWeight = Number.isFinite(input.weightKg) ? input.weightKg : 75;
+  const candidateIso = input.recordedAt ?? (input.date ? `${input.date}T12:00:00.000Z` : new Date().toISOString());
+  const parsedDateObj = new Date(candidateIso);
+  const nowIso = Number.isNaN(parsedDateObj.getTime()) ? new Date().toISOString() : candidateIso;
+  const date = input.date ?? toDateKey(Number.isNaN(parsedDateObj.getTime()) ? new Date() : parsedDateObj);
+  const clampedKg = roundWeightKg(Math.max(20, Math.min(400, safeWeight)));
+  const entry: WeightEntry = {
+    id: input.id ?? generateId("weight"),
+    date,
+    recordedAt: nowIso,
+    weightKg: clampedKg,
+    source: "manual",
+  };
+  return {
+    entry,
+    state: {
+      ...state,
+      weightEntries: mergeWeightEntries(state.weightEntries, [entry]),
+    },
+  };
+}
+
+export function setHealthConnectEnabled(state: FoodLogState, enabled: boolean): FoodLogState {
+  return {
+    ...state,
+    healthConnectEnabled: enabled,
+  };
+}
+
+export function syncWeightToGoalPlan(state: FoodLogState, weightKg: number, todayKey: DateKey): FoodLogState {
+  if (!state.goalPlan || !Number.isFinite(weightKg)) return state;
+  const clamped = roundWeightKg(Math.max(30, Math.min(300, weightKg)));
+  const updatedPlan = computeGoalPlan({
+    currentWeightKg: clamped,
+    targetWeightKg: state.goalPlan.targetWeightKg,
+    targetDate: state.goalPlan.targetDate,
+    todayKey,
+    priority: state.goalPlan.priority,
+    activityLevel: state.goalPlan.activityLevel,
+  });
+  return {
+    ...state,
+    goalPlan: updatedPlan,
+    targets: { ...updatedPlan.plannedTargets },
+  };
 }

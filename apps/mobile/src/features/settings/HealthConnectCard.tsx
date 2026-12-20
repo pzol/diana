@@ -1,0 +1,421 @@
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { AppState, Platform, Switch, View } from "react-native";
+import type { WeightEntry } from "@diana/contracts";
+import {
+  getHealthConnectStatus,
+  logManualWeightAndSync,
+  openHealthConnectSettings,
+  requestAndSyncHealthConnect,
+  syncHealthConnectWeights,
+  type HealthConnectStatusSnapshot,
+} from "@/lib/healthConnectSync";
+import { computeWeightTrend, DEFAULT_HEALTH_CONNECT_SYNC_DAYS } from "@/lib/weightSync";
+import { foodLogActions } from "@/store/foodLogStore";
+import { Badge, Button, Card, Heading, Text, TextField, themedStyles, useColors, radius, space } from "@/ui";
+
+const useSt = themedStyles((c) => ({
+  card: {
+    gap: space.md,
+  },
+  rowBetween: {
+    flexDirection: "row",
+    alignItems: "center",
+    justifyContent: "space-between",
+    gap: space.md,
+  },
+  statsRow: {
+    flexDirection: "row",
+    gap: space.sm,
+  },
+  statTile: {
+    flex: 1,
+    paddingHorizontal: space.sm,
+    paddingVertical: space.xs,
+    borderRadius: radius.md,
+    backgroundColor: c.surfaceMuted,
+    gap: 2,
+  },
+  actionRow: {
+    flexDirection: "row",
+    flexWrap: "wrap",
+    gap: space.sm,
+  },
+  manualRow: {
+    flexDirection: "row",
+    alignItems: "flex-end",
+    gap: space.sm,
+  },
+  noticeBox: {
+    borderRadius: radius.sm,
+    paddingHorizontal: space.sm,
+    paddingVertical: space.xs,
+    backgroundColor: c.surfaceMuted,
+  },
+}));
+
+function formatSyncedAt(iso?: string): string {
+  if (!iso) return "Never synced";
+  const parsed = new Date(iso);
+  if (Number.isNaN(parsed.getTime())) return "Recently synced";
+  return parsed.toLocaleString("en-GB", {
+    day: "numeric",
+    month: "short",
+    hour: "2-digit",
+    minute: "2-digit",
+  });
+}
+
+function formatDeltaKg(delta: number | null): string {
+  if (delta === null) return "—";
+  const safe = Math.abs(delta) < 0.05 ? 0 : delta;
+  const sign = safe > 0 ? "+" : "";
+  return `${sign}${safe.toFixed(1)} kg`;
+}
+
+export function HealthConnectCard({
+  weightEntries,
+  healthConnectEnabled,
+  lastSyncedAt,
+  hasGoalPlan,
+}: {
+  weightEntries: readonly WeightEntry[];
+  healthConnectEnabled: boolean;
+  lastSyncedAt?: string;
+  hasGoalPlan: boolean;
+}) {
+  const st = useSt();
+  const c = useColors();
+  const isAndroid = Platform.OS === "android";
+
+  const [status, setStatus] = useState<HealthConnectStatusSnapshot | null>(null);
+  const [busy, setBusy] = useState(false);
+  const [feedback, setFeedback] = useState<string | null>(null);
+  const [manualWeightText, setManualWeightText] = useState("");
+
+  const mountedRef = useRef(true);
+  const statusSeqRef = useRef(0);
+  const trend = useMemo(() => computeWeightTrend(weightEntries), [weightEntries]);
+
+  const refreshStatus = useCallback(async () => {
+    const seq = ++statusSeqRef.current;
+    const snap = await getHealthConnectStatus();
+    if (!mountedRef.current || statusSeqRef.current !== seq) return snap;
+    setStatus(snap);
+    return snap;
+  }, []);
+
+  useEffect(() => {
+    mountedRef.current = true;
+    if (!isAndroid) {
+      return () => {
+        mountedRef.current = false;
+      };
+    }
+    void refreshStatus();
+    const sub = AppState.addEventListener("change", (nextState) => {
+      if (nextState === "active") void refreshStatus();
+    });
+    return () => {
+      mountedRef.current = false;
+      sub.remove();
+    };
+  }, [isAndroid, refreshStatus]);
+
+  const handleConnect = async () => {
+    if (busy) return;
+    setBusy(true);
+    setFeedback(null);
+    try {
+      const { permissions, syncResult } = await requestAndSyncHealthConnect(DEFAULT_HEALTH_CONNECT_SYNC_DAYS);
+      await refreshStatus();
+      if (!mountedRef.current) return;
+      if (!permissions.read) {
+        foodLogActions.setHealthConnectEnabled(false);
+        setFeedback("Weight read permission was not granted. You can enable it in Health Connect settings.");
+      } else if (syncResult?.status === "synced") {
+        setFeedback(
+          syncResult.readingsCount > 0
+            ? `Connected & synced ${syncResult.readingsCount} weight ${
+                syncResult.readingsCount === 1 ? "reading" : "readings"
+              }${syncResult.changedCount > 0 ? ` (${syncResult.changedCount} updated)` : ""}.`
+            : `Connected to Health Connect. No weight readings found in the last ${DEFAULT_HEALTH_CONNECT_SYNC_DAYS} days.`,
+        );
+      } else if (syncResult?.status === "error") {
+        setFeedback(syncResult.message);
+      }
+    } catch (err) {
+      if (mountedRef.current) {
+        setFeedback(err instanceof Error ? err.message : "Could not connect to Health Connect.");
+      }
+    } finally {
+      if (mountedRef.current) setBusy(false);
+    }
+  };
+
+  const handleSyncNow = async () => {
+    if (busy) return;
+    setBusy(true);
+    setFeedback(null);
+    try {
+      const result = await syncHealthConnectWeights({ days: DEFAULT_HEALTH_CONNECT_SYNC_DAYS });
+      await refreshStatus();
+      if (!mountedRef.current) return;
+      switch (result.status) {
+        case "synced":
+          setFeedback(
+            result.readingsCount > 0
+              ? result.changedCount > 0
+                ? `Synced ${result.readingsCount} weight ${
+                    result.readingsCount === 1 ? "reading" : "readings"
+                  } (${result.changedCount} updated).`
+                : `Up to date (${result.readingsCount} ${
+                    result.readingsCount === 1 ? "reading" : "readings"
+                  } in last ${DEFAULT_HEALTH_CONNECT_SYNC_DAYS} days).`
+              : `Health Connect checked — no weight readings in the last ${DEFAULT_HEALTH_CONNECT_SYNC_DAYS} days.`,
+          );
+          break;
+        case "no-permission":
+          foodLogActions.setHealthConnectEnabled(false);
+          setFeedback("Health Connect permissions were revoked. Tap Connect & Grant Permissions to reconnect.");
+          break;
+        case "unavailable":
+          setFeedback(
+            result.sdkStatus === "update_required"
+              ? "Health Connect needs an update before syncing."
+              : "Health Connect is unavailable on this device.",
+          );
+          break;
+        case "error":
+          setFeedback(result.message);
+          break;
+      }
+    } catch (err) {
+      if (mountedRef.current) {
+        setFeedback(err instanceof Error ? err.message : "Failed to sync Health Connect weights.");
+      }
+    } finally {
+      if (mountedRef.current) setBusy(false);
+    }
+  };
+
+  const handleToggleAutoSync = (nextValue: boolean) => {
+    if (!nextValue) {
+      foodLogActions.setHealthConnectEnabled(false);
+      return;
+    }
+    if (status?.permissions.read) {
+      foodLogActions.setHealthConnectEnabled(true);
+      void handleSyncNow();
+    } else {
+      void handleConnect();
+    }
+  };
+
+  const handleOpenSettings = () => {
+    void openHealthConnectSettings()
+      .then((opened) => {
+        if (!opened && mountedRef.current) {
+          setFeedback("Could not open Health Connect settings on this device.");
+        }
+      })
+      .catch(() => {
+        if (mountedRef.current) setFeedback("Could not open Health Connect settings on this device.");
+      });
+  };
+
+  const handleLogManual = () => {
+    if (busy) return;
+    const parsed = Number(manualWeightText.replace(",", "."));
+    if (!Number.isFinite(parsed) || parsed < 20 || parsed > 400) {
+      setFeedback("Enter a valid weight between 20 and 400 kg.");
+      return;
+    }
+    setBusy(true);
+    setFeedback(null);
+    void logManualWeightAndSync(parsed)
+      .then(({ entry, syncedToHealthConnect }) => {
+        if (!mountedRef.current) return;
+        setManualWeightText("");
+        setFeedback(
+          syncedToHealthConnect
+            ? `Logged ${entry.weightKg.toFixed(1)} kg & saved to Health Connect.`
+            : `Logged ${entry.weightKg.toFixed(1)} kg.`,
+        );
+      })
+      .catch((err: unknown) => {
+        if (mountedRef.current) {
+          setFeedback(err instanceof Error ? err.message : "Could not log weight.");
+        }
+      })
+      .finally(() => {
+        if (mountedRef.current) setBusy(false);
+      });
+  };
+
+  const weightForGoal = trend.latestTrendKg ?? trend.latestScaleKg;
+  const clampedGoalWeight = weightForGoal !== null ? Math.max(30, Math.min(300, weightForGoal)) : null;
+  const handleSyncWeightToGoal = () => {
+    if (clampedGoalWeight === null) return;
+    foodLogActions.syncWeightToGoalPlan(clampedGoalWeight);
+    setFeedback(
+      `Updated Goal Plan current weight to ${clampedGoalWeight.toFixed(1)} kg and recalculated daily calorie & macro targets.`,
+    );
+  };
+
+  const effectiveAutoSync = Boolean(healthConnectEnabled && status?.permissions.read);
+
+  const statusBadge = (() => {
+    if (!isAndroid) return { label: "Android only", tone: "neutral" as const };
+    if (!status) return { label: "Checking…", tone: "neutral" as const };
+    if (!status.moduleAvailable) return { label: "Native build required", tone: "warning" as const };
+    if (status.sdkStatus === "update_required") return { label: "Update required", tone: "warning" as const };
+    if (status.sdkStatus === "unavailable") return { label: "Unavailable", tone: "neutral" as const };
+    if (status.permissions.read) {
+      return healthConnectEnabled
+        ? { label: "Connected", tone: "success" as const }
+        : { label: "Permitted", tone: "primary" as const };
+    }
+    return { label: "Not connected", tone: "neutral" as const };
+  })();
+
+  return (
+    <Card style={st.card}>
+      <View style={st.rowBetween}>
+        <View style={{ flex: 1 }}>
+          <Heading level={3}>Health Connect (Weight Sync)</Heading>
+          <Text variant="small" color="textMuted">
+            {isAndroid
+              ? "Sync body weight from smart scales & Android Health Connect to track your 7-day trend."
+              : "Health Connect is Android-only. You can still log your weight manually below to track your 7-day trend."}
+          </Text>
+        </View>
+        <Badge label={statusBadge.label} tone={statusBadge.tone} />
+      </View>
+
+      {trend.latestScaleKg !== null && trend.latestTrendKg !== null ? (
+        <View style={st.statsRow}>
+          <View style={st.statTile}>
+            <Text variant="caption" color="textMuted">
+              LATEST SCALE
+            </Text>
+            <Text variant="bodyStrong" tabular>
+              {trend.latestScaleKg.toFixed(1)} kg
+            </Text>
+            <Text variant="caption" color="textSubtle">
+              {trend.latestEntry?.date ?? ""}
+            </Text>
+          </View>
+          <View style={st.statTile}>
+            <Text variant="caption" color="textMuted">
+              7D TREND (EMA)
+            </Text>
+            <Text variant="bodyStrong" color="primary" tabular>
+              {trend.latestTrendKg.toFixed(1)} kg
+            </Text>
+            <Text variant="caption" color="textSubtle" tabular>
+              7d: {formatDeltaKg(trend.delta7dKg)}
+            </Text>
+          </View>
+        </View>
+      ) : null}
+
+      {isAndroid ? (
+        <>
+          {status?.moduleAvailable && status.sdkStatus === "available" ? (
+            <>
+              <View style={st.rowBetween}>
+                <View style={{ flex: 1 }}>
+                  <Text variant="bodyStrong">Auto-sync on app open</Text>
+                  <Text variant="small" color="textMuted">
+                    Last synced: {formatSyncedAt(lastSyncedAt)}
+                  </Text>
+                </View>
+                <Switch
+                  value={effectiveAutoSync}
+                  onValueChange={handleToggleAutoSync}
+                  disabled={busy}
+                  trackColor={{ false: c.borderStrong, true: c.primary }}
+                />
+              </View>
+
+              <View style={st.actionRow}>
+                {status.permissions.read ? (
+                  <Button
+                    title="Sync Weight Now"
+                    icon="history"
+                    size="sm"
+                    loading={busy}
+                    onPress={() => void handleSyncNow()}
+                    style={{ flex: 1 }}
+                  />
+                ) : (
+                  <Button
+                    title="Connect & Grant Permissions"
+                    icon="check"
+                    size="sm"
+                    loading={busy}
+                    onPress={() => void handleConnect()}
+                    style={{ flex: 1 }}
+                  />
+                )}
+                <Button
+                  title="HC Settings"
+                  icon="settings"
+                  variant="outline"
+                  size="sm"
+                  disabled={busy}
+                  onPress={handleOpenSettings}
+                />
+              </View>
+            </>
+          ) : status?.moduleAvailable ? (
+            <View style={st.actionRow}>
+              <Button
+                title={
+                  status.sdkStatus === "update_required"
+                    ? "Install / Update Health Connect"
+                    : "Open Health Connect Settings"
+                }
+                icon="settings"
+                variant="secondary"
+                size="sm"
+                onPress={handleOpenSettings}
+                style={{ flex: 1 }}
+              />
+            </View>
+          ) : null}
+        </>
+      ) : null}
+
+      <View style={st.manualRow}>
+        <TextField
+          label="Log Manual Weight"
+          value={manualWeightText}
+          onChangeText={setManualWeightText}
+          keyboardType="decimal-pad"
+          placeholder={trend.latestScaleKg ? trend.latestScaleKg.toFixed(1) : "78.5"}
+          suffix="kg"
+          style={{ flex: 1 }}
+        />
+        <Button title="Log" icon="plus" size="sm" disabled={busy} onPress={handleLogManual} />
+      </View>
+
+      {hasGoalPlan && clampedGoalWeight !== null ? (
+        <Button
+          title={`Recalculate Goal Plan (${clampedGoalWeight.toFixed(1)} kg trend)`}
+          variant="outline"
+          size="sm"
+          onPress={handleSyncWeightToGoal}
+        />
+      ) : null}
+
+      {feedback ? (
+        <View style={st.noticeBox}>
+          <Text variant="caption" color="textBody">
+            {feedback}
+          </Text>
+        </View>
+      ) : null}
+    </Card>
+  );
+}

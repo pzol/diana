@@ -3,8 +3,10 @@ import { describe, test } from "node:test";
 import fc from "fast-check";
 import {
   calorieAdherence,
+  ceilMacro,
   computeEntryNutrition,
   computeTotalGrams,
+  formatGrams,
   formatHour,
   formatKcal,
   getMonthGrid,
@@ -39,6 +41,25 @@ describe("nutrition arithmetic", () => {
     assert.equal(formatHour(8), "08:00");
     assert.equal(formatHour(23), "23:00");
     assert.equal(formatKcal(2140), "2 140");
+  });
+
+  test("rounds displayed macros up to whole numbers without decimals", () => {
+    assert.equal(ceilMacro(0), 0);
+    assert.equal(ceilMacro(0.1), 1);
+    assert.equal(ceilMacro(14.1), 15);
+    assert.equal(ceilMacro(162.9), 163);
+    assert.equal(ceilMacro(2.0000000000000004), 2);
+    assert.equal(formatGrams(0), "0");
+    assert.equal(formatGrams(0.2), "1");
+    assert.equal(formatGrams(54.2), "55");
+    assert.equal(formatGrams(49), "49");
+    fc.assert(
+      fc.property(fc.double({ min: 0, max: 5000, noNaN: true }), (val) => {
+        const formatted = formatGrams(val);
+        assert.ok(!formatted.includes("."));
+        assert.ok(Number(formatted) >= Math.floor(val));
+      }),
+    );
   });
 
   test("Monday-first week strip and month grid invariants", () => {

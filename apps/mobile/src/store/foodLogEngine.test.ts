@@ -1,8 +1,9 @@
 import assert from "node:assert/strict";
 import { describe, test } from "node:test";
 import * as fc from "fast-check";
-import { POLISH_FOOD_STAPLES, type Hour } from "@diana/contracts";
+import { parseMacroFactorCsv, POLISH_FOOD_STAPLES, type Hour } from "@diana/contracts";
 import {
+  applyGoalPlan,
   buildMealBundleFromEntries,
   confirmEntriesEaten,
   confirmHourEaten,
@@ -12,12 +13,15 @@ import {
   createInitialFoodLogState,
   dayCaloriesMap,
   dayMacros,
+  dayPlannedCaloriesMap,
   dayPlannedMacros,
   deleteEntries,
   deleteSavedMeal,
   entriesByHour,
   extractFrequentMeals,
   extractSimilarTimeMealBundles,
+  hideFrequentMeal,
+  importMacroFactorRows,
   logFoodItem,
   logMealBatch,
   logQuickAdd,
@@ -30,7 +34,9 @@ import {
   restoreEntries,
   saveMeal,
   seedSamplePolishDays,
+  unhideFrequentMeal,
   updateEntry,
+  updateTargets,
 } from "./foodLogEngine";
 
 describe("foodLogEngine", () => {
@@ -207,8 +213,9 @@ describe("foodLogEngine", () => {
 
   test("extracts frequent bundled meals, plans onto an empty day, and confirms eaten in one tap", () => {
     const seeded = seedSamplePolishDays(createInitialFoodLogState(), "2026-12-20");
-    const bundles = extractFrequentMeals(seeded, 5);
+    const bundles = extractFrequentMeals(seeded, 20);
     assert.ok(bundles.length >= 3);
+    assert.ok(bundles.every((b) => b.saved || b.timesLogged >= 2));
 
     // Top bundle should be the recurring Skyr + Whey + Banana + Blueberries breakfast (logged 4x)
     const breakfast = bundles[0]!;
@@ -224,6 +231,7 @@ describe("foodLogEngine", () => {
     assert.equal(plannedEntries.length, 4);
     assert.equal(dayMacros(plannedState, "2026-12-21").kcal, 0);
     assert.equal(dayPlannedMacros(plannedState, "2026-12-21").kcal, breakfast.totals.kcal);
+    assert.equal(dayPlannedCaloriesMap(plannedState)["2026-12-21"], breakfast.totals.kcal);
 
     // Confirm single entry first
     const partial = confirmEntriesEaten(plannedState, [plannedEntries[0]!.id]);
@@ -328,6 +336,73 @@ describe("foodLogEngine", () => {
     assert.equal(matchedDraft.saved, true);
     assert.equal(matchedDraft.savedMealId, "saved-morning-bowl");
     assert.equal(matchedDraft.title, "Morning Skyr Bowl");
+  });
+
+  test("hides auto-frequent meals without removing logged history and restores on unhide", () => {
+    const seeded = seedSamplePolishDays(createInitialFoodLogState(), "2026-12-20");
+    const before = extractFrequentMeals(seeded, 10);
+    const target = before.find((b) => !b.saved)!;
+    assert.ok(target);
+
+    const hiddenState = hideFrequentMeal(seeded, target.signature);
+    assert.equal(hiddenState.entries.length, seeded.entries.length);
+    const afterHide = extractFrequentMeals(hiddenState, 10);
+    assert.ok(!afterHide.some((b) => b.signature === target.signature));
+
+    const restoredState = unhideFrequentMeal(hiddenState, target.signature);
+    const afterRestore = extractFrequentMeals(restoredState, 10);
+    assert.ok(afterRestore.some((b) => b.signature === target.signature));
+  });
+
+  test("keeps goalPlan.plannedTargets synced as single source of truth when daily targets change", () => {
+    let state = createInitialFoodLogState();
+    state = applyGoalPlan(state, {
+      currentWeightKg: 86,
+      targetWeightKg: 84,
+      targetDate: "2027-02-14",
+      priority: "high-protein",
+      activityLevel: "moderate",
+      estimatedMaintenanceKcal: 2600,
+      dailyDeltaKcal: -460,
+      weeklyRateKg: -0.42,
+      plannedTargets: { kcal: 2140, protein: 187, fat: 59, carbs: 215 },
+      updatedAt: "2026-12-20T10:00:00.000Z",
+    });
+    assert.equal(state.targets.kcal, 2140);
+
+    const updated = updateTargets(state, { kcal: 1800, protein: 170, fat: 40, carbs: 190 });
+    assert.deepEqual(updated.targets, { kcal: 1800, protein: 170, fat: 40, carbs: 190 });
+    assert.deepEqual(updated.goalPlan?.plannedTargets, updated.targets);
+    assert.equal(updated.goalPlan?.dailyDeltaKcal, -800);
+  });
+
+  test("imports MacroFactor CSV rows with clear-imported-days, merge, and clear-all modes", () => {
+    const seeded = seedSamplePolishDays(createInitialFoodLogState(), "2026-12-20");
+    const csv = `"Date","Time","Food Name","Serving Size","Serving Qty","Serving Weight (g)","Calories (kcal)","Fat (g)","Carbs (g)","Protein (g)"
+"2026-12-20","08:08","Skyr","g","200.0","1.0","128","0","8","24"
+"2026-12-20","08:08","Blueberries, Fresh","g","220.0","1.0","125","1","32","2"
+`;
+    const parsed = parseMacroFactorCsv(csv);
+    assert.equal(parsed.rows.length, 2);
+
+    // clear-imported-days: clears 2026-12-20, keeps earlier days intact
+    const replaced = importMacroFactorRows(seeded, parsed.rows, "clear-imported-days");
+    assert.equal(replaced.importedCount, 2);
+    assert.equal(replaced.clearedDays, 1);
+    const dec20Replaced = replaced.state.entries.filter((e) => e.date === "2026-12-20");
+    assert.equal(dec20Replaced.length, 2);
+    assert.ok(replaced.state.entries.some((e) => e.date === "2026-12-19"));
+
+    // merge: keeps existing 2026-12-20 entries and adds imported rows
+    const merged = importMacroFactorRows(seeded, parsed.rows, "merge");
+    const dec20Before = seeded.entries.filter((e) => e.date === "2026-12-20").length;
+    assert.equal(merged.state.entries.filter((e) => e.date === "2026-12-20").length, dec20Before + 2);
+    assert.equal(merged.clearedDays, 0);
+
+    // clear-all: removes all previous days and keeps only imported rows
+    const fresh = importMacroFactorRows(seeded, parsed.rows, "clear-all");
+    assert.equal(fresh.state.entries.length, 2);
+    assert.equal(fresh.state.recents.length, 2);
   });
 
   test("property: moving entries on the same day always conserves total daily calories", () => {

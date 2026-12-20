@@ -1,5 +1,22 @@
 # Changelog
 
+## Build 17 — unpushed
+
+- Added a second Home Screen Widget (**Diana Calories & Weight**) for Android and iOS displaying today's logged calories (with adherence-neutral progress bar and 7-day avg / Dynamic TDEE) alongside your 7-day EMA weight trend and sparkline.
+- Hardened persistence, math, Health Connect, SQLite, CSV, and UI reliability from our 4-domain code review: defensive per-item storage hydration (never wipes logs on schema mismatch), clamped target/goal sync, feedback-loop-free Dynamic TDEE target trajectory, dedicated Health Connect privacy rationale activity, serialized offline SQLite reload with `ESCAPE` search & UPC-A/EAN-13 barcode matching, AM/PM & thousands-separator CSV parsing with Blob downloads, WCAG AA contrast fixes, and safe unit switching in Entry Edit.
+- Auto-suggested frequent meals in Plan & meal suggestions now only include meals logged more than once (`2×` or more), keeping explicitly saved meals always visible.
+- Made the daily calorie progress bar adherence-neutral: slight overages within +5% of your daily target (or still below your Dynamic TDEE target on the Dashboard) now show in calm amber (`NEAR TARGET` / `UNDER DYN. TARGET`) instead of turning red immediately at +1 kcal.
+- Hid overnight hours `00:00`–`05:00` from hour pickers across Save & Edit Meal, Edit Entry, Copy/Move, and Add Food (starts at `06:00`, keeping an existing overnight hour visible if active), and auto-scrolled the hour strip to the currently selected hour on edit.
+- Added **Estimated Expenditure (Dynamic TDEE)** on the Dashboard: estimates your real daily calorie burn from logged intake and weight trend change, compares it against your static formula baseline, and suggests a real-world calorie target to hold your goal pace.
+- Added Android **Health Connect weight sync**: connects to Health Connect to read and write body weight, auto-syncs on app open, displays a **Weight & Trend** card with a 30-day trend chart on the Dashboard, and lets you log manual weight or recalculate your Goal Plan from your trend weight in More & Settings.
+- Added MacroFactor-compatible **CSV Import & Export** in More & Settings: export `7d`, `30d`, or `All Time` food logs as CSV, and import MacroFactor/Diana CSV files (via file picker or paste) with an interactive confirmation sheet asking whether to clear overlapping days, merge alongside existing entries, or clear all existing logs first.
+- Bundled the 37,447-product Polish Open Food Facts SQLite database natively inside the Android/iOS APK via `expo-sqlite` (`foods-pl.db`, offline ~5 ms search & barcode lookup with global online fallback), and dropped SQLite-WASM from the Web PWA so the PWA stays lightweight and online-only.
+- Added a **Macro Compliance (7d / 30d)** card on the Dashboard (with high-contrast `↓` Under / `↑` Over bordered pills & height-coded 30d ticks), unified `state.targets` as the single source of truth across Consumed, Goal Plan, and Compliance cards, and removed the redundant bottom Calorie Calendar card.
+- Added left-swipe to delete saved meals (or hide auto-detected frequent meals without deleting log history) with haptic feedback and 1-tap Undo on the Plan screen.
+- Rounded all displayed macros (Protein, Fat, Carbs) up to whole integers (`Math.ceil`, no decimals) across every screen and the Home Screen Widget.
+- Planned-only days in the Food Log top calendar strip now show remaining calories (`target - planned`) in yellow with a yellow indicator bar instead of `—`.
+- Added version & build badge (`v1.0.0 · Build N`) at the top of More & Settings, removed the duplicate Calorie Calendar link in More, and added live Polish Food Database count, last-updated timestamp, and Update Food Database refresh button.
+
 ## Build 14 — 2026-12-20
 
 - Fixed Food Log scroll bounce when scrolling slowly: moved the full daily calories/macros card inside the `ScrollView` so it scrolls smoothly with the timeline (zero viewport height shift), and pinned the slim summary bar as a floating overlay once the full card scrolls out of view (tap to scroll back to top).

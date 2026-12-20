@@ -21,6 +21,7 @@ import {
   buildMealBundleFromEntries,
   dayCaloriesMap,
   dayMacros,
+  dayPlannedCaloriesMap,
   dayPlannedMacros,
   entriesByHour,
   extractFrequentMeals,
@@ -309,6 +310,7 @@ export function TimelineScreen() {
   };
 
   const caloriesByDate = useMemo(() => dayCaloriesMap(state), [state]);
+  const plannedCaloriesByDate = useMemo(() => dayPlannedCaloriesMap(state), [state]);
   const totals = useMemo(() => dayMacros(state, selectedDate), [state, selectedDate]);
   const plannedTotals = useMemo(() => dayPlannedMacros(state, selectedDate), [state, selectedDate]);
   const byHour = useMemo(() => entriesByHour(state, selectedDate), [state, selectedDate]);
@@ -437,6 +439,7 @@ export function TimelineScreen() {
       <DayScrollbar
         selectedDate={selectedDate}
         caloriesByDate={caloriesByDate}
+        plannedCaloriesByDate={plannedCaloriesByDate}
         targetKcal={state.targets.kcal}
         onSelectDate={switchToDate}
       />

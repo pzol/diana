@@ -1,7 +1,7 @@
-import { useMemo, useState, type ReactNode } from "react";
+import { useEffect, useMemo, useState, type ReactNode } from "react";
 import { Animated, PanResponder, Platform, View } from "react-native";
 import * as Haptics from "expo-haptics";
-import { Icon, Tappable, Text, themedStyles, radius, space } from "@/ui";
+import { Icon, Tappable, Text, themedStyles, useColors, radius, space, type IconName } from "@/ui";
 
 const ACTION_WIDTH = 86;
 const SNAP_OPEN_THRESHOLD = -48;
@@ -43,10 +43,10 @@ const useSt = themedStyles((c) => ({
   },
   backdrop: {
     position: "absolute",
-    top: 0,
-    right: 0,
-    bottom: 0,
-    left: 0,
+    top: 1,
+    right: 1,
+    bottom: 1,
+    left: 1,
     backgroundColor: c.danger,
     borderRadius: radius.md,
     flexDirection: "row",
@@ -62,24 +62,49 @@ const useSt = themedStyles((c) => ({
     paddingHorizontal: space.xs,
   },
   deleteText: {
-    color: "#FFFFFF",
+    color: c.onPrimary,
   },
 }));
+
+const rowCallbacks = new WeakMap<Animated.Value, { onDelete: () => void; isDeleting: boolean }>();
+
+function getRowState(key: Animated.Value, fallbackOnDelete: () => void) {
+  let state = rowCallbacks.get(key);
+  if (!state) {
+    state = { onDelete: fallbackOnDelete, isDeleting: false };
+    rowCallbacks.set(key, state);
+  }
+  return state;
+}
 
 export function SwipeToDeleteRow({
   children,
   itemLabel,
+  actionLabel = "Delete",
+  actionIcon = "trash",
+  tone = "danger",
+  cornerRadius = radius.md,
   disabled = false,
   onDelete,
 }: {
   children: ReactNode;
   itemLabel: string;
+  actionLabel?: string;
+  actionIcon?: IconName;
+  tone?: "danger" | "warning";
+  cornerRadius?: number;
   disabled?: boolean;
   onDelete: () => void;
 }) {
   const st = useSt();
+  const c = useColors();
   const [translateX] = useState(() => new Animated.Value(0));
   const [isOpen, setIsOpen] = useState(false);
+
+  useEffect(() => {
+    const state = getRowState(translateX, onDelete);
+    state.onDelete = onDelete;
+  }, [translateX, onDelete]);
 
   const panResponder = useMemo(() => {
     const hapticTracker = createSwipeHapticTracker();
@@ -94,20 +119,27 @@ export function SwipeToDeleteRow({
     };
 
     const triggerDelete = () => {
+      const state = rowCallbacks.get(translateX);
+      if (!state || state.isDeleting) return;
+      state.isDeleting = true;
       fireHaptic("delete");
       Animated.timing(translateX, {
         toValue: -360,
         duration: 150,
         useNativeDriver: true,
-      }).start(() => {
+      }).start(({ finished }) => {
+        if (!finished) {
+          state.isDeleting = false;
+          return;
+        }
         setIsOpen(false);
-        onDelete();
+        state.onDelete();
       });
     };
 
     return PanResponder.create({
       onMoveShouldSetPanResponder: (_evt, gesture) => {
-        if (disabled) return false;
+        if (disabled || rowCallbacks.get(translateX)?.isDeleting) return false;
         const isHorizontal = Math.abs(gesture.dx) > 10 && Math.abs(gesture.dx) > Math.abs(gesture.dy) * 1.4;
         if (!isHorizontal) return false;
         return gesture.dx < 0 || isOpen;
@@ -144,27 +176,44 @@ export function SwipeToDeleteRow({
         animateTo(0);
       },
     });
-  }, [translateX, disabled, isOpen, onDelete]);
+  }, [translateX, disabled, isOpen]);
 
   const handleDeletePress = () => {
+    const state = getRowState(translateX, onDelete);
+    if (disabled || state.isDeleting) return;
+    state.isDeleting = true;
     fireHaptic("delete");
     Animated.timing(translateX, {
       toValue: -360,
       duration: 150,
       useNativeDriver: true,
-    }).start(() => {
+    }).start(({ finished }) => {
+      if (!finished) {
+        state.isDeleting = false;
+        return;
+      }
       setIsOpen(false);
-      onDelete();
+      state.onDelete();
     });
   };
 
   return (
-    <View style={st.container}>
-      <View style={st.backdrop}>
-        <Tappable label={`Delete ${itemLabel}`} onPress={handleDeletePress} style={st.deleteBtn}>
-          <Icon name="trash" size={20} style={st.deleteText} />
+    <View style={[st.container, { borderRadius: cornerRadius }]}>
+      <View
+        style={[
+          st.backdrop,
+          { backgroundColor: tone === "warning" ? c.warning : c.danger, borderRadius: Math.max(0, cornerRadius - 1) },
+        ]}
+      >
+        <Tappable
+          label={`${actionLabel} ${itemLabel}`}
+          disabled={disabled}
+          onPress={handleDeletePress}
+          style={st.deleteBtn}
+        >
+          <Icon name={actionIcon} size={20} color="onPrimary" />
           <Text variant="caption" style={st.deleteText}>
-            Delete
+            {actionLabel}
           </Text>
         </Tappable>
       </View>

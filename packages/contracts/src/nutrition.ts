@@ -4,6 +4,12 @@ export function roundMacro(value: number): number {
   return Math.round(Math.max(0, value) * 10) / 10;
 }
 
+/** Rounds a macro/gram display value up to the next whole integer (no decimals), guarding float noise. */
+export function ceilMacro(value: number): number {
+  if (!Number.isFinite(value) || value <= 0) return 0;
+  return Math.ceil(Math.round(value * 1000) / 1000);
+}
+
 export function roundKcal(value: number): number {
   return Math.round(Math.max(0, value));
 }
@@ -64,8 +70,7 @@ export function formatKcal(kcal: number): string {
 }
 
 export function formatGrams(grams: number): string {
-  const rounded = roundMacro(grams);
-  return Number.isInteger(rounded) ? `${rounded}` : rounded.toFixed(1);
+  return `${ceilMacro(grams)}`;
 }
 
 export function formatAmountLabel(amount: number, servingLabel: string, totalGrams: number): string {

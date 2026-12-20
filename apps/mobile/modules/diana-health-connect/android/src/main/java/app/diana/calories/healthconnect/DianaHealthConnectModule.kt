@@ -1,0 +1,302 @@
+package app.diana.calories.healthconnect
+
+import android.content.ActivityNotFoundException
+import android.content.Intent
+import android.net.Uri
+import android.os.Handler
+import android.os.Looper
+import androidx.activity.ComponentActivity
+import androidx.activity.result.ActivityResultLauncher
+import androidx.health.connect.client.HealthConnectClient
+import androidx.health.connect.client.PermissionController
+import androidx.health.connect.client.permission.HealthPermission
+import androidx.health.connect.client.records.WeightRecord
+import androidx.health.connect.client.records.metadata.Metadata
+import androidx.health.connect.client.request.ReadRecordsRequest
+import androidx.health.connect.client.time.TimeRangeFilter
+import androidx.health.connect.client.units.Mass
+import androidx.lifecycle.DefaultLifecycleObserver
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleOwner
+import expo.modules.kotlin.Promise
+import expo.modules.kotlin.functions.Coroutine
+import expo.modules.kotlin.modules.Module
+import expo.modules.kotlin.modules.ModuleDefinition
+import kotlinx.coroutines.CancellationException
+import java.time.Instant
+import java.time.ZoneId
+import java.time.format.DateTimeFormatter
+import java.time.temporal.ChronoUnit
+import java.util.UUID
+import java.util.concurrent.atomic.AtomicBoolean
+import kotlin.math.round
+
+class DianaHealthConnectModule : Module() {
+  companion object {
+    private const val HEALTH_CONNECT_PACKAGE = "com.google.android.apps.healthdata"
+    private const val PERMISSION_REQUEST_TIMEOUT_MS = 90_000L
+    private val READ_WEIGHT_PERMISSION = HealthPermission.getReadPermission(WeightRecord::class)
+    private val WRITE_WEIGHT_PERMISSION = HealthPermission.getWritePermission(WeightRecord::class)
+    private val WEIGHT_PERMISSIONS = setOf(READ_WEIGHT_PERMISSION, WRITE_WEIGHT_PERMISSION)
+  }
+
+  private val permissionRequestInFlight = AtomicBoolean(false)
+  @Volatile private var cancelPendingPermissionRequest: (() -> Unit)? = null
+
+  override fun definition() = ModuleDefinition {
+    Name("DianaHealthConnect")
+
+    OnDestroy {
+      cancelPendingPermissionRequest?.invoke()
+    }
+
+    AsyncFunction("getSdkStatus") {
+      val context = appContext.reactContext ?: return@AsyncFunction "unavailable"
+      when (HealthConnectClient.getSdkStatus(context)) {
+        HealthConnectClient.SDK_AVAILABLE -> "available"
+        HealthConnectClient.SDK_UNAVAILABLE_PROVIDER_UPDATE_REQUIRED -> "update_required"
+        else -> "unavailable"
+      }
+    }
+
+    AsyncFunction("hasWeightPermissions") Coroutine { ->
+      val context = appContext.reactContext ?: return@Coroutine mapOf("read" to false, "write" to false)
+      if (HealthConnectClient.getSdkStatus(context) != HealthConnectClient.SDK_AVAILABLE) {
+        return@Coroutine mapOf("read" to false, "write" to false)
+      }
+      try {
+        val client = HealthConnectClient.getOrCreate(context)
+        val granted = client.permissionController.getGrantedPermissions()
+        mapOf(
+          "read" to granted.contains(READ_WEIGHT_PERMISSION),
+          "write" to granted.contains(WRITE_WEIGHT_PERMISSION),
+        )
+      } catch (ce: CancellationException) {
+        throw ce
+      }
+    }
+
+    AsyncFunction("requestWeightPermissions") { promise: Promise ->
+      val context = appContext.reactContext
+      if (context == null || HealthConnectClient.getSdkStatus(context) != HealthConnectClient.SDK_AVAILABLE) {
+        promise.resolve(mapOf("read" to false, "write" to false))
+        return@AsyncFunction
+      }
+
+      val activity = appContext.currentActivity as? ComponentActivity
+      if (activity == null || activity.isFinishing || activity.isDestroyed) {
+        promise.resolve(mapOf("read" to false, "write" to false))
+        return@AsyncFunction
+      }
+
+      if (!permissionRequestInFlight.compareAndSet(false, true)) {
+        promise.resolve(mapOf("read" to false, "write" to false))
+        return@AsyncFunction
+      }
+
+      val resolved = AtomicBoolean(false)
+      val key = "diana_hc_weight_perms_${UUID.randomUUID()}"
+      val mainHandler = Handler(Looper.getMainLooper())
+
+      activity.runOnUiThread {
+        var launcher: ActivityResultLauncher<Set<String>>? = null
+        var lifecycleObserver: DefaultLifecycleObserver? = null
+        var timeoutRunnable: Runnable? = null
+
+        fun finish(read: Boolean, write: Boolean) {
+          if (!resolved.compareAndSet(false, true)) return
+          cancelPendingPermissionRequest = null
+          permissionRequestInFlight.set(false)
+          timeoutRunnable?.let { mainHandler.removeCallbacks(it) }
+          lifecycleObserver?.let {
+            try {
+              activity.lifecycle.removeObserver(it)
+            } catch (_: Throwable) {
+              // Ignore observer removal errors on destroyed lifecycle.
+            }
+          }
+          try {
+            launcher?.unregister()
+          } catch (_: Throwable) {
+            // Ignore unregister errors if already released.
+          }
+          promise.resolve(mapOf("read" to read, "write" to write))
+        }
+
+        cancelPendingPermissionRequest = {
+          mainHandler.post { finish(false, false) }
+        }
+
+        if (
+          activity.isFinishing ||
+          activity.isDestroyed ||
+          activity.lifecycle.currentState == Lifecycle.State.DESTROYED
+        ) {
+          finish(false, false)
+          return@runOnUiThread
+        }
+
+        val observer = object : DefaultLifecycleObserver {
+          override fun onDestroy(owner: LifecycleOwner) {
+            finish(false, false)
+          }
+        }
+        lifecycleObserver = observer
+        activity.lifecycle.addObserver(observer)
+
+        val timeout = Runnable { finish(false, false) }
+        timeoutRunnable = timeout
+        mainHandler.postDelayed(timeout, PERMISSION_REQUEST_TIMEOUT_MS)
+
+        try {
+          val contract = PermissionController.createRequestPermissionResultContract()
+          launcher = activity.activityResultRegistry.register(key, contract) { granted ->
+            finish(
+              granted.contains(READ_WEIGHT_PERMISSION),
+              granted.contains(WRITE_WEIGHT_PERMISSION),
+            )
+          }
+          launcher.launch(WEIGHT_PERMISSIONS)
+        } catch (_: Throwable) {
+          finish(false, false)
+        }
+      }
+    }
+
+    AsyncFunction("openHealthConnectSettings") {
+      val context = appContext.reactContext ?: return@AsyncFunction false
+      val sdkStatus = HealthConnectClient.getSdkStatus(context)
+
+      // When Health Connect needs an install/update, go directly to Play Store instead of old HC settings.
+      if (sdkStatus != HealthConnectClient.SDK_UNAVAILABLE_PROVIDER_UPDATE_REQUIRED) {
+        val settingsIntent = Intent(HealthConnectClient.ACTION_HEALTH_CONNECT_SETTINGS).apply {
+          addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+        }
+        try {
+          context.startActivity(settingsIntent)
+          return@AsyncFunction true
+        } catch (_: ActivityNotFoundException) {
+          // Fall through to Play Store listing for Health Connect.
+        } catch (_: Throwable) {
+          // Fall through to Play Store listing for Health Connect.
+        }
+      }
+
+      val marketIntent = Intent(
+        Intent.ACTION_VIEW,
+        Uri.parse("market://details?id=$HEALTH_CONNECT_PACKAGE"),
+      ).apply {
+        addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+      }
+      try {
+        context.startActivity(marketIntent)
+        return@AsyncFunction true
+      } catch (_: Throwable) {
+        // Fall through to HTTPS Play Store link.
+      }
+
+      val webIntent = Intent(
+        Intent.ACTION_VIEW,
+        Uri.parse("https://play.google.com/store/apps/details?id=$HEALTH_CONNECT_PACKAGE"),
+      ).apply {
+        addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+      }
+      try {
+        context.startActivity(webIntent)
+        true
+      } catch (_: Throwable) {
+        false
+      }
+    }
+
+    AsyncFunction("readWeightRecords") Coroutine { days: Int ->
+      val context = appContext.reactContext
+        ?: throw IllegalStateException("React context is unavailable")
+      if (HealthConnectClient.getSdkStatus(context) != HealthConnectClient.SDK_AVAILABLE) {
+        throw IllegalStateException("Health Connect is unavailable on this device")
+      }
+
+      val safeDays = days.coerceIn(1, 365)
+      val endTime = Instant.now()
+      // Pad startTime by 1 extra day so cross-timezone records whose zoneOffset-derived calendar date
+      // falls inside the JS local replaceWindow are never missed due to UTC offset differences.
+      val startTime = endTime.minus((safeDays + 1).toLong(), ChronoUnit.DAYS)
+      val client = HealthConnectClient.getOrCreate(context)
+      val results = mutableListOf<WeightRecord>()
+      var pageToken: String? = null
+
+      do {
+        val response = client.readRecords(
+          ReadRecordsRequest(
+            recordType = WeightRecord::class,
+            timeRangeFilter = TimeRangeFilter.between(startTime, endTime),
+            pageToken = pageToken,
+          ),
+        )
+        results.addAll(response.records)
+        pageToken = response.pageToken
+      } while (pageToken != null)
+
+      val systemZone = ZoneId.systemDefault()
+      results
+        .sortedBy { it.time }
+        .mapNotNull { record ->
+          val kg = record.weight.inKilograms
+          if (!kg.isFinite() || kg <= 0.0) return@mapNotNull null
+          val zone = record.zoneOffset ?: systemZone
+          val date = record.time.atZone(zone).toLocalDate().format(DateTimeFormatter.ISO_LOCAL_DATE)
+          val id = record.metadata.id.ifBlank { "hc-${record.time.toEpochMilli()}" }
+          mapOf<String, Any>(
+            "id" to id,
+            "date" to date,
+            "recordedAt" to record.time.toString(),
+            "weightKg" to (round(kg * 100.0) / 100.0),
+          )
+        }
+    }
+
+    AsyncFunction("writeWeightRecord") Coroutine { weightKg: Double, recordedAtIso: String? ->
+      val context = appContext.reactContext
+        ?: throw IllegalStateException("React context is unavailable")
+      if (HealthConnectClient.getSdkStatus(context) != HealthConnectClient.SDK_AVAILABLE) {
+        throw IllegalStateException("Health Connect is unavailable on this device")
+      }
+      if (!weightKg.isFinite() || weightKg < 20.0 || weightKg > 400.0) {
+        throw IllegalArgumentException("weightKg must be between 20 and 400")
+      }
+
+      val instant = if (!recordedAtIso.isNullOrBlank()) {
+        try {
+          Instant.parse(recordedAtIso)
+        } catch (_: Throwable) {
+          Instant.now()
+        }
+      } else {
+        Instant.now()
+      }
+
+      val systemZone = ZoneId.systemDefault()
+      val zoneOffset = systemZone.rules.getOffset(instant)
+      val roundedKg = round(weightKg * 100.0) / 100.0
+      val record = WeightRecord(
+        time = instant,
+        zoneOffset = zoneOffset,
+        weight = Mass.kilograms(roundedKg),
+        metadata = Metadata.manualEntry(),
+      )
+
+      val client = HealthConnectClient.getOrCreate(context)
+      val response = client.insertRecords(listOf(record))
+      val recordId = response.recordIdsList.firstOrNull()?.ifBlank { null }
+        ?: "hc-${instant.toEpochMilli()}"
+      val date = instant.atZone(zoneOffset).toLocalDate().format(DateTimeFormatter.ISO_LOCAL_DATE)
+
+      mapOf<String, Any>(
+        "id" to recordId,
+        "date" to date,
+        "recordedAt" to instant.toString(),
+        "weightKg" to roundedKg,
+      )
+    }
+  }
+}

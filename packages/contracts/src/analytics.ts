@@ -1,5 +1,5 @@
-import { roundKcal, roundMacro, shiftDateKey, sumMacros } from "./nutrition";
-import type { DateKey, FoodEntry } from "./schemas";
+import { ceilMacro, roundKcal, roundMacro, shiftDateKey, sumMacros } from "./nutrition";
+import type { DailyTargets, DateKey, FoodEntry } from "./schemas";
 
 export type DailyTrendPoint = {
   dateKey: DateKey;
@@ -99,5 +99,151 @@ export function computeDailySeriesWithEma(
     avgFat: loggedDays > 0 ? roundMacro(sumF / divisor) : 0,
     avgCarbs: loggedDays > 0 ? roundMacro(sumC / divisor) : 0,
     loggedDays,
+  };
+}
+
+export type ComplianceStatus = "empty" | "hit" | "under" | "over";
+
+export type MacroComplianceDay = {
+  dateKey: DateKey;
+  status: ComplianceStatus;
+};
+
+export type MacroMetricCompliance = {
+  avg: number;
+  target: number;
+  avgPctOfTarget: number;
+  compliantDays: number;
+  compliancePct: number;
+  days: MacroComplianceDay[];
+};
+
+export type MacroComplianceSummary = {
+  windowDays: number;
+  loggedDays: number;
+  overallCompliancePct: number;
+  kcal: MacroMetricCompliance;
+  protein: MacroMetricCompliance;
+  fat: MacroMetricCompliance;
+  carbs: MacroMetricCompliance;
+};
+
+function evaluateMetricDay(
+  actual: number,
+  target: number,
+  hasEntries: boolean,
+  bounds: { minRatio: number; maxRatio: number | null },
+): ComplianceStatus {
+  if (!hasEntries) return "empty";
+  const eps = 1e-9;
+  if (target <= 0) return actual > eps ? "over" : "hit";
+  const ratio = actual / target;
+  if (ratio + eps < bounds.minRatio) return "under";
+  if (bounds.maxRatio !== null && ratio - eps > bounds.maxRatio) return "over";
+  return "hit";
+}
+
+/**
+ * Computes 7-day or 30-day macro & calorie compliance against daily targets.
+ * Only eaten entries count; unlogged days are excluded from compliance percentages
+ * while still shown in the per-day status strip.
+ *
+ * Compliance bands:
+ * - Calories: 90%–110% of target
+ * - Protein: >= 90% of target (exceeding protein target counts as compliant)
+ * - Fat: 75%–115% of target
+ * - Carbs: 85%–115% of target
+ */
+export function computeMacroCompliance(
+  entries: readonly FoodEntry[],
+  targets: DailyTargets,
+  endDateKey: DateKey,
+  windowDays: 7 | 30 = 7,
+): MacroComplianceSummary {
+  const safeWindow = Math.max(1, Math.min(90, Math.floor(windowDays)));
+  const grouped = new Map<DateKey, FoodEntry[]>();
+  for (const entry of entries) {
+    if (entry.status === "planned") continue;
+    const list = grouped.get(entry.date);
+    if (list) list.push(entry);
+    else grouped.set(entry.date, [entry]);
+  }
+
+  const kcalDays: MacroComplianceDay[] = [];
+  const proteinDays: MacroComplianceDay[] = [];
+  const fatDays: MacroComplianceDay[] = [];
+  const carbsDays: MacroComplianceDay[] = [];
+
+  let loggedDays = 0;
+  let sumK = 0;
+  let sumP = 0;
+  let sumF = 0;
+  let sumC = 0;
+
+  let hitK = 0;
+  let hitP = 0;
+  let hitF = 0;
+  let hitC = 0;
+
+  for (let offset = -(safeWindow - 1); offset <= 0; offset += 1) {
+    const dateKey = shiftDateKey(endDateKey, offset);
+    const dayEntries = grouped.get(dateKey) ?? [];
+    const macros = dayEntries.length > 0 ? sumMacros(dayEntries) : { kcal: 0, protein: 0, fat: 0, carbs: 0 };
+    const hasLogged = dayEntries.length > 0 && macros.kcal > 0;
+
+    if (hasLogged) {
+      loggedDays += 1;
+      sumK += macros.kcal;
+      sumP += macros.protein;
+      sumF += macros.fat;
+      sumC += macros.carbs;
+    }
+
+    const kStatus = evaluateMetricDay(macros.kcal, targets.kcal, hasLogged, { minRatio: 0.9, maxRatio: 1.1 });
+    const pStatus = evaluateMetricDay(macros.protein, targets.protein, hasLogged, { minRatio: 0.9, maxRatio: null });
+    const fStatus = evaluateMetricDay(macros.fat, targets.fat, hasLogged, { minRatio: 0.75, maxRatio: 1.15 });
+    const cStatus = evaluateMetricDay(macros.carbs, targets.carbs, hasLogged, { minRatio: 0.85, maxRatio: 1.15 });
+
+    if (kStatus === "hit") hitK += 1;
+    if (pStatus === "hit") hitP += 1;
+    if (fStatus === "hit") hitF += 1;
+    if (cStatus === "hit") hitC += 1;
+
+    kcalDays.push({ dateKey, status: kStatus });
+    proteinDays.push({ dateKey, status: pStatus });
+    fatDays.push({ dateKey, status: fStatus });
+    carbsDays.push({ dateKey, status: cStatus });
+  }
+
+  const buildMetric = (
+    sum: number,
+    target: number,
+    compliantDays: number,
+    days: MacroComplianceDay[],
+    isKcal: boolean,
+  ): MacroMetricCompliance => {
+    const rawAvg = loggedDays > 0 ? sum / loggedDays : 0;
+    const avg = loggedDays > 0 ? (isKcal ? roundKcal(rawAvg) : ceilMacro(rawAvg)) : 0;
+    const avgPctOfTarget = target > 0 && loggedDays > 0 ? Math.round((rawAvg / target) * 100) : 0;
+    const compliancePct = loggedDays > 0 ? Math.round((compliantDays / loggedDays) * 100) : 0;
+    return { avg, target, avgPctOfTarget, compliantDays, compliancePct, days };
+  };
+
+  const kcal = buildMetric(sumK, targets.kcal, hitK, kcalDays, true);
+  const protein = buildMetric(sumP, targets.protein, hitP, proteinDays, false);
+  const fat = buildMetric(sumF, targets.fat, hitF, fatDays, false);
+  const carbs = buildMetric(sumC, targets.carbs, hitC, carbsDays, false);
+
+  const totalHits = kcal.compliantDays + protein.compliantDays + fat.compliantDays + carbs.compliantDays;
+  const overallCompliancePct = loggedDays > 0 ? Math.round((totalHits / (4 * loggedDays)) * 100) : 0;
+
+  return {
+    windowDays: safeWindow,
+    loggedDays,
+    overallCompliancePct,
+    kcal,
+    protein,
+    fat,
+    carbs,
   };
 }

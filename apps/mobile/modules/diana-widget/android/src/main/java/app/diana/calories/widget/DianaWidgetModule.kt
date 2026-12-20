@@ -11,12 +11,14 @@ class DianaWidgetModule : Module() {
       val context = appContext.reactContext ?: return@Function false
       DianaWidgetProvider.saveSnapshotJson(context, json)
       DianaWidgetProvider.updateAllWidgets(context)
+      DianaTrendWidgetProvider.updateAllWidgets(context)
       true
     }
 
     Function("reloadWidgets") {
       val context = appContext.reactContext ?: return@Function false
       DianaWidgetProvider.updateAllWidgets(context)
+      DianaTrendWidgetProvider.updateAllWidgets(context)
       true
     }
   }

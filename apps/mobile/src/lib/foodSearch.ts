@@ -17,7 +17,7 @@ import {
   type RemoteSourceStatus,
   type ServingOption,
 } from "@diana/contracts";
-import { lookupWebSqliteBarcode, searchWebSqliteFoods } from "./webSqliteFoods";
+import { getLocalSqliteFoodStats, lookupLocalSqliteBarcode, searchLocalSqliteFoods } from "./localSqliteFoods";
 
 const OFF_PL_BASE = "https://pl.openfoodfacts.org";
 const OFF_SEARCH_BASE = "https://search.openfoodfacts.org/search";
@@ -140,18 +140,36 @@ export async function searchRemotePolishFoods(
   options?: { enabled?: boolean; limit?: number },
 ): Promise<{ items: FoodItem[]; status: RemoteSourceStatus }> {
   const trimmed = query.trim();
-  if (!options?.enabled || trimmed.length < 2) {
+  const onlineEnabled = options?.enabled ?? true;
+  if (trimmed.length < 2) {
     return { items: [], status: "skipped" };
   }
   const limit = options?.limit ?? 20;
 
-  // 1. Try @diana/api BFF first (cached, fast, unified)
+  // 1. On native APK (Android/iOS), ALWAYS query the bundled offline on-device SQLite Polish DB first (~5ms),
+  // even if online Open Food Facts lookups are disabled in Settings.
+  if (Platform.OS !== "web") {
+    try {
+      const localHits = await searchLocalSqliteFoods(trimmed, limit);
+      if (localHits.length > 0) {
+        return { items: localHits, status: "ok" };
+      }
+    } catch {
+      // Fall through to BFF / online Open Food Facts if enabled.
+    }
+  }
+
+  if (!onlineEnabled) {
+    return { items: [], status: "skipped" };
+  }
+
+  // 2. Try @diana/api BFF if reachable (local dev / self-hosted server).
   const apiBase = resolveApiBaseUrl();
   if (!shouldSkipLocalBff(apiBase)) {
     try {
       const raw = await fetchJsonWithTimeout(
         `${apiBase}/api/foods/search?q=${encodeURIComponent(trimmed)}&limit=${limit}`,
-        2500,
+        1800,
       );
       const parsed = FoodSearchResponseSchema.safeParse(raw);
       if (parsed.success) {
@@ -159,19 +177,7 @@ export async function searchRemotePolishFoods(
         return { items: remoteOnly, status: parsed.data.sources.remoteStatus };
       }
     } catch {
-      // BFF not running locally; fall back directly to Open Food Facts Search-a-licious.
-    }
-  }
-
-  // 2. Try in-browser SQLite-WASM Polish food database (37,447 products, ~12ms offline on Web PWA)
-  if (Platform.OS === "web") {
-    try {
-      const wasmHits = await searchWebSqliteFoods(trimmed, limit);
-      if (wasmHits.length > 0) {
-        return { items: wasmHits, status: "ok" };
-      }
-    } catch {
-      // Fall through to Open Food Facts Search-a-licious.
+      // BFF not running; fall through directly to Open Food Facts Search-a-licious.
     }
   }
 
@@ -237,27 +243,27 @@ export async function lookupBarcodePolish(
   const clean = barcode.replace(/\D/g, "");
   if (clean.length < 4) return { item: null, status: "skipped" };
 
+  if (Platform.OS !== "web") {
+    try {
+      const localHit = await lookupLocalSqliteBarcode(clean);
+      if (localHit) {
+        return { item: localHit, status: "ok" };
+      }
+    } catch {
+      // Fall through to BFF / direct Open Food Facts lookup.
+    }
+  }
+
   const apiBase = resolveApiBaseUrl();
   if (!shouldSkipLocalBff(apiBase)) {
     try {
-      const raw = await fetchJsonWithTimeout(`${apiBase}/api/foods/barcode/${encodeURIComponent(clean)}`, 2500);
+      const raw = await fetchJsonWithTimeout(`${apiBase}/api/foods/barcode/${encodeURIComponent(clean)}`, 1800);
       const parsed = BarcodeLookupResponseSchema.safeParse(raw);
       if (parsed.success) {
         return { item: parsed.data.item, status: parsed.data.remoteStatus };
       }
     } catch {
       // Direct fallback below.
-    }
-  }
-
-  if (Platform.OS === "web") {
-    try {
-      const wasmHit = await lookupWebSqliteBarcode(clean);
-      if (wasmHit) {
-        return { item: wasmHit, status: "ok" };
-      }
-    } catch {
-      // Fall through to direct Open Food Facts lookup.
     }
   }
 
@@ -287,4 +293,107 @@ export async function lookupBarcodePolish(
 
 export function searchLocalPolishCatalog(query: string, customFoods: readonly FoodItem[], limit = 30): FoodItem[] {
   return searchFoodsLocally([...customFoods, ...POLISH_FOOD_STAPLES], query, limit);
+}
+
+export type FoodDatabaseStatus = {
+  source: "device-sqlite" | "bff-sqlite" | "online-off" | "staples-only";
+  productCount: number;
+  isCountExact: boolean;
+  staplesCount: number;
+  updatedAt: string | null;
+  checkedAt: string;
+  onlineReachable: boolean;
+};
+
+export async function getPolishFoodDatabaseStats(options?: {
+  forceRefresh?: boolean;
+  onlineEnabled?: boolean;
+}): Promise<FoodDatabaseStatus> {
+  const checkedAt = new Date().toISOString();
+  const staplesCount = POLISH_FOOD_STAPLES.length;
+  const forceRefresh = Boolean(options?.forceRefresh);
+  const onlineEnabled = options?.onlineEnabled ?? true;
+
+  // 1. On native APK (Android/iOS), inspect the bundled on-device SQLite database first.
+  if (Platform.OS !== "web") {
+    try {
+      const stats = await getLocalSqliteFoodStats(forceRefresh);
+      if (stats.available) {
+        return {
+          source: "device-sqlite",
+          productCount: stats.productCount,
+          isCountExact: true,
+          staplesCount,
+          updatedAt: stats.updatedAt,
+          checkedAt,
+          onlineReachable: onlineEnabled,
+        };
+      }
+    } catch {
+      // Fall through to BFF / live OFF check.
+    }
+  }
+
+  // 2. Check @diana/api BFF /api/health (only when online DB is enabled).
+  const apiBase = resolveApiBaseUrl();
+  if (onlineEnabled && !shouldSkipLocalBff(apiBase)) {
+    try {
+      const raw = (await fetchJsonWithTimeout(`${apiBase}/api/health`, 1800)) as {
+        ok?: boolean;
+        sqlite?: { available?: boolean; productCount?: number; importedAt?: string | null };
+      };
+      if (raw.ok && raw.sqlite?.available) {
+        return {
+          source: "bff-sqlite",
+          productCount: typeof raw.sqlite.productCount === "number" ? raw.sqlite.productCount : 0,
+          isCountExact: true,
+          staplesCount,
+          updatedAt: raw.sqlite.importedAt ?? null,
+          checkedAt,
+          onlineReachable: true,
+        };
+      }
+    } catch {
+      // BFF not reachable locally; continue to live OFF check.
+    }
+  }
+
+  // 3. Check live Open Food Facts Poland Search-a-licious reachability & catalog count (Web PWA & online fallback).
+  if (onlineEnabled) {
+    try {
+      const params = new URLSearchParams({
+        q: 'countries:"en:poland"',
+        page_size: "1",
+        fields: "code",
+      });
+      const payload = (await fetchJsonWithTimeout(
+        `${OFF_SEARCH_BASE}?${params.toString()}`,
+        4500,
+        offRequestHeaders(),
+      )) as { count?: unknown; is_count_exact?: unknown };
+      const count = typeof payload.count === "number" && Number.isFinite(payload.count) ? payload.count : 0;
+      const isCountExact = payload.is_count_exact === true;
+      return {
+        source: "online-off",
+        productCount: count,
+        isCountExact,
+        staplesCount,
+        updatedAt: checkedAt,
+        checkedAt,
+        onlineReachable: true,
+      };
+    } catch {
+      // Offline — staples only.
+    }
+  }
+
+  return {
+    source: "staples-only",
+    productCount: 0,
+    isCountExact: true,
+    staplesCount,
+    updatedAt: null,
+    checkedAt,
+    onlineReachable: false,
+  };
 }

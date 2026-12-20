@@ -5,7 +5,7 @@ import { Button, IconButton, Sheet, Tappable, Text, themedStyles, radius, space 
 
 export type CopyMoveMode = "copy" | "move";
 
-const HOURS: readonly Hour[] = Array.from({ length: 24 }, (_, i) => i as Hour);
+const DAYTIME_HOURS: readonly Hour[] = Array.from({ length: 18 }, (_, i) => (i + 6) as Hour);
 
 const useSt = themedStyles((c) => ({
   content: {
@@ -238,22 +238,24 @@ function CopyMoveSheetContent({
           ) : null}
 
           <View style={st.hourGrid}>
-            {HOURS.map((h) => {
-              const active = targetHour === h;
-              return (
-                <Tappable
-                  key={h}
-                  label={`Select hour ${formatHour(h)}`}
-                  selected={active}
-                  onPress={() => setTargetHour(h)}
-                  style={[st.hourPill, active ? st.hourPillActive : null]}
-                >
-                  <Text variant="smallStrong" color={active ? "primary" : "textBody"} tabular>
-                    {formatHour(h)}
-                  </Text>
-                </Tappable>
-              );
-            })}
+            {(typeof defaultHour === "number" && defaultHour < 6 ? [defaultHour, ...DAYTIME_HOURS] : DAYTIME_HOURS).map(
+              (h) => {
+                const active = targetHour === h;
+                return (
+                  <Tappable
+                    key={h}
+                    label={`Select hour ${formatHour(h)}`}
+                    selected={active}
+                    onPress={() => setTargetHour(h)}
+                    style={[st.hourPill, active ? st.hourPillActive : null]}
+                  >
+                    <Text variant="smallStrong" color={active ? "primary" : "textBody"} tabular>
+                      {formatHour(h)}
+                    </Text>
+                  </Tappable>
+                );
+              },
+            )}
           </View>
         </View>
       </ScrollView>

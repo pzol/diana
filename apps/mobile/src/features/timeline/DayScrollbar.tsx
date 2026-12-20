@@ -70,11 +70,13 @@ function barColorFor(adherence: CalorieAdherence, c: ReturnType<typeof useColors
 export function DayScrollbar({
   selectedDate,
   caloriesByDate,
+  plannedCaloriesByDate,
   targetKcal,
   onSelectDate,
 }: {
   selectedDate: DateKey;
   caloriesByDate: Readonly<Record<DateKey, number>>;
+  plannedCaloriesByDate?: Readonly<Record<DateKey, number>>;
   targetKcal: number;
   onSelectDate: (date: DateKey) => void;
 }) {
@@ -111,21 +113,56 @@ export function DayScrollbar({
         }
       }}
     >
-      <ScrollView ref={scrollRef} horizontal showsHorizontalScrollIndicator={false} contentContainerStyle={st.content}>
+      <ScrollView
+        ref={scrollRef}
+        horizontal
+        showsHorizontalScrollIndicator={false}
+        contentContainerStyle={st.content}
+        onContentSizeChange={() => {
+          const width = containerWidthRef.current;
+          if (width > 0) {
+            const x = Math.max(0, DAYS_BEFORE * ITEM_STRIDE + space.lg - width / 2 + ITEM_WIDTH / 2);
+            scrollRef.current?.scrollTo({ x, animated: false });
+          }
+        }}
+      >
         {days.map((dateKey) => {
           const d = parseDateKey(dateKey);
           const weekday = d.toLocaleDateString("en-GB", { weekday: "short" }).slice(0, 3);
           const dayNum = d.getDate();
           const kcal = caloriesByDate[dateKey] ?? 0;
+          const plannedKcal = plannedCaloriesByDate?.[dateKey] ?? 0;
+          const isPlannedOnly = kcal === 0 && plannedKcal > 0;
+          const plannedRemaining = targetKcal - plannedKcal;
+          const isPlannedHardOver = isPlannedOnly && targetKcal > 0 && plannedKcal > targetKcal * 1.05;
           const isSelected = dateKey === selectedDate;
           const isToday = dateKey === todayKey;
           const adherence = calorieAdherence(kcal, targetKcal);
+          const valueText =
+            kcal > 0
+              ? formatKcal(kcal)
+              : isPlannedOnly
+                ? plannedRemaining < 0
+                  ? `+${formatKcal(Math.abs(plannedRemaining))}`
+                  : formatKcal(plannedRemaining)
+                : "—";
+          const valueColor =
+            kcal > 0 ? "textBody" : isPlannedHardOver ? "danger" : isPlannedOnly ? "warning" : "textSubtle";
+          const indicatorColor = isPlannedHardOver ? c.danger : isPlannedOnly ? c.warning : barColorFor(adherence, c);
 
           return (
             <Tappable
               key={dateKey}
               selected={isSelected}
-              label={`${weekday} ${dayNum}, ${kcal} calories`}
+              label={
+                isPlannedOnly
+                  ? plannedRemaining < 0
+                    ? `${weekday} ${dayNum}, ${plannedKcal} planned calories, ${Math.abs(plannedRemaining)} over target`
+                    : `${weekday} ${dayNum}, ${plannedKcal} planned calories, ${plannedRemaining} remaining`
+                  : plannedKcal > 0
+                    ? `${weekday} ${dayNum}, ${kcal} calories logged, ${plannedKcal} planned`
+                    : `${weekday} ${dayNum}, ${kcal} calories`
+              }
               onPress={() => onSelectDate(dateKey)}
               style={[st.cell, isToday && !isSelected ? st.todayCell : null, isSelected ? st.selectedCell : null]}
             >
@@ -135,10 +172,10 @@ export function DayScrollbar({
               <Text variant="bodyStrong" color={isSelected ? "primary" : "text"} tabular>
                 {dayNum}
               </Text>
-              <Text variant="caption" color={kcal > 0 ? "textBody" : "textSubtle"} numberOfLines={1} tabular>
-                {kcal > 0 ? formatKcal(kcal) : "—"}
+              <Text variant="caption" color={valueColor} numberOfLines={1} tabular>
+                {valueText}
               </Text>
-              <View style={[st.bar, { backgroundColor: barColorFor(adherence, c) }]} />
+              <View style={[st.bar, { backgroundColor: indicatorColor }]} />
             </Tappable>
           );
         })}

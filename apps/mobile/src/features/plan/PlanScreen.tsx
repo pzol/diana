@@ -1,4 +1,4 @@
-import { useMemo, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import { ScrollView, View } from "react-native";
 import { router } from "expo-router";
 import {
@@ -9,7 +9,9 @@ import {
   shiftDateKey,
   toDateKey,
   type DateKey,
+  type SavedMeal,
 } from "@diana/contracts";
+import { SwipeToDeleteRow } from "@/features/timeline/SwipeToDeleteRow";
 import { dayMacros, dayPlannedMacros, extractFrequentMeals, type FrequentMealBundle } from "@/store/foodLogEngine";
 import { foodLogActions, useFoodLog } from "@/store/foodLogStore";
 import {
@@ -41,7 +43,7 @@ const useSt = themedStyles((c) => ({
   content: {
     paddingHorizontal: space.lg,
     paddingTop: space.xs,
-    paddingBottom: space.xxxl,
+    paddingBottom: 96,
     gap: space.md,
   },
   quickCard: {
@@ -133,7 +135,26 @@ const useSt = themedStyles((c) => ({
     justifyContent: "center",
     gap: 4,
   },
+  undoBar: {
+    position: "absolute",
+    left: space.lg,
+    right: space.lg,
+    bottom: space.md,
+    flexDirection: "row",
+    alignItems: "center",
+    justifyContent: "space-between",
+    gap: space.sm,
+    paddingHorizontal: space.md,
+    paddingVertical: space.sm,
+    borderRadius: radius.lg,
+    backgroundColor: c.surface,
+    borderWidth: 1,
+    borderColor: c.borderStrong,
+  },
 }));
+
+type UndoMealAction =
+  { kind: "saved"; meal: SavedMeal; label: string } | { kind: "hidden"; signature: string; label: string };
 
 export function PlanScreen() {
   const st = useSt();
@@ -149,6 +170,35 @@ export function PlanScreen() {
   const frequentMeals = useMemo(() => extractFrequentMeals(state, 15), [state]);
   const [notice, setNotice] = useState<{ text: string; openDate: DateKey } | null>(null);
   const [editDraft, setEditDraft] = useState<EditMealDraft | null>(null);
+  const [undoAction, setUndoAction] = useState<UndoMealAction | null>(null);
+  const undoTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+
+  useEffect(() => {
+    return () => {
+      if (undoTimerRef.current) clearTimeout(undoTimerRef.current);
+    };
+  }, []);
+
+  const scheduleUndo = (action: UndoMealAction) => {
+    setUndoAction(action);
+    if (undoTimerRef.current) clearTimeout(undoTimerRef.current);
+    undoTimerRef.current = setTimeout(() => {
+      setUndoAction(null);
+    }, 4500);
+  };
+
+  const handleRemoveOrHideBundle = (bundle: FrequentMealBundle) => {
+    if (bundle.saved && bundle.savedMealId) {
+      const existing = state.savedMeals.find((m) => m.id === bundle.savedMealId);
+      foodLogActions.deleteSavedMeal(bundle.savedMealId);
+      if (existing) {
+        scheduleUndo({ kind: "saved", meal: existing, label: `Deleted "${bundle.title}"` });
+      }
+    } else {
+      foodLogActions.hideFrequentMeal(bundle.signature);
+      scheduleUndo({ kind: "hidden", signature: bundle.signature, label: `Hidden "${bundle.title}"` });
+    }
+  };
 
   const handlePlanRoutine = (label: string, dates: readonly DateKey[], openDate: DateKey) => {
     const count = foodLogActions.planRoutineForDates({ dates, bundles: frequentMeals });
@@ -300,7 +350,7 @@ export function PlanScreen() {
         <View style={st.sectionHeader}>
           <Heading level={3}>Frequent Meals ({frequentMeals.length})</Heading>
           <Text variant="caption" color="textMuted">
-            Sorted by times logged
+            Swipe left to delete / hide
           </Text>
         </View>
 
@@ -315,86 +365,121 @@ export function PlanScreen() {
           frequentMeals.map((bundle) => {
             const ingredients = bundle.items.map((item) => item.name).join(" · ");
             return (
-              <Card key={bundle.id} style={st.mealCard}>
-                <View style={st.mealTop}>
-                  <View style={{ flex: 1, gap: 4 }}>
-                    <View style={st.mealTitleRow}>
-                      <Heading level={3}>
-                        {bundle.title} · {formatHour(bundle.typicalHour)}
-                      </Heading>
-                      {bundle.saved ? <Badge label="Saved" tone="success" /> : null}
-                      {bundle.timesLogged > 0 ? (
-                        <Badge
-                          label={`${bundle.timesLogged}× used`}
-                          tone={bundle.timesLogged >= 3 ? "primary" : "neutral"}
-                        />
-                      ) : null}
+              <SwipeToDeleteRow
+                key={bundle.id}
+                itemLabel={bundle.title}
+                actionLabel={bundle.saved ? "Delete" : "Hide"}
+                actionIcon={bundle.saved ? "trash" : "eyeOff"}
+                tone={bundle.saved ? "danger" : "warning"}
+                cornerRadius={radius.lg}
+                onDelete={() => handleRemoveOrHideBundle(bundle)}
+              >
+                <Card style={st.mealCard}>
+                  <View style={st.mealTop}>
+                    <View style={{ flex: 1, gap: 4 }}>
+                      <View style={st.mealTitleRow}>
+                        <Heading level={3}>
+                          {bundle.title} · {formatHour(bundle.typicalHour)}
+                        </Heading>
+                        {bundle.saved ? <Badge label="Saved" tone="success" /> : null}
+                        {bundle.timesLogged > 0 ? (
+                          <Badge
+                            label={`${bundle.timesLogged}× used`}
+                            tone={bundle.timesLogged >= 3 ? "primary" : "neutral"}
+                          />
+                        ) : null}
+                      </View>
+                      <Text variant="small" color="textMuted">
+                        {ingredients}
+                      </Text>
                     </View>
-                    <Text variant="small" color="textMuted">
-                      {ingredients}
-                    </Text>
+                    <View style={{ alignItems: "flex-end", gap: 4 }}>
+                      <Text variant="h3" color="primary" tabular>
+                        {formatKcal(bundle.totals.kcal)} kcal
+                      </Text>
+                      <Button
+                        title={bundle.saved ? "Edit" : "Save / Edit"}
+                        icon="pencil"
+                        variant="outline"
+                        size="sm"
+                        onPress={() => setEditDraft({ kind: "bundle", bundle })}
+                      />
+                    </View>
                   </View>
-                  <View style={{ alignItems: "flex-end", gap: 4 }}>
-                    <Text variant="h3" color="primary" tabular>
-                      {formatKcal(bundle.totals.kcal)} kcal
-                    </Text>
-                    <Button
-                      title={bundle.saved ? "Edit" : "Save / Edit"}
-                      icon="pencil"
-                      variant="outline"
-                      size="sm"
-                      onPress={() => setEditDraft({ kind: "bundle", bundle })}
+
+                  <View style={st.macroRow}>
+                    <Badge label={`P ${formatGrams(bundle.totals.protein)}g`} tone="protein" />
+                    <Badge label={`F ${formatGrams(bundle.totals.fat)}g`} tone="fat" />
+                    <Badge label={`C ${formatGrams(bundle.totals.carbs)}g`} tone="carbs" />
+                    <Badge
+                      label={`${bundle.items.length} ${bundle.items.length === 1 ? "item" : "items"}`}
+                      tone="neutral"
                     />
                   </View>
-                </View>
 
-                <View style={st.macroRow}>
-                  <Badge label={`P ${formatGrams(bundle.totals.protein)}g`} tone="protein" />
-                  <Badge label={`F ${formatGrams(bundle.totals.fat)}g`} tone="fat" />
-                  <Badge label={`C ${formatGrams(bundle.totals.carbs)}g`} tone="carbs" />
-                  <Badge
-                    label={`${bundle.items.length} ${bundle.items.length === 1 ? "item" : "items"}`}
-                    tone="neutral"
-                  />
-                </View>
-
-                <View style={st.perMealActions}>
-                  <Tappable
-                    label={`Plan ${bundle.title} for today`}
-                    onPress={() => handlePlanSingle(bundle, "Today", [todayKey], todayKey)}
-                    style={st.pillBtn}
-                  >
-                    <Icon name="plus" size={14} color="primary" />
-                    <Text variant="caption" color="primary">
-                      Today
-                    </Text>
-                  </Tappable>
-                  <Tappable
-                    label={`Plan ${bundle.title} for tomorrow`}
-                    onPress={() => handlePlanSingle(bundle, "Tomorrow", [tomorrowKey], tomorrowKey)}
-                    style={st.pillBtn}
-                  >
-                    <Icon name="plus" size={14} color="primary" />
-                    <Text variant="caption" color="primary">
-                      Tomorrow
-                    </Text>
-                  </Tappable>
-                  <Tappable
-                    label={`Plan ${bundle.title} for whole week`}
-                    onPress={() => handlePlanSingle(bundle, "the whole week", weekDates, tomorrowKey)}
-                    style={st.pillBtn}
-                  >
-                    <Icon name="plan" size={14} color="primary" />
-                    <Text variant="caption" color="primary">
-                      Whole Week
-                    </Text>
-                  </Tappable>
-                </View>
-              </Card>
+                  <View style={st.perMealActions}>
+                    <Tappable
+                      label={`Plan ${bundle.title} for today`}
+                      onPress={() => handlePlanSingle(bundle, "Today", [todayKey], todayKey)}
+                      style={st.pillBtn}
+                    >
+                      <Icon name="plus" size={14} color="primary" />
+                      <Text variant="caption" color="primary">
+                        Today
+                      </Text>
+                    </Tappable>
+                    <Tappable
+                      label={`Plan ${bundle.title} for tomorrow`}
+                      onPress={() => handlePlanSingle(bundle, "Tomorrow", [tomorrowKey], tomorrowKey)}
+                      style={st.pillBtn}
+                    >
+                      <Icon name="plus" size={14} color="primary" />
+                      <Text variant="caption" color="primary">
+                        Tomorrow
+                      </Text>
+                    </Tappable>
+                    <Tappable
+                      label={`Plan ${bundle.title} for whole week`}
+                      onPress={() => handlePlanSingle(bundle, "the whole week", weekDates, tomorrowKey)}
+                      style={st.pillBtn}
+                    >
+                      <Icon name="plan" size={14} color="primary" />
+                      <Text variant="caption" color="primary">
+                        Whole Week
+                      </Text>
+                    </Tappable>
+                  </View>
+                </Card>
+              </SwipeToDeleteRow>
             );
           })
         )}
       </ScrollView>
+
+      {undoAction ? (
+        <View style={st.undoBar}>
+          <Text variant="smallStrong" numberOfLines={1} style={{ flex: 1 }}>
+            {undoAction.label}
+          </Text>
+          <Button
+            title="Undo"
+            variant="secondary"
+            size="sm"
+            onPress={() => {
+              if (undoTimerRef.current) {
+                clearTimeout(undoTimerRef.current);
+                undoTimerRef.current = null;
+              }
+              if (undoAction.kind === "saved") {
+                foodLogActions.saveMeal(undoAction.meal);
+              } else {
+                foodLogActions.unhideFrequentMeal(undoAction.signature);
+              }
+              setUndoAction(null);
+            }}
+          />
+        </View>
+      ) : null}
 
       <EditMealSheet
         draft={editDraft}

@@ -3,6 +3,7 @@ import { ScrollView, View } from "react-native";
 import { router } from "expo-router";
 import {
   computeDailySeriesWithEma,
+  computeDynamicTdee,
   daysBetweenDateKeys,
   formatKcal,
   GOAL_PRIORITY_META,
@@ -16,7 +17,10 @@ import { dayMacros } from "@/store/foodLogEngine";
 import { foodLogActions, useFoodLog } from "@/store/foodLogStore";
 import { Badge, Button, Card, Heading, IconButton, Screen, Tappable, Text, themedStyles, radius, space } from "@/ui";
 import { CalorieEmaChart } from "./CalorieEmaChart";
+import { DynamicTdeeCard } from "./DynamicTdeeCard";
+import { MacroComplianceCard } from "./MacroComplianceCard";
 import { WeeklyMacrosChart } from "./WeeklyMacrosChart";
+import { WeightTrendCard } from "./WeightTrendCard";
 
 const useSt = themedStyles((c) => ({
   header: {
@@ -68,6 +72,18 @@ export function DashboardScreen() {
     () => computeDailySeriesWithEma(state.entries, todayKey, 7).latestEmaKcal,
     [state.entries, todayKey],
   );
+  const dynamicTdee = useMemo(
+    () =>
+      computeDynamicTdee({
+        entries: state.entries,
+        weightEntries: state.weightEntries,
+        todayKey,
+        goalPlan: state.goalPlan,
+        targets: state.targets,
+      }),
+    [state.entries, state.weightEntries, todayKey, state.goalPlan, state.targets],
+  );
+  const dynamicTargetKcal = dynamicTdee.status === "ready" ? dynamicTdee.suggestedTargetKcal : null;
 
   const goalPlan = state.goalPlan;
   const goalDaysLeft = goalPlan ? daysBetweenDateKeys(todayKey, goalPlan.targetDate) : 0;
@@ -78,8 +94,9 @@ export function DashboardScreen() {
         year: "numeric",
       })
     : "";
-  const emaDiffFromPlan =
-    goalPlan && emaLatestKcal !== null ? Math.round(emaLatestKcal - goalPlan.plannedTargets.kcal) : null;
+  const goalDailyDelta = goalPlan ? state.targets.kcal - goalPlan.estimatedMaintenanceKcal : 0;
+  const goalWeeklyRateKg = goalPlan ? Math.round(((goalDailyDelta * 7) / 7700) * 100) / 100 : 0;
+  const emaDiffFromPlan = goalPlan && emaLatestKcal !== null ? Math.round(emaLatestKcal - state.targets.kcal) : null;
 
   const todayFormatted = parseDateKey(todayKey).toLocaleDateString("en-GB", {
     weekday: "long",
@@ -111,8 +128,17 @@ export function DashboardScreen() {
 
       <ScrollView contentContainerStyle={st.content}>
         <Tappable label="Open today's food log" onPress={() => openFoodLogFor(todayKey)}>
-          <MacroSummaryCard totals={todayTotals} targets={state.targets} />
+          <MacroSummaryCard totals={todayTotals} targets={state.targets} dynamicTargetKcal={dynamicTargetKcal} />
         </Tappable>
+
+        <WeightTrendCard
+          weightEntries={state.weightEntries}
+          healthConnectEnabled={state.healthConnectEnabled}
+          lastSyncedAt={state.healthConnectLastSyncedAt}
+          onPressManage={() => router.navigate("/more")}
+        />
+
+        <DynamicTdeeCard tdee={dynamicTdee} goalPlan={goalPlan} onPressSyncWeight={() => router.navigate("/more")} />
 
         {goalPlan ? (
           <Card style={{ gap: space.sm }}>
@@ -136,8 +162,16 @@ export function DashboardScreen() {
 
             <View style={st.badgeRow}>
               <Badge
-                label={goalDirectionLabel(goalPlan)}
-                tone={goalPlan.dailyDeltaKcal < 0 ? "primary" : goalPlan.dailyDeltaKcal > 0 ? "success" : "neutral"}
+                label={
+                  goalDailyDelta < -50
+                    ? Math.abs(goalWeeklyRateKg) > 0.75
+                      ? "Aggressive Cut"
+                      : "Steady Cut"
+                    : goalDailyDelta > 50
+                      ? "Lean Bulk"
+                      : goalDirectionLabel(goalPlan)
+                }
+                tone={goalDailyDelta < 0 ? "primary" : goalDailyDelta > 0 ? "success" : "neutral"}
               />
               <Badge label={GOAL_PRIORITY_META[goalPlan.priority].shortLabel} tone="primary" />
               <Badge
@@ -154,11 +188,11 @@ export function DashboardScreen() {
                   DAILY GOAL
                 </Text>
                 <Text variant="bodyStrong" color="primary" tabular>
-                  {formatKcal(goalPlan.plannedTargets.kcal)} kcal
+                  {formatKcal(state.targets.kcal)} kcal
                 </Text>
                 <Text variant="caption" color="textSubtle" tabular>
-                  {goalPlan.dailyDeltaKcal >= 0 ? "+" : ""}
-                  {formatKcal(goalPlan.dailyDeltaKcal)} / day
+                  {goalDailyDelta >= 0 ? "+" : ""}
+                  {formatKcal(goalDailyDelta)} / day
                 </Text>
               </View>
 
@@ -167,8 +201,8 @@ export function DashboardScreen() {
                   TARGET PACE
                 </Text>
                 <Text variant="bodyStrong" tabular>
-                  {goalPlan.weeklyRateKg >= 0 ? "+" : ""}
-                  {goalPlan.weeklyRateKg.toFixed(2)} kg/wk
+                  {goalWeeklyRateKg >= 0 ? "+" : ""}
+                  {goalWeeklyRateKg.toFixed(2)} kg/wk
                 </Text>
                 <Text variant="caption" color="textSubtle" tabular>
                   Maint. ~{formatKcal(goalPlan.estimatedMaintenanceKcal)}
@@ -199,9 +233,9 @@ export function DashboardScreen() {
             </View>
 
             <View style={st.badgeRow}>
-              <Badge label={`P ${goalPlan.plannedTargets.protein}g`} tone="protein" />
-              <Badge label={`F ${goalPlan.plannedTargets.fat}g`} tone="fat" />
-              <Badge label={`C ${goalPlan.plannedTargets.carbs}g`} tone="carbs" />
+              <Badge label={`P ${state.targets.protein}g`} tone="protein" />
+              <Badge label={`F ${state.targets.fat}g`} tone="fat" />
+              <Badge label={`C ${state.targets.carbs}g`} tone="carbs" />
             </View>
           </Card>
         ) : (
@@ -228,23 +262,12 @@ export function DashboardScreen() {
 
         <WeeklyMacrosChart entries={state.entries} endDateKey={todayKey} onSelectDate={openFoodLogFor} />
 
-        <Card style={{ gap: space.sm }}>
-          <View style={st.sectionRow}>
-            <View style={{ flex: 1 }}>
-              <Heading level={3}>Calorie Calendar</Heading>
-              <Text variant="small" color="textMuted">
-                Inspect every day&apos;s calories at a glance or copy a full day.
-              </Text>
-            </View>
-            <Button
-              title="Open"
-              icon="calendar"
-              variant="secondary"
-              size="sm"
-              onPress={() => router.push("/calendar")}
-            />
-          </View>
-        </Card>
+        <MacroComplianceCard
+          entries={state.entries}
+          targets={state.targets}
+          endDateKey={todayKey}
+          onSelectDate={openFoodLogFor}
+        />
       </ScrollView>
     </Screen>
   );

@@ -30,6 +30,7 @@ const ICONS = {
   bookmark: "bookmark-plus-outline",
   bookmarkCheck: "bookmark-check-outline",
   trash: "trash-can-outline",
+  eyeOff: "eye-off-outline",
   dots: "dots-horizontal",
   pencil: "pencil-outline",
   food: "silverware-fork-knife",
@@ -38,6 +39,9 @@ const ICONS = {
   moon: "weather-night",
   phone: "cellphone",
   database: "database-search-outline",
+  download: "download-outline",
+  upload: "upload-outline",
+  refresh: "refresh",
   sparkle: "creation-outline",
   selectAll: "checkbox-multiple-marked-outline",
 } as const satisfies Record<string, Glyph>;

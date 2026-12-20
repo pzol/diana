@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef, useState } from "react";
+import { useEffect, useMemo, useRef, useState, type ComponentRef } from "react";
 import { ActivityIndicator, Keyboard, ScrollView, View } from "react-native";
 import {
   computeEntryNutrition,
@@ -40,7 +40,7 @@ import {
   space,
 } from "@/ui";
 
-const HOURS: readonly Hour[] = Array.from({ length: 24 }, (_, i) => i as Hour);
+const MEAL_HOURS: readonly Hour[] = Array.from({ length: 18 }, (_, i) => (i + 6) as Hour);
 
 const useSt = themedStyles((c) => ({
   content: {
@@ -161,7 +161,28 @@ function EditMealSheetContent({
   const initialBundle = draft.kind === "bundle" ? draft.bundle : null;
 
   const [title, setTitle] = useState(initialBundle?.title ?? "");
-  const [hour, setHour] = useState<Hour>(initialBundle?.typicalHour ?? 8);
+  const initialHour: Hour = initialBundle?.typicalHour ?? 8;
+  const [hour, setHour] = useState<Hour>(initialHour);
+  const hourScrollRef = useRef<ComponentRef<typeof ScrollView>>(null);
+  const hourStripWidthRef = useRef(0);
+  const hourContentWidthRef = useRef(0);
+  const activeHourLayoutRef = useRef<{ x: number; width: number } | null>(null);
+  const didScrollToHourRef = useRef(false);
+
+  const visibleHours = initialHour < 6 ? [initialHour, ...MEAL_HOURS] : MEAL_HOURS;
+
+  const tryScrollToActiveHour = () => {
+    if (didScrollToHourRef.current) return;
+    const layout = activeHourLayoutRef.current;
+    const viewportW = hourStripWidthRef.current;
+    const contentW = hourContentWidthRef.current;
+    if (!layout || viewportW <= 0 || contentW < layout.x + layout.width) return;
+    didScrollToHourRef.current = true;
+    const targetX = Math.max(0, layout.x - viewportW / 2 + layout.width / 2);
+    requestAnimationFrame(() => {
+      hourScrollRef.current?.scrollTo({ x: targetX, animated: false });
+    });
+  };
   const [items, setItems] = useState<SavedMealItem[]>(() =>
     initialBundle
       ? initialBundle.items.map((item) => ({
@@ -362,7 +383,19 @@ function EditMealSheetContent({
   };
 
   if (scannerOpen) {
-    return <BarcodeScannerSheet visible onClose={() => setScannerOpen(false)} onFoodFound={(food) => addFood(food)} />;
+    return (
+      <BarcodeScannerSheet
+        visible
+        onClose={() => {
+          didScrollToHourRef.current = false;
+          setScannerOpen(false);
+        }}
+        onFoodFound={(food) => {
+          didScrollToHourRef.current = false;
+          addFood(food);
+        }}
+      />
+    );
   }
 
   return (
@@ -416,21 +449,48 @@ function EditMealSheetContent({
             <Text variant="smallStrong" color="textMuted">
               DEFAULT HOUR
             </Text>
-            <ScrollView horizontal showsHorizontalScrollIndicator={false} contentContainerStyle={st.hourStrip}>
-              {HOURS.map((h) => {
+            <ScrollView
+              ref={hourScrollRef}
+              horizontal
+              showsHorizontalScrollIndicator={false}
+              contentContainerStyle={st.hourStrip}
+              onLayout={(e) => {
+                hourStripWidthRef.current = e.nativeEvent.layout.width;
+                tryScrollToActiveHour();
+              }}
+              onContentSizeChange={(w) => {
+                hourContentWidthRef.current = w;
+                tryScrollToActiveHour();
+              }}
+            >
+              {visibleHours.map((h) => {
                 const active = hour === h;
                 return (
-                  <Tappable
+                  <View
                     key={h}
-                    label={`Set meal hour to ${formatHour(h)}`}
-                    selected={active}
-                    onPress={() => setHour(h)}
-                    style={[st.hourChip, active ? st.hourChipActive : null]}
+                    onLayout={
+                      active
+                        ? (e) => {
+                            activeHourLayoutRef.current = {
+                              x: e.nativeEvent.layout.x,
+                              width: e.nativeEvent.layout.width,
+                            };
+                            tryScrollToActiveHour();
+                          }
+                        : undefined
+                    }
                   >
-                    <Text variant="caption" color={active ? "primary" : "textBody"} tabular>
-                      {formatHour(h)}
-                    </Text>
-                  </Tappable>
+                    <Tappable
+                      label={`Set meal hour to ${formatHour(h)}`}
+                      selected={active}
+                      onPress={() => setHour(h)}
+                      style={[st.hourChip, active ? st.hourChipActive : null]}
+                    >
+                      <Text variant="caption" color={active ? "primary" : "textBody"} tabular>
+                        {formatHour(h)}
+                      </Text>
+                    </Tappable>
+                  </View>
                 );
               })}
             </ScrollView>

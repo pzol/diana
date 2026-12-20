@@ -1,0 +1,34 @@
+import type { HealthConnectPermissions, HealthConnectSdkStatus, HealthConnectWeightRecord } from "./index";
+
+export type { HealthConnectPermissions, HealthConnectSdkStatus, HealthConnectWeightRecord };
+
+export function isHealthConnectModuleAvailable(): boolean {
+  return false;
+}
+
+export async function getSdkStatus(): Promise<HealthConnectSdkStatus> {
+  return "unavailable";
+}
+
+export async function hasWeightPermissions(): Promise<HealthConnectPermissions> {
+  return { read: false, write: false };
+}
+
+export async function requestWeightPermissions(): Promise<HealthConnectPermissions> {
+  return { read: false, write: false };
+}
+
+export async function openHealthConnectSettings(): Promise<boolean> {
+  return false;
+}
+
+export async function readWeightRecords(_days = 30): Promise<HealthConnectWeightRecord[]> {
+  return [];
+}
+
+export async function writeWeightRecord(
+  _weightKg: number,
+  _recordedAtIso?: string,
+): Promise<HealthConnectWeightRecord | null> {
+  return null;
+}

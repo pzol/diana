@@ -55,6 +55,13 @@ test("computeWidgetSnapshot returns zeroes on an empty day", () => {
     carbs: 0,
     carbsTarget: 190,
     carbsPct: 0,
+    kcalAvg7d: null,
+    dynamicTdeeKcal: null,
+    weightScaleKg: null,
+    weightTrendKg: null,
+    weightDelta7dKg: null,
+    weightTrendPoints: [],
+    weightScalePoints: [],
     updatedAt: "2026-12-20T09:00:00.000Z",
   });
 });
@@ -134,6 +141,42 @@ test("computeWidgetSnapshot handles zero targets safely without NaN or Infinity"
   assert.equal(snap.fatPct, 0);
   assert.equal(snap.carbsPct, 0);
   assert.equal(JSON.parse(serializeWidgetSnapshot(snap)).kcal, 500);
+});
+
+test("computeWidgetSnapshot includes 7d calorie average and weight trend sparkline data", () => {
+  const snap = computeWidgetSnapshot({
+    entries: [
+      makeEntry({ id: "d1", date: "2026-12-19", kcal: 1900 }),
+      makeEntry({ id: "d2", date: "2026-12-20", kcal: 1700 }),
+    ],
+    targets: { kcal: 2000, protein: 160, fat: 65, carbs: 200 },
+    dateKey: "2026-12-20",
+    weightEntries: [
+      {
+        id: "w1",
+        date: "2026-12-13",
+        recordedAt: "2026-12-13T07:00:00.000Z",
+        weightKg: 82.0,
+        source: "health-connect",
+      },
+      {
+        id: "w2",
+        date: "2026-12-20",
+        recordedAt: "2026-12-20T07:00:00.000Z",
+        weightKg: 81.2,
+        source: "health-connect",
+      },
+    ],
+    updatedAt: "2026-12-20T12:00:00.000Z",
+  });
+
+  assert.equal(snap.kcal, 1700);
+  assert.equal(snap.kcalAvg7d, 1800);
+  assert.equal(snap.weightScaleKg, 81.2);
+  assert.ok(snap.weightTrendKg !== null && snap.weightTrendKg < 82.0);
+  assert.ok(snap.weightDelta7dKg !== null && snap.weightDelta7dKg < 0);
+  assert.equal(snap.weightTrendPoints.length, 2);
+  assert.equal(snap.weightScalePoints.length, 2);
 });
 
 test("parseWidgetScanParam accepts truthy widget deep-link scan values", () => {

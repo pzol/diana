@@ -54,7 +54,7 @@ import { BarcodeScannerSheet } from "./BarcodeScannerSheet";
 
 type EntryMode = "search" | "quick" | "custom";
 
-const HOURS: readonly Hour[] = Array.from({ length: 24 }, (_, i) => i as Hour);
+const DAYTIME_HOURS: readonly Hour[] = Array.from({ length: 18 }, (_, i) => (i + 6) as Hour);
 
 const useSt = themedStyles((c) => ({
   topBar: {
@@ -540,7 +540,8 @@ function AddFoodSheetContent({
 
   const searchSeqRef = useRef(0);
   const trimmedQuery = query.trim();
-  const shouldFetchRemote = visible && mode === "search" && onlineFoodDbEnabled && trimmedQuery.length >= 2;
+  const canQueryCatalog = Platform.OS !== "web" || onlineFoodDbEnabled;
+  const shouldFetchRemote = visible && mode === "search" && canQueryCatalog && trimmedQuery.length >= 2;
 
   const scrollResultsToTop = useCallback(() => {
     const node = resultsScrollRef.current;
@@ -577,14 +578,14 @@ function AddFoodSheetContent({
     const seq = ++searchSeqRef.current;
     const activeQuery = trimmedQuery;
     const timer = setTimeout(() => {
-      void searchRemotePolishFoods(activeQuery, { enabled: true, limit: 15 }).then((res) => {
+      void searchRemotePolishFoods(activeQuery, { enabled: onlineFoodDbEnabled, limit: 15 }).then((res) => {
         if (searchSeqRef.current !== seq) return;
         setRemoteState({ forQuery: activeQuery, items: res.items, status: res.status });
       });
     }, 240);
 
     return () => clearTimeout(timer);
-  }, [shouldFetchRemote, trimmedQuery]);
+  }, [shouldFetchRemote, trimmedQuery, onlineFoodDbEnabled]);
 
   const remoteLoading = shouldFetchRemote && remoteState.forQuery !== trimmedQuery;
   const remoteItems = shouldFetchRemote && remoteState.forQuery === trimmedQuery ? remoteState.items : [];
@@ -836,8 +837,8 @@ function AddFoodSheetContent({
               <Badge label={`Carbs ${formatGrams(nutrition.carbs)}g`} tone="carbs" />
             </View>
             <Text variant="caption" color="textMuted" tabular>
-              Per 100g: {food.per100g.kcal} kcal · P {food.per100g.protein}g · F {food.per100g.fat}g · C{" "}
-              {food.per100g.carbs}g
+              Per 100g: {formatKcal(food.per100g.kcal)} kcal · P {formatGrams(food.per100g.protein)}g · F{" "}
+              {formatGrams(food.per100g.fat)}g · C {formatGrams(food.per100g.carbs)}g
             </Text>
           </Card>
 
@@ -863,7 +864,11 @@ function AddFoodSheetContent({
                     style={[st.presetChip, active ? st.presetChipActive : null]}
                   >
                     <Text variant="smallStrong" color={active ? "primary" : "textBody"}>
-                      {opt.id === "g" ? "grams (g)" : `${opt.label} (${opt.grams}g)`}
+                      {opt.id === "g" && Math.abs(opt.grams - 1) < 0.01
+                        ? "grams (g)"
+                        : new RegExp(`(^|\\D)${opt.grams}(?:[.,]0+)?\\s*g\\b`, "i").test(opt.label)
+                          ? opt.label
+                          : `${opt.label} (${opt.grams}g)`}
                     </Text>
                   </Tappable>
                 );
@@ -940,7 +945,7 @@ function AddFoodSheetContent({
       {!isEnteringFood ? (
         <View style={st.topBar}>
           <ScrollView horizontal showsHorizontalScrollIndicator={false} contentContainerStyle={st.hourStrip}>
-            {HOURS.map((h) => {
+            {(initialHour < 6 ? [initialHour, ...DAYTIME_HOURS] : DAYTIME_HOURS).map((h) => {
               const active = targetHour === h;
               return (
                 <Tappable

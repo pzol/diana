@@ -141,57 +141,80 @@ export function MacroSummaryCard({
   totals,
   planned,
   targets,
+  dynamicTargetKcal,
   compact = false,
   onPress,
 }: {
   totals: Macros;
   planned?: Macros;
   targets: DailyTargets;
+  dynamicTargetKcal?: number | null;
   compact?: boolean;
   onPress?: () => void;
 }) {
   const st = useSt();
   const c = useColors();
+  const safeTargetKcal = Number.isFinite(targets.kcal) && targets.kcal > 0 ? targets.kcal : 0;
+  const safeDynamicTarget =
+    typeof dynamicTargetKcal === "number" && Number.isFinite(dynamicTargetKcal) && dynamicTargetKcal > 0
+      ? dynamicTargetKcal
+      : 0;
   const plannedKcal = planned?.kcal ?? 0;
   const committedKcal = totals.kcal + plannedKcal;
-  const diff = targets.kcal - committedKcal;
-  const over = diff < 0;
-  const eatenOver = totals.kcal > targets.kcal;
-  const pct = clampRatio(totals.kcal, targets.kcal) * 100;
-  const combinedPct = clampRatio(committedKcal, targets.kcal) * 100;
-  const barColor = eatenOver ? c.danger : c.primary;
+  const diff = safeTargetKcal - committedKcal;
+  const over = safeTargetKcal > 0 && diff < 0;
+  const calmThresholdKcal = Math.max(safeTargetKcal * 1.05, safeDynamicTarget);
+  const committedHardOver = over && committedKcal > calmThresholdKcal;
+  const eatenOver = safeTargetKcal > 0 && totals.kcal > safeTargetKcal;
+  const eatenHardOver = eatenOver && totals.kcal > calmThresholdKcal;
+  const pct = clampRatio(totals.kcal, safeTargetKcal) * 100;
+  const combinedPct = clampRatio(committedKcal, safeTargetKcal) * 100;
+  const barColor =
+    eatenHardOver || (pct >= 100 && committedHardOver)
+      ? c.danger
+      : eatenOver || (pct >= 100 && over)
+        ? c.warning
+        : c.primary;
+  const overTone: ColorToken = committedHardOver ? "danger" : over ? "warning" : "primary";
+  const overLabel = !over
+    ? "REMAINING"
+    : committedHardOver
+      ? "OVER TARGET"
+      : safeDynamicTarget > 0 && committedKcal > safeTargetKcal * 1.05 && committedKcal <= safeDynamicTarget
+        ? "UNDER DYN. TARGET"
+        : "NEAR TARGET";
 
   if (compact) {
     const compactBody = (
       <Card style={st.compactCard}>
         <View style={st.compactRow}>
           <View style={st.compactLeft}>
-            <Text variant="bodyStrong" tabular>
+            <Text variant="bodyStrong" numberOfLines={1} tabular>
               {formatKcal(totals.kcal)}
             </Text>
-            <Text variant="caption" color="textMuted" tabular>
+            <Text variant="caption" color="textMuted" numberOfLines={1} tabular>
               / {formatKcal(targets.kcal)}
             </Text>
             {plannedKcal > 0 ? (
-              <Text variant="caption" color="warning" tabular>
+              <Text variant="caption" color="warning" numberOfLines={1} tabular>
                 +{formatKcal(plannedKcal)}
               </Text>
             ) : null}
           </View>
 
           <View style={st.compactMacros}>
-            <Text variant="caption" color="protein" tabular>
-              P{Math.round(totals.protein)}
+            <Text variant="caption" color="protein" numberOfLines={1} tabular>
+              P{formatGrams(totals.protein)}
             </Text>
-            <Text variant="caption" color="fat" tabular>
-              F{Math.round(totals.fat)}
+            <Text variant="caption" color="fat" numberOfLines={1} tabular>
+              F{formatGrams(totals.fat)}
             </Text>
-            <Text variant="caption" color="carbs" tabular>
-              C{Math.round(totals.carbs)}
+            <Text variant="caption" color="carbs" numberOfLines={1} tabular>
+              C{formatGrams(totals.carbs)}
             </Text>
           </View>
 
-          <Text variant="smallStrong" color={over ? "danger" : "primary"} tabular>
+          <Text variant="smallStrong" color={overTone} numberOfLines={1} tabular>
             {over ? `+${formatKcal(Math.abs(diff))}` : `${formatKcal(diff)} left`}
           </Text>
         </View>
@@ -199,7 +222,10 @@ export function MacroSummaryCard({
         <View style={st.compactTrack}>
           {plannedKcal > 0 ? (
             <View
-              style={[st.plannedFill, { width: `${combinedPct}%`, backgroundColor: over ? c.danger : c.warning }]}
+              style={[
+                st.plannedFill,
+                { width: `${combinedPct}%`, backgroundColor: committedHardOver ? c.danger : c.warning },
+              ]}
             />
           ) : null}
           <View style={[st.fill, { width: `${pct}%`, backgroundColor: barColor }]} />
@@ -236,9 +262,9 @@ export function MacroSummaryCard({
         <View style={st.remainingBlock}>
           {plannedKcal > 0 ? <Badge label={`+${formatKcal(plannedKcal)} planned`} tone="warning" /> : null}
           <Text variant="caption" color="textMuted">
-            {over ? "OVER TARGET" : "REMAINING"}
+            {overLabel}
           </Text>
-          <Text variant="metricSmall" color={over ? "danger" : "primary"} tabular>
+          <Text variant="metricSmall" color={overTone} tabular>
             {over ? `+${formatKcal(Math.abs(diff))}` : formatKcal(diff)} kcal
           </Text>
         </View>
@@ -246,7 +272,12 @@ export function MacroSummaryCard({
 
       <View style={st.track}>
         {plannedKcal > 0 ? (
-          <View style={[st.plannedFill, { width: `${combinedPct}%`, backgroundColor: over ? c.danger : c.warning }]} />
+          <View
+            style={[
+              st.plannedFill,
+              { width: `${combinedPct}%`, backgroundColor: committedHardOver ? c.danger : c.warning },
+            ]}
+          />
         ) : null}
         <View style={[st.fill, { width: `${pct}%`, backgroundColor: barColor }]} />
       </View>

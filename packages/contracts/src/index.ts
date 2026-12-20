@@ -5,3 +5,5 @@ export * from "./polishText";
 export * from "./polishFoods";
 export * from "./offSearch";
 export * from "./goalPlanner";
+export * from "./macroFactorCsv";
+export * from "./tdee";

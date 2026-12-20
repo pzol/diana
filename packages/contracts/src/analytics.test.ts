@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { describe, test } from "node:test";
 import * as fc from "fast-check";
-import { computeDailySeriesWithEma } from "./analytics";
+import { computeDailySeriesWithEma, computeMacroCompliance } from "./analytics";
 import { shiftDateKey } from "./nutrition";
 import type { FoodEntry } from "./schemas";
 
@@ -62,6 +62,62 @@ describe("7d EMA and daily macro series", () => {
         }
         assert.equal(res.avgKcal, kcal);
       }),
+    );
+  });
+});
+
+describe("7d and 30d macro compliance", () => {
+  const targets = { kcal: 2000, protein: 160, fat: 60, carbs: 200 };
+
+  test("evaluates hit, under, over, and empty days across 7d and 30d windows", () => {
+    const entries: FoodEntry[] = [
+      // Day 1: all compliant (protein exceeded -> still hit)
+      makeEntry("2026-12-18", 2020, 175, 58, 195),
+      // Day 2: kcal under, protein under, fat over, carbs hit
+      makeEntry("2026-12-19", 1500, 120, 80, 190),
+      // Day 3: all compliant
+      makeEntry("2026-12-20", 1950, 150, 52, 210),
+      // Planned future entry should be ignored
+      { ...makeEntry("2026-12-20", 900, 90, 40, 100), id: "planned-1", status: "planned" },
+    ];
+
+    const c7 = computeMacroCompliance(entries, targets, "2026-12-20", 7);
+    assert.equal(c7.windowDays, 7);
+    assert.equal(c7.loggedDays, 3);
+    assert.equal(c7.kcal.compliantDays, 2);
+    assert.equal(c7.kcal.compliancePct, 67);
+    assert.equal(c7.protein.compliantDays, 2);
+    assert.equal(c7.fat.compliantDays, 2);
+    assert.equal(c7.carbs.compliantDays, 3);
+    assert.equal(c7.carbs.compliancePct, 100);
+    assert.equal(c7.kcal.days.length, 7);
+
+    const c30 = computeMacroCompliance(entries, targets, "2026-12-20", 30);
+    assert.equal(c30.windowDays, 30);
+    assert.equal(c30.loggedDays, 3);
+    assert.equal(c30.kcal.days.length, 30);
+  });
+
+  test("property: compliance percentages are always integers within [0, 100]", () => {
+    fc.assert(
+      fc.property(
+        fc.integer({ min: 500, max: 4000 }),
+        fc.integer({ min: 20, max: 300 }),
+        fc.integer({ min: 10, max: 150 }),
+        fc.integer({ min: 20, max: 450 }),
+        (kcal, p, f, c) => {
+          const res = computeMacroCompliance([makeEntry("2026-12-20", kcal, p, f, c)], targets, "2026-12-20", 7);
+          for (const pct of [
+            res.overallCompliancePct,
+            res.kcal.compliancePct,
+            res.protein.compliancePct,
+            res.fat.compliancePct,
+            res.carbs.compliancePct,
+          ]) {
+            assert.ok(Number.isInteger(pct) && pct >= 0 && pct <= 100);
+          }
+        },
+      ),
     );
   });
 });

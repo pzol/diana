@@ -1,26 +1,37 @@
-import { useMemo, useState } from "react";
-import { ScrollView, Switch, View } from "react-native";
-import { router } from "expo-router";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { Platform, ScrollView, Switch, TextInput, View } from "react-native";
+import Constants from "expo-constants";
 import {
   ACTIVITY_LEVEL_META,
   computeGoalPlan,
   DateKeySchema,
   daysBetweenDateKeys,
+  exportEntriesToMacroFactorCsv,
   formatKcal,
   GOAL_PRIORITY_META,
   goalDirectionLabel,
   kcalFromMacros,
+  parseDateKey,
+  parseMacroFactorCsv,
   POLISH_FOOD_STAPLES,
   shiftDateKey,
   toDateKey,
   type ActivityLevel,
+  type CsvExportRange,
   type DailyTargets,
   type DateKey,
+  type FoodEntry,
   type GoalPlan,
   type GoalPriority,
+  type MacroFactorCsvParseResult,
 } from "@diana/contracts";
-import { resolveApiBaseUrl } from "@/lib/foodSearch";
+import { copyTextToClipboard, exportCsvFile, pickCsvFileText, shareCsvFileWeb } from "@/lib/csvFileIO";
+import { getPolishFoodDatabaseStats, resolveApiBaseUrl, type FoodDatabaseStatus } from "@/lib/foodSearch";
+import { computeWeightTrend } from "@/lib/weightSync";
+import type { CsvImportClearMode } from "@/store/foodLogEngine";
 import { foodLogActions, useFoodLog } from "@/store/foodLogStore";
+import { CsvFileImportButton, WebCsvDownloadLink } from "./CsvActionButtons";
+import { HealthConnectCard } from "./HealthConnectCard";
 import {
   Badge,
   Button,
@@ -28,6 +39,7 @@ import {
   Heading,
   Icon,
   Screen,
+  Sheet,
   Tappable,
   Text,
   TextField,
@@ -129,7 +141,105 @@ const useSt = themedStyles((c) => ({
     paddingVertical: space.xs,
     backgroundColor: c.warningBg,
   },
+  dbStatsBox: {
+    borderRadius: radius.md,
+    padding: space.md,
+    backgroundColor: c.surfaceMuted,
+    borderWidth: 1,
+    borderColor: c.border,
+    gap: space.xs,
+  },
+  dbStatsGrid: {
+    flexDirection: "row",
+    gap: space.md,
+  },
+  dbStatCol: {
+    flex: 1,
+    gap: 2,
+  },
+  csvNoticeBox: {
+    borderRadius: radius.sm,
+    paddingHorizontal: space.sm,
+    paddingVertical: space.xs,
+    borderWidth: 1,
+  },
+  csvNoticeSuccess: {
+    backgroundColor: c.primarySoft,
+    borderColor: c.primary,
+  },
+  csvNoticeError: {
+    backgroundColor: c.dangerBg,
+    borderColor: c.danger,
+  },
+  csvDivider: {
+    height: 1,
+    backgroundColor: c.border,
+  },
+  importSummaryBox: {
+    borderRadius: radius.md,
+    padding: space.md,
+    backgroundColor: c.surfaceMuted,
+    borderWidth: 1,
+    borderColor: c.border,
+    gap: space.xs,
+  },
+  pasteInput: {
+    minHeight: 140,
+    maxHeight: 240,
+    borderRadius: radius.md,
+    borderWidth: 1,
+    borderColor: c.borderStrong,
+    backgroundColor: c.surfaceMuted,
+    padding: space.md,
+    color: c.text,
+    fontSize: 13,
+    textAlignVertical: "top",
+  },
 }));
+
+function formatCount(n: number): string {
+  return Math.round(n)
+    .toString()
+    .replace(/\B(?=(\d{3})+(?!\d))/g, " ");
+}
+
+function formatDbTimestamp(iso: string | null): string {
+  if (!iso) return "Bundled";
+  const d = new Date(iso);
+  if (Number.isNaN(d.getTime())) return iso;
+  return d.toLocaleString("en-GB", {
+    year: "numeric",
+    month: "short",
+    day: "numeric",
+    hour: "2-digit",
+    minute: "2-digit",
+  });
+}
+
+function dbSourceLabel(source: FoodDatabaseStatus["source"]): string {
+  switch (source) {
+    case "device-sqlite":
+      return "On-Device SQLite (Offline PL)";
+    case "bff-sqlite":
+      return "SQLite BFF (PL)";
+    case "online-off":
+      return "Open Food Facts PL (Online)";
+    case "staples-only":
+      return "Bundled PL Staples Only";
+  }
+}
+
+function resolveAppVersionLabel(): string {
+  const version = Constants.expoConfig?.version ?? "1.0.0";
+  const extraBuild = (Constants.expoConfig?.extra as { build?: unknown } | undefined)?.build;
+  const buildNum =
+    typeof extraBuild === "number" || typeof extraBuild === "string"
+      ? String(extraBuild)
+      : Constants.expoConfig?.android?.versionCode
+        ? String(Constants.expoConfig.android.versionCode)
+        : (Constants.expoConfig?.ios?.buildNumber ?? "1");
+  return `v${version} · Build ${buildNum}`;
+}
 
 const GOAL_PRIORITIES: readonly GoalPriority[] = ["high-protein", "balanced", "low-carb", "high-carb"];
 const ACTIVITY_LEVELS: readonly ActivityLevel[] = ["sedentary", "light", "moderate", "active"];
@@ -141,7 +251,17 @@ const HORIZON_PRESETS = [
   { label: "+6 mo", days: 180 },
 ] as const;
 
-function GoalPlannerCard({ goalPlan, onApply }: { goalPlan?: GoalPlan; onApply: (plan: GoalPlan) => void }) {
+function GoalPlannerCard({
+  goalPlan,
+  latestWeightKg,
+  latestWeightSource,
+  onApply,
+}: {
+  goalPlan?: GoalPlan;
+  latestWeightKg?: number | null;
+  latestWeightSource?: "health-connect" | "manual" | null;
+  onApply: (plan: GoalPlan) => void;
+}) {
   const st = useSt();
   const todayKey = toDateKey(new Date());
   const defaultTargetDate = shiftDateKey(todayKey, 84);
@@ -152,10 +272,35 @@ function GoalPlannerCard({ goalPlan, onApply }: { goalPlan?: GoalPlan; onApply: 
   const [priority, setPriority] = useState<GoalPriority>(goalPlan?.priority ?? "high-protein");
   const [activityLevel, setActivityLevel] = useState<ActivityLevel>(goalPlan?.activityLevel ?? "moderate");
   const [appliedNotice, setAppliedNotice] = useState(false);
+  const noticeTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+
+  const planSyncSig = goalPlan
+    ? `${goalPlan.currentWeightKg}|${goalPlan.targetWeightKg}|${goalPlan.targetDate}|${goalPlan.priority}|${goalPlan.activityLevel}`
+    : "none";
+  const [prevPlanSyncSig, setPrevPlanSyncSig] = useState(planSyncSig);
+  if (planSyncSig !== prevPlanSyncSig) {
+    setPrevPlanSyncSig(planSyncSig);
+    if (goalPlan) {
+      setCurrentWeightText(String(goalPlan.currentWeightKg));
+      setTargetWeightText(String(goalPlan.targetWeightKg));
+      setTargetDateText(goalPlan.targetDate);
+      setPriority(goalPlan.priority);
+      setActivityLevel(goalPlan.activityLevel);
+    }
+  }
+
+  useEffect(() => {
+    return () => {
+      if (noticeTimerRef.current) clearTimeout(noticeTimerRef.current);
+    };
+  }, []);
 
   const parsedCurrent = Number(currentWeightText.replace(",", "."));
   const parsedTarget = Number(targetWeightText.replace(",", "."));
-  const dateValid = DateKeySchema.safeParse(targetDateText.trim()).success;
+  const trimmedTargetDate = targetDateText.trim();
+  const dateValid =
+    DateKeySchema.safeParse(trimmedTargetDate).success &&
+    toDateKey(parseDateKey(trimmedTargetDate as DateKey)) === trimmedTargetDate;
   const inputsValid =
     Number.isFinite(parsedCurrent) &&
     parsedCurrent >= 30 &&
@@ -170,12 +315,12 @@ function GoalPlannerCard({ goalPlan, onApply }: { goalPlan?: GoalPlan; onApply: 
     return computeGoalPlan({
       currentWeightKg: parsedCurrent,
       targetWeightKg: parsedTarget,
-      targetDate: targetDateText.trim() as DateKey,
+      targetDate: trimmedTargetDate as DateKey,
       todayKey,
       priority,
       activityLevel,
     });
-  }, [inputsValid, parsedCurrent, parsedTarget, targetDateText, todayKey, priority, activityLevel]);
+  }, [inputsValid, parsedCurrent, parsedTarget, trimmedTargetDate, todayKey, priority, activityLevel]);
 
   const daysUntilTarget = previewPlan ? daysBetweenDateKeys(todayKey, previewPlan.targetDate) : 0;
 
@@ -183,7 +328,8 @@ function GoalPlannerCard({ goalPlan, onApply }: { goalPlan?: GoalPlan; onApply: 
     if (!previewPlan) return;
     onApply(previewPlan);
     setAppliedNotice(true);
-    setTimeout(() => setAppliedNotice(false), 2000);
+    if (noticeTimerRef.current) clearTimeout(noticeTimerRef.current);
+    noticeTimerRef.current = setTimeout(() => setAppliedNotice(false), 2000);
   };
 
   return (
@@ -218,6 +364,21 @@ function GoalPlannerCard({ goalPlan, onApply }: { goalPlan?: GoalPlan; onApply: 
           style={{ flex: 1 }}
         />
       </View>
+
+      {latestWeightKg != null ? (
+        <View style={st.chipWrap}>
+          <Tappable
+            label={`Use latest weight ${latestWeightKg.toFixed(1)} kg`}
+            onPress={() => setCurrentWeightText(latestWeightKg.toFixed(1))}
+            style={[st.chip, st.chipActive]}
+          >
+            <Text variant="caption" color="primary" tabular>
+              Use {latestWeightKg.toFixed(1)} kg (
+              {latestWeightSource === "health-connect" ? "Health Connect" : "Latest log"})
+            </Text>
+          </Tappable>
+        </View>
+      ) : null}
 
       <View style={{ gap: space.xs }}>
         <TextField
@@ -357,17 +518,48 @@ function TargetsCard({ targets, onSave }: { targets: DailyTargets; onSave: (next
   const [fatText, setFatText] = useState(String(targets.fat));
   const [carbsText, setCarbsText] = useState(String(targets.carbs));
   const [savedNotice, setSavedNotice] = useState(false);
+  const noticeTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
 
-  const estimatedFromMacros = kcalFromMacros(Number(proteinText) || 0, Number(fatText) || 0, Number(carbsText) || 0);
+  const targetsSig = `${targets.kcal}-${targets.protein}-${targets.fat}-${targets.carbs}`;
+  const [prevTargetsSig, setPrevTargetsSig] = useState(targetsSig);
+  if (targetsSig !== prevTargetsSig) {
+    setPrevTargetsSig(targetsSig);
+    setKcalText(String(targets.kcal));
+    setProteinText(String(targets.protein));
+    setFatText(String(targets.fat));
+    setCarbsText(String(targets.carbs));
+  }
+
+  useEffect(() => {
+    return () => {
+      if (noticeTimerRef.current) clearTimeout(noticeTimerRef.current);
+    };
+  }, []);
+
+  const parseField = (raw: string, fallback = 0) => {
+    const n = Number(raw.trim().replace(",", "."));
+    return Number.isFinite(n) ? n : fallback;
+  };
+
+  const estimatedFromMacros = kcalFromMacros(
+    Math.max(0, parseField(proteinText)),
+    Math.max(0, parseField(fatText)),
+    Math.max(0, parseField(carbsText)),
+  );
 
   const handleSaveTargets = () => {
-    const kcal = Math.max(500, Math.min(10000, Math.round(Number(kcalText) || targets.kcal)));
-    const protein = Math.max(0, Math.min(600, Math.round(Number(proteinText) || 0)));
-    const fat = Math.max(0, Math.min(400, Math.round(Number(fatText) || 0)));
-    const carbs = Math.max(0, Math.min(1200, Math.round(Number(carbsText) || 0)));
+    const kcal = Math.max(500, Math.min(10000, Math.round(parseField(kcalText, targets.kcal) || targets.kcal)));
+    const protein = Math.max(0, Math.min(600, Math.round(parseField(proteinText))));
+    const fat = Math.max(0, Math.min(400, Math.round(parseField(fatText))));
+    const carbs = Math.max(0, Math.min(1200, Math.round(parseField(carbsText))));
+    setKcalText(String(kcal));
+    setProteinText(String(protein));
+    setFatText(String(fat));
+    setCarbsText(String(carbs));
     onSave({ kcal, protein, fat, carbs });
     setSavedNotice(true);
-    setTimeout(() => setSavedNotice(false), 1800);
+    if (noticeTimerRef.current) clearTimeout(noticeTimerRef.current);
+    noticeTimerRef.current = setTimeout(() => setSavedNotice(false), 1800);
   };
 
   return (
@@ -424,45 +616,517 @@ function TargetsCard({ targets, onSave }: { targets: DailyTargets; onSave: (next
   );
 }
 
+function ImportExportCsvCard({ entries }: { entries: readonly FoodEntry[] }) {
+  const st = useSt();
+  const c = useColors();
+  const [busy, setBusy] = useState(false);
+  const [notice, setNotice] = useState<{ tone: "success" | "error"; text: string } | null>(null);
+  const [pendingImport, setPendingImport] = useState<{
+    fileName: string;
+    parsed: MacroFactorCsvParseResult;
+    overlappingDays: number;
+    existingDays: number;
+  } | null>(null);
+  const [pasteOpen, setPasteOpen] = useState(false);
+  const [pasteText, setPasteText] = useState("");
+  const [webExport, setWebExport] = useState<{
+    filename: string;
+    csv: string;
+    rowCount: number;
+    dayCount: number;
+    rangeLabel: string;
+  } | null>(null);
+  const [webExportError, setWebExportError] = useState<string | null>(null);
+  const [webActionBusy, setWebActionBusy] = useState(false);
+
+  const openParsedImport = (fileName: string, content: string) => {
+    const parsed = parseMacroFactorCsv(content);
+    if (parsed.error || parsed.rows.length === 0) {
+      setNotice({ tone: "error", text: parsed.error ?? "No valid rows found in CSV file." });
+      return;
+    }
+    const existingDateSet = new Set(entries.map((e) => e.date));
+    let overlappingDays = 0;
+    for (const date of parsed.dates) {
+      if (existingDateSet.has(date)) overlappingDays += 1;
+    }
+    setNotice(null);
+    setPendingImport({
+      fileName,
+      parsed,
+      overlappingDays,
+      existingDays: existingDateSet.size,
+    });
+  };
+
+  const handleExport = async (range: CsvExportRange) => {
+    setBusy(true);
+    setNotice(null);
+    try {
+      const todayKey = toDateKey(new Date());
+      const exported = exportEntriesToMacroFactorCsv(entries, range, todayKey);
+      const rangeLabel = range === "7d" ? "last 7 days" : range === "30d" ? "last 30 days" : "all time";
+      if (exported.rowCount === 0) {
+        setNotice({ tone: "error", text: `No logged entries in ${rangeLabel} to export.` });
+        return;
+      }
+      const filename = `Diana-${range}-${todayKey}.csv`;
+      if (Platform.OS === "web") {
+        setWebExportError(null);
+        setWebExport({
+          filename,
+          csv: exported.csv,
+          rowCount: exported.rowCount,
+          dayCount: exported.dayCount,
+          rangeLabel,
+        });
+        return;
+      }
+      const result = await exportCsvFile(filename, exported.csv);
+      if (result.ok) {
+        setNotice({
+          tone: "success",
+          text: `Exported ${formatCount(exported.rowCount)} entries (${rangeLabel}) to ${filename}.`,
+        });
+      } else if (!result.cancelled) {
+        setNotice({ tone: "error", text: result.message });
+      }
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const handlePickImportNative = async () => {
+    if (busy) return;
+    setBusy(true);
+    setNotice(null);
+    try {
+      const picked = await pickCsvFileText();
+      if (picked.cancelled) return;
+      if ("error" in picked) {
+        setNotice({ tone: "error", text: picked.error });
+        return;
+      }
+      openParsedImport(picked.fileName, picked.content);
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const handleConfirmImport = (mode: CsvImportClearMode) => {
+    if (!pendingImport) return;
+    const summary = foodLogActions.importCsvRows(pendingImport.parsed.rows, mode);
+    setPendingImport(null);
+    const clearedSuffix =
+      summary.clearedDays > 0
+        ? ` (cleared ${summary.clearedDays} existing ${summary.clearedDays === 1 ? "day" : "days"})`
+        : " (kept existing logs)";
+    setNotice({
+      tone: "success",
+      text: `Imported ${formatCount(summary.importedCount)} entries across ${summary.importedDays} ${
+        summary.importedDays === 1 ? "day" : "days"
+      }${clearedSuffix}.`,
+    });
+  };
+
+  const handleParsePastedCsv = () => {
+    const trimmed = pasteText.trim();
+    if (!trimmed) {
+      setNotice({ tone: "error", text: "Paste CSV content first." });
+      return;
+    }
+    setPasteOpen(false);
+    setPasteText("");
+    openParsedImport("pasted.csv", trimmed);
+  };
+
+  const handleWebShare = async () => {
+    if (!webExport || webActionBusy) return;
+    setWebActionBusy(true);
+    setWebExportError(null);
+    try {
+      const res = await shareCsvFileWeb(webExport.filename, webExport.csv);
+      if (res.ok) {
+        setWebExport(null);
+        setNotice({
+          tone: "success",
+          text: `Shared ${formatCount(webExport.rowCount)} entries (${webExport.rangeLabel}).`,
+        });
+      } else if (!res.cancelled) {
+        setWebExportError(res.message);
+      }
+    } finally {
+      setWebActionBusy(false);
+    }
+  };
+
+  const handleWebCopy = async () => {
+    if (!webExport || webActionBusy) return;
+    setWebActionBusy(true);
+    setWebExportError(null);
+    try {
+      const copied = await copyTextToClipboard(webExport.csv);
+      if (copied) {
+        setWebExport(null);
+        setNotice({
+          tone: "success",
+          text: `Copied ${formatCount(webExport.rowCount)} CSV rows (${webExport.rangeLabel}) to clipboard.`,
+        });
+      } else {
+        setWebExportError("Could not copy CSV to clipboard.");
+      }
+    } finally {
+      setWebActionBusy(false);
+    }
+  };
+
+  return (
+    <>
+      <Card style={st.sectionCard}>
+        <View style={st.rowBetween}>
+          <Heading level={3}>Import & Export</Heading>
+          <Badge label="MacroFactor CSV" tone="neutral" />
+        </View>
+
+        <View style={{ gap: space.xs }}>
+          <Text variant="bodyStrong">Export CSV</Text>
+          <Text variant="small" color="textMuted">
+            Exports eaten food log entries in MacroFactor CSV format.
+          </Text>
+          <View style={{ flexDirection: "row", gap: space.sm, marginTop: space.xs }}>
+            <Button
+              title="7d"
+              icon="download"
+              variant="outline"
+              size="sm"
+              disabled={busy}
+              style={{ flex: 1 }}
+              onPress={() => void handleExport("7d")}
+            />
+            <Button
+              title="30d"
+              icon="download"
+              variant="outline"
+              size="sm"
+              disabled={busy}
+              style={{ flex: 1 }}
+              onPress={() => void handleExport("30d")}
+            />
+            <Button
+              title="All Time"
+              icon="download"
+              variant="outline"
+              size="sm"
+              disabled={busy}
+              style={{ flex: 1 }}
+              onPress={() => void handleExport("all")}
+            />
+          </View>
+        </View>
+
+        <View style={st.csvDivider} />
+
+        <View style={{ gap: space.xs }}>
+          <Text variant="bodyStrong">Import CSV</Text>
+          <Text variant="small" color="textMuted">
+            Import a MacroFactor or Diana CSV file. You will be asked whether to clear existing days before importing.
+          </Text>
+          <View style={{ flexDirection: "row", gap: space.sm, marginTop: space.xs }}>
+            <CsvFileImportButton
+              title="Import CSV File"
+              disabled={busy}
+              style={{ flex: 1 }}
+              onPressNative={() => void handlePickImportNative()}
+              onWebFileLoaded={(fileName, content) => openParsedImport(fileName, content)}
+              onWebFileError={(msg) => setNotice({ tone: "error", text: msg })}
+            />
+            <Button
+              title="Paste CSV"
+              variant="outline"
+              size="sm"
+              disabled={busy}
+              onPress={() => {
+                setNotice(null);
+                setPasteOpen(true);
+              }}
+            />
+          </View>
+        </View>
+
+        {notice ? (
+          <View style={[st.csvNoticeBox, notice.tone === "success" ? st.csvNoticeSuccess : st.csvNoticeError]}>
+            <Text variant="caption" color={notice.tone === "success" ? "primary" : "danger"}>
+              {notice.text}
+            </Text>
+          </View>
+        ) : null}
+      </Card>
+
+      <Sheet
+        visible={webExport !== null}
+        title="Export Ready"
+        subtitle={webExport?.filename}
+        onClose={() => {
+          setWebExport(null);
+          setWebExportError(null);
+        }}
+      >
+        {webExport ? (
+          <ScrollView contentContainerStyle={{ padding: space.lg, gap: space.md }}>
+            <View style={st.importSummaryBox}>
+              <Text variant="bodyStrong" tabular>
+                {formatCount(webExport.rowCount)} entries across {webExport.dayCount}{" "}
+                {webExport.dayCount === 1 ? "day" : "days"} ({webExport.rangeLabel})
+              </Text>
+              <Text variant="small" color="textMuted">
+                Tap Download, Share, or Copy CSV below to save your export.
+              </Text>
+            </View>
+
+            {webExportError ? (
+              <View style={[st.csvNoticeBox, st.csvNoticeError]}>
+                <Text variant="caption" color="danger">
+                  {webExportError}
+                </Text>
+              </View>
+            ) : null}
+
+            <View style={{ gap: space.sm }}>
+              <WebCsvDownloadLink
+                filename={webExport.filename}
+                csvContent={webExport.csv}
+                onDownloaded={() => {
+                  const { rowCount, rangeLabel, filename } = webExport;
+                  setWebExport(null);
+                  setNotice({
+                    tone: "success",
+                    text: `Exported ${formatCount(rowCount)} entries (${rangeLabel}) to ${filename}.`,
+                  });
+                }}
+              />
+              <Button
+                title="Share CSV"
+                icon="upload"
+                variant="secondary"
+                disabled={webActionBusy}
+                fullWidth
+                onPress={() => void handleWebShare()}
+              />
+              <Button
+                title="Copy CSV to Clipboard"
+                icon="copy"
+                variant="outline"
+                disabled={webActionBusy}
+                fullWidth
+                onPress={() => void handleWebCopy()}
+              />
+              <Button title="Done" variant="ghost" fullWidth onPress={() => setWebExport(null)} />
+            </View>
+          </ScrollView>
+        ) : null}
+      </Sheet>
+
+      <Sheet
+        visible={pasteOpen}
+        title="Paste CSV"
+        subtitle="MacroFactor or Diana CSV format"
+        onClose={() => setPasteOpen(false)}
+      >
+        <ScrollView contentContainerStyle={{ padding: space.lg, gap: space.md }} keyboardShouldPersistTaps="handled">
+          <Text variant="small" color="textMuted">
+            Paste the contents of a MacroFactor or Diana CSV export below (including the header row).
+          </Text>
+          <TextInput
+            value={pasteText}
+            onChangeText={setPasteText}
+            multiline
+            placeholder={'"Date","Time","Food Name","Serving Size","Serving Qty",...'}
+            placeholderTextColor={c.textSubtle}
+            style={st.pasteInput}
+            autoCapitalize="none"
+            autoCorrect={false}
+          />
+          <View style={{ flexDirection: "row", gap: space.sm }}>
+            <Button
+              title="Cancel"
+              variant="ghost"
+              style={{ flex: 1 }}
+              onPress={() => {
+                setPasteOpen(false);
+                setPasteText("");
+              }}
+            />
+            <Button
+              title="Continue"
+              icon="check"
+              style={{ flex: 1 }}
+              disabled={pasteText.trim().length === 0}
+              onPress={handleParsePastedCsv}
+            />
+          </View>
+        </ScrollView>
+      </Sheet>
+
+      <Sheet
+        visible={pendingImport !== null}
+        title="Import CSV"
+        subtitle={pendingImport?.fileName}
+        onClose={() => setPendingImport(null)}
+      >
+        {pendingImport ? (
+          <ScrollView contentContainerStyle={{ padding: space.lg, gap: space.md }}>
+            <View style={st.importSummaryBox}>
+              <Text variant="bodyStrong" tabular>
+                {formatCount(pendingImport.parsed.rows.length)} entries across {pendingImport.parsed.dates.length}{" "}
+                {pendingImport.parsed.dates.length === 1 ? "day" : "days"}
+              </Text>
+              {pendingImport.parsed.minDate && pendingImport.parsed.maxDate ? (
+                <Text variant="small" color="textMuted" tabular>
+                  Date range: {pendingImport.parsed.minDate} → {pendingImport.parsed.maxDate}
+                </Text>
+              ) : null}
+              {pendingImport.parsed.skippedRows > 0 ? (
+                <Text variant="caption" color="warning">
+                  {pendingImport.parsed.skippedRows} malformed {pendingImport.parsed.skippedRows === 1 ? "row" : "rows"}{" "}
+                  skipped.
+                </Text>
+              ) : null}
+              {pendingImport.overlappingDays > 0 ? (
+                <Text variant="small" color="warning">
+                  {pendingImport.overlappingDays} of those {pendingImport.overlappingDays === 1 ? "day" : "days"}{" "}
+                  already have logged entries in Diana.
+                </Text>
+              ) : pendingImport.existingDays > 0 ? (
+                <Text variant="small" color="textMuted">
+                  You currently have {pendingImport.existingDays} other logged{" "}
+                  {pendingImport.existingDays === 1 ? "day" : "days"} outside this CSV range.
+                </Text>
+              ) : (
+                <Text variant="small" color="textMuted">
+                  Your food log is currently empty.
+                </Text>
+              )}
+            </View>
+
+            <View style={{ gap: space.xs }}>
+              <Text variant="bodyStrong">Clear days before import?</Text>
+              <Text variant="small" color="textMuted">
+                Choose whether to replace existing entries on imported days, merge alongside them, or clear your entire
+                log first.
+              </Text>
+            </View>
+
+            <View style={{ gap: space.sm }}>
+              <Button
+                title={
+                  pendingImport.overlappingDays > 0
+                    ? `Clear ${pendingImport.overlappingDays} overlapping ${
+                        pendingImport.overlappingDays === 1 ? "day" : "days"
+                      } & import`
+                    : "Replace imported days & import"
+                }
+                icon="check"
+                fullWidth
+                onPress={() => handleConfirmImport("clear-imported-days")}
+              />
+              <Button
+                title="Keep existing days & merge"
+                variant="secondary"
+                fullWidth
+                onPress={() => handleConfirmImport("merge")}
+              />
+              {pendingImport.existingDays > 0 ? (
+                <Button
+                  title={`Clear all ${pendingImport.existingDays} existing ${
+                    pendingImport.existingDays === 1 ? "day" : "days"
+                  } & import`}
+                  variant="danger"
+                  fullWidth
+                  onPress={() => handleConfirmImport("clear-all")}
+                />
+              ) : null}
+              <Button title="Cancel" variant="ghost" fullWidth onPress={() => setPendingImport(null)} />
+            </View>
+          </ScrollView>
+        ) : null}
+      </Sheet>
+    </>
+  );
+}
+
 export function SettingsScreen() {
   const st = useSt();
   const c = useColors();
   const { state } = useFoodLog();
   const { pref } = useAppearance();
-  const targetsKey = `${state.targets.kcal}-${state.targets.protein}-${state.targets.fat}-${state.targets.carbs}`;
+  const versionLabel = resolveAppVersionLabel();
+  const weightTrend = useMemo(() => computeWeightTrend(state.weightEntries), [state.weightEntries]);
+
+  const [dbStatus, setDbStatus] = useState<FoodDatabaseStatus | null>(null);
+  const [dbRefreshing, setDbRefreshing] = useState(false);
+  const dbReqSeqRef = useRef(0);
+
+  const handleRefreshFoodDb = useCallback(async () => {
+    const seq = ++dbReqSeqRef.current;
+    setDbRefreshing(true);
+    try {
+      const next = await getPolishFoodDatabaseStats({
+        forceRefresh: true,
+        onlineEnabled: state.onlineFoodDbEnabled,
+      });
+      if (dbReqSeqRef.current === seq) {
+        setDbStatus(next);
+      }
+    } finally {
+      if (dbReqSeqRef.current === seq) {
+        setDbRefreshing(false);
+      }
+    }
+  }, [state.onlineFoodDbEnabled]);
+
+  useEffect(() => {
+    const seq = ++dbReqSeqRef.current;
+    void getPolishFoodDatabaseStats({
+      forceRefresh: false,
+      onlineEnabled: state.onlineFoodDbEnabled,
+    }).then((next) => {
+      if (dbReqSeqRef.current === seq) setDbStatus(next);
+    });
+    return () => {
+      dbReqSeqRef.current += 1;
+    };
+  }, [state.onlineFoodDbEnabled]);
+
+  const totalDbCount = (dbStatus?.productCount ?? 0) + POLISH_FOOD_STAPLES.length + state.customFoods.length;
+  const catalogCountLabel = dbStatus
+    ? dbStatus.productCount > 0
+      ? `${formatCount(dbStatus.productCount)}${dbStatus.isCountExact ? "" : "+"}`
+      : "0"
+    : "…";
 
   return (
     <Screen>
-      <View style={st.header}>
+      <View style={[st.header, st.rowBetween]}>
         <Heading level={1}>More & Settings</Heading>
+        <Badge label={versionLabel} tone="neutral" />
       </View>
 
       <ScrollView contentContainerStyle={st.content}>
-        <Card style={st.sectionCard}>
-          <View style={st.rowBetween}>
-            <View style={{ flex: 1 }}>
-              <Heading level={3}>Day-by-Day Calorie Calendar</Heading>
-              <Text variant="small" color="textMuted">
-                Monthly calorie overview, target adherence, and copy-day workflow.
-              </Text>
-            </View>
-            <Button
-              title="Open"
-              icon="calendar"
-              variant="secondary"
-              size="sm"
-              onPress={() => router.push("/calendar")}
-            />
-          </View>
-        </Card>
+        <HealthConnectCard
+          weightEntries={state.weightEntries}
+          healthConnectEnabled={state.healthConnectEnabled}
+          lastSyncedAt={state.healthConnectLastSyncedAt}
+          hasGoalPlan={Boolean(state.goalPlan)}
+        />
 
         <GoalPlannerCard
-          key={state.goalPlan?.updatedAt ?? "new-goal"}
           goalPlan={state.goalPlan}
+          latestWeightKg={weightTrend.latestTrendKg ?? weightTrend.latestScaleKg}
+          latestWeightSource={weightTrend.latestEntry?.source ?? null}
           onApply={(plan) => foodLogActions.applyGoalPlan(plan)}
         />
 
-        <TargetsCard key={targetsKey} targets={state.targets} onSave={(next) => foodLogActions.updateTargets(next)} />
+        <TargetsCard targets={state.targets} onSave={(next) => foodLogActions.updateTargets(next)} />
 
         <Card style={st.sectionCard}>
           <Heading level={3}>Appearance</Heading>
@@ -510,7 +1174,46 @@ export function SettingsScreen() {
         <Card style={st.sectionCard}>
           <View style={st.rowBetween}>
             <Heading level={3}>Polish Food Database</Heading>
-            <Badge label={`${POLISH_FOOD_STAPLES.length} PL staples`} tone="primary" />
+            <Badge
+              label={dbStatus ? `${formatCount(totalDbCount)}${dbStatus.isCountExact ? "" : "+"} foods` : "Checking…"}
+              tone={dbStatus?.onlineReachable ? "primary" : "neutral"}
+            />
+          </View>
+
+          <View style={st.dbStatsBox}>
+            <View style={st.dbStatsGrid}>
+              <View style={st.dbStatCol}>
+                <Text variant="caption" color="textMuted">
+                  POLISH CATALOG
+                </Text>
+                <Text variant="bodyStrong" tabular>
+                  {catalogCountLabel} products
+                </Text>
+                <Text variant="caption" color="textSubtle">
+                  {dbStatus ? dbSourceLabel(dbStatus.source) : "Loading database…"}
+                </Text>
+              </View>
+              <View style={st.dbStatCol}>
+                <Text variant="caption" color="textMuted">
+                  LAST UPDATED
+                </Text>
+                <Text variant="bodyStrong" tabular>
+                  {dbStatus ? formatDbTimestamp(dbStatus.updatedAt ?? dbStatus.checkedAt) : "Checking…"}
+                </Text>
+                <Text variant="caption" color="textSubtle">
+                  +{POLISH_FOOD_STAPLES.length} PL staples · {state.customFoods.length} custom
+                </Text>
+              </View>
+            </View>
+
+            <Button
+              title={dbRefreshing ? "Updating Database…" : "Update Food Database"}
+              icon="refresh"
+              variant="secondary"
+              size="sm"
+              loading={dbRefreshing}
+              onPress={() => void handleRefreshFoodDb()}
+            />
           </View>
 
           <View style={st.rowBetween}>
@@ -528,9 +1231,12 @@ export function SettingsScreen() {
           </View>
 
           <Text variant="caption" color="textSubtle">
-            BFF API: {resolveApiBaseUrl()} · Custom foods: {state.customFoods.length} · Recents: {state.recents.length}
+            {dbStatus?.source === "bff-sqlite" ? `BFF API: ${resolveApiBaseUrl()} · ` : ""}
+            Recents: {state.recents.length} · Custom foods: {state.customFoods.length}
           </Text>
         </Card>
+
+        <ImportExportCsvCard entries={state.entries} />
 
         <Card style={st.sectionCard}>
           <Heading level={3}>Data</Heading>

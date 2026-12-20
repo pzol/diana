@@ -43,7 +43,10 @@
           "cameraPermission": "Allow Diana to scan food product barcodes."
         }
       ],
-      "./plugins/withDianaWidget"
+      "expo-sqlite",
+      "expo-sharing",
+      "./plugins/withDianaWidget",
+      "./plugins/withHealthConnect"
     ],
     "experiments": {
       "typedRoutes": true,

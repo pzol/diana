@@ -1,4 +1,4 @@
-import { useMemo, useState } from "react";
+import { useMemo, useRef, useState, type ComponentRef } from "react";
 import { ScrollView, View } from "react-native";
 import {
   computeTotalGrams,
@@ -60,7 +60,7 @@ const useSt = themedStyles((c) => ({
   },
 }));
 
-const HOURS: readonly Hour[] = Array.from({ length: 24 }, (_, i) => i as Hour);
+const DAYTIME_HOURS: readonly Hour[] = Array.from({ length: 18 }, (_, i) => (i + 6) as Hour);
 
 type EntryEditProps = {
   entry: FoodEntry;
@@ -135,6 +135,26 @@ function EntryEditSheetContent({
   const [selectedServingId, setSelectedServingId] = useState(entry.servingId);
   const [amountText, setAmountText] = useState(String(entry.amount));
   const [hour, setHour] = useState<Hour>(entry.hour);
+  const hourScrollRef = useRef<ComponentRef<typeof ScrollView>>(null);
+  const hourStripWidthRef = useRef(0);
+  const hourContentWidthRef = useRef(0);
+  const activeHourLayoutRef = useRef<{ x: number; width: number } | null>(null);
+  const didScrollToHourRef = useRef(false);
+
+  const visibleHours = entry.hour < 6 ? [entry.hour, ...DAYTIME_HOURS] : DAYTIME_HOURS;
+
+  const tryScrollToActiveHour = () => {
+    if (didScrollToHourRef.current) return;
+    const layout = activeHourLayoutRef.current;
+    const viewportW = hourStripWidthRef.current;
+    const contentW = hourContentWidthRef.current;
+    if (!layout || viewportW <= 0 || contentW < layout.x + layout.width) return;
+    didScrollToHourRef.current = true;
+    const targetX = Math.max(0, layout.x - viewportW / 2 + layout.width / 2);
+    requestAnimationFrame(() => {
+      hourScrollRef.current?.scrollTo({ x: targetX, animated: false });
+    });
+  };
   const [name, setName] = useState(entry.name);
   const [kcalText, setKcalText] = useState(String(entry.kcal));
   const [proteinText, setProteinText] = useState(String(entry.protein));
@@ -145,7 +165,11 @@ function EntryEditSheetContent({
   const activeServing = servingOptions.find((s) => s.id === selectedServingId) ??
     servingOptions[0] ?? { id: entry.servingId, label: entry.servingLabel, grams: entry.servingGrams };
 
-  const parsedAmount = Math.max(0.1, Number(amountText.replace(",", ".")) || entry.amount);
+  const rawParsedAmount = Number(amountText.trim().replace(",", "."));
+  const isAmountValid = Number.isFinite(rawParsedAmount) && rawParsedAmount > 0;
+  const fallbackAmountInActiveUnit =
+    activeServing.grams > 0 ? Math.max(0.1, entry.totalGrams / activeServing.grams) : entry.amount;
+  const parsedAmount = isAmountValid ? Math.max(0.1, rawParsedAmount) : fallbackAmountInActiveUnit;
   const nextTotalGrams = Math.max(0.1, computeTotalGrams(activeServing.grams, parsedAmount));
   const ratio = entry.totalGrams > 0 ? nextTotalGrams / entry.totalGrams : 1;
 
@@ -156,16 +180,14 @@ function EntryEditSheetContent({
   const previewF = isQuickAdd ? roundMacro(Number(fatText.replace(",", ".")) || 0) : roundMacro(entry.fat * ratio);
   const previewC = isQuickAdd ? roundMacro(Number(carbsText.replace(",", ".")) || 0) : roundMacro(entry.carbs * ratio);
 
-  const isGramUnit = activeServing.id === "g" || activeServing.label === "g";
+  const isGramUnit = activeServing.id === "g" && Math.abs(activeServing.grams - 1) < 0.01;
   const presets = isGramUnit ? [50, 100, 150, 200, 250] : [0.5, 1, 1.5, 2, 3];
 
   const handleSelectServing = (next: ServingOption) => {
     if (next.id === activeServing.id) return;
     const converted = next.grams > 0 ? nextTotalGrams / next.grams : parsedAmount;
-    const rounded =
-      next.id === "g" || next.label === "g"
-        ? Math.max(1, Math.round(converted))
-        : Math.max(0.1, Math.round(converted * 10) / 10);
+    const nextIsGram = next.id === "g" && Math.abs(next.grams - 1) < 0.01;
+    const rounded = nextIsGram ? Math.max(1, Math.round(converted)) : Math.max(0.1, Math.round(converted * 10) / 10);
     setSelectedServingId(next.id);
     setAmountText(String(rounded));
   };
@@ -257,8 +279,13 @@ function EntryEditSheetContent({
                 <View style={st.presetRow}>
                   {servingOptions.map((opt) => {
                     const active = opt.id === activeServing.id;
-                    const chipLabel =
-                      opt.id === "g" || opt.label === "g" ? "g (grams)" : `${opt.label} (${opt.grams} g)`;
+                    const optIsGram = opt.id === "g" && Math.abs(opt.grams - 1) < 0.01;
+                    const gramsPattern = new RegExp(`(^|\\D)${opt.grams}(?:[.,]0+)?\\s*g\\b`, "i");
+                    const chipLabel = optIsGram
+                      ? "g (grams)"
+                      : gramsPattern.test(opt.label)
+                        ? opt.label
+                        : `${opt.label} (${opt.grams} g)`;
                     return (
                       <Tappable
                         key={opt.id}
@@ -308,21 +335,48 @@ function EntryEditSheetContent({
           <Text variant="smallStrong" color="textMuted">
             TIMELINE HOUR
           </Text>
-          <ScrollView horizontal showsHorizontalScrollIndicator={false} contentContainerStyle={st.hourScroll}>
-            {HOURS.map((h) => {
+          <ScrollView
+            ref={hourScrollRef}
+            horizontal
+            showsHorizontalScrollIndicator={false}
+            contentContainerStyle={st.hourScroll}
+            onLayout={(e) => {
+              hourStripWidthRef.current = e.nativeEvent.layout.width;
+              tryScrollToActiveHour();
+            }}
+            onContentSizeChange={(w) => {
+              hourContentWidthRef.current = w;
+              tryScrollToActiveHour();
+            }}
+          >
+            {visibleHours.map((h) => {
               const active = hour === h;
               return (
-                <Tappable
+                <View
                   key={h}
-                  label={`Move to ${formatHour(h)}`}
-                  selected={active}
-                  onPress={() => setHour(h)}
-                  style={[st.chip, active ? st.chipActive : null]}
+                  onLayout={
+                    active
+                      ? (e) => {
+                          activeHourLayoutRef.current = {
+                            x: e.nativeEvent.layout.x,
+                            width: e.nativeEvent.layout.width,
+                          };
+                          tryScrollToActiveHour();
+                        }
+                      : undefined
+                  }
                 >
-                  <Text variant="smallStrong" color={active ? "primary" : "textBody"} tabular>
-                    {formatHour(h)}
-                  </Text>
-                </Tappable>
+                  <Tappable
+                    label={`Move to ${formatHour(h)}`}
+                    selected={active}
+                    onPress={() => setHour(h)}
+                    style={[st.chip, active ? st.chipActive : null]}
+                  >
+                    <Text variant="smallStrong" color={active ? "primary" : "textBody"} tabular>
+                      {formatHour(h)}
+                    </Text>
+                  </Tappable>
+                </View>
               );
             })}
           </ScrollView>

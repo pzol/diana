@@ -139,6 +139,18 @@ export const GoalPlanSchema = z.object({
 });
 export type GoalPlan = z.infer<typeof GoalPlanSchema>;
 
+export const WeightSourceSchema = z.enum(["health-connect", "manual"]);
+export type WeightSource = z.infer<typeof WeightSourceSchema>;
+
+export const WeightEntrySchema = z.object({
+  id: z.string().min(1),
+  date: DateKeySchema,
+  recordedAt: z.string().min(1),
+  weightKg: z.number().finite().min(20).max(400),
+  source: WeightSourceSchema,
+});
+export type WeightEntry = z.infer<typeof WeightEntrySchema>;
+
 export const RemoteSourceStatusSchema = z.enum(["ok", "degraded", "skipped"]);
 export type RemoteSourceStatus = z.infer<typeof RemoteSourceStatusSchema>;
 

@@ -1,4 +1,16 @@
-import { roundKcal, sumMacros, type DailyTargets, type DateKey, type FoodEntry } from "@diana/contracts";
+import {
+  ceilMacro,
+  computeDailySeriesWithEma,
+  computeDynamicTdee,
+  roundKcal,
+  sumMacros,
+  type DailyTargets,
+  type DateKey,
+  type FoodEntry,
+  type GoalPlan,
+  type WeightEntry,
+} from "@diana/contracts";
+import { computeWeightTrend } from "./weightSync";
 
 export type WidgetSnapshot = {
   dateKey: DateKey;
@@ -15,6 +27,20 @@ export type WidgetSnapshot = {
   carbs: number;
   carbsTarget: number;
   carbsPct: number;
+  /** 7-day average logged calories (null if no days logged). */
+  kcalAvg7d: number | null;
+  /** Real estimated expenditure from Dynamic TDEE when enough data exists. */
+  dynamicTdeeKcal: number | null;
+  /** Latest scale weight in kg (1 decimal precision). */
+  weightScaleKg: number | null;
+  /** Latest 7-day EMA trend weight in kg. */
+  weightTrendKg: number | null;
+  /** 7-day weight trend delta in kg (null when no 3–10d reference point exists). */
+  weightDelta7dKg: number | null;
+  /** Up to 14 chronological EMA trend weights for rendering the home-screen sparkline. */
+  weightTrendPoints: number[];
+  /** Matching up to 14 chronological scale weights for sparkline dots. */
+  weightScalePoints: number[];
   updatedAt: string;
 };
 
@@ -22,6 +48,11 @@ function clampUnit(value: number): number {
   if (!Number.isFinite(value) || value <= 0) return 0;
   if (value >= 1) return 1;
   return Math.round(value * 10000) / 10000;
+}
+
+function safeNonNegKcal(value: number): number {
+  if (!Number.isFinite(value) || value <= 0) return 0;
+  return Math.max(0, roundKcal(value));
 }
 
 function computePct(consumed: number, target: number): number {
@@ -35,27 +66,43 @@ export function computeWidgetSnapshot(input: {
   entries: readonly FoodEntry[];
   targets: DailyTargets;
   dateKey: DateKey;
+  weightEntries?: readonly WeightEntry[];
+  goalPlan?: GoalPlan;
   updatedAt?: string;
 }): WidgetSnapshot {
-  const { entries, targets, dateKey } = input;
+  const { entries, targets, dateKey, weightEntries = [], goalPlan } = input;
   const eatenToday = entries.filter((entry) => entry.date === dateKey && entry.status !== "planned");
   const totals = sumMacros(eatenToday);
 
-  const kcal = Math.max(0, roundKcal(totals.kcal));
-  const kcalTarget = Math.max(0, roundKcal(targets.kcal));
+  const kcal = safeNonNegKcal(totals.kcal);
+  const kcalTarget = safeNonNegKcal(targets.kcal);
   const kcalProgress = kcalTarget > 0 ? clampUnit(totals.kcal / kcalTarget) : 0;
 
-  const protein = Math.max(0, Math.round(totals.protein));
-  const proteinTarget = Math.max(0, Math.round(targets.protein));
+  const protein = ceilMacro(totals.protein);
+  const proteinTarget = ceilMacro(targets.protein);
   const proteinPct = computePct(totals.protein, targets.protein);
 
-  const fat = Math.max(0, Math.round(totals.fat));
-  const fatTarget = Math.max(0, Math.round(targets.fat));
+  const fat = ceilMacro(totals.fat);
+  const fatTarget = ceilMacro(targets.fat);
   const fatPct = computePct(totals.fat, targets.fat);
 
-  const carbs = Math.max(0, Math.round(totals.carbs));
-  const carbsTarget = Math.max(0, Math.round(targets.carbs));
+  const carbs = ceilMacro(totals.carbs);
+  const carbsTarget = ceilMacro(targets.carbs);
   const carbsPct = computePct(totals.carbs, targets.carbs);
+
+  const series7 = computeDailySeriesWithEma(entries, dateKey, 7);
+  const kcalAvg7d = series7.loggedDays > 0 ? safeNonNegKcal(series7.avgKcal) : null;
+
+  const weightTrend = computeWeightTrend(weightEntries);
+  const recentWeightPts = weightTrend.points.slice(-14);
+  const weightTrendPoints = recentWeightPts.map((pt) => pt.trendWeightKg);
+  const weightScalePoints = recentWeightPts.map((pt) => pt.scaleWeightKg);
+
+  const tdee =
+    weightEntries.length >= 2
+      ? computeDynamicTdee({ entries, weightEntries, todayKey: dateKey, goalPlan, targets })
+      : null;
+  const dynamicTdeeKcal = tdee && tdee.status === "ready" ? tdee.estimatedTdeeKcal : null;
 
   return {
     dateKey,
@@ -71,6 +118,13 @@ export function computeWidgetSnapshot(input: {
     carbs,
     carbsTarget,
     carbsPct,
+    kcalAvg7d,
+    dynamicTdeeKcal,
+    weightScaleKg: weightTrend.latestScaleKg,
+    weightTrendKg: weightTrend.latestTrendKg,
+    weightDelta7dKg: weightTrend.delta7dKg,
+    weightTrendPoints,
+    weightScalePoints,
     updatedAt: input.updatedAt ?? new Date().toISOString(),
   };
 }
