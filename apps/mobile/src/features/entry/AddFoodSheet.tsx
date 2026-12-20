@@ -426,6 +426,8 @@ type AddFoodSheetProps = {
   visible: boolean;
   date: DateKey;
   initialHour: Hour;
+  initialOpenScanner?: boolean;
+  requestId?: number;
   logState: FoodLogState;
   recents: readonly RecentFood[];
   customFoods: readonly FoodItem[];
@@ -438,13 +440,14 @@ type AddFoodSheetProps = {
 
 export function AddFoodSheet(props: AddFoodSheetProps) {
   if (!props.visible) return null;
-  return <AddFoodSheetContent key={`${props.date}-${props.initialHour}`} {...props} />;
+  return <AddFoodSheetContent key={`${props.date}-${props.initialHour}-${props.requestId ?? 0}`} {...props} />;
 }
 
 function AddFoodSheetContent({
   visible,
   date,
   initialHour,
+  initialOpenScanner,
   logState,
   recents,
   customFoods,
@@ -474,7 +477,7 @@ function AddFoodSheetContent({
   }>({ forQuery: "", items: [], status: "skipped" });
   const [barcodeLoading, setBarcodeLoading] = useState(false);
   const [barcodeError, setBarcodeError] = useState<string | null>(null);
-  const [scannerOpen, setScannerOpen] = useState(false);
+  const [scannerOpen, setScannerOpen] = useState(Boolean(initialOpenScanner));
 
   // Portion adjuster sub-view
   const [selectedFood, setSelectedFood] = useState<{ food: FoodItem; servingId: string; amountText: string } | null>(

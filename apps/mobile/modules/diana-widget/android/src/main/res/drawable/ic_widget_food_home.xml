@@ -1,0 +1,12 @@
+<?xml version="1.0" encoding="utf-8"?>
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+  android:width="24dp"
+  android:height="24dp"
+  android:viewportWidth="24"
+  android:viewportHeight="24">
+  <!-- House silhouette with fork and knife cutout -->
+  <path
+    android:fillColor="#FFFFFF"
+    android:fillType="evenOdd"
+    android:pathData="M12,3.2L3.5,10.2C3.2,10.45 3,10.82 3,11.2V19.5C3,20.33 3.67,21 4.5,21H19.5C20.33,21 21,20.33 21,19.5V11.2C21,10.82 20.8,10.45 20.5,10.2L12,3.2ZM8.3,10.3H9.3V13H9.8V10.3H10.8V13H11.3V10.3H12.3V13.4C12.3,14.2 11.75,14.85 11,15.05V18.5H9.6V15.05C8.85,14.85 8.3,14.2 8.3,13.4V10.3ZM14.2,10.3C15.4,10.3 16.2,11.2 16.2,12.7V15.2H15.1V18.5H13.7V10.3H14.2Z" />
+</vector>

@@ -4,15 +4,22 @@ import {
   BarcodeLookupResponseSchema,
   FoodSearchResponseSchema,
   POLISH_FOOD_STAPLES,
+  buildOffBroadTokenQuery,
+  buildOffSearchQuery,
+  extractOffBrandOrStore,
+  matchesOffProductQuery,
+  rankOffHitsPolishFirst,
   roundKcal,
   roundMacro,
   searchFoodsLocally,
+  splitOffSearchTokens,
   type FoodItem,
   type RemoteSourceStatus,
   type ServingOption,
 } from "@diana/contracts";
 
 const OFF_PL_BASE = "https://pl.openfoodfacts.org";
+const OFF_SEARCH_BASE = "https://search.openfoodfacts.org/search";
 const USER_AGENT = "DianaCalorieTracker/1.0 (Expo Mobile)";
 
 export function resolveApiBaseUrl(): string {
@@ -32,10 +39,16 @@ type OffProduct = {
   product_name_pl?: unknown;
   product_name?: unknown;
   brands?: unknown;
+  stores?: unknown;
+  countries?: unknown;
+  lang?: unknown;
   serving_size?: unknown;
   serving_quantity?: unknown;
   nutriments?: Record<string, unknown>;
 };
+
+const OFF_SEARCH_FIELDS =
+  "code,product_name,product_name_pl,brands,stores,countries,lang,nutriments,serving_size,serving_quantity";
 
 function toNum(value: unknown): number | null {
   if (typeof value === "number" && Number.isFinite(value) && value >= 0) return value;
@@ -55,7 +68,7 @@ function mapOffProduct(product: OffProduct): FoodItem | null {
 
   const nut = product.nutriments ?? {};
   const kcalDirect = toNum(nut["energy-kcal_100g"]) ?? toNum(nut["energy-kcal"]);
-  const kj = toNum(nut["energy_100g"]);
+  const kj = toNum(nut["energy-kj_100g"]) ?? toNum(nut["energy_100g"]);
   const kcal = kcalDirect ?? (kj !== null ? kj / 4.184 : null);
   if (kcal === null || kcal > 1000) return null;
 
@@ -63,10 +76,7 @@ function mapOffProduct(product: OffProduct): FoodItem | null {
   const fat = toNum(nut["fat_100g"]) ?? 0;
   const carbs = toNum(nut["carbohydrates_100g"]) ?? 0;
   const code = typeof product.code === "string" && product.code.trim() ? product.code.trim() : undefined;
-  const brand =
-    typeof product.brands === "string" && product.brands.trim()
-      ? product.brands.split(",")[0]?.trim() || undefined
-      : undefined;
+  const brand = extractOffBrandOrStore(product.brands, product.stores, name);
 
   const servings: ServingOption[] = [{ id: "g", label: "g", grams: 1 }];
   const servingQty = toNum(product.serving_quantity);
@@ -135,22 +145,55 @@ export async function searchRemotePolishFoods(
     // BFF not running locally; fall back directly to Open Food Facts Poland.
   }
 
-  // 2. Direct Open Food Facts Poland fallback so standalone mobile works out of the box
-  try {
+  // 2. Direct Open Food Facts Search-a-licious API (supports multi-word + manufacturer/store queries)
+  const fetchOffHits = async (luceneQuery: string, pageSize: number): Promise<OffProduct[]> => {
     const params = new URLSearchParams({
-      search_terms: trimmed,
-      search_simple: "1",
-      action: "process",
-      json: "1",
-      page_size: String(limit),
-      fields: "code,product_name,product_name_pl,brands,nutriments,serving_size,serving_quantity",
+      q: luceneQuery,
+      page_size: String(pageSize),
+      fields: OFF_SEARCH_FIELDS,
     });
-    const payload = (await fetchJsonWithTimeout(`${OFF_PL_BASE}/cgi/search.pl?${params.toString()}`, 4500, {
+    const payload = (await fetchJsonWithTimeout(`${OFF_SEARCH_BASE}?${params.toString()}`, 5500, {
       "User-Agent": USER_AGENT,
       Accept: "application/json",
-    })) as { products?: OffProduct[] };
+    })) as { hits?: OffProduct[]; products?: OffProduct[] };
+    return payload.hits ?? payload.products ?? [];
+  };
 
-    const items = (payload.products ?? []).map(mapOffProduct).filter((x): x is FoodItem => x !== null);
+  try {
+    const tokens = splitOffSearchTokens(trimmed);
+    const luceneQuery = buildOffSearchQuery(trimmed);
+    if (!luceneQuery) return { items: [], status: "ok" };
+
+    const collected: OffProduct[] = await fetchOffHits(luceneQuery, Math.max(limit, 20));
+
+    // For multi-word queries where a brand/store uses Polish diacritics omitted by the user
+    // (e.g. "twarog piatnica" or "skyr piatnica"), broaden on primary tokens & filter diacritic-insensitively.
+    if (tokens.length >= 2 && collected.length < 5) {
+      const first = tokens[0];
+      const last = tokens[tokens.length - 1];
+      const candidateTokens = first && last && first !== last ? [first, last] : first ? [first] : [];
+      for (const tok of candidateTokens) {
+        const broadQuery = buildOffBroadTokenQuery(tok);
+        if (!broadQuery) continue;
+        try {
+          const broadHits = await fetchOffHits(broadQuery, 60);
+          for (const hit of broadHits) {
+            if (matchesOffProductQuery(hit, trimmed)) {
+              collected.push(hit);
+            }
+          }
+        } catch {
+          // Ignore fallback timeout if primary query succeeded.
+        }
+        if (collected.length >= 6) break;
+      }
+    }
+
+    const ranked = rankOffHitsPolishFirst(collected);
+    const items = ranked
+      .map(mapOffProduct)
+      .filter((x): x is FoodItem => x !== null)
+      .slice(0, limit);
     return { items, status: "ok" };
   } catch {
     return { items: [], status: "degraded" };

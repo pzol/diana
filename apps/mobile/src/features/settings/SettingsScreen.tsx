@@ -1,7 +1,24 @@
-import { useState } from "react";
+import { useMemo, useState } from "react";
 import { ScrollView, Switch, View } from "react-native";
 import { router } from "expo-router";
-import { formatKcal, kcalFromMacros, POLISH_FOOD_STAPLES, type DailyTargets } from "@diana/contracts";
+import {
+  ACTIVITY_LEVEL_META,
+  computeGoalPlan,
+  DateKeySchema,
+  daysBetweenDateKeys,
+  formatKcal,
+  GOAL_PRIORITY_META,
+  goalDirectionLabel,
+  kcalFromMacros,
+  POLISH_FOOD_STAPLES,
+  shiftDateKey,
+  toDateKey,
+  type ActivityLevel,
+  type DailyTargets,
+  type DateKey,
+  type GoalPlan,
+  type GoalPriority,
+} from "@diana/contracts";
 import { resolveApiBaseUrl } from "@/lib/foodSearch";
 import { foodLogActions, useFoodLog } from "@/store/foodLogStore";
 import {
@@ -61,7 +78,277 @@ const useSt = themedStyles((c) => ({
   segmentBtnActive: {
     backgroundColor: c.surface,
   },
+  chipWrap: {
+    flexDirection: "row",
+    flexWrap: "wrap",
+    gap: space.xs,
+  },
+  chip: {
+    paddingHorizontal: space.sm,
+    paddingVertical: 7,
+    borderRadius: radius.pill,
+    borderWidth: 1,
+    borderColor: c.border,
+    backgroundColor: c.surfaceMuted,
+  },
+  chipActive: {
+    borderColor: c.primary,
+    backgroundColor: c.primarySoft,
+  },
+  priorityGrid: {
+    flexDirection: "row",
+    flexWrap: "wrap",
+    gap: space.xs,
+  },
+  priorityTile: {
+    flexBasis: "48%",
+    flexGrow: 1,
+    paddingHorizontal: space.sm,
+    paddingVertical: space.sm,
+    borderRadius: radius.md,
+    borderWidth: 1,
+    borderColor: c.border,
+    backgroundColor: c.surfaceMuted,
+    gap: 2,
+  },
+  priorityTileActive: {
+    borderColor: c.primary,
+    backgroundColor: c.primarySoft,
+  },
+  previewBox: {
+    borderRadius: radius.md,
+    padding: space.md,
+    backgroundColor: c.surfaceMuted,
+    borderWidth: 1,
+    borderColor: c.border,
+    gap: space.sm,
+  },
+  warningBox: {
+    borderRadius: radius.sm,
+    paddingHorizontal: space.sm,
+    paddingVertical: space.xs,
+    backgroundColor: c.warningBg,
+  },
 }));
+
+const GOAL_PRIORITIES: readonly GoalPriority[] = ["high-protein", "balanced", "low-carb", "high-carb"];
+const ACTIVITY_LEVELS: readonly ActivityLevel[] = ["sedentary", "light", "moderate", "active"];
+const HORIZON_PRESETS = [
+  { label: "+4 wks", days: 28 },
+  { label: "+8 wks", days: 56 },
+  { label: "+12 wks", days: 84 },
+  { label: "+16 wks", days: 112 },
+  { label: "+6 mo", days: 180 },
+] as const;
+
+function GoalPlannerCard({ goalPlan, onApply }: { goalPlan?: GoalPlan; onApply: (plan: GoalPlan) => void }) {
+  const st = useSt();
+  const todayKey = toDateKey(new Date());
+  const defaultTargetDate = shiftDateKey(todayKey, 84);
+
+  const [currentWeightText, setCurrentWeightText] = useState(goalPlan ? String(goalPlan.currentWeightKg) : "80");
+  const [targetWeightText, setTargetWeightText] = useState(goalPlan ? String(goalPlan.targetWeightKg) : "75");
+  const [targetDateText, setTargetDateText] = useState<string>(goalPlan?.targetDate ?? defaultTargetDate);
+  const [priority, setPriority] = useState<GoalPriority>(goalPlan?.priority ?? "high-protein");
+  const [activityLevel, setActivityLevel] = useState<ActivityLevel>(goalPlan?.activityLevel ?? "moderate");
+  const [appliedNotice, setAppliedNotice] = useState(false);
+
+  const parsedCurrent = Number(currentWeightText.replace(",", "."));
+  const parsedTarget = Number(targetWeightText.replace(",", "."));
+  const dateValid = DateKeySchema.safeParse(targetDateText.trim()).success;
+  const inputsValid =
+    Number.isFinite(parsedCurrent) &&
+    parsedCurrent >= 30 &&
+    parsedCurrent <= 300 &&
+    Number.isFinite(parsedTarget) &&
+    parsedTarget >= 30 &&
+    parsedTarget <= 300 &&
+    dateValid;
+
+  const previewPlan = useMemo(() => {
+    if (!inputsValid) return null;
+    return computeGoalPlan({
+      currentWeightKg: parsedCurrent,
+      targetWeightKg: parsedTarget,
+      targetDate: targetDateText.trim() as DateKey,
+      todayKey,
+      priority,
+      activityLevel,
+    });
+  }, [inputsValid, parsedCurrent, parsedTarget, targetDateText, todayKey, priority, activityLevel]);
+
+  const daysUntilTarget = previewPlan ? daysBetweenDateKeys(todayKey, previewPlan.targetDate) : 0;
+
+  const handleApply = () => {
+    if (!previewPlan) return;
+    onApply(previewPlan);
+    setAppliedNotice(true);
+    setTimeout(() => setAppliedNotice(false), 2000);
+  };
+
+  return (
+    <Card style={st.sectionCard}>
+      <View style={st.rowBetween}>
+        <View style={{ flex: 1 }}>
+          <Heading level={3}>Weight & Calorie Goal Planner</Heading>
+          <Text variant="small" color="textMuted">
+            Set current & target weight, target date, and macro priority to plan your daily calories.
+          </Text>
+        </View>
+        {appliedNotice ? <Badge label="Applied" tone="success" /> : null}
+      </View>
+
+      <View style={{ flexDirection: "row", gap: space.sm }}>
+        <TextField
+          label="Current Weight"
+          value={currentWeightText}
+          onChangeText={setCurrentWeightText}
+          keyboardType="decimal-pad"
+          placeholder="80"
+          suffix="kg"
+          style={{ flex: 1 }}
+        />
+        <TextField
+          label="Target Weight"
+          value={targetWeightText}
+          onChangeText={setTargetWeightText}
+          keyboardType="decimal-pad"
+          placeholder="75"
+          suffix="kg"
+          style={{ flex: 1 }}
+        />
+      </View>
+
+      <View style={{ gap: space.xs }}>
+        <TextField
+          label="Target Date (YYYY-MM-DD)"
+          value={targetDateText}
+          onChangeText={setTargetDateText}
+          placeholder={defaultTargetDate}
+        />
+        {!dateValid ? (
+          <Text variant="caption" color="danger">
+            Use YYYY-MM-DD format (e.g. 2027-03-20)
+          </Text>
+        ) : null}
+        <View style={st.chipWrap}>
+          {HORIZON_PRESETS.map((preset) => {
+            const presetDate = shiftDateKey(todayKey, preset.days);
+            const active = targetDateText.trim() === presetDate;
+            return (
+              <Tappable
+                key={preset.label}
+                label={`Set target date to ${preset.label}`}
+                selected={active}
+                onPress={() => setTargetDateText(presetDate)}
+                style={[st.chip, active ? st.chipActive : null]}
+              >
+                <Text variant="caption" color={active ? "primary" : "textBody"}>
+                  {preset.label}
+                </Text>
+              </Tappable>
+            );
+          })}
+        </View>
+      </View>
+
+      <View style={{ gap: space.xs }}>
+        <Text variant="label">Macro Priority</Text>
+        <View style={st.priorityGrid}>
+          {GOAL_PRIORITIES.map((id) => {
+            const meta = GOAL_PRIORITY_META[id];
+            const active = priority === id;
+            return (
+              <Tappable
+                key={id}
+                label={`Macro priority ${meta.label}`}
+                selected={active}
+                onPress={() => setPriority(id)}
+                style={[st.priorityTile, active ? st.priorityTileActive : null]}
+              >
+                <Text variant="smallStrong" color={active ? "primary" : "text"}>
+                  {meta.label}
+                </Text>
+                <Text variant="caption" color="textMuted" numberOfLines={2}>
+                  {meta.description}
+                </Text>
+              </Tappable>
+            );
+          })}
+        </View>
+      </View>
+
+      <View style={{ gap: space.xs }}>
+        <Text variant="label">Activity Level</Text>
+        <View style={st.segmented}>
+          {ACTIVITY_LEVELS.map((lvl) => {
+            const active = activityLevel === lvl;
+            return (
+              <Tappable
+                key={lvl}
+                label={`Activity level ${ACTIVITY_LEVEL_META[lvl].label}`}
+                selected={active}
+                onPress={() => setActivityLevel(lvl)}
+                style={[st.segmentBtn, active ? st.segmentBtnActive : null]}
+              >
+                <Text variant="caption" color={active ? "primary" : "textMuted"}>
+                  {ACTIVITY_LEVEL_META[lvl].label}
+                </Text>
+              </Tappable>
+            );
+          })}
+        </View>
+      </View>
+
+      {previewPlan ? (
+        <View style={st.previewBox}>
+          <View style={st.rowBetween}>
+            <View style={{ gap: 2 }}>
+              <Text variant="caption" color="textMuted">
+                PLANNED DAILY CALORIE GOAL
+              </Text>
+              <Text variant="metric" color="primary" tabular>
+                {formatKcal(previewPlan.plannedTargets.kcal)} kcal / day
+              </Text>
+            </View>
+            <Badge
+              label={goalDirectionLabel(previewPlan)}
+              tone={previewPlan.dailyDeltaKcal < 0 ? "primary" : previewPlan.dailyDeltaKcal > 0 ? "success" : "neutral"}
+            />
+          </View>
+
+          <Text variant="small" color="textMuted" tabular>
+            {previewPlan.dailyDeltaKcal >= 0 ? "+" : ""}
+            {formatKcal(previewPlan.dailyDeltaKcal)} kcal/day vs ~{formatKcal(previewPlan.estimatedMaintenanceKcal)}{" "}
+            maint. · {previewPlan.weeklyRateKg >= 0 ? "+" : ""}
+            {previewPlan.weeklyRateKg.toFixed(2)} kg/wk
+            {daysUntilTarget > 0 ? ` · ${daysUntilTarget} days` : ""}
+          </Text>
+
+          <View style={st.chipWrap}>
+            <Badge label={`Protein ${previewPlan.plannedTargets.protein}g`} tone="protein" />
+            <Badge label={`Fat ${previewPlan.plannedTargets.fat}g`} tone="fat" />
+            <Badge label={`Carbs ${previewPlan.plannedTargets.carbs}g`} tone="carbs" />
+          </View>
+
+          {previewPlan.safetyNote ? (
+            <View style={st.warningBox}>
+              <Text variant="caption" color="warning">
+                {previewPlan.safetyNote}
+              </Text>
+            </View>
+          ) : null}
+
+          <Button title="Plan & Apply Daily Calorie Goal" icon="check" fullWidth onPress={handleApply} />
+        </View>
+      ) : (
+        <Text variant="small" color="danger">
+          Enter valid weights (30–300 kg) and target date (YYYY-MM-DD) to compute your plan.
+        </Text>
+      )}
+    </Card>
+  );
+}
 
 function TargetsCard({ targets, onSave }: { targets: DailyTargets; onSave: (next: DailyTargets) => void }) {
   const st = useSt();
@@ -168,6 +455,12 @@ export function SettingsScreen() {
             />
           </View>
         </Card>
+
+        <GoalPlannerCard
+          key={state.goalPlan?.updatedAt ?? "new-goal"}
+          goalPlan={state.goalPlan}
+          onApply={(plan) => foodLogActions.applyGoalPlan(plan)}
+        />
 
         <TargetsCard key={targetsKey} targets={state.targets} onSave={(next) => foodLogActions.updateTargets(next)} />
 

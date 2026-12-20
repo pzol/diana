@@ -112,24 +112,35 @@ describe("foodLogEngine", () => {
     assert.equal(entriesByHour(state, "2026-12-20").get(8)?.length, 1);
     assert.equal(entriesByHour(state, "2026-12-20").get(15)?.length, 1);
 
-    // Copy e2 from 08:00 to 19:00 same day
-    state = copyEntries(state, [e2.id], "2026-12-20", 19);
-    assert.equal(entriesByHour(state, "2026-12-20").get(19)?.length, 1);
+    // Copy e2 from 08:00 to 12:00 same day (current/past hour at 14:00) -> remains eaten
+    state = copyEntries(state, [e2.id], "2026-12-20", 12, { todayKey: "2026-12-20", currentHour: 14 });
+    assert.equal(entriesByHour(state, "2026-12-20").get(12)?.length, 1);
+    assert.equal(entriesByHour(state, "2026-12-20").get(12)?.[0]?.status, "eaten");
     assert.equal(dayMacros(state, "2026-12-20").kcal, beforeKcal + e2.kcal);
 
-    // Copy entire hour 08:00 to next day 10:00
-    state = copyHour(state, "2026-12-20", 8, "2026-12-21", 10);
+    // Copy e2 to a future hour today (19:00 at 14:00) -> marked planned
+    state = copyEntries(state, [e2.id], "2026-12-20", 19, { todayKey: "2026-12-20", currentHour: 14 });
+    assert.equal(entriesByHour(state, "2026-12-20").get(19)?.[0]?.status, "planned");
+    assert.equal(dayPlannedMacros(state, "2026-12-20").kcal, e2.kcal);
+
+    // Copy entire hour 08:00 to future day 2026-12-21 10:00 -> marked planned
+    state = copyHour(state, "2026-12-20", 8, "2026-12-21", 10, { todayKey: "2026-12-20", currentHour: 14 });
     assert.equal(entriesByHour(state, "2026-12-21").get(10)?.length, 1);
+    assert.equal(entriesByHour(state, "2026-12-21").get(10)?.[0]?.status, "planned");
 
     // Move entire hour 10:00 on 2026-12-21 to 11:00
     state = moveHour(state, "2026-12-21", 10, "2026-12-21", 11);
     assert.equal(entriesByHour(state, "2026-12-21").get(10), undefined);
     assert.equal(entriesByHour(state, "2026-12-21").get(11)?.length, 1);
 
-    // Copy whole day 2026-12-20 to 2026-12-22 preserving hours
-    state = copyDay(state, "2026-12-20", "2026-12-22");
-    assert.equal(dayMacros(state, "2026-12-22").kcal, dayMacros(state, "2026-12-20").kcal);
-    assert.equal(entriesByHour(state, "2026-12-22").get(15)?.length, 1);
+    // Copy whole day 2026-12-20 to future day 2026-12-22 -> all copied entries marked planned
+    state = copyDay(state, "2026-12-20", "2026-12-22", { todayKey: "2026-12-20", currentHour: 14 });
+    assert.equal(dayMacros(state, "2026-12-22").kcal, 0);
+    assert.equal(
+      dayPlannedMacros(state, "2026-12-22").kcal,
+      dayMacros(state, "2026-12-20").kcal + dayPlannedMacros(state, "2026-12-20").kcal,
+    );
+    assert.equal(entriesByHour(state, "2026-12-22").get(15)?.[0]?.status, "planned");
   });
 
   test("updates portion and deletes entries cleanly", () => {

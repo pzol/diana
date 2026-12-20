@@ -1,0 +1,9 @@
+{
+  "platforms": ["apple", "android"],
+  "apple": {
+    "modules": ["DianaWidgetModule"]
+  },
+  "android": {
+    "modules": ["app.diana.calories.widget.DianaWidgetModule"]
+  }
+}

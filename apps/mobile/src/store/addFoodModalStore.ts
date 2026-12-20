@@ -6,12 +6,16 @@ export type AddFoodModalState = {
   visible: boolean;
   date: DateKey;
   hour: Hour;
+  initialOpenScanner: boolean;
+  requestId: number;
 };
 
 let modalState: AddFoodModalState = {
   visible: false,
   date: toDateKey(new Date()),
   hour: clampHour(new Date().getHours()),
+  initialOpenScanner: false,
+  requestId: 0,
 };
 
 const listeners = new Set<() => void>();
@@ -20,7 +24,7 @@ function emit() {
   for (const listener of listeners) listener();
 }
 
-export function openAddFoodModal(date?: DateKey, hour?: Hour): void {
+export function openAddFoodModal(date?: DateKey, hour?: Hour, options?: { initialOpenScanner?: boolean }): void {
   const today = toDateKey(new Date());
   const resolvedDate = date ?? getSelectedDateSnapshot();
   const defaultHour = resolvedDate === today ? clampHour(new Date().getHours()) : 12;
@@ -28,13 +32,15 @@ export function openAddFoodModal(date?: DateKey, hour?: Hour): void {
     visible: true,
     date: resolvedDate,
     hour: hour ?? defaultHour,
+    initialOpenScanner: Boolean(options?.initialOpenScanner),
+    requestId: modalState.requestId + 1,
   };
   emit();
 }
 
 export function closeAddFoodModal(): void {
   if (!modalState.visible) return;
-  modalState = { ...modalState, visible: false };
+  modalState = { ...modalState, visible: false, initialOpenScanner: false };
   emit();
 }
 

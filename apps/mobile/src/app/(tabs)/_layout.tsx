@@ -1,4 +1,4 @@
-import { View } from "react-native";
+import { Platform, View } from "react-native";
 import { router } from "expo-router";
 import { Tabs, type BottomTabBarProps } from "expo-router/js-tabs";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
@@ -16,7 +16,7 @@ const useSt = themedStyles((c) => ({
     alignItems: "center",
     justifyContent: "space-around",
     width: "100%",
-    maxWidth: layout.maxContent,
+    ...(Platform.OS === "web" ? { maxWidth: layout.maxContent } : {}),
     alignSelf: "center",
     paddingHorizontal: space.xs,
     paddingTop: space.xs,

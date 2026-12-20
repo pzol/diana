@@ -11,6 +11,8 @@ export function AddFoodHost() {
       visible={modal.visible}
       date={modal.date}
       initialHour={modal.hour}
+      initialOpenScanner={modal.initialOpenScanner}
+      requestId={modal.requestId}
       logState={state}
       recents={state.recents}
       customFoods={state.customFoods}

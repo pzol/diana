@@ -4,6 +4,7 @@ import {
   DailyTargetsSchema,
   FoodEntrySchema,
   FoodItemSchema,
+  GoalPlanSchema,
   RecentFoodSchema,
   SavedMealSchema,
   toDateKey,
@@ -11,11 +12,16 @@ import {
   type DateKey,
   type FoodEntry,
   type FoodItem,
+  type GoalPlan,
   type Hour,
   type SavedMeal,
 } from "@diana/contracts";
 import { z } from "zod";
+import { computeWidgetSnapshot, serializeWidgetSnapshot } from "@/lib/widgetSnapshot";
+import { syncWidgetSnapshot } from "../../modules/diana-widget";
 import {
+  applyGoalPlan as engineApplyGoalPlan,
+  clearGoalPlan as engineClearGoalPlan,
   confirmEntriesEaten as engineConfirmEntriesEaten,
   confirmHourEaten as engineConfirmHourEaten,
   copyDay as engineCopyDay,
@@ -53,6 +59,7 @@ const PersistedSchema = z.object({
   customFoods: z.array(FoodItemSchema).default([]),
   savedMeals: z.array(SavedMealSchema).default([]),
   targets: DailyTargetsSchema.optional(),
+  goalPlan: GoalPlanSchema.optional(),
   timelineStartHour: z.number().int().min(0).max(23).optional(),
   timelineEndHour: z.number().int().min(0).max(23).optional(),
   showAllHours: z.boolean().optional(),
@@ -84,11 +91,26 @@ function persist(nextState: FoodLogState) {
   });
 }
 
+function syncWidget(state: FoodLogState) {
+  const widgetSnap = computeWidgetSnapshot({
+    entries: state.entries,
+    targets: state.targets,
+    dateKey: toDateKey(new Date()),
+  });
+  syncWidgetSnapshot(serializeWidgetSnapshot(widgetSnap));
+}
+
+export function syncFoodLogWidget(): void {
+  if (snapshot.loading) return;
+  syncWidget(snapshot.state);
+}
+
 function commit(updater: (prev: FoodLogState) => FoodLogState) {
   const nextState = updater(snapshot.state);
   snapshot = { ...snapshot, loading: false, state: nextState };
   emit();
   persist(nextState);
+  syncWidget(nextState);
 }
 
 export function hydrateFoodLog(): Promise<void> {
@@ -110,6 +132,7 @@ export function hydrateFoodLog(): Promise<void> {
               customFoods: parsed.data.customFoods,
               savedMeals: parsed.data.savedMeals,
               targets: parsed.data.targets ?? base.targets,
+              ...(parsed.data.goalPlan ? { goalPlan: parsed.data.goalPlan } : {}),
               timelineStartHour: (parsed.data.timelineStartHour ?? base.timelineStartHour) as Hour,
               timelineEndHour: (parsed.data.timelineEndHour ?? base.timelineEndHour) as Hour,
               showAllHours: parsed.data.showAllHours ?? base.showAllHours,
@@ -117,6 +140,7 @@ export function hydrateFoodLog(): Promise<void> {
             },
           };
           emit();
+          syncWidget(snapshot.state);
           return;
         }
       }
@@ -125,6 +149,7 @@ export function hydrateFoodLog(): Promise<void> {
       snapshot = { ...snapshot, loading: false, state: seeded };
       emit();
       persist(seeded);
+      syncWidget(seeded);
     } catch {
       snapshot = { ...snapshot, loading: false };
       emit();
@@ -232,6 +257,12 @@ export const foodLogActions = {
   },
   updateTargets(targets: DailyTargets) {
     commit((prev) => engineUpdateTargets(prev, targets));
+  },
+  applyGoalPlan(plan: GoalPlan) {
+    commit((prev) => engineApplyGoalPlan(prev, plan));
+  },
+  clearGoalPlan() {
+    commit((prev) => engineClearGoalPlan(prev));
   },
   updateTimelinePrefs(prefs: Parameters<typeof engineUpdateTimelinePrefs>[1]) {
     commit((prev) => engineUpdateTimelinePrefs(prev, prefs));

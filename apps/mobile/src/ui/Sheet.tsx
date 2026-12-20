@@ -12,6 +12,10 @@ const useSt = themedStyles((c) => ({
     justifyContent: "flex-end",
     backgroundColor: c.overlay,
   },
+  fullRoot: {
+    flex: 1,
+    backgroundColor: c.page,
+  },
   dismissArea: {
     flex: 1,
   },
@@ -23,7 +27,7 @@ const useSt = themedStyles((c) => ({
     borderColor: c.border,
     maxHeight: "92%",
     width: "100%",
-    maxWidth: layout.maxContent,
+    ...(Platform.OS === "web" ? { maxWidth: layout.maxContent } : {}),
     alignSelf: "center",
     overflow: "hidden",
   },
@@ -31,7 +35,7 @@ const useSt = themedStyles((c) => ({
     flex: 1,
     backgroundColor: c.page,
     width: "100%",
-    maxWidth: layout.maxContent,
+    ...(Platform.OS === "web" ? { maxWidth: layout.maxContent } : {}),
     alignSelf: "center",
   },
   handleRow: {
@@ -95,8 +99,15 @@ export function Sheet({
 
   if (variant === "full") {
     return (
-      <Modal visible animationType="slide" presentationStyle="pageSheet" onRequestClose={onClose}>
-        <KeyboardAvoidingView style={{ flex: 1 }} behavior={Platform.OS === "ios" ? "padding" : undefined}>
+      <Modal
+        visible
+        animationType="slide"
+        presentationStyle="pageSheet"
+        statusBarTranslucent
+        navigationBarTranslucent
+        onRequestClose={onClose}
+      >
+        <KeyboardAvoidingView style={st.fullRoot} behavior="padding">
           <View style={[st.fullContainer, { paddingTop: Platform.OS === "ios" ? space.sm : insets.top }]}>
             <View style={st.header}>
               <View style={st.headerText}>
@@ -123,8 +134,15 @@ export function Sheet({
   }
 
   return (
-    <Modal visible transparent animationType="fade" onRequestClose={onClose}>
-      <KeyboardAvoidingView style={st.backdrop} behavior={Platform.OS === "ios" ? "padding" : undefined}>
+    <Modal
+      visible
+      transparent
+      animationType="fade"
+      statusBarTranslucent
+      navigationBarTranslucent
+      onRequestClose={onClose}
+    >
+      <KeyboardAvoidingView style={st.backdrop} behavior="padding">
         <Pressable
           accessibilityRole="button"
           accessibilityLabel="Dismiss sheet"

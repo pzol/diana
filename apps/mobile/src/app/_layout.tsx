@@ -1,11 +1,12 @@
 import { useEffect, useMemo } from "react";
+import { AppState } from "react-native";
 import { DarkTheme, DefaultTheme, Stack, ThemeProvider as NavigationTheme, type Theme } from "expo-router";
 import * as SplashScreen from "expo-splash-screen";
 import { StatusBar } from "expo-status-bar";
 import * as SystemUI from "expo-system-ui";
 import { GestureHandlerRootView } from "react-native-gesture-handler";
 import { AddFoodHost } from "@/features/entry/AddFoodHost";
-import { hydrateFoodLog } from "@/store/foodLogStore";
+import { hydrateFoodLog, syncFoodLogWidget } from "@/store/foodLogStore";
 import { ThemeProvider, useAppFonts, useAppearance, useColors, useScheme, type Palette, type Scheme } from "@/ui";
 
 SplashScreen.preventAutoHideAsync().catch(() => {});
@@ -45,6 +46,7 @@ function AppStack() {
         <Stack screenOptions={{ headerShown: false }}>
           <Stack.Screen name="(tabs)" />
           <Stack.Screen name="calendar" />
+          <Stack.Screen name="add-food" options={{ animation: "none" }} />
         </Stack>
       </NavigationTheme>
       <AddFoodHost />
@@ -58,6 +60,14 @@ export default function RootLayout() {
 
   useEffect(() => {
     void hydrateFoodLog();
+    const sub = AppState.addEventListener("change", (nextState) => {
+      if (nextState === "active") {
+        syncFoodLogWidget();
+      }
+    });
+    return () => {
+      sub.remove();
+    };
   }, []);
 
   const ready = fontsReady && !appearanceLoading;

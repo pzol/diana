@@ -118,6 +118,27 @@ export const DEFAULT_DAILY_TARGETS: DailyTargets = {
   carbs: 230,
 };
 
+export const GoalPrioritySchema = z.enum(["high-protein", "balanced", "low-carb", "high-carb"]);
+export type GoalPriority = z.infer<typeof GoalPrioritySchema>;
+
+export const ActivityLevelSchema = z.enum(["sedentary", "light", "moderate", "active"]);
+export type ActivityLevel = z.infer<typeof ActivityLevelSchema>;
+
+export const GoalPlanSchema = z.object({
+  currentWeightKg: z.number().min(30).max(300),
+  targetWeightKg: z.number().min(30).max(300),
+  targetDate: DateKeySchema,
+  priority: GoalPrioritySchema,
+  activityLevel: ActivityLevelSchema.default("moderate"),
+  estimatedMaintenanceKcal: z.number().int().min(800).max(6000),
+  weeklyRateKg: z.number().min(-5).max(5),
+  dailyDeltaKcal: z.number().int().min(-4000).max(4000),
+  plannedTargets: DailyTargetsSchema,
+  safetyNote: z.string().optional(),
+  updatedAt: z.string().min(1),
+});
+export type GoalPlan = z.infer<typeof GoalPlanSchema>;
+
 export const RemoteSourceStatusSchema = z.enum(["ok", "degraded", "skipped"]);
 export type RemoteSourceStatus = z.infer<typeof RemoteSourceStatusSchema>;
 

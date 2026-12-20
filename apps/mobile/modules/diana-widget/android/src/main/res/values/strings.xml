@@ -1,0 +1,11 @@
+<resources>
+  <string name="diana_widget_label">Diana Calories</string>
+  <string name="diana_widget_description">Track today\'s calories, protein, fat, and carbs with quick food logging shortcuts.</string>
+  <string name="diana_widget_kcal">kcal</string>
+  <string name="diana_widget_protein">Protein</string>
+  <string name="diana_widget_fat">Fat</string>
+  <string name="diana_widget_carbs">Carbs</string>
+  <string name="diana_widget_action_food_log">Open Food Log</string>
+  <string name="diana_widget_action_scan">Scan barcode</string>
+  <string name="diana_widget_action_search">Search food</string>
+</resources>

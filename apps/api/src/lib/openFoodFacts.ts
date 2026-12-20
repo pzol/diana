@@ -1,8 +1,14 @@
 import {
   POLISH_FOOD_STAPLES,
+  buildOffBroadTokenQuery,
+  buildOffSearchQuery,
+  extractOffBrandOrStore,
+  matchesOffProductQuery,
+  rankOffHitsPolishFirst,
   roundKcal,
   roundMacro,
   searchFoodsLocally,
+  splitOffSearchTokens,
   type BarcodeLookupResponse,
   type FoodItem,
   type FoodSearchResponse,
@@ -11,6 +17,9 @@ import {
 import { lookupSqliteBarcode, searchSqliteFoods } from "./sqliteFoods";
 
 const OFF_PL_BASE = "https://pl.openfoodfacts.org";
+const OFF_SEARCH_BASE = "https://search.openfoodfacts.org/search";
+const OFF_SEARCH_FIELDS =
+  "code,product_name,product_name_pl,brands,stores,countries,lang,nutriments,serving_size,serving_quantity";
 const USER_AGENT = "DianaCalorieTracker/1.0 (Polish food search BFF)";
 const DEFAULT_TIMEOUT_MS = 4000;
 const SEARCH_CACHE_TTL_MS = 5 * 60 * 1000;
@@ -48,6 +57,7 @@ export function clearFoodCaches(): void {
 type OffNutriments = {
   "energy-kcal_100g"?: unknown;
   "energy-kcal"?: unknown;
+  "energy-kj_100g"?: unknown;
   "energy_100g"?: unknown;
   "proteins_100g"?: unknown;
   "fat_100g"?: unknown;
@@ -59,6 +69,9 @@ type OffProduct = {
   product_name_pl?: unknown;
   product_name?: unknown;
   brands?: unknown;
+  stores?: unknown;
+  countries?: unknown;
+  lang?: unknown;
   serving_size?: unknown;
   serving_quantity?: unknown;
   nutriments?: OffNutriments;
@@ -95,7 +108,7 @@ export function mapOffProductToFoodItem(product: OffProduct): FoodItem | null {
 
   const nutriments = product.nutriments ?? {};
   const kcalDirect = toNumber(nutriments["energy-kcal_100g"]) ?? toNumber(nutriments["energy-kcal"]);
-  const kj = toNumber(nutriments["energy_100g"]);
+  const kj = toNumber(nutriments["energy-kj_100g"]) ?? toNumber(nutriments["energy_100g"]);
   const kcal = kcalDirect ?? (kj !== null ? kj / 4.184 : null);
   if (kcal === null || kcal > 1000) return null;
 
@@ -103,10 +116,7 @@ export function mapOffProductToFoodItem(product: OffProduct): FoodItem | null {
   const fat = toNumber(nutriments["fat_100g"]) ?? 0;
   const carbs = toNumber(nutriments["carbohydrates_100g"]) ?? 0;
   const code = typeof product.code === "string" && product.code.trim() ? product.code.trim() : undefined;
-  const brand =
-    typeof product.brands === "string" && product.brands.trim()
-      ? product.brands.split(",")[0]?.trim() || undefined
-      : undefined;
+  const brand = extractOffBrandOrStore(product.brands, product.stores, rawName);
 
   const servings: ServingOption[] = [{ id: "g", label: "g", grams: 1 }];
   const servingQty = parseServingQuantity(product);
@@ -153,10 +163,11 @@ export async function searchPolishFoods(
     };
   }
 
-  // Primary source: local SQLite FTS5 mirror imported from Hugging Face Open Food Facts Parquet.
+  // Primary source: local SQLite FTS5 mirror imported from Open Food Facts Poland.
+  // If SQLite returns 0 hits (e.g. retailer/store query like "ciabatta lidl"), fall through to Search-a-licious.
   if (!options?.skipSqlite && !options?.fetchImpl) {
     const sqliteRes = searchSqliteFoods(trimmed, limit);
-    if (sqliteRes.available) {
+    if (sqliteRes.available && sqliteRes.items.length > 0) {
       const merged = mergeUniqueFoods(localHits, sqliteRes.items, limit);
       return {
         query: trimmed,
@@ -187,28 +198,57 @@ export async function searchPolishFoods(
 
   const controller = new AbortController();
   const timer = setTimeout(() => controller.abort(), timeoutMs);
-  try {
+  const fetchOffHits = async (luceneQuery: string, pageSize: number): Promise<OffProduct[] | null> => {
     const params = new URLSearchParams({
-      search_terms: trimmed,
-      search_simple: "1",
-      action: "process",
-      json: "1",
-      page_size: String(Math.min(20, limit)),
-      fields: "code,product_name,product_name_pl,brands,nutriments,serving_size,serving_quantity",
+      q: luceneQuery,
+      page_size: String(pageSize),
+      fields: OFF_SEARCH_FIELDS,
     });
-    const res = await fetchImpl(`${OFF_PL_BASE}/cgi/search.pl?${params.toString()}`, {
+    const res = await fetchImpl(`${OFF_SEARCH_BASE}?${params.toString()}`, {
       headers: { "User-Agent": USER_AGENT, Accept: "application/json" },
       signal: controller.signal,
     });
-    if (!res.ok) {
+    if (!res.ok) return null;
+    const payload = (await res.json()) as { hits?: OffProduct[]; products?: OffProduct[] };
+    return payload.hits ?? payload.products ?? [];
+  };
+
+  try {
+    const tokens = splitOffSearchTokens(trimmed);
+    const luceneQuery = buildOffSearchQuery(trimmed);
+    const primaryHits = luceneQuery ? await fetchOffHits(luceneQuery, Math.min(25, Math.max(limit, 20))) : [];
+    if (primaryHits === null) {
       return {
         query: trimmed,
         items: localHits.slice(0, limit),
         sources: { localCount: localHits.length, remoteCount: 0, remoteStatus: "degraded" },
       };
     }
-    const payload = (await res.json()) as { products?: OffProduct[] };
-    const remoteItems = (payload.products ?? [])
+
+    const collected: OffProduct[] = [...primaryHits];
+    if (tokens.length >= 2 && collected.length < 5) {
+      const candidateTokens =
+        tokens[0] !== tokens[tokens.length - 1] ? [tokens[0]!, tokens[tokens.length - 1]!] : [tokens[0]!];
+      for (const tok of candidateTokens) {
+        const broadQuery = buildOffBroadTokenQuery(tok);
+        if (!broadQuery) continue;
+        try {
+          const broadHits = await fetchOffHits(broadQuery, 60);
+          if (broadHits) {
+            for (const hit of broadHits) {
+              if (matchesOffProductQuery(hit, trimmed)) {
+                collected.push(hit);
+              }
+            }
+          }
+        } catch {
+          // Keep primary hits if fallback broadening times out or fails.
+        }
+        if (collected.length >= 6) break;
+      }
+    }
+
+    const remoteItems = rankOffHitsPolishFirst(collected)
       .map(mapOffProductToFoodItem)
       .filter((item): item is FoodItem => item !== null);
     setCached(searchCache, cacheKey, remoteItems, SEARCH_CACHE_TTL_MS, now);

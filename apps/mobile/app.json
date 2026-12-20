@@ -42,7 +42,8 @@
         {
           "cameraPermission": "Allow Diana to scan food product barcodes."
         }
-      ]
+      ],
+      "./plugins/withDianaWidget"
     ],
     "experiments": {
       "typedRoutes": true,

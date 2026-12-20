@@ -1,5 +1,5 @@
 import type { ReactNode } from "react";
-import { View, type StyleProp, type ViewStyle } from "react-native";
+import { Platform, View, type StyleProp, type ViewStyle } from "react-native";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 import { themedStyles } from "./theme";
 import { layout } from "./tokens";
@@ -12,7 +12,7 @@ const useSt = themedStyles((c) => ({
   inner: {
     flex: 1,
     width: "100%",
-    maxWidth: layout.maxContent,
+    ...(Platform.OS === "web" ? { maxWidth: layout.maxContent } : {}),
     alignSelf: "center",
   },
 }));

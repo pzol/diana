@@ -8,10 +8,12 @@ import {
   roundMacro,
   shiftDateKey,
   sumMacros,
+  toDateKey,
   type DailyTargets,
   type DateKey,
   type FoodEntry,
   type FoodItem,
+  type GoalPlan,
   type Hour,
   type Macros,
   type RecentFood,
@@ -25,6 +27,7 @@ export type FoodLogState = {
   customFoods: FoodItem[];
   savedMeals: SavedMeal[];
   targets: DailyTargets;
+  goalPlan?: GoalPlan;
   timelineStartHour: Hour;
   timelineEndHour: Hour;
   showAllHours: boolean;
@@ -391,26 +394,45 @@ export function moveEntries(
   };
 }
 
+export type CopyOptions = {
+  idFactory?: () => string;
+  nowIso?: string;
+  todayKey?: DateKey;
+  currentHour?: number;
+};
+
+function isFutureTarget(targetDate: DateKey, targetHour: Hour, todayKey: DateKey, currentHour: number): boolean {
+  if (targetDate > todayKey) return true;
+  if (targetDate === todayKey && targetHour > currentHour) return true;
+  return false;
+}
+
 export function copyEntries(
   state: FoodLogState,
   entryIds: readonly string[],
   targetDate: DateKey,
   targetHour: Hour | "keep",
-  options?: { idFactory?: () => string; nowIso?: string },
+  options?: CopyOptions,
 ): FoodLogState {
   if (entryIds.length === 0) return state;
   const toCopy = new Set(entryIds);
-  const nowIso = options?.nowIso ?? new Date().toISOString();
+  const now = new Date();
+  const nowIso = options?.nowIso ?? now.toISOString();
+  const todayKey = options?.todayKey ?? toDateKey(now);
+  const currentHour = options?.currentHour ?? now.getHours();
   const makeId = options?.idFactory ?? (() => generateId("copy"));
 
   const clones: FoodEntry[] = [];
   for (const entry of state.entries) {
     if (!toCopy.has(entry.id)) continue;
+    const resolvedHour = targetHour === "keep" ? entry.hour : targetHour;
+    const future = isFutureTarget(targetDate, resolvedHour, todayKey, currentHour);
     clones.push({
       ...entry,
       id: makeId(),
       date: targetDate,
-      hour: targetHour === "keep" ? entry.hour : targetHour,
+      hour: resolvedHour,
+      status: future ? "planned" : (entry.status ?? "eaten"),
       loggedAt: nowIso,
     });
   }
@@ -428,7 +450,7 @@ export function copyHour(
   sourceHour: Hour,
   targetDate: DateKey,
   targetHour: Hour,
-  options?: { idFactory?: () => string; nowIso?: string },
+  options?: CopyOptions,
 ): FoodLogState {
   const ids = state.entries.filter((e) => e.date === sourceDate && e.hour === sourceHour).map((e) => e.id);
   return copyEntries(state, ids, targetDate, targetHour, options);
@@ -449,7 +471,7 @@ export function copyDay(
   state: FoodLogState,
   sourceDate: DateKey,
   targetDate: DateKey,
-  options?: { idFactory?: () => string; nowIso?: string },
+  options?: CopyOptions,
 ): FoodLogState {
   const ids = state.entries.filter((e) => e.date === sourceDate).map((e) => e.id);
   return copyEntries(state, ids, targetDate, "keep", options);
@@ -532,6 +554,20 @@ export function stagedItemsToSavedMealItems(items: readonly StagedMealItem[]): S
 
 export function updateTargets(state: FoodLogState, targets: DailyTargets): FoodLogState {
   return { ...state, targets };
+}
+
+export function applyGoalPlan(state: FoodLogState, goalPlan: GoalPlan): FoodLogState {
+  return {
+    ...state,
+    goalPlan,
+    targets: { ...goalPlan.plannedTargets },
+  };
+}
+
+export function clearGoalPlan(state: FoodLogState): FoodLogState {
+  const { goalPlan: _removed, ...rest } = state;
+  void _removed;
+  return rest;
 }
 
 export function updateTimelinePrefs(

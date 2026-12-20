@@ -1,5 +1,11 @@
 # Changelog
 
-## Build 1 — unpushed
+## Build 2 — unpushed
 
+- Copying items, hours, or full days to a future date or a future hour today automatically marks them as `planned` (1-tap confirm when eaten).
+- Weight & Calorie Goal Planner in More → Targets: enter current weight, target weight, target date (with quick horizon presets), macro priority (High Protein, Balanced, Low Carb, High Carb), and activity level to calculate and apply daily calorie & macro goals, with a live Goal Plan card (pace, days remaining, and 7d EMA vs plan) on the Dashboard.
+- Multi-word Polish food search including manufacturer and retailer names (e.g. `twaróg Piątnica`, `ciabatta lidl`, diacritic-insensitive) via Open Food Facts Search-a-licious, plus full-bleed dark layout on foldables and Android soft-keyboard avoidance in bottom/full sheets.
+- Native 4x2 Home Screen Widget for Android (`AppWidgetProvider` with anti-aliased Canvas calorie ring) and iOS (SwiftUI WidgetKit `.systemMedium` extension) displaying today's eaten calories, Protein/Fat/Carbs progress, and quick-action deep links to Food Log, Barcode Scanner, and Add Food Search.
+
+## Build 1 — 2026-12-20
 - Initial MacroFactor-inspired calorie tracker (Diana): Dashboard with last-7d macros chart and daily calories + 7d EMA smoothed trend line, 5-slot bottom navigation (Dashboard, Food Log, center `+` Add Food button, Plan, More), dedicated Plan tab showing frequent & saved editable meals (with autocomplete ingredient search and camera barcode scanning) with use counts and quick Plan Today / Plan Tomorrow / Plan Whole Week buttons, hourly food timeline with horizontal day scrollbar on top and left-swipe delete with undo, empty-day frequent meal bundles with 1-tap plan & 1-tap confirm eaten, ±2h similar-time meal bundle suggestions inside the bottom-anchored food entry bar & live Meal Plate (with 1-tap Save Meal and camera EAN/UPC barcode scanner), recents-first food entry and quick calorie add, day-by-day calorie calendar, copy/move on the day and across days, and Polish food database backed by a local SQLite FTS5 mirror of Open Food Facts Poland (37,447 products).
