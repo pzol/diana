@@ -1,0 +1,80 @@
+import { mkdtempSync, rmSync } from "node:fs";
+import os from "node:os";
+import path from "node:path";
+import { DatabaseSync } from "node:sqlite";
+import { afterAll, beforeAll, describe, expect, it } from "vitest";
+import { closeSqliteCaches, getSqliteStats, lookupSqliteBarcode, searchSqliteFoods } from "./sqliteFoods";
+
+describe("SQLite FTS5 Polish food search", () => {
+  let tmpDir: string;
+  let dbPath: string;
+
+  beforeAll(() => {
+    tmpDir = mkdtempSync(path.join(os.tmpdir(), "diana-off-test-"));
+    dbPath = path.join(tmpDir, "openfoodfacts-pl.sqlite");
+    const db = new DatabaseSync(dbPath);
+    db.exec(`
+      CREATE TABLE meta (key TEXT PRIMARY KEY, value TEXT NOT NULL);
+      CREATE TABLE foods (
+        rowid INTEGER PRIMARY KEY,
+        code TEXT NOT NULL UNIQUE,
+        name TEXT NOT NULL,
+        brand TEXT,
+        category TEXT,
+        name_norm TEXT NOT NULL,
+        brand_norm TEXT NOT NULL,
+        kcal_100g REAL NOT NULL,
+        protein_100g REAL NOT NULL,
+        fat_100g REAL NOT NULL,
+        carbs_100g REAL NOT NULL,
+        serving_grams REAL,
+        serving_label TEXT,
+        scans_n INTEGER NOT NULL DEFAULT 0,
+        completeness REAL NOT NULL DEFAULT 0
+      );
+      CREATE VIRTUAL TABLE foods_fts USING fts5(
+        name_norm, brand_norm, code, content='foods', content_rowid='rowid', tokenize='unicode61'
+      );
+      INSERT INTO foods (
+        code, name, brand, category, name_norm, brand_norm,
+        kcal_100g, protein_100g, fat_100g, carbs_100g, serving_grams, serving_label, scans_n
+      ) VALUES
+        ('5900512320105', 'Skyr naturalny', 'Piątnica', 'Nabiał', 'skyr naturalny', 'piatnica', 64, 12, 0, 4.1, 150, 'porcja (150 g)', 1200),
+        ('5900512320999', 'Twaróg półtłusty klinek', 'Mlekovita', 'Nabiał', 'twarog poltlusty klinek', 'mlekovita', 133, 18.7, 4.7, 3.7, 250, 'porcja (250 g)', 450);
+      INSERT INTO foods_fts(foods_fts) VALUES('rebuild');
+      INSERT INTO meta(key, value) VALUES
+        ('product_count', '2'),
+        ('country_filter', 'en:poland'),
+        ('imported_at', '2026-12-20T12:00:00Z');
+    `);
+    db.close();
+  });
+
+  afterAll(() => {
+    closeSqliteCaches();
+    rmSync(tmpDir, { recursive: true, force: true });
+  });
+
+  it("reads metadata stats from SQLite", () => {
+    const stats = getSqliteStats(dbPath);
+    expect(stats.available).toBe(true);
+    expect(stats.productCount).toBe(2);
+    expect(stats.countryFilter).toBe("en:poland");
+  });
+
+  it("matches Polish diacritics insensitively via FTS5", () => {
+    const res = searchSqliteFoods("twarog mlekovita", 10, dbPath);
+    expect(res.available).toBe(true);
+    expect(res.items).toHaveLength(1);
+    expect(res.items[0]?.name).toBe("Twaróg półtłusty klinek");
+    expect(res.items[0]?.per100g.kcal).toBe(133);
+  });
+
+  it("resolves exact Polish EAN barcode from SQLite", () => {
+    const res = lookupSqliteBarcode("5900512320105", dbPath);
+    expect(res.available).toBe(true);
+    expect(res.item?.name).toBe("Skyr naturalny");
+    expect(res.item?.brand).toBe("Piątnica");
+    expect(res.item?.defaultServingId).toBe("porcja");
+  });
+});

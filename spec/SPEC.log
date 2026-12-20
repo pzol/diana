@@ -1,0 +1,3 @@
+# Search first; open only matching specs.
+# id	title	tags	file
+0101-mobile-food-log-timeline-and-calendar	MacroFactor-style hourly food log, recents-first entry, copy/move and calorie calendar	[mobile, api, contracts, mvp]	0101-mobile-food-log-timeline-and-calendar.md

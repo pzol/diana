@@ -1,0 +1,72 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512" fill="none">
+  <defs>
+    <linearGradient id="diana-bow-grad" x1="150" y1="86" x2="358" y2="426" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#8EF2D4" />
+      <stop offset="26%" stop-color="#2AC49B" />
+      <stop offset="50%" stop-color="#4EE0B9" />
+      <stop offset="76%" stop-color="#0E7C66" />
+      <stop offset="100%" stop-color="#7EE8CA" />
+    </linearGradient>
+    <linearGradient id="diana-bow-facet" x1="170" y1="112" x2="340" y2="400" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#094D40" stop-opacity="0.72" />
+      <stop offset="50%" stop-color="#138E72" stop-opacity="0.34" />
+      <stop offset="100%" stop-color="#06362D" stop-opacity="0.78" />
+    </linearGradient>
+    <linearGradient id="diana-rim" x1="148" y1="86" x2="358" y2="426" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#F6F0E6" stop-opacity="0.95" />
+      <stop offset="50%" stop-color="#E9FFF8" stop-opacity="0.92" />
+      <stop offset="100%" stop-color="#DFC8A8" stop-opacity="0.88" />
+    </linearGradient>
+    <linearGradient id="diana-string" x1="172" y1="110" x2="172" y2="402" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#2AC49B" stop-opacity="0.82" />
+      <stop offset="50%" stop-color="#B0F9E3" />
+      <stop offset="100%" stop-color="#0E7C66" stop-opacity="0.82" />
+    </linearGradient>
+  </defs>
+
+  <!-- Taut vertical bowstring (completes the "D") -->
+  <path
+    d="M172 110 C174.6 178 175.6 218 175.6 256 C175.6 294 174.6 334 172 402 C169.4 334 168.4 294 168.4 256 C168.4 218 169.4 178 172 110 Z"
+    fill="url(#diana-string)"
+  />
+
+  <!-- Main recurve crescent bow forming the sculptural "D" curve -->
+  <path
+    d="M148 86
+       C180 120 224 126 266 144
+       C324 169 358 206 358 256
+       C358 306 324 343 266 368
+       C224 386 180 392 148 426
+       C182 384 220 374 256 352
+       C296 328 314 294 314 256
+       C314 218 296 184 256 160
+       C220 138 182 128 148 86 Z"
+    fill="url(#diana-bow-grad)"
+  />
+
+  <!-- Inner sculptural shadow facet -->
+  <path
+    d="M166 106
+       C198 134 234 142 266 156
+       C308 175 334 212 334 256
+       C334 300 308 337 266 356
+       C234 370 198 378 166 406
+       C198 372 228 364 258 346
+       C296 324 314 292 314 256
+       C314 220 296 188 258 166
+       C228 148 198 140 166 106 Z"
+    fill="url(#diana-bow-facet)"
+  />
+
+  <!-- Satin champagne-mint specular rim along the outer arc -->
+  <path
+    d="M149 87
+       C181 120 224 126 266 144
+       C324 169 357 206 357 256
+       C357 306 324 343 266 368
+       C224 386 181 392 149 425"
+    stroke="url(#diana-rim)"
+    stroke-width="3"
+    stroke-linecap="round"
+  />
+</svg>

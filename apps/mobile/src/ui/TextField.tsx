@@ -1,0 +1,105 @@
+import { Pressable, TextInput, View, type KeyboardTypeOptions, type StyleProp, type ViewStyle } from "react-native";
+import { Icon, type IconName } from "./Icon";
+import { Text } from "./Text";
+import { themedStyles, useColors } from "./theme";
+import { layout, radius, space, typography } from "./tokens";
+
+const useSt = themedStyles((c) => ({
+  wrapper: {
+    gap: space.xs,
+  },
+  row: {
+    flexDirection: "row",
+    alignItems: "center",
+    gap: space.sm,
+    minHeight: layout.touch,
+    paddingHorizontal: space.md,
+    borderRadius: radius.md,
+    borderWidth: 1,
+    borderColor: c.borderStrong,
+    backgroundColor: c.surface,
+  },
+  input: {
+    flex: 1,
+    ...typography.body,
+    color: c.text,
+    paddingVertical: space.sm,
+  },
+  clearBtn: {
+    minWidth: 32,
+    minHeight: 32,
+    alignItems: "center",
+    justifyContent: "center",
+  },
+}));
+
+export function TextField({
+  label,
+  value,
+  onChangeText,
+  placeholder,
+  leadingIcon,
+  keyboardType,
+  autoFocus,
+  returnKeyType,
+  onSubmitEditing,
+  clearable,
+  suffix,
+  style,
+}: {
+  label?: string;
+  value: string;
+  onChangeText: (text: string) => void;
+  placeholder?: string;
+  leadingIcon?: IconName;
+  keyboardType?: KeyboardTypeOptions;
+  autoFocus?: boolean;
+  returnKeyType?: "done" | "search" | "next" | "go";
+  onSubmitEditing?: () => void;
+  clearable?: boolean;
+  suffix?: string;
+  style?: StyleProp<ViewStyle>;
+}) {
+  const st = useSt();
+  const c = useColors();
+
+  return (
+    <View style={[st.wrapper, style]}>
+      {label ? (
+        <Text variant="smallStrong" color="textMuted">
+          {label}
+        </Text>
+      ) : null}
+      <View style={st.row}>
+        {leadingIcon ? <Icon name={leadingIcon} size={18} color="textMuted" /> : null}
+        <TextInput
+          value={value}
+          onChangeText={onChangeText}
+          placeholder={placeholder}
+          placeholderTextColor={c.textSubtle}
+          keyboardType={keyboardType}
+          autoFocus={autoFocus}
+          returnKeyType={returnKeyType}
+          onSubmitEditing={onSubmitEditing}
+          style={st.input}
+          accessibilityLabel={label ?? placeholder}
+        />
+        {suffix ? (
+          <Text variant="smallStrong" color="textMuted">
+            {suffix}
+          </Text>
+        ) : null}
+        {clearable && value.length > 0 ? (
+          <Pressable
+            accessibilityRole="button"
+            accessibilityLabel="Clear text"
+            onPress={() => onChangeText("")}
+            style={st.clearBtn}
+          >
+            <Icon name="close" size={16} color="textMuted" />
+          </Pressable>
+        ) : null}
+      </View>
+    </View>
+  );
+}

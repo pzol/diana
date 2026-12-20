@@ -1,0 +1,5 @@
+# Changelog
+
+## Build 1 — unpushed
+
+- Initial MacroFactor-inspired calorie tracker (Diana): Dashboard with last-7d macros chart and daily calories + 7d EMA smoothed trend line, 5-slot bottom navigation (Dashboard, Food Log, center `+` Add Food button, Plan, More), dedicated Plan tab showing frequent & saved editable meals (with autocomplete ingredient search and camera barcode scanning) with use counts and quick Plan Today / Plan Tomorrow / Plan Whole Week buttons, hourly food timeline with horizontal day scrollbar on top and left-swipe delete with undo, empty-day frequent meal bundles with 1-tap plan & 1-tap confirm eaten, ±2h similar-time meal bundle suggestions inside the bottom-anchored food entry bar & live Meal Plate (with 1-tap Save Meal and camera EAN/UPC barcode scanner), recents-first food entry and quick calorie add, day-by-day calorie calendar, copy/move on the day and across days, and Polish food database backed by a local SQLite FTS5 mirror of Open Food Facts Poland (37,447 products).

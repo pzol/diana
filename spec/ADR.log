@@ -1,0 +1,4 @@
+# Search during planning and review; scope names affected modules.
+# id	status	scope	title	file
+ADR-0001-monorepo-and-local-first-data	accepted	apps/mobile, apps/api, packages/contracts	Monorepo layout and local-first calorie log persistence	ADR-0001-monorepo-and-local-first-data.md
+ADR-0002-polish-food-database	accepted	packages/contracts, apps/api, apps/mobile	Polish food database strategy (curated staples + Open Food Facts SQLite FTS5)	ADR-0002-polish-food-database.md

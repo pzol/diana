@@ -1,0 +1,68 @@
+import MaterialCommunityIcons from "@expo/vector-icons/MaterialCommunityIcons";
+import type { ComponentProps } from "react";
+import type { StyleProp, TextStyle } from "react-native";
+import { useColors } from "./theme";
+import type { ColorToken } from "./tokens";
+
+type Glyph = ComponentProps<typeof MaterialCommunityIcons>["name"];
+
+const ICONS = {
+  dashboard: "view-dashboard-outline",
+  timeline: "clock-outline",
+  plan: "calendar-check-outline",
+  calendar: "calendar-month-outline",
+  settings: "tune-variant",
+  plus: "plus",
+  minus: "minus",
+  close: "close",
+  check: "check",
+  checkCircle: "check-circle",
+  circleOutline: "checkbox-blank-circle-outline",
+  chevronLeft: "chevron-left",
+  chevronRight: "chevron-right",
+  chevronDown: "chevron-down",
+  search: "magnify",
+  barcode: "barcode-scan",
+  bolt: "lightning-bolt",
+  history: "history",
+  copy: "content-copy",
+  move: "arrow-right-bold-box-outline",
+  trash: "trash-can-outline",
+  dots: "dots-horizontal",
+  pencil: "pencil-outline",
+  food: "silverware-fork-knife",
+  fire: "fire",
+  sun: "white-balance-sunny",
+  moon: "weather-night",
+  phone: "cellphone",
+  database: "database-search-outline",
+  sparkle: "creation-outline",
+  selectAll: "checkbox-multiple-marked-outline",
+} as const satisfies Record<string, Glyph>;
+
+export type IconName = keyof typeof ICONS;
+
+export type IconProps = {
+  name: IconName;
+  size?: number;
+  color?: ColorToken;
+  label?: string;
+  style?: StyleProp<TextStyle>;
+};
+
+export function Icon({ name, size = 20, color = "text", label, style }: IconProps) {
+  const palette = useColors();
+  const resolved = color === "primary" ? palette.primaryText : palette[color];
+  return (
+    <MaterialCommunityIcons
+      name={ICONS[name]}
+      size={size}
+      color={resolved}
+      style={style}
+      allowFontScaling={false}
+      accessible={!!label}
+      accessibilityLabel={label}
+      accessibilityRole={label ? "image" : undefined}
+    />
+  );
+}

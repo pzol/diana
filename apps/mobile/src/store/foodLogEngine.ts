@@ -1,0 +1,1040 @@
+import {
+  computeEntryNutrition,
+  computeTotalGrams,
+  DEFAULT_DAILY_TARGETS,
+  POLISH_FOOD_STAPLES,
+  resolveServing,
+  roundKcal,
+  roundMacro,
+  shiftDateKey,
+  sumMacros,
+  type DailyTargets,
+  type DateKey,
+  type FoodEntry,
+  type FoodItem,
+  type Hour,
+  type Macros,
+  type RecentFood,
+  type SavedMeal,
+  type SavedMealItem,
+} from "@diana/contracts";
+
+export type FoodLogState = {
+  entries: FoodEntry[];
+  recents: RecentFood[];
+  customFoods: FoodItem[];
+  savedMeals: SavedMeal[];
+  targets: DailyTargets;
+  timelineStartHour: Hour;
+  timelineEndHour: Hour;
+  showAllHours: boolean;
+  onlineFoodDbEnabled: boolean;
+};
+
+export const MAX_RECENTS = 100;
+
+export function createInitialFoodLogState(): FoodLogState {
+  return {
+    entries: [],
+    recents: [],
+    customFoods: [],
+    savedMeals: [],
+    targets: { ...DEFAULT_DAILY_TARGETS },
+    timelineStartHour: 6,
+    timelineEndHour: 23,
+    showAllHours: false,
+    onlineFoodDbEnabled: true,
+  };
+}
+
+let seq = 0;
+export function generateId(prefix = "entry"): string {
+  seq += 1;
+  return `${prefix}-${Date.now().toString(36)}-${seq.toString(36)}-${Math.random().toString(36).slice(2, 6)}`;
+}
+
+function upsertRecent(
+  recents: readonly RecentFood[],
+  food: FoodItem,
+  servingId: string,
+  amount: number,
+  nowIso: string,
+): RecentFood[] {
+  const existing = recents.find((r) => r.food.id === food.id);
+  const nextItem: RecentFood = {
+    food,
+    lastServingId: servingId,
+    lastAmount: amount,
+    lastUsedAt: nowIso,
+    useCount: (existing?.useCount ?? 0) + 1,
+  };
+  const rest = recents.filter((r) => r.food.id !== food.id);
+  return [nextItem, ...rest].sort((a, b) => b.lastUsedAt.localeCompare(a.lastUsedAt)).slice(0, MAX_RECENTS);
+}
+
+export function logFoodItem(
+  state: FoodLogState,
+  input: {
+    food: FoodItem;
+    date: DateKey;
+    hour: Hour;
+    servingId?: string;
+    amount?: number;
+    id?: string;
+    nowIso?: string;
+  },
+): { state: FoodLogState; entry: FoodEntry } {
+  const serving = resolveServing(input.food, input.servingId);
+  const amount = Math.max(0.1, input.amount ?? input.food.defaultAmount);
+  const totalGrams = Math.max(0.1, computeTotalGrams(serving.grams, amount));
+  const macros = computeEntryNutrition(input.food.per100g, totalGrams);
+  const nowIso = input.nowIso ?? new Date().toISOString();
+
+  const entry: FoodEntry = {
+    id: input.id ?? generateId("entry"),
+    date: input.date,
+    hour: input.hour,
+    foodId: input.food.id,
+    name: input.food.name,
+    ...(input.food.brand ? { brand: input.food.brand } : {}),
+    source: input.food.source,
+    servingId: serving.id,
+    servingLabel: serving.label,
+    servingGrams: serving.grams,
+    amount,
+    totalGrams,
+    kcal: macros.kcal,
+    protein: macros.protein,
+    fat: macros.fat,
+    carbs: macros.carbs,
+    loggedAt: nowIso,
+  };
+
+  return {
+    entry,
+    state: {
+      ...state,
+      entries: [...state.entries, entry],
+      recents: upsertRecent(state.recents, input.food, serving.id, amount, nowIso),
+    },
+  };
+}
+
+export function logQuickAdd(
+  state: FoodLogState,
+  input: {
+    date: DateKey;
+    hour: Hour;
+    kcal: number;
+    protein?: number;
+    fat?: number;
+    carbs?: number;
+    name?: string;
+    id?: string;
+    nowIso?: string;
+  },
+): { state: FoodLogState; entry: FoodEntry } {
+  const nowIso = input.nowIso ?? new Date().toISOString();
+  const kcal = roundKcal(input.kcal);
+  const protein = roundMacro(input.protein ?? 0);
+  const fat = roundMacro(input.fat ?? 0);
+  const carbs = roundMacro(input.carbs ?? 0);
+  const cleanName = input.name?.trim() || `Quick Add (${kcal} kcal)`;
+  const foodId = `quick-${cleanName.toLowerCase().replace(/[^a-z0-9ąęćłńóśźż]+/gi, "-")}-${kcal}`;
+
+  const syntheticFood: FoodItem = {
+    id: foodId,
+    name: cleanName,
+    source: "quick-add",
+    per100g: { kcal, protein, fat, carbs },
+    servings: [{ id: "porcja", label: "porcja", grams: 100 }],
+    defaultServingId: "porcja",
+    defaultAmount: 1,
+  };
+
+  const entry: FoodEntry = {
+    id: input.id ?? generateId("quick"),
+    date: input.date,
+    hour: input.hour,
+    foodId,
+    name: cleanName,
+    source: "quick-add",
+    servingId: "porcja",
+    servingLabel: "porcja",
+    servingGrams: 100,
+    amount: 1,
+    totalGrams: 100,
+    kcal,
+    protein,
+    fat,
+    carbs,
+    loggedAt: nowIso,
+  };
+
+  return {
+    entry,
+    state: {
+      ...state,
+      entries: [...state.entries, entry],
+      recents: upsertRecent(state.recents, syntheticFood, "porcja", 1, nowIso),
+    },
+  };
+}
+
+export type StagedMealItem =
+  | {
+      kind: "food";
+      key: string;
+      food: FoodItem;
+      servingId: string;
+      amount: number;
+    }
+  | {
+      kind: "quick";
+      key: string;
+      kcal: number;
+      protein: number;
+      fat: number;
+      carbs: number;
+      name?: string;
+    };
+
+export function logMealBatch(
+  state: FoodLogState,
+  input: {
+    date: DateKey;
+    hour: Hour;
+    items: readonly StagedMealItem[];
+    mealLabel?: string;
+    mealId?: string;
+    nowIso?: string;
+  },
+): { state: FoodLogState; entries: FoodEntry[] } {
+  if (input.items.length === 0) return { state, entries: [] };
+  const mealId = input.mealId ?? generateId("meal");
+  const mealLabel = input.mealLabel?.trim() || undefined;
+  const baseMs = input.nowIso ? Date.parse(input.nowIso) : Date.now();
+
+  let next = state;
+  const created: FoodEntry[] = [];
+
+  input.items.forEach((item, index) => {
+    const nowIso = new Date(baseMs + index).toISOString();
+    if (item.kind === "food") {
+      const res = logFoodItem(next, {
+        food: item.food,
+        date: input.date,
+        hour: input.hour,
+        servingId: item.servingId,
+        amount: item.amount,
+        nowIso,
+      });
+      const tagged: FoodEntry = {
+        ...res.entry,
+        mealId,
+        ...(mealLabel ? { mealLabel } : {}),
+      };
+      next = {
+        ...res.state,
+        entries: res.state.entries.map((e) => (e.id === res.entry.id ? tagged : e)),
+      };
+      created.push(tagged);
+    } else {
+      const res = logQuickAdd(next, {
+        date: input.date,
+        hour: input.hour,
+        kcal: item.kcal,
+        protein: item.protein,
+        fat: item.fat,
+        carbs: item.carbs,
+        name: item.name,
+        nowIso,
+      });
+      const tagged: FoodEntry = {
+        ...res.entry,
+        mealId,
+        ...(mealLabel ? { mealLabel } : {}),
+      };
+      next = {
+        ...res.state,
+        entries: res.state.entries.map((e) => (e.id === res.entry.id ? tagged : e)),
+      };
+      created.push(tagged);
+    }
+  });
+
+  return { state: next, entries: created };
+}
+
+export function updateEntry(
+  state: FoodLogState,
+  entryId: string,
+  patch: {
+    date?: DateKey;
+    hour?: Hour;
+    servingId?: string;
+    servingLabel?: string;
+    servingGrams?: number;
+    amount?: number;
+    food?: FoodItem;
+    name?: string;
+    kcal?: number;
+    protein?: number;
+    fat?: number;
+    carbs?: number;
+  },
+): FoodLogState {
+  return {
+    ...state,
+    entries: state.entries.map((entry) => {
+      if (entry.id !== entryId) return entry;
+      const nextDate = patch.date ?? entry.date;
+      const nextHour = patch.hour ?? entry.hour;
+      const nextName = patch.name?.trim() || entry.name;
+
+      if (patch.food && (patch.amount !== undefined || patch.servingId !== undefined)) {
+        const serving = resolveServing(patch.food, patch.servingId ?? entry.servingId);
+        const amount = Math.max(0.1, patch.amount ?? entry.amount);
+        const totalGrams = Math.max(0.1, computeTotalGrams(serving.grams, amount));
+        const macros = computeEntryNutrition(patch.food.per100g, totalGrams);
+        return {
+          ...entry,
+          date: nextDate,
+          hour: nextHour,
+          name: nextName,
+          servingId: serving.id,
+          servingLabel: serving.label,
+          servingGrams: serving.grams,
+          amount,
+          totalGrams,
+          kcal: macros.kcal,
+          protein: macros.protein,
+          fat: macros.fat,
+          carbs: macros.carbs,
+        };
+      }
+
+      if (patch.amount !== undefined && entry.totalGrams > 0 && patch.kcal === undefined) {
+        const servingGrams = patch.servingGrams ?? entry.servingGrams;
+        const amount = Math.max(0.1, patch.amount);
+        const nextTotalGrams = Math.max(0.1, computeTotalGrams(servingGrams, amount));
+        const ratio = nextTotalGrams / entry.totalGrams;
+        return {
+          ...entry,
+          date: nextDate,
+          hour: nextHour,
+          name: nextName,
+          servingId: patch.servingId ?? entry.servingId,
+          servingLabel: patch.servingLabel ?? entry.servingLabel,
+          servingGrams,
+          amount,
+          totalGrams: nextTotalGrams,
+          kcal: roundKcal(entry.kcal * ratio),
+          protein: roundMacro(entry.protein * ratio),
+          fat: roundMacro(entry.fat * ratio),
+          carbs: roundMacro(entry.carbs * ratio),
+        };
+      }
+
+      return {
+        ...entry,
+        date: nextDate,
+        hour: nextHour,
+        name: nextName,
+        kcal: patch.kcal !== undefined ? roundKcal(patch.kcal) : entry.kcal,
+        protein: patch.protein !== undefined ? roundMacro(patch.protein) : entry.protein,
+        fat: patch.fat !== undefined ? roundMacro(patch.fat) : entry.fat,
+        carbs: patch.carbs !== undefined ? roundMacro(patch.carbs) : entry.carbs,
+      };
+    }),
+  };
+}
+
+export function deleteEntries(state: FoodLogState, entryIds: readonly string[]): FoodLogState {
+  if (entryIds.length === 0) return state;
+  const toDelete = new Set(entryIds);
+  return {
+    ...state,
+    entries: state.entries.filter((entry) => !toDelete.has(entry.id)),
+  };
+}
+
+export function restoreEntries(state: FoodLogState, entries: readonly FoodEntry[]): FoodLogState {
+  if (entries.length === 0) return state;
+  const existing = new Set(state.entries.map((e) => e.id));
+  const missing = entries.filter((e) => !existing.has(e.id));
+  if (missing.length === 0) return state;
+  return {
+    ...state,
+    entries: [...state.entries, ...missing],
+  };
+}
+
+export function moveEntries(
+  state: FoodLogState,
+  entryIds: readonly string[],
+  targetDate: DateKey,
+  targetHour: Hour | "keep",
+): FoodLogState {
+  if (entryIds.length === 0) return state;
+  const toMove = new Set(entryIds);
+  return {
+    ...state,
+    entries: state.entries.map((entry) => {
+      if (!toMove.has(entry.id)) return entry;
+      return {
+        ...entry,
+        date: targetDate,
+        hour: targetHour === "keep" ? entry.hour : targetHour,
+      };
+    }),
+  };
+}
+
+export function copyEntries(
+  state: FoodLogState,
+  entryIds: readonly string[],
+  targetDate: DateKey,
+  targetHour: Hour | "keep",
+  options?: { idFactory?: () => string; nowIso?: string },
+): FoodLogState {
+  if (entryIds.length === 0) return state;
+  const toCopy = new Set(entryIds);
+  const nowIso = options?.nowIso ?? new Date().toISOString();
+  const makeId = options?.idFactory ?? (() => generateId("copy"));
+
+  const clones: FoodEntry[] = [];
+  for (const entry of state.entries) {
+    if (!toCopy.has(entry.id)) continue;
+    clones.push({
+      ...entry,
+      id: makeId(),
+      date: targetDate,
+      hour: targetHour === "keep" ? entry.hour : targetHour,
+      loggedAt: nowIso,
+    });
+  }
+  if (clones.length === 0) return state;
+
+  return {
+    ...state,
+    entries: [...state.entries, ...clones],
+  };
+}
+
+export function copyHour(
+  state: FoodLogState,
+  sourceDate: DateKey,
+  sourceHour: Hour,
+  targetDate: DateKey,
+  targetHour: Hour,
+  options?: { idFactory?: () => string; nowIso?: string },
+): FoodLogState {
+  const ids = state.entries.filter((e) => e.date === sourceDate && e.hour === sourceHour).map((e) => e.id);
+  return copyEntries(state, ids, targetDate, targetHour, options);
+}
+
+export function moveHour(
+  state: FoodLogState,
+  sourceDate: DateKey,
+  sourceHour: Hour,
+  targetDate: DateKey,
+  targetHour: Hour,
+): FoodLogState {
+  const ids = state.entries.filter((e) => e.date === sourceDate && e.hour === sourceHour).map((e) => e.id);
+  return moveEntries(state, ids, targetDate, targetHour);
+}
+
+export function copyDay(
+  state: FoodLogState,
+  sourceDate: DateKey,
+  targetDate: DateKey,
+  options?: { idFactory?: () => string; nowIso?: string },
+): FoodLogState {
+  const ids = state.entries.filter((e) => e.date === sourceDate).map((e) => e.id);
+  return copyEntries(state, ids, targetDate, "keep", options);
+}
+
+export function saveCustomFood(state: FoodLogState, food: FoodItem): FoodLogState {
+  const filtered = state.customFoods.filter((f) => f.id !== food.id);
+  return {
+    ...state,
+    customFoods: [food, ...filtered],
+  };
+}
+
+export function deleteCustomFood(state: FoodLogState, foodId: string): FoodLogState {
+  return {
+    ...state,
+    customFoods: state.customFoods.filter((f) => f.id !== foodId),
+  };
+}
+
+export function saveMeal(state: FoodLogState, meal: SavedMeal): FoodLogState {
+  const filtered = state.savedMeals.filter(
+    (m) => m.id !== meal.id && (!meal.sourceSignature || m.sourceSignature !== meal.sourceSignature),
+  );
+  return {
+    ...state,
+    savedMeals: [meal, ...filtered],
+  };
+}
+
+export function deleteSavedMeal(state: FoodLogState, mealId: string): FoodLogState {
+  return {
+    ...state,
+    savedMeals: state.savedMeals.filter((m) => m.id !== mealId),
+  };
+}
+
+export function stagedItemsToSavedMealItems(items: readonly StagedMealItem[]): SavedMealItem[] {
+  return items.map((item) => {
+    if (item.kind === "quick") {
+      const name = item.name?.trim() || `Quick Add (${item.kcal} kcal)`;
+      return {
+        id: generateId("smi"),
+        foodId: `quick-${name.toLowerCase().replace(/[^a-z0-9ąęćłńóśźż]+/gi, "-")}-${item.kcal}`,
+        name,
+        source: "quick-add",
+        servingId: "porcja",
+        servingLabel: "porcja",
+        servingGrams: 100,
+        amount: 1,
+        totalGrams: 100,
+        kcal: roundKcal(item.kcal),
+        protein: roundMacro(item.protein),
+        fat: roundMacro(item.fat),
+        carbs: roundMacro(item.carbs),
+      };
+    }
+    const serving = resolveServing(item.food, item.servingId);
+    const amount = Math.max(0.1, item.amount);
+    const totalGrams = Math.max(0.1, computeTotalGrams(serving.grams, amount));
+    const macros = computeEntryNutrition(item.food.per100g, totalGrams);
+    return {
+      id: generateId("smi"),
+      foodId: item.food.id,
+      name: item.food.name,
+      ...(item.food.brand ? { brand: item.food.brand } : {}),
+      source: item.food.source,
+      servingId: serving.id,
+      servingLabel: serving.label,
+      servingGrams: serving.grams,
+      amount,
+      totalGrams,
+      kcal: macros.kcal,
+      protein: macros.protein,
+      fat: macros.fat,
+      carbs: macros.carbs,
+    };
+  });
+}
+
+export function updateTargets(state: FoodLogState, targets: DailyTargets): FoodLogState {
+  return { ...state, targets };
+}
+
+export function updateTimelinePrefs(
+  state: FoodLogState,
+  prefs: Partial<Pick<FoodLogState, "timelineStartHour" | "timelineEndHour" | "showAllHours" | "onlineFoodDbEnabled">>,
+): FoodLogState {
+  return { ...state, ...prefs };
+}
+
+export function entriesForDate(state: FoodLogState, date: DateKey): FoodEntry[] {
+  return state.entries
+    .filter((entry) => entry.date === date)
+    .sort((a, b) => a.hour - b.hour || a.loggedAt.localeCompare(b.loggedAt));
+}
+
+export function entriesByHour(state: FoodLogState, date: DateKey): Map<Hour, FoodEntry[]> {
+  const map = new Map<Hour, FoodEntry[]>();
+  for (const entry of entriesForDate(state, date)) {
+    const bucket = map.get(entry.hour);
+    if (bucket) bucket.push(entry);
+    else map.set(entry.hour, [entry]);
+  }
+  return map;
+}
+
+export function dayMacros(state: FoodLogState, date: DateKey): Macros {
+  return sumMacros(entriesForDate(state, date).filter((e) => e.status !== "planned"));
+}
+
+export function dayPlannedMacros(state: FoodLogState, date: DateKey): Macros {
+  return sumMacros(entriesForDate(state, date).filter((e) => e.status === "planned"));
+}
+
+export function dayCaloriesMap(state: FoodLogState): Record<DateKey, number> {
+  const totals: Record<DateKey, number> = {};
+  for (const entry of state.entries) {
+    if (entry.status === "planned") continue;
+    totals[entry.date] = roundKcal((totals[entry.date] ?? 0) + entry.kcal);
+  }
+  return totals;
+}
+
+export type MonthSummary = {
+  loggedDays: number;
+  avgKcal: number;
+  avgProtein: number;
+  totalKcal: number;
+};
+
+export function monthSummary(state: FoodLogState, year: number, monthIndex: number): MonthSummary {
+  const prefix = `${year}-${String(monthIndex + 1).padStart(2, "0")}-`;
+  const byDay = new Map<DateKey, FoodEntry[]>();
+  for (const entry of state.entries) {
+    if (entry.status === "planned" || !entry.date.startsWith(prefix)) continue;
+    const list = byDay.get(entry.date);
+    if (list) list.push(entry);
+    else byDay.set(entry.date, [entry]);
+  }
+  const loggedDays = byDay.size;
+  if (loggedDays === 0) {
+    return { loggedDays: 0, avgKcal: 0, avgProtein: 0, totalKcal: 0 };
+  }
+  let totalKcal = 0;
+  let totalProtein = 0;
+  for (const list of byDay.values()) {
+    const m = sumMacros(list);
+    totalKcal += m.kcal;
+    totalProtein += m.protein;
+  }
+  return {
+    loggedDays,
+    avgKcal: roundKcal(totalKcal / loggedDays),
+    avgProtein: roundMacro(totalProtein / loggedDays),
+    totalKcal: roundKcal(totalKcal),
+  };
+}
+
+export type FrequentMealItemSnapshot = {
+  foodId: string;
+  name: string;
+  brand?: string;
+  source: FoodEntry["source"];
+  servingId: string;
+  servingLabel: string;
+  servingGrams: number;
+  amount: number;
+  totalGrams: number;
+  kcal: number;
+  protein: number;
+  fat: number;
+  carbs: number;
+};
+
+export type FrequentMealBundle = {
+  id: string;
+  signature: string;
+  saved: boolean;
+  savedMealId?: string;
+  title: string;
+  typicalHour: Hour;
+  timesLogged: number;
+  lastLoggedDate: DateKey;
+  totals: Macros;
+  items: FrequentMealItemSnapshot[];
+};
+
+function defaultMealTitleForHour(hour: Hour): string {
+  if (hour >= 5 && hour <= 11) return "Breakfast";
+  if (hour >= 12 && hour <= 15) return "Lunch";
+  if (hour >= 16 && hour <= 18) return "Snack";
+  return "Dinner";
+}
+
+function bundleSignatureForFoodIds(foodIds: readonly string[]): string {
+  return Array.from(new Set(foodIds)).sort().join("|");
+}
+
+/**
+ * Extracts user-saved meals merged with most frequently logged bundled meals
+ * (multi-item meals grouped by `mealId` or `(date, hour)`).
+ * Saved meals override matching auto-detected bundles while preserving their use count.
+ */
+export function extractFrequentMeals(state: FoodLogState, limit = 6): FrequentMealBundle[] {
+  const groups = new Map<string, FoodEntry[]>();
+  for (const entry of state.entries) {
+    if (entry.status === "planned") continue;
+    const key = entry.mealId ? `meal:${entry.mealId}` : `slot:${entry.date}@${entry.hour}`;
+    const list = groups.get(key);
+    if (list) list.push(entry);
+    else groups.set(key, [entry]);
+  }
+
+  type Acc = {
+    signature: string;
+    timesLogged: number;
+    lastLoggedDate: DateKey;
+    hourSum: number;
+    label?: string;
+    latestEntries: FoodEntry[];
+    itemCount: number;
+  };
+
+  const bySignature = new Map<string, Acc>();
+  for (const rawList of groups.values()) {
+    if (rawList.length === 0) continue;
+    const list = [...rawList].sort((a, b) => a.loggedAt.localeCompare(b.loggedAt));
+    const first = list[0]!;
+    const signature = bundleSignatureForFoodIds(list.map((e) => e.foodId));
+    const explicitLabel = list.find((e) => e.mealLabel)?.mealLabel;
+
+    const existing = bySignature.get(signature);
+    if (!existing) {
+      bySignature.set(signature, {
+        signature,
+        timesLogged: 1,
+        lastLoggedDate: first.date,
+        hourSum: first.hour,
+        ...(explicitLabel ? { label: explicitLabel } : {}),
+        latestEntries: list,
+        itemCount: list.length,
+      });
+    } else {
+      existing.timesLogged += 1;
+      existing.hourSum += first.hour;
+      if (first.date >= existing.lastLoggedDate) {
+        existing.lastLoggedDate = first.date;
+        existing.latestEntries = list;
+        if (explicitLabel) existing.label = explicitLabel;
+      }
+    }
+  }
+
+  const overriddenSignatures = new Set<string>();
+  const merged: FrequentMealBundle[] = [];
+
+  for (const saved of state.savedMeals) {
+    const currentSig = bundleSignatureForFoodIds(saved.items.map((i) => i.foodId));
+    const linkedSig = saved.sourceSignature || currentSig;
+    const matchedAcc = bySignature.get(linkedSig) ?? bySignature.get(currentSig);
+    overriddenSignatures.add(currentSig);
+    if (saved.sourceSignature) overriddenSignatures.add(saved.sourceSignature);
+
+    const items: FrequentMealItemSnapshot[] = saved.items.map((item) => ({
+      foodId: item.foodId,
+      name: item.name,
+      ...(item.brand ? { brand: item.brand } : {}),
+      source: item.source,
+      servingId: item.servingId,
+      servingLabel: item.servingLabel,
+      servingGrams: item.servingGrams,
+      amount: item.amount,
+      totalGrams: item.totalGrams,
+      kcal: item.kcal,
+      protein: item.protein,
+      fat: item.fat,
+      carbs: item.carbs,
+    }));
+
+    merged.push({
+      id: saved.id,
+      signature: linkedSig,
+      saved: true,
+      savedMealId: saved.id,
+      title: saved.title,
+      typicalHour: saved.typicalHour,
+      timesLogged: matchedAcc?.timesLogged ?? 0,
+      lastLoggedDate: matchedAcc?.lastLoggedDate ?? saved.updatedAt.slice(0, 10),
+      totals: sumMacros(items),
+      items,
+    });
+  }
+
+  for (const acc of bySignature.values()) {
+    if (overriddenSignatures.has(acc.signature)) continue;
+    const typicalHour = Math.max(0, Math.min(23, Math.round(acc.hourSum / acc.timesLogged))) as Hour;
+    const items: FrequentMealItemSnapshot[] = acc.latestEntries.map((e) => ({
+      foodId: e.foodId,
+      name: e.name,
+      ...(e.brand ? { brand: e.brand } : {}),
+      source: e.source,
+      servingId: e.servingId,
+      servingLabel: e.servingLabel,
+      servingGrams: e.servingGrams,
+      amount: e.amount,
+      totalGrams: e.totalGrams,
+      kcal: e.kcal,
+      protein: e.protein,
+      fat: e.fat,
+      carbs: e.carbs,
+    }));
+    merged.push({
+      id: `bundle-${acc.signature}`,
+      signature: acc.signature,
+      saved: false,
+      title: acc.label || defaultMealTitleForHour(typicalHour),
+      typicalHour,
+      timesLogged: acc.timesLogged,
+      lastLoggedDate: acc.lastLoggedDate,
+      totals: sumMacros(items),
+      items,
+    });
+  }
+
+  return merged
+    .sort((a, b) => {
+      // Saved meals and bundled multi-item meals come first, then frequency, then recency.
+      const aSaved = a.saved ? 1 : 0;
+      const bSaved = b.saved ? 1 : 0;
+      if (bSaved !== aSaved) return bSaved - aSaved;
+      const aBundled = a.items.length >= 2 ? 1 : 0;
+      const bBundled = b.items.length >= 2 ? 1 : 0;
+      if (bBundled !== aBundled) return bBundled - aBundled;
+      if (b.timesLogged !== a.timesLogged) return b.timesLogged - a.timesLogged;
+      return b.lastLoggedDate.localeCompare(a.lastLoggedDate);
+    })
+    .slice(0, limit);
+}
+
+export function hourDistance(a: Hour, b: Hour): number {
+  const diff = Math.abs(a - b);
+  return Math.min(diff, 24 - diff);
+}
+
+/**
+ * Returns frequently logged meal bundles whose typical hour is within `±toleranceHours` (default ±2h)
+ * of `targetHour`, ranked by frequency, time proximity, and recency.
+ */
+export function extractSimilarTimeMealBundles(
+  state: FoodLogState,
+  targetHour: Hour,
+  toleranceHours = 2,
+  limit = 4,
+): FrequentMealBundle[] {
+  const all = extractFrequentMeals(state, 30);
+  return all
+    .filter((bundle) => hourDistance(bundle.typicalHour, targetHour) <= toleranceHours)
+    .sort((a, b) => {
+      if (b.timesLogged !== a.timesLogged) return b.timesLogged - a.timesLogged;
+      const distDiff = hourDistance(a.typicalHour, targetHour) - hourDistance(b.typicalHour, targetHour);
+      if (distDiff !== 0) return distDiff;
+      return b.lastLoggedDate.localeCompare(a.lastLoggedDate);
+    })
+    .slice(0, limit);
+}
+
+export function planMealBundle(
+  state: FoodLogState,
+  input: {
+    date: DateKey;
+    bundle: FrequentMealBundle;
+    hour?: Hour;
+    mealId?: string;
+    nowIso?: string;
+  },
+): { state: FoodLogState; entries: FoodEntry[] } {
+  const hour = input.hour ?? input.bundle.typicalHour;
+  const mealId = input.mealId ?? generateId("plan");
+  const baseMs = input.nowIso ? Date.parse(input.nowIso) : Date.now();
+
+  const created: FoodEntry[] = input.bundle.items.map((item, idx) => ({
+    id: generateId("planned"),
+    date: input.date,
+    hour,
+    status: "planned",
+    mealId,
+    mealLabel: input.bundle.title,
+    foodId: item.foodId,
+    name: item.name,
+    ...(item.brand ? { brand: item.brand } : {}),
+    source: item.source,
+    servingId: item.servingId,
+    servingLabel: item.servingLabel,
+    servingGrams: item.servingGrams,
+    amount: item.amount,
+    totalGrams: item.totalGrams,
+    kcal: item.kcal,
+    protein: item.protein,
+    fat: item.fat,
+    carbs: item.carbs,
+    loggedAt: new Date(baseMs + idx).toISOString(),
+  }));
+
+  return {
+    entries: created,
+    state: {
+      ...state,
+      entries: [...state.entries, ...created],
+    },
+  };
+}
+
+export function planMealBundleForDates(
+  state: FoodLogState,
+  input: {
+    dates: readonly DateKey[];
+    bundle: FrequentMealBundle;
+    hour?: Hour;
+    skipOccupiedHour?: boolean;
+  },
+): { state: FoodLogState; mealsPlanned: number } {
+  const hour = input.hour ?? input.bundle.typicalHour;
+  const skipOccupied = input.skipOccupiedHour ?? true;
+  let next = state;
+  let mealsPlanned = 0;
+
+  for (const date of input.dates) {
+    if (skipOccupied && next.entries.some((e) => e.date === date && e.hour === hour)) {
+      continue;
+    }
+    const res = planMealBundle(next, { date, bundle: input.bundle, hour });
+    next = res.state;
+    mealsPlanned += 1;
+  }
+
+  return { state: next, mealsPlanned };
+}
+
+/**
+ * Picks the most frequent bundle per meal slot (distinct title & hour) and plans them
+ * onto every date in `dates`, skipping hours that already have entries so existing logs stay intact.
+ */
+export function planRoutineForDates(
+  state: FoodLogState,
+  input: {
+    dates: readonly DateKey[];
+    bundles?: readonly FrequentMealBundle[];
+  },
+): { state: FoodLogState; mealsPlanned: number } {
+  const sourceBundles = input.bundles ?? extractFrequentMeals(state, 12);
+  const chosen: FrequentMealBundle[] = [];
+  const usedTitles = new Set<string>();
+  const usedHours = new Set<Hour>();
+
+  for (const bundle of sourceBundles) {
+    if (usedTitles.has(bundle.title) || usedHours.has(bundle.typicalHour)) continue;
+    usedTitles.add(bundle.title);
+    usedHours.add(bundle.typicalHour);
+    chosen.push(bundle);
+  }
+
+  let next = state;
+  let mealsPlanned = 0;
+
+  for (const date of input.dates) {
+    for (const bundle of chosen) {
+      if (next.entries.some((e) => e.date === date && e.hour === bundle.typicalHour)) {
+        continue;
+      }
+      const res = planMealBundle(next, { date, bundle });
+      next = res.state;
+      mealsPlanned += 1;
+    }
+  }
+
+  return { state: next, mealsPlanned };
+}
+
+export function confirmEntriesEaten(state: FoodLogState, entryIds: readonly string[]): FoodLogState {
+  if (entryIds.length === 0) return state;
+  const toConfirm = new Set(entryIds);
+  return {
+    ...state,
+    entries: state.entries.map((entry) => {
+      if (!toConfirm.has(entry.id)) return entry;
+      return { ...entry, status: "eaten" };
+    }),
+  };
+}
+
+export function confirmHourEaten(state: FoodLogState, date: DateKey, hour: Hour): FoodLogState {
+  const ids = state.entries
+    .filter((e) => e.date === date && e.hour === hour && e.status === "planned")
+    .map((e) => e.id);
+  return confirmEntriesEaten(state, ids);
+}
+
+/** Seeds 7 realistic Polish days around `today` with recurring bundled meals so frequent meals & charts work immediately. */
+export function seedSamplePolishDays(state: FoodLogState, today: DateKey): FoodLogState {
+  const byId = new Map(POLISH_FOOD_STAPLES.map((f) => [f.id, f]));
+  const pick = (id: string): FoodItem | undefined => byId.get(id);
+
+  const plan: { dayOffset: number; hour: Hour; foodId: string; servingId?: string; amount?: number }[] = [
+    // Today (0) — Recurring Breakfast (Skyr + Whey + Banana) + Recurring Lunch (Chicken + Buckwheat + Olive oil) + Dinner
+    { dayOffset: 0, hour: 8, foodId: "pl-skyr-naturalny", servingId: "opak", amount: 1 },
+    { dayOffset: 0, hour: 8, foodId: "pl-bialko-wpc", servingId: "miarka", amount: 1 },
+    { dayOffset: 0, hour: 8, foodId: "pl-banan", servingId: "szt", amount: 1 },
+    { dayOffset: 0, hour: 8, foodId: "pl-borowki", servingId: "g", amount: 80 },
+    { dayOffset: 0, hour: 13, foodId: "pl-piers-kurczaka-pieczona", servingId: "g", amount: 200 },
+    { dayOffset: 0, hour: 13, foodId: "pl-kasza-gryczana", servingId: "g", amount: 80 },
+    { dayOffset: 0, hour: 13, foodId: "pl-oliwa-z-oliwek", servingId: "lyzka", amount: 1 },
+    { dayOffset: 0, hour: 19, foodId: "pl-twarog-poltlusty", servingId: "g", amount: 180 },
+    { dayOffset: 0, hour: 19, foodId: "pl-chleb-zytni", servingId: "kromka", amount: 2 },
+    // -1 — Recurring Breakfast (Skyr + Whey + Banana + Blueberries) + Pierogi + Salmon dinner
+    { dayOffset: -1, hour: 8, foodId: "pl-skyr-naturalny", servingId: "opak", amount: 1 },
+    { dayOffset: -1, hour: 8, foodId: "pl-bialko-wpc", servingId: "miarka", amount: 1 },
+    { dayOffset: -1, hour: 8, foodId: "pl-banan", servingId: "szt", amount: 1 },
+    { dayOffset: -1, hour: 8, foodId: "pl-borowki", servingId: "g", amount: 80 },
+    { dayOffset: -1, hour: 13, foodId: "pl-pierogi-ruskie", servingId: "szt", amount: 10 },
+    { dayOffset: -1, hour: 17, foodId: "pl-serek-wiejski", servingId: "opak", amount: 1 },
+    { dayOffset: -1, hour: 20, foodId: "pl-losos-swiezy", servingId: "porcja", amount: 1 },
+    { dayOffset: -1, hour: 20, foodId: "pl-ziemniaki", servingId: "g", amount: 260 },
+    // -2 — Recurring Breakfast (Skyr + Whey + Banana + Blueberries) + Żurek + Schabowy + Tuna rice
+    { dayOffset: -2, hour: 8, foodId: "pl-skyr-naturalny", servingId: "opak", amount: 1 },
+    { dayOffset: -2, hour: 8, foodId: "pl-bialko-wpc", servingId: "miarka", amount: 1 },
+    { dayOffset: -2, hour: 8, foodId: "pl-banan", servingId: "szt", amount: 1 },
+    { dayOffset: -2, hour: 8, foodId: "pl-borowki", servingId: "g", amount: 80 },
+    { dayOffset: -2, hour: 14, foodId: "pl-zurek", servingId: "talerz", amount: 1 },
+    { dayOffset: -2, hour: 14, foodId: "pl-kotlet-schabowy", servingId: "szt", amount: 1 },
+    { dayOffset: -2, hour: 19, foodId: "pl-twarog-poltlusty", servingId: "g", amount: 180 },
+    { dayOffset: -2, hour: 19, foodId: "pl-chleb-zytni", servingId: "kromka", amount: 2 },
+    // -3 — Eggs breakfast + Recurring Lunch (Chicken + Buckwheat + Olive oil) + Snack
+    { dayOffset: -3, hour: 8, foodId: "pl-jajko-kurze", servingId: "szt", amount: 3 },
+    { dayOffset: -3, hour: 8, foodId: "pl-chleb-zytni", servingId: "kromka", amount: 2 },
+    { dayOffset: -3, hour: 8, foodId: "pl-kawa-latte", servingId: "kubek", amount: 1 },
+    { dayOffset: -3, hour: 13, foodId: "pl-piers-kurczaka-pieczona", servingId: "g", amount: 200 },
+    { dayOffset: -3, hour: 13, foodId: "pl-kasza-gryczana", servingId: "g", amount: 80 },
+    { dayOffset: -3, hour: 13, foodId: "pl-oliwa-z-oliwek", servingId: "lyzka", amount: 1 },
+    { dayOffset: -3, hour: 18, foodId: "pl-jogurt-grecki", servingId: "g", amount: 200 },
+    { dayOffset: -3, hour: 18, foodId: "pl-migdaly", servingId: "garsc", amount: 1 },
+    // -4 — Oats breakfast + Pasta turkey + Pizza
+    { dayOffset: -4, hour: 8, foodId: "pl-platki-owsiane", servingId: "g", amount: 80 },
+    { dayOffset: -4, hour: 8, foodId: "pl-maslo-orzechowe", servingId: "lyzeczka", amount: 1.5 },
+    { dayOffset: -4, hour: 8, foodId: "pl-banan", servingId: "szt", amount: 1 },
+    { dayOffset: -4, hour: 13, foodId: "pl-makaron-pelnoziarnisty", servingId: "g", amount: 100 },
+    { dayOffset: -4, hour: 13, foodId: "pl-mielone-indyk", servingId: "g", amount: 200 },
+    { dayOffset: -4, hour: 17, foodId: "pl-skyr-pitny", servingId: "butelka", amount: 1 },
+    { dayOffset: -4, hour: 20, foodId: "pl-pizza-margherita", servingId: "kawalek", amount: 2 },
+    // -5 — Eggs breakfast + Salmon bulgur + Cottage cheese dinner
+    { dayOffset: -5, hour: 8, foodId: "pl-jajko-kurze", servingId: "szt", amount: 3 },
+    { dayOffset: -5, hour: 8, foodId: "pl-chleb-zytni", servingId: "kromka", amount: 2 },
+    { dayOffset: -5, hour: 8, foodId: "pl-kawa-latte", servingId: "kubek", amount: 1 },
+    { dayOffset: -5, hour: 14, foodId: "pl-losos-swiezy", servingId: "porcja", amount: 1 },
+    { dayOffset: -5, hour: 14, foodId: "pl-kasza-bulgur", servingId: "g", amount: 85 },
+    { dayOffset: -5, hour: 14, foodId: "pl-awokado", servingId: "pol", amount: 1 },
+    { dayOffset: -5, hour: 19, foodId: "pl-twarog-poltlusty", servingId: "g", amount: 180 },
+    { dayOffset: -5, hour: 19, foodId: "pl-chleb-zytni", servingId: "kromka", amount: 2 },
+    // -6 — Recurring Breakfast (Skyr + Whey + Banana + Blueberries) + Recurring Lunch (Chicken + Buckwheat + Olive oil)
+    { dayOffset: -6, hour: 8, foodId: "pl-skyr-naturalny", servingId: "opak", amount: 1 },
+    { dayOffset: -6, hour: 8, foodId: "pl-bialko-wpc", servingId: "miarka", amount: 1 },
+    { dayOffset: -6, hour: 8, foodId: "pl-banan", servingId: "szt", amount: 1 },
+    { dayOffset: -6, hour: 8, foodId: "pl-borowki", servingId: "g", amount: 80 },
+    { dayOffset: -6, hour: 13, foodId: "pl-piers-kurczaka-pieczona", servingId: "g", amount: 200 },
+    { dayOffset: -6, hour: 13, foodId: "pl-kasza-gryczana", servingId: "g", amount: 80 },
+    { dayOffset: -6, hour: 13, foodId: "pl-oliwa-z-oliwek", servingId: "lyzka", amount: 1 },
+    { dayOffset: -6, hour: 19, foodId: "pl-tortilla-pszenna", servingId: "szt", amount: 1 },
+    { dayOffset: -6, hour: 19, foodId: "pl-piers-kurczaka-pieczona", servingId: "g", amount: 160 },
+  ];
+
+  let next = state;
+  let tick = Date.now() - plan.length * 60_000;
+  for (const item of plan) {
+    const food = pick(item.foodId);
+    if (!food) continue;
+    tick += 60_000;
+    const res = logFoodItem(next, {
+      food,
+      date: shiftDateKey(today, item.dayOffset),
+      hour: item.hour,
+      servingId: item.servingId,
+      amount: item.amount,
+      nowIso: new Date(tick).toISOString(),
+    });
+    next = res.state;
+  }
+  return next;
+}

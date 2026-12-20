@@ -1,0 +1,24 @@
+{
+  "name": "diana",
+  "private": true,
+  "workspaces": [
+    "apps/*",
+    "packages/*"
+  ],
+  "scripts": {
+    "api": "npm run dev --workspace @diana/api",
+    "mobile": "npm run start --workspace @diana/mobile",
+    "typecheck": "npm run typecheck --workspaces --if-present",
+    "lint": "npm run lint --workspaces --if-present",
+    "test": "npm run test --workspaces --if-present",
+    "format": "prettier --write \"**/*.{ts,tsx,js,mjs,cjs}\"",
+    "format:check": "prettier --check \"**/*.{ts,tsx,js,mjs,cjs}\"",
+    "db:import-off": "npm run db:import-off --workspace @diana/api",
+    "spec:index": "node scripts/rebuild-spec-logs.mjs",
+    "spec:find": "node scripts/spec-find.mjs",
+    "spec:gate": "node scripts/spec-gate.mjs"
+  },
+  "devDependencies": {
+    "prettier": "^3.10.3"
+  }
+}

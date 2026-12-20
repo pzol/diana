@@ -1,0 +1,30 @@
+{
+  "name": "@diana/api",
+  "version": "0.1.0",
+  "private": true,
+  "scripts": {
+    "dev": "next dev -p 8000",
+    "build": "next build",
+    "start": "next start",
+    "typecheck": "tsc --noEmit",
+    "test": "vitest run",
+    "lint": "eslint .",
+    "db:import-off": "uv run --with duckdb python3 scripts/import-off-sqlite.py"
+  },
+  "dependencies": {
+    "@diana/contracts": "^0.1.0",
+    "next": "16.5.0",
+    "react": "19.3.0",
+    "react-dom": "19.3.0",
+    "zod": "^4.6.7"
+  },
+  "devDependencies": {
+    "@types/node": "^20",
+    "@types/react": "~19.3.0",
+    "eslint": "^10",
+    "eslint-config-next": "16.5.0",
+    "fast-check": "^4.11.0",
+    "typescript": "^5",
+    "vitest": "^3.2.7"
+  }
+}

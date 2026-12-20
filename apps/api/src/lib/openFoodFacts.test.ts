@@ -1,0 +1,106 @@
+import { beforeEach, describe, expect, it } from "vitest";
+import { clearFoodCaches, lookupPolishBarcode, mapOffProductToFoodItem, searchPolishFoods } from "./openFoodFacts";
+
+describe("Open Food Facts Poland adapter", () => {
+  beforeEach(() => {
+    clearFoodCaches();
+  });
+
+  it("maps Polish OFF products with kcal, macros, and serving quantity", () => {
+    const item = mapOffProductToFoodItem({
+      code: "5900512320105",
+      product_name_pl: "Skyr naturalny",
+      brands: "Piątnica, OSM Piątnica",
+      serving_size: "150 g",
+      nutriments: {
+        "energy-kcal_100g": 64,
+        "proteins_100g": 12,
+        "fat_100g": 0,
+        "carbohydrates_100g": 4.1,
+      },
+    });
+    expect(item).not.toBeNull();
+    expect(item?.id).toBe("off-5900512320105");
+    expect(item?.brand).toBe("Piątnica");
+    expect(item?.per100g).toEqual({ kcal: 64, protein: 12, fat: 0, carbs: 4.1 });
+    expect(item?.servings).toHaveLength(2);
+    expect(item?.defaultServingId).toBe("porcja");
+  });
+
+  it("merges local Polish staples with remote OFF PL hits and caches remote search", async () => {
+    let calls = 0;
+    const stubFetch: typeof fetch = async () => {
+      calls += 1;
+      return new Response(
+        JSON.stringify({
+          products: [
+            {
+              code: "5900512999999",
+              product_name_pl: "Twaróg półtłusty Mlekovita",
+              brands: "Mlekovita",
+              nutriments: {
+                "energy-kcal_100g": 135,
+                "proteins_100g": 18.5,
+                "fat_100g": 4.8,
+                "carbohydrates_100g": 3.5,
+              },
+            },
+          ],
+        }),
+        { status: 200, headers: { "Content-Type": "application/json" } },
+      );
+    };
+
+    const first = await searchPolishFoods("twarog", { fetchImpl: stubFetch, now: 1000 });
+    expect(first.sources.remoteStatus).toBe("ok");
+    expect(first.sources.localCount).toBeGreaterThanOrEqual(3);
+    expect(first.items.some((i) => i.id === "off-5900512999999")).toBe(true);
+    expect(calls).toBe(1);
+
+    const second = await searchPolishFoods("twarog", { fetchImpl: stubFetch, now: 2000 });
+    expect(second.sources.remoteStatus).toBe("ok");
+    expect(calls).toBe(1);
+  });
+
+  it("degrades gracefully to local Polish staples when OFF PL fails", async () => {
+    const failingFetch: typeof fetch = async () => {
+      throw new Error("network down");
+    };
+    const res = await searchPolishFoods("pierogi", { fetchImpl: failingFetch });
+    expect(res.sources.remoteStatus).toBe("degraded");
+    expect(res.items.some((i) => i.id === "pl-pierogi-ruskie")).toBe(true);
+  });
+
+  it("looks up Polish EAN barcode and caches result", async () => {
+    let calls = 0;
+    const stubFetch: typeof fetch = async () => {
+      calls += 1;
+      return new Response(
+        JSON.stringify({
+          status: 1,
+          product: {
+            code: "5900512320105",
+            product_name_pl: "Serek wiejski",
+            brands: "Piątnica",
+            serving_quantity: 200,
+            nutriments: {
+              "energy-kcal_100g": 97,
+              "proteins_100g": 11,
+              "fat_100g": 5,
+              "carbohydrates_100g": 2,
+            },
+          },
+        }),
+        { status: 200, headers: { "Content-Type": "application/json" } },
+      );
+    };
+    const first = await lookupPolishBarcode("5900512320105", { fetchImpl: stubFetch, now: 1000 });
+    expect(first.item?.name).toBe("Serek wiejski");
+    expect(first.remoteStatus).toBe("ok");
+    expect(calls).toBe(1);
+
+    const second = await lookupPolishBarcode("5900512320105", { fetchImpl: stubFetch, now: 2000 });
+    expect(second.item?.name).toBe("Serek wiejski");
+    expect(calls).toBe(1);
+  });
+});

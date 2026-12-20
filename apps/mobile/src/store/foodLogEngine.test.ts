@@ -1,0 +1,303 @@
+import assert from "node:assert/strict";
+import { describe, test } from "node:test";
+import * as fc from "fast-check";
+import { POLISH_FOOD_STAPLES, type Hour } from "@diana/contracts";
+import {
+  confirmEntriesEaten,
+  confirmHourEaten,
+  copyDay,
+  copyEntries,
+  copyHour,
+  createInitialFoodLogState,
+  dayCaloriesMap,
+  dayMacros,
+  dayPlannedMacros,
+  deleteEntries,
+  deleteSavedMeal,
+  entriesByHour,
+  extractFrequentMeals,
+  extractSimilarTimeMealBundles,
+  logFoodItem,
+  logMealBatch,
+  logQuickAdd,
+  monthSummary,
+  moveEntries,
+  moveHour,
+  planMealBundle,
+  planMealBundleForDates,
+  planRoutineForDates,
+  restoreEntries,
+  saveMeal,
+  seedSamplePolishDays,
+  updateEntry,
+} from "./foodLogEngine";
+
+describe("foodLogEngine", () => {
+  const skyr = POLISH_FOOD_STAPLES.find((f) => f.id === "pl-skyr-naturalny")!;
+  const jajko = POLISH_FOOD_STAPLES.find((f) => f.id === "pl-jajko-kurze")!;
+
+  test("logs foods onto hourly timeline and orders recents most-recent-first", () => {
+    let state = createInitialFoodLogState();
+    const r1 = logFoodItem(state, {
+      food: skyr,
+      date: "2026-12-20",
+      hour: 8,
+      servingId: "opak",
+      amount: 1,
+      nowIso: "2026-12-20T08:00:00.000Z",
+    });
+    state = r1.state;
+
+    const r2 = logFoodItem(state, {
+      food: jajko,
+      date: "2026-12-20",
+      hour: 9,
+      servingId: "szt",
+      amount: 3,
+      nowIso: "2026-12-20T09:00:00.000Z",
+    });
+    state = r2.state;
+
+    assert.equal(state.recents[0]?.food.id, jajko.id);
+    assert.equal(state.recents[1]?.food.id, skyr.id);
+
+    // Re-logging skyr moves it back to the top of recents and increments useCount
+    const r3 = logFoodItem(state, {
+      food: skyr,
+      date: "2026-12-20",
+      hour: 16,
+      servingId: "opak",
+      amount: 2,
+      nowIso: "2026-12-20T16:00:00.000Z",
+    });
+    state = r3.state;
+
+    assert.equal(state.recents[0]?.food.id, skyr.id);
+    assert.equal(state.recents[0]?.useCount, 2);
+    assert.equal(state.recents[0]?.lastAmount, 2);
+
+    const grouped = entriesByHour(state, "2026-12-20");
+    assert.equal(grouped.get(8)?.length, 1);
+    assert.equal(grouped.get(9)?.length, 1);
+    assert.equal(grouped.get(16)?.length, 1);
+  });
+
+  test("supports quick calorie entry and records it in recents", () => {
+    const initial = createInitialFoodLogState();
+    const { state, entry } = logQuickAdd(initial, {
+      date: "2026-12-20",
+      hour: 12,
+      kcal: 450,
+      protein: 30,
+      fat: 15,
+      carbs: 48,
+      name: "Obiad stołówka",
+    });
+    assert.equal(entry.kcal, 450);
+    assert.equal(dayMacros(state, "2026-12-20").kcal, 450);
+    assert.equal(state.recents[0]?.food.name, "Obiad stołówka");
+  });
+
+  test("moves and copies entries on the same day and across days", () => {
+    let state = createInitialFoodLogState();
+    const { state: s1, entry: e1 } = logFoodItem(state, { food: skyr, date: "2026-12-20", hour: 8, amount: 1 });
+    const { state: s2, entry: e2 } = logFoodItem(s1, { food: jajko, date: "2026-12-20", hour: 8, amount: 2 });
+    state = s2;
+
+    const beforeKcal = dayMacros(state, "2026-12-20").kcal;
+
+    // Move e1 from 08:00 to 15:00 same day -> total day kcal unchanged
+    state = moveEntries(state, [e1.id], "2026-12-20", 15);
+    assert.equal(dayMacros(state, "2026-12-20").kcal, beforeKcal);
+    assert.equal(entriesByHour(state, "2026-12-20").get(8)?.length, 1);
+    assert.equal(entriesByHour(state, "2026-12-20").get(15)?.length, 1);
+
+    // Copy e2 from 08:00 to 19:00 same day
+    state = copyEntries(state, [e2.id], "2026-12-20", 19);
+    assert.equal(entriesByHour(state, "2026-12-20").get(19)?.length, 1);
+    assert.equal(dayMacros(state, "2026-12-20").kcal, beforeKcal + e2.kcal);
+
+    // Copy entire hour 08:00 to next day 10:00
+    state = copyHour(state, "2026-12-20", 8, "2026-12-21", 10);
+    assert.equal(entriesByHour(state, "2026-12-21").get(10)?.length, 1);
+
+    // Move entire hour 10:00 on 2026-12-21 to 11:00
+    state = moveHour(state, "2026-12-21", 10, "2026-12-21", 11);
+    assert.equal(entriesByHour(state, "2026-12-21").get(10), undefined);
+    assert.equal(entriesByHour(state, "2026-12-21").get(11)?.length, 1);
+
+    // Copy whole day 2026-12-20 to 2026-12-22 preserving hours
+    state = copyDay(state, "2026-12-20", "2026-12-22");
+    assert.equal(dayMacros(state, "2026-12-22").kcal, dayMacros(state, "2026-12-20").kcal);
+    assert.equal(entriesByHour(state, "2026-12-22").get(15)?.length, 1);
+  });
+
+  test("updates portion and deletes entries cleanly", () => {
+    const initial = createInitialFoodLogState();
+    const { state: s1, entry } = logFoodItem(initial, {
+      food: skyr,
+      date: "2026-12-20",
+      hour: 10,
+      servingId: "opak",
+      amount: 1,
+    });
+    const s2 = updateEntry(s1, entry.id, { amount: 2, food: skyr });
+    assert.equal(dayMacros(s2, "2026-12-20").kcal, entry.kcal * 2);
+
+    const s3 = deleteEntries(s2, [entry.id]);
+    assert.equal(dayMacros(s3, "2026-12-20").kcal, 0);
+  });
+
+  test("aggregates dayCaloriesMap and monthSummary accurately", () => {
+    const seeded = seedSamplePolishDays(createInitialFoodLogState(), "2026-12-20");
+    const calMap = dayCaloriesMap(seeded);
+    assert.ok((calMap["2026-12-20"] ?? 0) > 500);
+    assert.ok((calMap["2026-12-19"] ?? 0) > 500);
+    assert.ok((calMap["2026-12-18"] ?? 0) > 500);
+
+    const summary = monthSummary(seeded, 2026, 11);
+    assert.equal(summary.loggedDays, 7);
+    assert.ok(summary.avgKcal > 500);
+  });
+
+  test("logs a multi-item staged plate as one meal with shared mealId and updates recents", () => {
+    const initial = createInitialFoodLogState();
+    const { state, entries } = logMealBatch(initial, {
+      date: "2026-12-20",
+      hour: 13,
+      mealLabel: "Obiad",
+      items: [
+        { kind: "food", key: "1", food: skyr, servingId: "opak", amount: 1 },
+        { kind: "food", key: "2", food: jajko, servingId: "szt", amount: 2 },
+        { kind: "quick", key: "3", kcal: 120, protein: 0, fat: 13, carbs: 0, name: "Oliwa" },
+      ],
+    });
+
+    assert.equal(entries.length, 3);
+    assert.ok(entries[0]?.mealId);
+    assert.equal(entries[0]?.mealId, entries[1]?.mealId);
+    assert.equal(entries[1]?.mealId, entries[2]?.mealId);
+    assert.equal(entries[0]?.mealLabel, "Obiad");
+    assert.equal(entriesByHour(state, "2026-12-20").get(13)?.length, 3);
+    assert.equal(state.recents.length, 3);
+  });
+
+  test("extracts frequent bundled meals, plans onto an empty day, and confirms eaten in one tap", () => {
+    const seeded = seedSamplePolishDays(createInitialFoodLogState(), "2026-12-20");
+    const bundles = extractFrequentMeals(seeded, 5);
+    assert.ok(bundles.length >= 3);
+
+    // Top bundle should be the recurring Skyr + Whey + Banana + Blueberries breakfast (logged 4x)
+    const breakfast = bundles[0]!;
+    assert.equal(breakfast.title, "Breakfast");
+    assert.equal(breakfast.timesLogged, 4);
+    assert.equal(breakfast.items.length, 4);
+
+    // Plan it onto tomorrow (empty day 2026-12-21)
+    const { state: plannedState, entries: plannedEntries } = planMealBundle(seeded, {
+      date: "2026-12-21",
+      bundle: breakfast,
+    });
+    assert.equal(plannedEntries.length, 4);
+    assert.equal(dayMacros(plannedState, "2026-12-21").kcal, 0);
+    assert.equal(dayPlannedMacros(plannedState, "2026-12-21").kcal, breakfast.totals.kcal);
+
+    // Confirm single entry first
+    const partial = confirmEntriesEaten(plannedState, [plannedEntries[0]!.id]);
+    assert.equal(dayMacros(partial, "2026-12-21").kcal, plannedEntries[0]!.kcal);
+
+    // Confirm whole hour in 1 tap -> all remaining planned items become eaten
+    const confirmed = confirmHourEaten(partial, "2026-12-21", breakfast.typicalHour);
+    assert.equal(dayMacros(confirmed, "2026-12-21").kcal, breakfast.totals.kcal);
+    assert.equal(dayPlannedMacros(confirmed, "2026-12-21").kcal, 0);
+
+    // Similar-time meal suggestions (±2h around 09:00 returns 08:00 breakfasts, excludes 13:00 lunch & 19:00 dinner)
+    const morningBundles = extractSimilarTimeMealBundles(seeded, 9, 2, 5);
+    assert.ok(morningBundles.length >= 1);
+    assert.ok(morningBundles.every((b) => Math.abs(b.typicalHour - 9) <= 2));
+    assert.ok(!morningBundles.some((b) => b.typicalHour === 13 || b.typicalHour === 19));
+  });
+
+  test("plans routine or single meal across tomorrow and whole week without duplicating occupied hours", () => {
+    const seeded = seedSamplePolishDays(createInitialFoodLogState(), "2026-12-20");
+    const weekDates = [
+      "2026-12-20",
+      "2026-12-21",
+      "2026-12-22",
+      "2026-12-23",
+      "2026-12-24",
+      "2026-12-25",
+      "2026-12-26",
+    ];
+    const breakfast = extractFrequentMeals(seeded, 5)[0]!;
+
+    // Today (2026-12-20) already has 08:00 occupied, so planning breakfast for the whole week fills the other 6 days
+    const singleWeek = planMealBundleForDates(seeded, { dates: weekDates, bundle: breakfast });
+    assert.equal(singleWeek.mealsPlanned, 6);
+    assert.equal(dayPlannedMacros(singleWeek.state, "2026-12-21").kcal, breakfast.totals.kcal);
+
+    // Planning full routine across the next 7 days fills remaining empty meal slots cleanly
+    const routineRes = planRoutineForDates(seeded, { dates: ["2026-12-21", "2026-12-22"] });
+    assert.ok(routineRes.mealsPlanned >= 6);
+    assert.ok(dayPlannedMacros(routineRes.state, "2026-12-21").kcal > 1000);
+    // Re-running on same dates skips already-planned slots (idempotent)
+    const repeatRes = planRoutineForDates(routineRes.state, { dates: ["2026-12-21", "2026-12-22"] });
+    assert.equal(repeatRes.mealsPlanned, 0);
+  });
+
+  test("saves and edits a frequent meal without duplicating, and restores deleted entries for undo", () => {
+    const seeded = seedSamplePolishDays(createInitialFoodLogState(), "2026-12-20");
+    const breakfast = extractFrequentMeals(seeded, 5)[0]!;
+
+    const withSaved = saveMeal(seeded, {
+      id: "saved-b1",
+      title: "Protein Skyr Bowl",
+      typicalHour: 9,
+      sourceSignature: breakfast.signature,
+      updatedAt: "2026-12-20T14:55:00.000Z",
+      items: breakfast.items.map((i, idx) => ({ ...i, id: `item-${idx}` })),
+    });
+
+    const bundles = extractFrequentMeals(withSaved, 10);
+    const edited = bundles.find((b) => b.savedMealId === "saved-b1");
+    assert.ok(edited);
+    assert.equal(edited?.title, "Protein Skyr Bowl");
+    assert.equal(edited?.typicalHour, 9);
+    assert.equal(edited?.saved, true);
+    assert.equal(edited?.timesLogged, breakfast.timesLogged);
+    // Original auto-detected bundle with same signature must not duplicate
+    assert.equal(bundles.filter((b) => b.signature === breakfast.signature).length, 1);
+
+    const afterDelete = deleteSavedMeal(withSaved, "saved-b1");
+    assert.equal(afterDelete.savedMeals.length, 0);
+
+    // Undo delete restore check
+    const firstEntry = seeded.entries[0]!;
+    const removed = deleteEntries(seeded, [firstEntry.id]);
+    assert.equal(removed.entries.length, seeded.entries.length - 1);
+    const restored = restoreEntries(removed, [firstEntry]);
+    assert.equal(restored.entries.length, seeded.entries.length);
+  });
+
+  test("property: moving entries on the same day always conserves total daily calories", () => {
+    fc.assert(
+      fc.property(
+        fc.array(fc.integer({ min: 10, max: 1200 }), { minLength: 1, maxLength: 10 }),
+        fc.integer({ min: 0, max: 23 }),
+        fc.integer({ min: 0, max: 23 }),
+        (kcals, fromHour, toHour) => {
+          let state = createInitialFoodLogState();
+          const ids: string[] = [];
+          for (const kcal of kcals) {
+            const res = logQuickAdd(state, { date: "2026-12-20", hour: fromHour as Hour, kcal });
+            state = res.state;
+            ids.push(res.entry.id);
+          }
+          const before = dayMacros(state, "2026-12-20").kcal;
+          const after = dayMacros(moveEntries(state, ids, "2026-12-20", toHour as Hour), "2026-12-20").kcal;
+          assert.equal(after, before);
+        },
+      ),
+    );
+  });
+});

@@ -1,0 +1,140 @@
+import { z } from "zod";
+
+export const DateKeySchema = z.string().regex(/^\d{4}-\d{2}-\d{2}$/, "Expected YYYY-MM-DD date key");
+export type DateKey = z.infer<typeof DateKeySchema>;
+
+export const HourSchema = z.number().int().min(0).max(23);
+export type Hour = z.infer<typeof HourSchema>;
+
+export const FoodSourceSchema = z.enum(["polish-staples", "openfoodfacts-pl", "custom", "quick-add"]);
+export type FoodSource = z.infer<typeof FoodSourceSchema>;
+
+export const EntryStatusSchema = z.enum(["eaten", "planned"]);
+export type EntryStatus = z.infer<typeof EntryStatusSchema>;
+
+export const ServingOptionSchema = z.object({
+  id: z.string().min(1),
+  label: z.string().min(1),
+  grams: z.number().positive(),
+});
+export type ServingOption = z.infer<typeof ServingOptionSchema>;
+
+export const MacrosSchema = z.object({
+  kcal: z.number().min(0),
+  protein: z.number().min(0),
+  fat: z.number().min(0),
+  carbs: z.number().min(0),
+});
+export type Macros = z.infer<typeof MacrosSchema>;
+
+export const FoodItemSchema = z.object({
+  id: z.string().min(1),
+  name: z.string().min(1),
+  brand: z.string().min(1).optional(),
+  barcode: z.string().min(1).optional(),
+  source: FoodSourceSchema,
+  category: z.string().min(1).optional(),
+  aliases: z.array(z.string()).optional(),
+  per100g: MacrosSchema,
+  servings: z.array(ServingOptionSchema).min(1),
+  defaultServingId: z.string().min(1),
+  defaultAmount: z.number().positive(),
+});
+export type FoodItem = z.infer<typeof FoodItemSchema>;
+
+export const FoodEntrySchema = z.object({
+  id: z.string().min(1),
+  date: DateKeySchema,
+  hour: HourSchema,
+  status: EntryStatusSchema.optional(),
+  mealId: z.string().min(1).optional(),
+  mealLabel: z.string().min(1).optional(),
+  foodId: z.string().min(1),
+  name: z.string().min(1),
+  brand: z.string().min(1).optional(),
+  source: FoodSourceSchema,
+  servingId: z.string().min(1),
+  servingLabel: z.string().min(1),
+  servingGrams: z.number().positive(),
+  amount: z.number().positive(),
+  totalGrams: z.number().positive(),
+  kcal: z.number().min(0),
+  protein: z.number().min(0),
+  fat: z.number().min(0),
+  carbs: z.number().min(0),
+  loggedAt: z.string().min(1),
+});
+export type FoodEntry = z.infer<typeof FoodEntrySchema>;
+
+export const RecentFoodSchema = z.object({
+  food: FoodItemSchema,
+  lastServingId: z.string().min(1),
+  lastAmount: z.number().positive(),
+  lastUsedAt: z.string().min(1),
+  useCount: z.number().int().positive(),
+});
+export type RecentFood = z.infer<typeof RecentFoodSchema>;
+
+export const SavedMealItemSchema = z.object({
+  id: z.string().min(1),
+  foodId: z.string().min(1),
+  name: z.string().min(1),
+  brand: z.string().min(1).optional(),
+  source: FoodSourceSchema,
+  servingId: z.string().min(1),
+  servingLabel: z.string().min(1),
+  servingGrams: z.number().positive(),
+  amount: z.number().positive(),
+  totalGrams: z.number().positive(),
+  kcal: z.number().min(0),
+  protein: z.number().min(0),
+  fat: z.number().min(0),
+  carbs: z.number().min(0),
+});
+export type SavedMealItem = z.infer<typeof SavedMealItemSchema>;
+
+export const SavedMealSchema = z.object({
+  id: z.string().min(1),
+  title: z.string().min(1),
+  typicalHour: HourSchema,
+  items: z.array(SavedMealItemSchema).min(1),
+  sourceSignature: z.string().optional(),
+  updatedAt: z.string().min(1),
+});
+export type SavedMeal = z.infer<typeof SavedMealSchema>;
+
+export const DailyTargetsSchema = z.object({
+  kcal: z.number().int().min(500).max(10000),
+  protein: z.number().int().min(0).max(600),
+  fat: z.number().int().min(0).max(400),
+  carbs: z.number().int().min(0).max(1200),
+});
+export type DailyTargets = z.infer<typeof DailyTargetsSchema>;
+
+export const DEFAULT_DAILY_TARGETS: DailyTargets = {
+  kcal: 2200,
+  protein: 160,
+  fat: 70,
+  carbs: 230,
+};
+
+export const RemoteSourceStatusSchema = z.enum(["ok", "degraded", "skipped"]);
+export type RemoteSourceStatus = z.infer<typeof RemoteSourceStatusSchema>;
+
+export const FoodSearchResponseSchema = z.object({
+  query: z.string(),
+  items: z.array(FoodItemSchema),
+  sources: z.object({
+    localCount: z.number().int().min(0),
+    remoteCount: z.number().int().min(0),
+    remoteStatus: RemoteSourceStatusSchema,
+  }),
+});
+export type FoodSearchResponse = z.infer<typeof FoodSearchResponseSchema>;
+
+export const BarcodeLookupResponseSchema = z.object({
+  barcode: z.string().min(1),
+  item: FoodItemSchema.nullable(),
+  remoteStatus: RemoteSourceStatusSchema,
+});
+export type BarcodeLookupResponse = z.infer<typeof BarcodeLookupResponseSchema>;
