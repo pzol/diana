@@ -1,5 +1,9 @@
 # Changelog
 
+## Build 14 — 2026-12-20
+
+- Fixed Food Log scroll bounce when scrolling slowly: moved the full daily calories/macros card inside the `ScrollView` so it scrolls smoothly with the timeline (zero viewport height shift), and pinned the slim summary bar as a floating overlay once the full card scrolls out of view (tap to scroll back to top).
+
 ## Build 13 — 2026-12-20
 
 - Food Log daily calories/macros summary card now auto-collapses into a slim single-row bar (`kcal / target`, compact `P / F / C`, remaining kcal, and 4px progress bar) when scrolling down the hourly timeline, and expands back at the top or on tap.

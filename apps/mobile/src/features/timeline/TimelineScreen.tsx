@@ -64,13 +64,23 @@ const useSt = themedStyles((c) => ({
     alignItems: "center",
     gap: space.xs,
   },
-  summaryWrap: {
-    paddingHorizontal: space.lg,
-    paddingBottom: space.sm,
+  timelineWrap: {
+    flex: 1,
+    position: "relative",
   },
-  summaryWrapCompact: {
-    paddingHorizontal: space.lg,
+  inlineSummaryWrap: {
     paddingBottom: space.xs,
+  },
+  floatingSummaryWrap: {
+    position: "absolute",
+    top: 0,
+    left: 0,
+    right: 0,
+    zIndex: 10,
+    paddingHorizontal: space.lg,
+    paddingTop: 2,
+    paddingBottom: space.xs,
+    backgroundColor: c.page,
   },
   timelineContent: {
     paddingHorizontal: space.lg,
@@ -260,20 +270,27 @@ export function TimelineScreen() {
   const [selectedIds, setSelectedIds] = useState<Set<string>>(() => new Set());
   const [copyMoveReq, setCopyMoveReq] = useState<CopyMoveRequest | null>(null);
   const [showEarlyHours, setShowEarlyHours] = useState(false);
-  const [summaryCollapsed, setSummaryCollapsed] = useState(false);
+  const [showFloatingSummary, setShowFloatingSummary] = useState(false);
   const [undoEntry, setUndoEntry] = useState<FoodEntry | null>(null);
   const undoTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const timelineScrollRef = useRef<ComponentRef<typeof ScrollView>>(null);
+  const summaryHeightRef = useRef(120);
 
   const handleTimelineScroll = (event: NativeSyntheticEvent<NativeScrollEvent>) => {
-    const { contentOffset, contentSize, layoutMeasurement } = event.nativeEvent;
-    const y = contentOffset.y;
-    const maxScroll = contentSize.height - layoutMeasurement.height;
-    if (!summaryCollapsed && y > 56 && maxScroll > 140) {
-      setSummaryCollapsed(true);
-    } else if (summaryCollapsed && y <= 12) {
-      setSummaryCollapsed(false);
+    const y = event.nativeEvent.contentOffset.y;
+    const threshold = Math.max(80, summaryHeightRef.current - 12);
+    if (!showFloatingSummary && y >= threshold) {
+      setShowFloatingSummary(true);
+    } else if (showFloatingSummary && y < threshold - 16) {
+      setShowFloatingSummary(false);
     }
+  };
+
+  const switchToDate = (date: DateKey) => {
+    exitSelection();
+    setShowFloatingSummary(false);
+    timelineScrollRef.current?.scrollTo({ y: 0, animated: false });
+    foodLogActions.setSelectedDate(date);
   };
 
   useEffect(() => {
@@ -360,19 +377,9 @@ export function TimelineScreen() {
           <IconButton
             icon="chevronLeft"
             label="Previous day"
-            onPress={() => {
-              exitSelection();
-              foodLogActions.setSelectedDate(shiftDateKey(selectedDate, -1));
-            }}
+            onPress={() => switchToDate(shiftDateKey(selectedDate, -1))}
           />
-          <Tappable
-            label="Jump to today"
-            onPress={() => {
-              exitSelection();
-              foodLogActions.setSelectedDate(todayKey);
-            }}
-            style={st.dateTitleBtn}
-          >
+          <Tappable label="Jump to today" onPress={() => switchToDate(todayKey)} style={st.dateTitleBtn}>
             <Heading level={2} numberOfLines={1}>
               {formatHeaderDate(selectedDate, todayKey)}
             </Heading>
@@ -383,10 +390,7 @@ export function TimelineScreen() {
           <IconButton
             icon="chevronRight"
             label="Next day"
-            onPress={() => {
-              exitSelection();
-              foodLogActions.setSelectedDate(shiftDateKey(selectedDate, 1));
-            }}
+            onPress={() => switchToDate(shiftDateKey(selectedDate, 1))}
           />
         </View>
 
@@ -434,268 +438,285 @@ export function TimelineScreen() {
         selectedDate={selectedDate}
         caloriesByDate={caloriesByDate}
         targetKcal={state.targets.kcal}
-        onSelectDate={(date) => {
-          exitSelection();
-          setSummaryCollapsed(false);
-          timelineScrollRef.current?.scrollTo({ y: 0, animated: false });
-          foodLogActions.setSelectedDate(date);
-        }}
+        onSelectDate={switchToDate}
       />
 
-      <View style={summaryCollapsed ? st.summaryWrapCompact : st.summaryWrap}>
-        <MacroSummaryCard
-          totals={totals}
-          planned={plannedTotals}
-          targets={state.targets}
-          compact={summaryCollapsed}
-          onPress={() => setSummaryCollapsed((v) => !v)}
-        />
-      </View>
-
-      <ScrollView
-        ref={timelineScrollRef}
-        contentContainerStyle={st.timelineContent}
-        onScroll={handleTimelineScroll}
-        scrollEventThrottle={16}
-      >
-        {!hasEntriesToday && frequentMeals.length > 0 ? (
-          <FrequentMealsCard
-            bundles={frequentMeals}
-            onPlanBundle={(bundle) => foodLogActions.planMealBundle({ date: selectedDate, bundle })}
-            onPlanAll={() => {
-              const usedSlots = new Set<string>();
-              for (const bundle of frequentMeals) {
-                if (usedSlots.has(bundle.title)) continue;
-                usedSlots.add(bundle.title);
-                foodLogActions.planMealBundle({ date: selectedDate, bundle });
-              }
+      <View style={st.timelineWrap}>
+        <ScrollView
+          ref={timelineScrollRef}
+          contentContainerStyle={st.timelineContent}
+          onScroll={handleTimelineScroll}
+          scrollEventThrottle={16}
+        >
+          <View
+            style={st.inlineSummaryWrap}
+            onLayout={(e) => {
+              summaryHeightRef.current = e.nativeEvent.layout.height;
             }}
-          />
-        ) : hasEntriesToday && plannedTotals.kcal > 0 && unscheduledFrequentMeals.length > 0 ? (
-          <FrequentMealsCard
-            compact
-            bundles={unscheduledFrequentMeals}
-            onPlanBundle={(bundle) => foodLogActions.planMealBundle({ date: selectedDate, bundle })}
-          />
-        ) : null}
-        {!state.showAllHours && !showEarlyHours && state.timelineStartHour > 0 ? (
-          <View style={st.expandRow}>
-            <Button
-              title={`Show 00:00 – ${formatHour((state.timelineStartHour - 1) as Hour)}`}
-              variant="ghost"
-              size="sm"
-              onPress={() => setShowEarlyHours(true)}
+          >
+            <MacroSummaryCard totals={totals} planned={plannedTotals} targets={state.targets} />
+          </View>
+          {!hasEntriesToday && frequentMeals.length > 0 ? (
+            <FrequentMealsCard
+              bundles={frequentMeals}
+              onPlanBundle={(bundle) => foodLogActions.planMealBundle({ date: selectedDate, bundle })}
+              onPlanAll={() => {
+                const usedSlots = new Set<string>();
+                for (const bundle of frequentMeals) {
+                  if (usedSlots.has(bundle.title)) continue;
+                  usedSlots.add(bundle.title);
+                  foodLogActions.planMealBundle({ date: selectedDate, bundle });
+                }
+              }}
+            />
+          ) : hasEntriesToday && plannedTotals.kcal > 0 && unscheduledFrequentMeals.length > 0 ? (
+            <FrequentMealsCard
+              compact
+              bundles={unscheduledFrequentMeals}
+              onPlanBundle={(bundle) => foodLogActions.planMealBundle({ date: selectedDate, bundle })}
+            />
+          ) : null}
+          {!state.showAllHours && !showEarlyHours && state.timelineStartHour > 0 ? (
+            <View style={st.expandRow}>
+              <Button
+                title={`Show 00:00 – ${formatHour((state.timelineStartHour - 1) as Hour)}`}
+                variant="ghost"
+                size="sm"
+                onPress={() => setShowEarlyHours(true)}
+              />
+            </View>
+          ) : null}
+
+          {visibleHours.map((hour) => {
+            const items = byHour.get(hour) ?? [];
+            const hourTotals = items.length > 0 ? sumMacros(items) : null;
+            const plannedInHour = items.filter((e) => e.status === "planned");
+            const isCurrentHour = selectedDate === todayKey && hour === currentHour;
+
+            return (
+              <View key={hour} style={st.hourBlock}>
+                <View style={st.hourRail}>
+                  <View style={isCurrentHour ? st.hourNowBadge : null}>
+                    <Text variant="smallStrong" color={isCurrentHour ? "primary" : "textMuted"} tabular>
+                      {formatHour(hour)}
+                    </Text>
+                  </View>
+                </View>
+
+                <View style={[st.hourBody, items.length > 0 || isCurrentHour ? st.hourBodyActive : null]}>
+                  {items.length === 0 ? (
+                    <Tappable
+                      label={`Add food at ${formatHour(hour)}`}
+                      onPress={() => openAddFoodModal(selectedDate, hour)}
+                      style={st.emptyHourSlot}
+                    >
+                      <Text variant="small" color="textSubtle">
+                        Tap to log at {formatHour(hour)}
+                      </Text>
+                      <Icon name="plus" size={16} color="textSubtle" />
+                    </Tappable>
+                  ) : (
+                    <>
+                      <View style={st.hourPopulatedHeader}>
+                        <View
+                          style={{
+                            flexDirection: "row",
+                            alignItems: "center",
+                            gap: space.xs,
+                            flexWrap: "wrap",
+                            flex: 1,
+                          }}
+                        >
+                          <Badge
+                            label={`${formatKcal(hourTotals?.kcal ?? 0)} kcal`}
+                            tone={plannedInHour.length === items.length ? "warning" : "primary"}
+                          />
+                          <Text variant="caption" color="textMuted" tabular>
+                            P {formatGrams(hourTotals?.protein ?? 0)} · F {formatGrams(hourTotals?.fat ?? 0)} · C{" "}
+                            {formatGrams(hourTotals?.carbs ?? 0)}
+                          </Text>
+                        </View>
+
+                        {!selectionMode ? (
+                          <View style={st.hourTools}>
+                            {plannedInHour.length > 0 ? (
+                              <Tappable
+                                label={`Confirm ${plannedInHour.length} planned items eaten at ${formatHour(hour)}`}
+                                onPress={() => foodLogActions.confirmHourEaten(selectedDate, hour)}
+                                style={st.confirmHourBtn}
+                              >
+                                <Icon name="check" size={15} color="success" />
+                                <Text variant="caption" color="success">
+                                  Eaten
+                                </Text>
+                              </Tappable>
+                            ) : null}
+                            {(() => {
+                              const hourBundle = buildMealBundleFromEntries(
+                                items,
+                                selectedDate,
+                                hour,
+                                state.savedMeals,
+                              );
+                              return (
+                                <Tappable
+                                  label={
+                                    hourBundle.saved
+                                      ? `Edit saved meal for ${formatHour(hour)}`
+                                      : `Save ${formatHour(hour)} as meal`
+                                  }
+                                  onPress={() => setMealDraft({ kind: "bundle", bundle: hourBundle })}
+                                  style={st.miniIconBtn}
+                                >
+                                  <Icon
+                                    name={hourBundle.saved ? "bookmarkCheck" : "bookmark"}
+                                    size={16}
+                                    color={hourBundle.saved ? "primary" : "textMuted"}
+                                  />
+                                </Tappable>
+                              );
+                            })()}
+                            <Tappable
+                              label={`Copy or move all items from ${formatHour(hour)}`}
+                              onPress={() =>
+                                setCopyMoveReq({
+                                  kind: "hour",
+                                  mode: "copy",
+                                  sourceDate: selectedDate,
+                                  sourceHour: hour,
+                                  label: `${formatHour(hour)} (${items.length} items)`,
+                                })
+                              }
+                              style={st.miniIconBtn}
+                            >
+                              <Icon name="copy" size={15} color="textMuted" />
+                            </Tappable>
+                            <Tappable
+                              label={`Add food to ${formatHour(hour)}`}
+                              onPress={() => openAddFoodModal(selectedDate, hour)}
+                              style={st.miniIconBtn}
+                            >
+                              <Icon name="plus" size={16} color="primary" />
+                            </Tappable>
+                          </View>
+                        ) : null}
+                      </View>
+
+                      {items.map((entry) => {
+                        const isChecked = selectedIds.has(entry.id);
+                        const isPlanned = entry.status === "planned";
+                        return (
+                          <SwipeToDeleteRow
+                            key={entry.id}
+                            itemLabel={entry.name}
+                            disabled={selectionMode}
+                            onDelete={() => deleteWithUndo(entry)}
+                          >
+                            <View
+                              style={[
+                                st.entryCard,
+                                isPlanned ? st.entryCardPlanned : null,
+                                isChecked ? st.entryCardSelected : null,
+                              ]}
+                            >
+                              <Tappable
+                                label={`${entry.name}, ${entry.kcal} calories${isPlanned ? ", planned" : ""}`}
+                                selected={isChecked}
+                                onPress={() => {
+                                  if (selectionMode) toggleSelectId(entry.id);
+                                  else setEditingEntry(entry);
+                                }}
+                                onLongPress={() => {
+                                  setSelectionMode(true);
+                                  setSelectedIds((prev) => new Set(prev).add(entry.id));
+                                }}
+                                style={{ flex: 1, flexDirection: "row", alignItems: "center", gap: space.sm }}
+                              >
+                                {selectionMode ? (
+                                  <Icon
+                                    name={isChecked ? "checkCircle" : "circleOutline"}
+                                    size={20}
+                                    color={isChecked ? "primary" : "textSubtle"}
+                                  />
+                                ) : null}
+                                <View style={st.entryInfo}>
+                                  <View
+                                    style={{
+                                      flexDirection: "row",
+                                      alignItems: "center",
+                                      gap: space.xs,
+                                      flexWrap: "wrap",
+                                    }}
+                                  >
+                                    <Text
+                                      variant="bodyStrong"
+                                      color={isPlanned ? "textMuted" : "text"}
+                                      numberOfLines={1}
+                                      style={{ flexShrink: 1 }}
+                                    >
+                                      {entry.name}
+                                    </Text>
+                                    {isPlanned ? <Badge label="Planned" tone="warning" /> : null}
+                                    {!isPlanned && entry.mealLabel ? (
+                                      <Badge label={entry.mealLabel} tone="neutral" />
+                                    ) : null}
+                                  </View>
+                                  <Text variant="caption" color="textMuted" numberOfLines={1} tabular>
+                                    {entry.brand ? `${entry.brand} · ` : ""}
+                                    {entry.source === "quick-add"
+                                      ? "Quick Add"
+                                      : formatAmountLabel(entry.amount, entry.servingLabel, entry.totalGrams)}
+                                  </Text>
+                                </View>
+                                <View style={st.entryKcalCol}>
+                                  <Text variant="bodyStrong" color={isPlanned ? "textMuted" : "text"} tabular>
+                                    {formatKcal(entry.kcal)} kcal
+                                  </Text>
+                                  <View style={st.macroMiniRow}>
+                                    <Text variant="caption" color="protein" tabular>
+                                      P{formatGrams(entry.protein)}
+                                    </Text>
+                                    <Text variant="caption" color="fat" tabular>
+                                      F{formatGrams(entry.fat)}
+                                    </Text>
+                                    <Text variant="caption" color="carbs" tabular>
+                                      C{formatGrams(entry.carbs)}
+                                    </Text>
+                                  </View>
+                                </View>
+                              </Tappable>
+                              {isPlanned && !selectionMode ? (
+                                <Tappable
+                                  label={`Confirm ${entry.name} eaten`}
+                                  onPress={() => foodLogActions.confirmEntriesEaten([entry.id])}
+                                  style={st.confirmItemBtn}
+                                >
+                                  <Icon name="check" size={18} color="success" />
+                                </Tappable>
+                              ) : null}
+                            </View>
+                          </SwipeToDeleteRow>
+                        );
+                      })}
+                    </>
+                  )}
+                </View>
+              </View>
+            );
+          })}
+        </ScrollView>
+        {showFloatingSummary ? (
+          <View style={st.floatingSummaryWrap}>
+            <MacroSummaryCard
+              totals={totals}
+              planned={plannedTotals}
+              targets={state.targets}
+              compact
+              onPress={() => timelineScrollRef.current?.scrollTo({ y: 0, animated: true })}
             />
           </View>
         ) : null}
-
-        {visibleHours.map((hour) => {
-          const items = byHour.get(hour) ?? [];
-          const hourTotals = items.length > 0 ? sumMacros(items) : null;
-          const plannedInHour = items.filter((e) => e.status === "planned");
-          const isCurrentHour = selectedDate === todayKey && hour === currentHour;
-
-          return (
-            <View key={hour} style={st.hourBlock}>
-              <View style={st.hourRail}>
-                <View style={isCurrentHour ? st.hourNowBadge : null}>
-                  <Text variant="smallStrong" color={isCurrentHour ? "primary" : "textMuted"} tabular>
-                    {formatHour(hour)}
-                  </Text>
-                </View>
-              </View>
-
-              <View style={[st.hourBody, items.length > 0 || isCurrentHour ? st.hourBodyActive : null]}>
-                {items.length === 0 ? (
-                  <Tappable
-                    label={`Add food at ${formatHour(hour)}`}
-                    onPress={() => openAddFoodModal(selectedDate, hour)}
-                    style={st.emptyHourSlot}
-                  >
-                    <Text variant="small" color="textSubtle">
-                      Tap to log at {formatHour(hour)}
-                    </Text>
-                    <Icon name="plus" size={16} color="textSubtle" />
-                  </Tappable>
-                ) : (
-                  <>
-                    <View style={st.hourPopulatedHeader}>
-                      <View
-                        style={{ flexDirection: "row", alignItems: "center", gap: space.xs, flexWrap: "wrap", flex: 1 }}
-                      >
-                        <Badge
-                          label={`${formatKcal(hourTotals?.kcal ?? 0)} kcal`}
-                          tone={plannedInHour.length === items.length ? "warning" : "primary"}
-                        />
-                        <Text variant="caption" color="textMuted" tabular>
-                          P {formatGrams(hourTotals?.protein ?? 0)} · F {formatGrams(hourTotals?.fat ?? 0)} · C{" "}
-                          {formatGrams(hourTotals?.carbs ?? 0)}
-                        </Text>
-                      </View>
-
-                      {!selectionMode ? (
-                        <View style={st.hourTools}>
-                          {plannedInHour.length > 0 ? (
-                            <Tappable
-                              label={`Confirm ${plannedInHour.length} planned items eaten at ${formatHour(hour)}`}
-                              onPress={() => foodLogActions.confirmHourEaten(selectedDate, hour)}
-                              style={st.confirmHourBtn}
-                            >
-                              <Icon name="check" size={15} color="success" />
-                              <Text variant="caption" color="success">
-                                Eaten
-                              </Text>
-                            </Tappable>
-                          ) : null}
-                          {(() => {
-                            const hourBundle = buildMealBundleFromEntries(items, selectedDate, hour, state.savedMeals);
-                            return (
-                              <Tappable
-                                label={
-                                  hourBundle.saved
-                                    ? `Edit saved meal for ${formatHour(hour)}`
-                                    : `Save ${formatHour(hour)} as meal`
-                                }
-                                onPress={() => setMealDraft({ kind: "bundle", bundle: hourBundle })}
-                                style={st.miniIconBtn}
-                              >
-                                <Icon
-                                  name={hourBundle.saved ? "bookmarkCheck" : "bookmark"}
-                                  size={16}
-                                  color={hourBundle.saved ? "primary" : "textMuted"}
-                                />
-                              </Tappable>
-                            );
-                          })()}
-                          <Tappable
-                            label={`Copy or move all items from ${formatHour(hour)}`}
-                            onPress={() =>
-                              setCopyMoveReq({
-                                kind: "hour",
-                                mode: "copy",
-                                sourceDate: selectedDate,
-                                sourceHour: hour,
-                                label: `${formatHour(hour)} (${items.length} items)`,
-                              })
-                            }
-                            style={st.miniIconBtn}
-                          >
-                            <Icon name="copy" size={15} color="textMuted" />
-                          </Tappable>
-                          <Tappable
-                            label={`Add food to ${formatHour(hour)}`}
-                            onPress={() => openAddFoodModal(selectedDate, hour)}
-                            style={st.miniIconBtn}
-                          >
-                            <Icon name="plus" size={16} color="primary" />
-                          </Tappable>
-                        </View>
-                      ) : null}
-                    </View>
-
-                    {items.map((entry) => {
-                      const isChecked = selectedIds.has(entry.id);
-                      const isPlanned = entry.status === "planned";
-                      return (
-                        <SwipeToDeleteRow
-                          key={entry.id}
-                          itemLabel={entry.name}
-                          disabled={selectionMode}
-                          onDelete={() => deleteWithUndo(entry)}
-                        >
-                          <View
-                            style={[
-                              st.entryCard,
-                              isPlanned ? st.entryCardPlanned : null,
-                              isChecked ? st.entryCardSelected : null,
-                            ]}
-                          >
-                            <Tappable
-                              label={`${entry.name}, ${entry.kcal} calories${isPlanned ? ", planned" : ""}`}
-                              selected={isChecked}
-                              onPress={() => {
-                                if (selectionMode) toggleSelectId(entry.id);
-                                else setEditingEntry(entry);
-                              }}
-                              onLongPress={() => {
-                                setSelectionMode(true);
-                                setSelectedIds((prev) => new Set(prev).add(entry.id));
-                              }}
-                              style={{ flex: 1, flexDirection: "row", alignItems: "center", gap: space.sm }}
-                            >
-                              {selectionMode ? (
-                                <Icon
-                                  name={isChecked ? "checkCircle" : "circleOutline"}
-                                  size={20}
-                                  color={isChecked ? "primary" : "textSubtle"}
-                                />
-                              ) : null}
-                              <View style={st.entryInfo}>
-                                <View
-                                  style={{
-                                    flexDirection: "row",
-                                    alignItems: "center",
-                                    gap: space.xs,
-                                    flexWrap: "wrap",
-                                  }}
-                                >
-                                  <Text
-                                    variant="bodyStrong"
-                                    color={isPlanned ? "textMuted" : "text"}
-                                    numberOfLines={1}
-                                    style={{ flexShrink: 1 }}
-                                  >
-                                    {entry.name}
-                                  </Text>
-                                  {isPlanned ? <Badge label="Planned" tone="warning" /> : null}
-                                  {!isPlanned && entry.mealLabel ? (
-                                    <Badge label={entry.mealLabel} tone="neutral" />
-                                  ) : null}
-                                </View>
-                                <Text variant="caption" color="textMuted" numberOfLines={1} tabular>
-                                  {entry.brand ? `${entry.brand} · ` : ""}
-                                  {entry.source === "quick-add"
-                                    ? "Quick Add"
-                                    : formatAmountLabel(entry.amount, entry.servingLabel, entry.totalGrams)}
-                                </Text>
-                              </View>
-                              <View style={st.entryKcalCol}>
-                                <Text variant="bodyStrong" color={isPlanned ? "textMuted" : "text"} tabular>
-                                  {formatKcal(entry.kcal)} kcal
-                                </Text>
-                                <View style={st.macroMiniRow}>
-                                  <Text variant="caption" color="protein" tabular>
-                                    P{formatGrams(entry.protein)}
-                                  </Text>
-                                  <Text variant="caption" color="fat" tabular>
-                                    F{formatGrams(entry.fat)}
-                                  </Text>
-                                  <Text variant="caption" color="carbs" tabular>
-                                    C{formatGrams(entry.carbs)}
-                                  </Text>
-                                </View>
-                              </View>
-                            </Tappable>
-                            {isPlanned && !selectionMode ? (
-                              <Tappable
-                                label={`Confirm ${entry.name} eaten`}
-                                onPress={() => foodLogActions.confirmEntriesEaten([entry.id])}
-                                style={st.confirmItemBtn}
-                              >
-                                <Icon name="check" size={18} color="success" />
-                              </Tappable>
-                            ) : null}
-                          </View>
-                        </SwipeToDeleteRow>
-                      );
-                    })}
-                  </>
-                )}
-              </View>
-            </View>
-          );
-        })}
-      </ScrollView>
+      </View>
 
       {selectionMode ? (
         <View style={st.selectionBar}>
