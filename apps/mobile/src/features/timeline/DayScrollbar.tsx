@@ -69,12 +69,14 @@ function barColorFor(adherence: CalorieAdherence, c: ReturnType<typeof useColors
 
 export function DayScrollbar({
   selectedDate,
+  todayDate,
   caloriesByDate,
   plannedCaloriesByDate,
   targetKcal,
   onSelectDate,
 }: {
   selectedDate: DateKey;
+  todayDate?: DateKey;
   caloriesByDate: Readonly<Record<DateKey, number>>;
   plannedCaloriesByDate?: Readonly<Record<DateKey, number>>;
   targetKcal: number;
@@ -84,7 +86,7 @@ export function DayScrollbar({
   const c = useColors();
   const scrollRef = useRef<ComponentRef<typeof ScrollView>>(null);
   const containerWidthRef = useRef(360);
-  const todayKey = toDateKey(new Date());
+  const todayKey = todayDate ?? toDateKey(new Date());
 
   // Build scrollable window centered around selectedDate (or today if within range)
   const days = useMemo<DateKey[]>(() => {

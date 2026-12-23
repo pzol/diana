@@ -8,8 +8,7 @@
   <string name="diana_widget_action_food_log">Open Food Log</string>
   <string name="diana_widget_action_scan">Scan barcode</string>
   <string name="diana_widget_action_search">Search food</string>
-  <string name="diana_trend_widget_label">Diana Calories &amp; Weight</string>
-  <string name="diana_trend_widget_description">Track today\'s calories logged alongside your 7-day EMA weight trend sparkline.</string>
-  <string name="diana_trend_widget_calories_hdr">CALORIES LOGGED</string>
+  <string name="diana_trend_widget_label">Diana Weight Trend</string>
+  <string name="diana_trend_widget_description">Track your 7-day EMA weight trend and recent weigh-in progress chart.</string>
   <string name="diana_trend_widget_weight_hdr">WEIGHT TREND</string>
 </resources>

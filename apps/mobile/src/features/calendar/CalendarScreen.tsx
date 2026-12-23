@@ -9,7 +9,6 @@ import {
   getMonthGrid,
   parseDateKey,
   sumMacros,
-  toDateKey,
   type CalorieAdherence,
   type DateKey,
 } from "@diana/contracts";
@@ -160,8 +159,7 @@ function adherenceBg(adherence: CalorieAdherence, c: ReturnType<typeof useColors
 export function CalendarScreen() {
   const st = useSt();
   const c = useColors();
-  const { state, selectedDate } = useFoodLog();
-  const todayKey = toDateKey(new Date());
+  const { state, selectedDate, todayDate: todayKey } = useFoodLog();
 
   const initialParsed = parseDateKey(selectedDate);
   const [viewYear, setViewYear] = useState(initialParsed.getFullYear());

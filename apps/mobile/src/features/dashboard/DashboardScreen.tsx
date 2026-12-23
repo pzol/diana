@@ -9,7 +9,6 @@ import {
   GOAL_PRIORITY_META,
   goalDirectionLabel,
   parseDateKey,
-  toDateKey,
   type DateKey,
 } from "@diana/contracts";
 import { MacroSummaryCard } from "@/features/timeline/MacroSummaryCard";
@@ -65,8 +64,7 @@ const useSt = themedStyles((c) => ({
 
 export function DashboardScreen() {
   const st = useSt();
-  const { state } = useFoodLog();
-  const todayKey = toDateKey(new Date());
+  const { state, todayDate: todayKey } = useFoodLog();
   const todayTotals = useMemo(() => dayMacros(state, todayKey), [state, todayKey]);
   const emaLatestKcal = useMemo(
     () => computeDailySeriesWithEma(state.entries, todayKey, 7).latestEmaKcal,

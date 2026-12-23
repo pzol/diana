@@ -1,5 +1,12 @@
 # Changelog
 
+## Build 21 — 2026-12-23
+
+- Automatically reset Dashboard and Food Log dates to today whenever the app becomes active.
+- Updated the Food Log top summary bar to show `eaten +planned / limit kcal` inline (with `+planned` in yellow) and kept `REMAINING` / `OVER TARGET` on the right without the separate planned pill.
+- Redesigned the second Home Screen Widget (**Diana Weight Trend**) to focus purely on weight progress (without calories): full-width 30-day smoothed weight trend chart with Y-axis range labels, scale weigh-in dots, optional dashed target line, 7-day delta, and latest scale & goal weights.
+- Fixed Android second widget layout inflation (`@RemoteView`-compatible XML without plain `<View>` tags).
+
 ## Build 18 — 2026-12-20
 
 - Fixed Android startup freeze and crash on the splash screen caused by a self-referencing promise cycle in the offline SQLite food database preloader.

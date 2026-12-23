@@ -35,11 +35,13 @@ export type WidgetSnapshot = {
   weightScaleKg: number | null;
   /** Latest 7-day EMA trend weight in kg. */
   weightTrendKg: number | null;
+  /** Optional target weight in kg from the user's Goal Plan. */
+  weightTargetKg: number | null;
   /** 7-day weight trend delta in kg (null when no 3–10d reference point exists). */
   weightDelta7dKg: number | null;
-  /** Up to 14 chronological EMA trend weights for rendering the home-screen sparkline. */
+  /** Up to 30 chronological EMA trend weights for rendering the home-screen sparkline. */
   weightTrendPoints: number[];
-  /** Matching up to 14 chronological scale weights for sparkline dots. */
+  /** Matching up to 30 chronological scale weights for sparkline dots. */
   weightScalePoints: number[];
   updatedAt: string;
 };
@@ -94,9 +96,13 @@ export function computeWidgetSnapshot(input: {
   const kcalAvg7d = series7.loggedDays > 0 ? safeNonNegKcal(series7.avgKcal) : null;
 
   const weightTrend = computeWeightTrend(weightEntries);
-  const recentWeightPts = weightTrend.points.slice(-14);
+  const recentWeightPts = weightTrend.points.slice(-30);
   const weightTrendPoints = recentWeightPts.map((pt) => pt.trendWeightKg);
   const weightScalePoints = recentWeightPts.map((pt) => pt.scaleWeightKg);
+  const weightTargetKg =
+    goalPlan && Number.isFinite(goalPlan.targetWeightKg) && goalPlan.targetWeightKg > 0
+      ? Math.round(goalPlan.targetWeightKg * 10) / 10
+      : null;
 
   const tdee =
     weightEntries.length >= 2
@@ -122,6 +128,7 @@ export function computeWidgetSnapshot(input: {
     dynamicTdeeKcal,
     weightScaleKg: weightTrend.latestScaleKg,
     weightTrendKg: weightTrend.latestTrendKg,
+    weightTargetKg,
     weightDelta7dKg: weightTrend.delta7dKg,
     weightTrendPoints,
     weightScalePoints,

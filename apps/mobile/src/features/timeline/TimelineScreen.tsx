@@ -10,7 +10,6 @@ import {
   parseDateKey,
   shiftDateKey,
   sumMacros,
-  toDateKey,
   type DateKey,
   type FoodEntry,
   type Hour,
@@ -261,8 +260,7 @@ function formatHeaderDate(key: DateKey, todayKey: DateKey): string {
 
 export function TimelineScreen() {
   const st = useSt();
-  const { state, selectedDate } = useFoodLog();
-  const todayKey = toDateKey(new Date());
+  const { state, selectedDate, todayDate: todayKey } = useFoodLog();
   const currentHour = clampHour(new Date().getHours());
 
   const [editingEntry, setEditingEntry] = useState<FoodEntry | null>(null);
@@ -438,6 +436,7 @@ export function TimelineScreen() {
 
       <DayScrollbar
         selectedDate={selectedDate}
+        todayDate={todayKey}
         caloriesByDate={caloriesByDate}
         plannedCaloriesByDate={plannedCaloriesByDate}
         targetKcal={state.targets.kcal}

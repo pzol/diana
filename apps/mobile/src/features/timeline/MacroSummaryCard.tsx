@@ -1,6 +1,6 @@
 import { View } from "react-native";
 import { formatGrams, formatKcal, type DailyTargets, type Macros } from "@diana/contracts";
-import { Badge, Card, Tappable, Text, themedStyles, useColors, radius, space, type ColorToken } from "@/ui";
+import { Card, Tappable, Text, themedStyles, useColors, radius, space, type ColorToken } from "@/ui";
 
 const useSt = themedStyles((c) => ({
   card: {
@@ -192,14 +192,14 @@ export function MacroSummaryCard({
             <Text variant="bodyStrong" numberOfLines={1} tabular>
               {formatKcal(totals.kcal)}
             </Text>
-            <Text variant="caption" color="textMuted" numberOfLines={1} tabular>
-              / {formatKcal(targets.kcal)}
-            </Text>
             {plannedKcal > 0 ? (
-              <Text variant="caption" color="warning" numberOfLines={1} tabular>
+              <Text variant="bodyStrong" color="warning" numberOfLines={1} tabular>
                 +{formatKcal(plannedKcal)}
               </Text>
             ) : null}
+            <Text variant="caption" color="textMuted" numberOfLines={1} tabular>
+              / {formatKcal(targets.kcal)}
+            </Text>
           </View>
 
           <View style={st.compactMacros}>
@@ -253,6 +253,11 @@ export function MacroSummaryCard({
             <Text variant="metric" tabular>
               {formatKcal(totals.kcal)}
             </Text>
+            {plannedKcal > 0 ? (
+              <Text variant="metric" color="warning" tabular>
+                +{formatKcal(plannedKcal)}
+              </Text>
+            ) : null}
             <Text variant="small" color="textMuted" tabular>
               / {formatKcal(targets.kcal)} kcal
             </Text>
@@ -260,11 +265,10 @@ export function MacroSummaryCard({
         </View>
 
         <View style={st.remainingBlock}>
-          {plannedKcal > 0 ? <Badge label={`+${formatKcal(plannedKcal)} planned`} tone="warning" /> : null}
           <Text variant="caption" color="textMuted">
             {overLabel}
           </Text>
-          <Text variant="metricSmall" color={overTone} tabular>
+          <Text variant="metricSmall" color={overTone} numberOfLines={1} tabular>
             {over ? `+${formatKcal(Math.abs(diff))}` : formatKcal(diff)} kcal
           </Text>
         </View>

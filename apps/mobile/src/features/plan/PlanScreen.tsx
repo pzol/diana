@@ -7,7 +7,6 @@ import {
   formatKcal,
   parseDateKey,
   shiftDateKey,
-  toDateKey,
   type DateKey,
   type SavedMeal,
 } from "@diana/contracts";
@@ -158,8 +157,7 @@ type UndoMealAction =
 
 export function PlanScreen() {
   const st = useSt();
-  const { state } = useFoodLog();
-  const todayKey = toDateKey(new Date());
+  const { state, todayDate: todayKey } = useFoodLog();
   const tomorrowKey = shiftDateKey(todayKey, 1);
 
   const weekDates = useMemo<DateKey[]>(

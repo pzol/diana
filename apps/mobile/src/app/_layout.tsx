@@ -8,7 +8,7 @@ import { GestureHandlerRootView } from "react-native-gesture-handler";
 import { AddFoodHost } from "@/features/entry/AddFoodHost";
 import { maybeAutoSyncHealthConnectWeights } from "@/lib/healthConnectSync";
 import { preloadLocalSqliteFoods } from "@/lib/localSqliteFoods";
-import { hydrateFoodLog, syncFoodLogWidget } from "@/store/foodLogStore";
+import { hydrateFoodLog, resetDatesToToday, syncFoodLogWidget } from "@/store/foodLogStore";
 import { ThemeProvider, useAppFonts, useAppearance, useColors, useScheme, type Palette, type Scheme } from "@/ui";
 
 SplashScreen.preventAutoHideAsync().catch(() => {});
@@ -61,10 +61,12 @@ export default function RootLayout() {
   const { loading: appearanceLoading } = useAppearance();
 
   useEffect(() => {
+    resetDatesToToday();
     void hydrateFoodLog().then(() => maybeAutoSyncHealthConnectWeights());
     preloadLocalSqliteFoods();
     const sub = AppState.addEventListener("change", (nextState) => {
       if (nextState === "active") {
+        resetDatesToToday();
         syncFoodLogWidget();
         void maybeAutoSyncHealthConnectWeights();
       }

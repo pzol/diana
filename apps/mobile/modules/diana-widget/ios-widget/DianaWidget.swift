@@ -22,6 +22,7 @@ private struct WidgetSnapshotPayload: Decodable {
   let dynamicTdeeKcal: Int?
   let weightScaleKg: Double?
   let weightTrendKg: Double?
+  let weightTargetKg: Double?
   let weightDelta7dKg: Double?
   let weightTrendPoints: [Double]?
   let weightScalePoints: [Double]?
@@ -43,6 +44,7 @@ private struct DianaWidgetEntry: TimelineEntry {
   let dynamicTdeeKcal: Int?
   let weightScaleKg: Double?
   let weightTrendKg: Double?
+  let weightTargetKg: Double?
   let weightDelta7dKg: Double?
   let weightTrendPoints: [Double]
   let weightScalePoints: [Double]
@@ -62,6 +64,7 @@ private struct DianaWidgetEntry: TimelineEntry {
     dynamicTdeeKcal: 2420,
     weightScaleKg: 81.2,
     weightTrendKg: 81.4,
+    weightTargetKg: 78.0,
     weightDelta7dKg: -0.4,
     weightTrendPoints: [82.1, 82.0, 81.9, 81.8, 81.7, 81.5, 81.4],
     weightScalePoints: [82.2, 81.9, 82.1, 81.6, 81.8, 81.4, 81.2]
@@ -74,6 +77,7 @@ private struct DianaWidgetEntry: TimelineEntry {
     dynamicTdeeKcal: Int? = nil,
     weightScaleKg: Double? = nil,
     weightTrendKg: Double? = nil,
+    weightTargetKg: Double? = nil,
     weightDelta7dKg: Double? = nil,
     weightTrendPoints: [Double] = [],
     weightScalePoints: [Double] = []
@@ -93,6 +97,7 @@ private struct DianaWidgetEntry: TimelineEntry {
       dynamicTdeeKcal: dynamicTdeeKcal,
       weightScaleKg: weightScaleKg,
       weightTrendKg: weightTrendKg,
+      weightTargetKg: weightTargetKg,
       weightDelta7dKg: weightDelta7dKg,
       weightTrendPoints: weightTrendPoints,
       weightScalePoints: weightScalePoints
@@ -128,6 +133,7 @@ private func loadCurrentEntry(now: Date = Date()) -> DianaWidgetEntry {
       dynamicTdeeKcal: payload.dynamicTdeeKcal,
       weightScaleKg: payload.weightScaleKg,
       weightTrendKg: payload.weightTrendKg,
+      weightTargetKg: payload.weightTargetKg,
       weightDelta7dKg: payload.weightDelta7dKg,
       weightTrendPoints: trendPts,
       weightScalePoints: scalePts
@@ -149,6 +155,7 @@ private func loadCurrentEntry(now: Date = Date()) -> DianaWidgetEntry {
     dynamicTdeeKcal: payload.dynamicTdeeKcal,
     weightScaleKg: payload.weightScaleKg,
     weightTrendKg: payload.weightTrendKg,
+    weightTargetKg: payload.weightTargetKg,
     weightDelta7dKg: payload.weightDelta7dKg,
     weightTrendPoints: trendPts,
     weightScalePoints: scalePts
@@ -442,26 +449,10 @@ private struct DianaTrendWidgetView: View {
   let entry: DianaWidgetEntry
 
   private let cardBg = Color(hex: 0x10161F)
-  private let dividerColor = Color(hex: 0x1E293B)
   private let mutedColor = Color(hex: 0x94A3B8)
-  private let subtleColor = Color(hex: 0x64748B)
   private let emerald = Color(hex: 0x10B981)
   private let amber = Color(hex: 0xF5B841)
-  private let red = Color(hex: 0xF97066)
   private let dashboardUrl = URL(string: "diana://")!
-
-  private var barColor: Color {
-    guard entry.kcalTarget > 0 else { return emerald }
-    if Double(entry.kcal) > Double(entry.kcalTarget) * 1.05 { return red }
-    if entry.kcal > entry.kcalTarget { return amber }
-    return emerald
-  }
-
-  private var kcalFooter: String {
-    if let tdee = entry.dynamicTdeeKcal { return "TDEE \(tdee) kcal" }
-    if let avg = entry.kcalAvg7d { return "7d avg \(avg)" }
-    return "Log food to track"
-  }
 
   private var weightDeltaText: String {
     if let delta = entry.weightDelta7dKg {
@@ -469,70 +460,59 @@ private struct DianaTrendWidgetView: View {
       let sign = safe > 0 ? "+" : ""
       return String(format: "%@%.1f kg / 7d", sign, safe)
     }
+    return entry.weightTrendKg != nil ? "7d trend" : "Sync weight"
+  }
+
+  private var weightDeltaColor: Color {
+    guard let delta = entry.weightDelta7dKg else { return Color(hex: 0xF8FAFC) }
+    let safe = abs(delta) < 0.05 ? 0.0 : delta
+    return safe <= 0 ? emerald : amber
+  }
+
+  private var weightSubText: String {
+    var parts: [String] = []
     if let scale = entry.weightScaleKg {
-      return String(format: "Scale %.1f kg", scale)
+      parts.append(String(format: "Scale %.1f", scale))
     }
-    return "Sync weight"
+    if let target = entry.weightTargetKg {
+      parts.append(String(format: "Goal %.1f kg", target))
+    }
+    if !parts.isEmpty { return parts.joined(separator: " · ") }
+    return entry.weightTrendKg != nil ? "7d smoothed trend" : "Health Connect or manual"
   }
 
   var body: some View {
-    HStack(spacing: 12) {
-      VStack(alignment: .leading, spacing: 3) {
-        Text("CALORIES LOGGED")
-          .font(.system(size: 9, weight: .bold))
-          .foregroundColor(mutedColor)
-        Text("\(entry.kcal)")
-          .font(.system(size: 24, weight: .bold))
-          .foregroundColor(Color(hex: 0xF8FAFC))
-          .monospacedDigit()
-          .lineLimit(1)
-        Text("/ \(entry.kcalTarget) kcal")
-          .font(.system(size: 11, weight: .medium))
-          .foregroundColor(mutedColor)
-          .monospacedDigit()
-
-        GeometryReader { geo in
-          ZStack(alignment: .leading) {
-            Capsule().fill(dividerColor)
-            Capsule()
-              .fill(barColor)
-              .frame(width: max(0, geo.size.width * CGFloat(min(1.0, max(0.0, entry.kcalProgress)))))
-          }
+    VStack(alignment: .leading, spacing: 6) {
+      HStack(alignment: .bottom) {
+        VStack(alignment: .leading, spacing: 1) {
+          Text("WEIGHT TREND")
+            .font(.system(size: 9, weight: .bold))
+            .foregroundColor(mutedColor)
+          Text(entry.weightTrendKg.map { String(format: "%.1f kg", $0) } ?? "— kg")
+            .font(.system(size: 24, weight: .bold))
+            .foregroundColor(emerald)
+            .monospacedDigit()
+            .lineLimit(1)
         }
-        .frame(height: 6)
-        .padding(.top, 4)
 
-        Text(kcalFooter)
-          .font(.system(size: 10, weight: .medium))
-          .foregroundColor(subtleColor)
-          .lineLimit(1)
-          .padding(.top, 2)
+        Spacer(minLength: 8)
+
+        VStack(alignment: .trailing, spacing: 1) {
+          Text(weightDeltaText)
+            .font(.system(size: 12, weight: .bold))
+            .foregroundColor(weightDeltaColor)
+            .monospacedDigit()
+            .lineLimit(1)
+          Text(weightSubText)
+            .font(.system(size: 10, weight: .medium))
+            .foregroundColor(mutedColor)
+            .monospacedDigit()
+            .lineLimit(1)
+        }
       }
-      .frame(maxWidth: .infinity, alignment: .leading)
 
-      Rectangle()
-        .fill(dividerColor)
-        .frame(width: 1)
-        .padding(.vertical, 4)
-
-      VStack(alignment: .leading, spacing: 2) {
-        Text("WEIGHT TREND")
-          .font(.system(size: 9, weight: .bold))
-          .foregroundColor(mutedColor)
-        Text(entry.weightTrendKg.map { String(format: "%.1f kg", $0) } ?? "— kg")
-          .font(.system(size: 20, weight: .bold))
-          .foregroundColor(emerald)
-          .monospacedDigit()
-          .lineLimit(1)
-        Text(weightDeltaText)
-          .font(.system(size: 10, weight: .medium))
-          .foregroundColor(mutedColor)
-          .lineLimit(1)
-        WeightSparklineView(trendPoints: entry.weightTrendPoints, scalePoints: entry.weightScalePoints)
-          .frame(height: 44)
-          .padding(.top, 2)
-      }
-      .frame(maxWidth: .infinity, alignment: .leading)
+      WeightSparklineView(trendPoints: entry.weightTrendPoints, scalePoints: entry.weightScalePoints)
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
     }
     .padding(.horizontal, 14)
     .padding(.vertical, 10)
@@ -575,8 +555,8 @@ struct DianaTrendWidget: Widget {
           .background(Color(hex: 0x10161F))
       }
     }
-    .configurationDisplayName("Diana Calories & Weight")
-    .description("Today's calories logged alongside your 7-day EMA weight trend sparkline.")
+    .configurationDisplayName("Diana Weight Trend")
+    .description("Your 7-day EMA weight trend and recent weigh-in progress chart.")
     .supportedFamilies([.systemMedium])
     .dianaContentMarginsDisabled()
   }

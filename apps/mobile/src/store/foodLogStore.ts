@@ -23,6 +23,7 @@ import { z } from "zod";
 import type { WeightReplaceWindow } from "@/lib/weightSync";
 import { computeWidgetSnapshot, serializeWidgetSnapshot } from "@/lib/widgetSnapshot";
 import { syncWidgetSnapshot } from "../../modules/diana-widget";
+import { resolveActivationDates } from "./activeDate";
 import {
   applyGoalPlan as engineApplyGoalPlan,
   clearGoalPlan as engineClearGoalPlan,
@@ -111,13 +112,17 @@ function parsePersistedStateDefensively(rawJson: unknown): FoodLogState | null {
 
 export type StoreSnapshot = {
   loading: boolean;
+  todayDate: DateKey;
   selectedDate: DateKey;
   state: FoodLogState;
 };
 
+const initialToday = toDateKey(new Date());
+
 let snapshot: StoreSnapshot = {
   loading: true,
-  selectedDate: toDateKey(new Date()),
+  todayDate: initialToday,
+  selectedDate: initialToday,
   state: createInitialFoodLogState(),
 };
 
@@ -227,8 +232,16 @@ export function setSelectedDate(date: DateKey): void {
   emit();
 }
 
+export function resetDatesToToday(now: Date = new Date()): void {
+  const next = resolveActivationDates(snapshot, now);
+  if (next === snapshot) return;
+  snapshot = next;
+  emit();
+}
+
 export const foodLogActions = {
   setSelectedDate,
+  resetDatesToToday,
   logFoodItem(input: { food: FoodItem; date: DateKey; hour: Hour; servingId?: string; amount?: number }) {
     commit((prev) => engineLogFoodItem(prev, input).state);
   },

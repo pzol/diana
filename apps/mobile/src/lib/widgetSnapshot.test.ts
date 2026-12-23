@@ -59,6 +59,7 @@ test("computeWidgetSnapshot returns zeroes on an empty day", () => {
     dynamicTdeeKcal: null,
     weightScaleKg: null,
     weightTrendKg: null,
+    weightTargetKg: null,
     weightDelta7dKg: null,
     weightTrendPoints: [],
     weightScalePoints: [],
