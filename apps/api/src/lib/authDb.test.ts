@@ -1,6 +1,6 @@
 import crypto from "node:crypto";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import type { Client } from "@libsql/client";
+import type { Client, TransactionMode } from "@libsql/client";
 import { SYNC_SCHEMA_VERSION, type SyncPushRequest } from "@diana/contracts";
 import {
   authorizeSyncRequest,
@@ -314,6 +314,60 @@ describe("authDb", () => {
     }
   });
 
+  it.each(["returning", "new"] as const)("binds a %s Google user in two transaction calls", async (scenario) => {
+    const identity = { sub: "sub-alice", email: "alice@example.com" };
+    if (scenario === "returning") {
+      await bindGoogleAccountAndCreateSession(client, identity, { currentOwnerId: "owner-alice" });
+    }
+
+    const transaction = client.transaction.bind(client);
+    const calls: string[] = [];
+    vi.spyOn(client, "transaction").mockImplementationOnce(async (mode?: TransactionMode) => {
+      const tx = await transaction(mode);
+      const execute = tx.execute.bind(tx);
+      const batch = tx.batch.bind(tx);
+      vi.spyOn(tx, "execute").mockImplementation((...args) => {
+        calls.push("execute");
+        return execute(...args);
+      });
+      vi.spyOn(tx, "batch").mockImplementation((statements) => {
+        calls.push("batch");
+        return batch(statements);
+      });
+      return tx;
+    });
+
+    const result = await bindGoogleAccountAndCreateSession(client, identity, { currentOwnerId: "candidate-owner" });
+
+    expect(calls).toEqual(["execute", "batch"]);
+    expect(result.user.ownerId).toBe(scenario === "returning" ? "owner-alice" : "candidate-owner");
+    expect(await getAuthSessionByToken(client, result.sessionToken)).toEqual(result.user);
+  });
+
+  it("uses the returning user's canonical owner when the candidate belongs to a different Google account", async () => {
+    const bob = await bindGoogleAccountAndCreateSession(
+      client,
+      { sub: "sub-bob", email: "bob@example.com" },
+      { currentOwnerId: "owner-bob" },
+    );
+    const alice = await bindGoogleAccountAndCreateSession(
+      client,
+      { sub: "sub-alice", email: "alice@example.com" },
+      { currentOwnerId: "owner-alice" },
+    );
+
+    const returning = await bindGoogleAccountAndCreateSession(
+      client,
+      { sub: "sub-alice", email: "alice+new@example.com" },
+      { currentOwnerId: "owner-bob" },
+    );
+
+    expect(returning.adoptedExistingOwner).toBe(false);
+    expect(returning.user).toEqual({ ...alice.user, email: "alice+new@example.com" });
+    expect(await getAuthSessionByToken(client, returning.sessionToken)).toEqual(returning.user);
+    expect(await getAuthSessionByToken(client, bob.sessionToken)).toEqual(bob.user);
+  });
+
   it("claims unbound currentOwnerId on first sign-in, returns canonical ownerId on second device, and blocks hijacking", async () => {
     const t0 = new Date("2026-12-25T10:00:00.000Z");
 
@@ -364,7 +418,8 @@ describe("authDb", () => {
 
     expect(bob.adoptedExistingOwner).toBe(false);
     expect(bob.user.ownerId).not.toBe("anon-owner-1");
-    expect(bob.user.ownerId.length).toBeGreaterThan(10);
+    expect(bob.user.ownerId).toMatch(/^[a-f0-9-]{36}$/);
+    expect(await getAuthSessionByToken(client, bob.sessionToken, t1)).toEqual(bob.user);
 
     // Session lookup respects expiry
     const activeUser = await getAuthSessionByToken(client, first.sessionToken, t1);
