@@ -65,6 +65,9 @@ export type McpToolDefinition = {
   inputSchema: Record<string, unknown>;
 };
 
+const FOOD_LOG_DEFAULT_LIMIT = 200;
+const FOOD_LOG_MAX_LIMIT = 500;
+
 export const MCP_TOOLS: readonly McpToolDefinition[] = [
   {
     name: "list_owners",
@@ -102,13 +105,20 @@ export const MCP_TOOLS: readonly McpToolDefinition[] = [
   },
   {
     name: "get_food_log",
-    description: "Get logged food entries across a date range (defaults to the last 7 days).",
+    description:
+      "Get logged food entries across a date range (defaults to the last 7 days). Returns at most `limit` of the most recent entries; when `truncated` is true, `totalCount` entries exist in the range, so narrow the dates before summing intake.",
     inputSchema: {
       type: "object",
       properties: {
         ownerId: { type: "string", description: "Owner ID (auto-resolved if only one owner exists)." },
         dateFrom: { type: "string", description: "Start date YYYY-MM-DD (inclusive)." },
         dateTo: { type: "string", description: "End date YYYY-MM-DD (inclusive, defaults to today)." },
+        limit: {
+          type: "integer",
+          minimum: 1,
+          maximum: FOOD_LOG_MAX_LIMIT,
+          description: `Max entries to return, most recent first kept (default ${FOOD_LOG_DEFAULT_LIMIT}).`,
+        },
       },
       additionalProperties: false,
     },
@@ -240,16 +250,23 @@ type OwnerDataset = {
   goalPlan?: GoalPlan;
 };
 
+/**
+ * Lists owners with record counts. Passing `ownerId` filters in SQL so the query seeks the owner's index prefix
+ * instead of scanning every tenant's rows.
+ */
 async function listKnownOwners(
   client: Client,
+  ownerId?: string,
 ): Promise<Array<{ ownerId: string; recordCount: number; lastSyncAt: string | null }>> {
   await ensureSyncSchema(client);
+  const where = ownerId === undefined ? "" : "WHERE owner_id = ?";
   const res = await client.execute({
     sql: `SELECT owner_id, COUNT(*) AS cnt, MAX(updated_at) AS last_sync_at
           FROM sync_records
+          ${where}
           GROUP BY owner_id
           ORDER BY last_sync_at DESC`,
-    args: [],
+    args: ownerId === undefined ? [] : [ownerId],
   });
   return res.rows.map((row) => ({
     ownerId: String(row.owner_id),
@@ -457,7 +474,7 @@ async function executeTool(
         if (!auth.ownerId) {
           throw new Error("Authenticated session is missing ownerId.");
         }
-        const owners = (await listKnownOwners(client)).filter((o) => o.ownerId === auth.ownerId);
+        const owners = await listKnownOwners(client, auth.ownerId);
         return { owners };
       }
       const owners = await listKnownOwners(client);
@@ -523,12 +540,21 @@ async function executeTool(
       const dateFrom = asDateKey(args.dateFrom, shiftDateKey(dateTo, -6));
       const data = await loadTargetedOwnerData(client, ownerId, [{ entityType: "food_entry", dateFrom, dateTo }]);
       const filtered = data.entries.filter((e) => e.date >= dateFrom && e.date <= dateTo);
+      const limit = Math.max(
+        1,
+        Math.min(FOOD_LOG_MAX_LIMIT, Math.floor(asNonNegNumber(args.limit, FOOD_LOG_DEFAULT_LIMIT)) || 1),
+      );
+      const truncated = filtered.length > limit;
+      // Entries are chronological; keep the most recent `limit` so the latest days stay complete.
+      const entries = truncated ? filtered.slice(filtered.length - limit) : filtered;
       return {
         ownerId,
         dateFrom,
         dateTo,
-        count: filtered.length,
-        entries: filtered,
+        count: entries.length,
+        totalCount: filtered.length,
+        truncated,
+        entries,
       };
     }
 
@@ -806,7 +832,7 @@ export async function handleMcpRpc(
           jsonrpc: "2.0",
           id,
           result: {
-            content: [{ type: "text", text: JSON.stringify(output, null, 2) }],
+            content: [{ type: "text", text: JSON.stringify(output) }],
             structuredContent: output,
             isError: false,
           },
