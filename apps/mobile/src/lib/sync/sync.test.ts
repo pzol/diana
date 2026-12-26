@@ -495,6 +495,98 @@ describe("SyncOutboxQueue", () => {
     assert.equal(queue.size, 0);
     await queue.flushPersistence();
   });
+
+  describe("hydrate write avoidance", () => {
+    const envelope = (i: number) =>
+      makeEnvelope({ entityType: "food_entry", recordId: `h-${i}`, mutationId: `hm-${i}`, payload: { i } });
+
+    function countingStorage() {
+      const storage = createMemoryStorage();
+      const counts = { setItem: 0, removeItem: 0 };
+      const counted: KeyValueStorage & { data: Map<string, string> } = {
+        ...storage,
+        async setItem(key, value) {
+          counts.setItem += 1;
+          await storage.setItem(key, value);
+        },
+        async removeItem(key) {
+          counts.removeItem += 1;
+          await storage.removeItem(key);
+        },
+      };
+      return { storage: counted, counts, reset: () => Object.assign(counts, { setItem: 0, removeItem: 0 }) };
+    }
+
+    async function persistItems(storage: KeyValueStorage, total: number): Promise<void> {
+      const seed = new SyncOutboxQueue(storage);
+      await seed.hydrate();
+      for (let i = 1; i <= total; i += 1) seed.enqueue(envelope(i));
+      await seed.flushPersistence();
+    }
+
+    it("does no writes when the in-memory queue is empty and persisted chunks are valid", async () => {
+      const { storage, counts, reset } = countingStorage();
+      await persistItems(storage, 50);
+      const before = new Map(storage.data);
+      reset();
+
+      const queue = new SyncOutboxQueue(storage);
+      await queue.hydrate();
+      assert.deepEqual(counts, { setItem: 0, removeItem: 0 });
+      assert.deepEqual(storage.data, before);
+      assert.equal(queue.size, 50);
+      assert.equal(queue.peekBatch(50)[49]?.recordId, "h-50");
+
+      // Tail persists after a write-free hydrate still use the existing chunk layout correctly.
+      queue.enqueue(envelope(51));
+      queue.enqueue(makeEnvelope({ entityType: "food_entry", recordId: "h-2", mutationId: "hm-2b" }));
+      await queue.flushPersistence();
+      const reloaded = new SyncOutboxQueue(storage);
+      await reloaded.hydrate();
+      assert.equal(reloaded.size, 51);
+      assert.equal(reloaded.peekBatch(51)[1]?.mutationId, "hm-2b");
+      assert.equal(reloaded.peekBatch(51)[50]?.recordId, "h-51");
+    });
+
+    it("still rewrites when items were enqueued before hydration", async () => {
+      const { storage, counts, reset } = countingStorage();
+      await persistItems(storage, 50);
+      reset();
+
+      const queue = new SyncOutboxQueue(storage);
+      queue.enqueue(envelope(51));
+      await queue.hydrate();
+      assert.ok(counts.setItem > 0);
+      assert.equal(queue.size, 51);
+
+      const reloaded = new SyncOutboxQueue(storage);
+      await reloaded.hydrate();
+      assert.equal(reloaded.size, 51);
+      assert.equal(reloaded.peekBatch(51)[50]?.recordId, "h-51");
+    });
+
+    it("rewrites when a persisted chunk is corrupted or partially invalid", async () => {
+      const { storage, counts, reset } = countingStorage();
+      await persistItems(storage, 45);
+      const ids = JSON.parse(storage.data.get("diana.sync.q.index")!) as number[];
+      const firstKey = `diana.sync.q.c.${ids[0]}`;
+      const first = JSON.parse(storage.data.get(firstKey)!) as unknown[];
+      storage.data.set(firstKey, JSON.stringify([{ bogus: true }, ...first.slice(1)]));
+      reset();
+
+      const queue = new SyncOutboxQueue(storage);
+      await queue.hydrate();
+      assert.ok(counts.setItem > 0);
+      assert.equal(queue.size, 44);
+
+      // The rewritten layout is chunk-aligned again, so the next hydrate is write-free.
+      reset();
+      const reloaded = new SyncOutboxQueue(storage);
+      await reloaded.hydrate();
+      assert.equal(reloaded.size, 44);
+      assert.deepEqual(counts, { setItem: 0, removeItem: 0 });
+    });
+  });
 });
 
 describe("SyncEngine", () => {

@@ -110,6 +110,45 @@ function upsertRecent(
   return [nextItem, ...rest].sort((a, b) => b.lastUsedAt.localeCompare(a.lastUsedAt)).slice(0, MAX_RECENTS);
 }
 
+type RecentTouch = { food: FoodItem; servingId: string; amount: number; nowIso: string };
+
+/**
+ * Applies many recents upserts at once: one Map pass plus a single sort/slice, instead of
+ * `upsertRecent`'s find/filter/sort per touch. Ordering matches sequential `upsertRecent` calls:
+ * newest `lastUsedAt` first; on ties the most recently touched item wins, and untouched items keep
+ * their prior relative order. The only divergence is that a food touched again after it would have
+ * been pushed past `MAX_RECENTS` mid-batch keeps accumulating `useCount` instead of restarting at 1.
+ */
+function upsertRecentsBatch(recents: readonly RecentFood[], touches: readonly RecentTouch[]): RecentFood[] {
+  if (touches.length === 0) return [...recents];
+  const firstExisting = new Map<string, RecentFood>();
+  for (const r of recents) {
+    if (!firstExisting.has(r.food.id)) firstExisting.set(r.food.id, r);
+  }
+  const touched = new Map<string, { item: RecentFood; seq: number }>();
+  touches.forEach((t, seq) => {
+    const existing = touched.get(t.food.id)?.item ?? firstExisting.get(t.food.id);
+    const keepExistingDetails = existing ? existing.lastUsedAt.localeCompare(t.nowIso) > 0 : false;
+    const item: RecentFood =
+      keepExistingDetails && existing
+        ? { ...existing, useCount: existing.useCount + 1 }
+        : {
+            food: t.food,
+            lastServingId: t.servingId,
+            lastAmount: t.amount,
+            lastUsedAt: t.nowIso,
+            useCount: (existing?.useCount ?? 0) + 1,
+          };
+    touched.set(t.food.id, { item, seq });
+  });
+  const ranked = Array.from(touched.values());
+  recents.forEach((r, idx) => {
+    if (!touched.has(r.food.id)) ranked.push({ item: r, seq: -1 - idx });
+  });
+  ranked.sort((a, b) => b.item.lastUsedAt.localeCompare(a.item.lastUsedAt) || b.seq - a.seq);
+  return ranked.slice(0, MAX_RECENTS).map((r) => r.item);
+}
+
 export function logFoodItem(
   state: FoodLogState,
   input: {
@@ -253,32 +292,27 @@ export function logMealBatch(
   const mealLabel = input.mealLabel?.trim() || undefined;
   const baseMs = input.nowIso ? Date.parse(input.nowIso) : Date.now();
 
-  let next = state;
+  // Build every entry against an empty scratch state (so logFoodItem/logQuickAdd stay the single
+  // source of entry shape), then append to `entries` and fold recents exactly once.
+  const scratch: FoodLogState = { ...state, entries: [], recents: [] };
   const created: FoodEntry[] = [];
+  const touches: RecentTouch[] = [];
 
   input.items.forEach((item, index) => {
     const nowIso = new Date(baseMs + index).toISOString();
+    let entry: FoodEntry;
     if (item.kind === "food") {
-      const res = logFoodItem(next, {
+      entry = logFoodItem(scratch, {
         food: item.food,
         date: input.date,
         hour: input.hour,
         servingId: item.servingId,
         amount: item.amount,
         nowIso,
-      });
-      const tagged: FoodEntry = {
-        ...res.entry,
-        mealId,
-        ...(mealLabel ? { mealLabel } : {}),
-      };
-      next = {
-        ...res.state,
-        entries: res.state.entries.map((e) => (e.id === res.entry.id ? tagged : e)),
-      };
-      created.push(tagged);
+      }).entry;
+      touches.push({ food: item.food, servingId: entry.servingId, amount: entry.amount, nowIso });
     } else {
-      const res = logQuickAdd(next, {
+      const res = logQuickAdd(scratch, {
         date: input.date,
         hour: input.hour,
         kcal: item.kcal,
@@ -288,20 +322,21 @@ export function logMealBatch(
         name: item.name,
         nowIso,
       });
-      const tagged: FoodEntry = {
-        ...res.entry,
-        mealId,
-        ...(mealLabel ? { mealLabel } : {}),
-      };
-      next = {
-        ...res.state,
-        entries: res.state.entries.map((e) => (e.id === res.entry.id ? tagged : e)),
-      };
-      created.push(tagged);
+      entry = res.entry;
+      const syntheticFood = res.state.recents[0]?.food;
+      if (syntheticFood) touches.push({ food: syntheticFood, servingId: "porcja", amount: 1, nowIso });
     }
+    created.push({ ...entry, mealId, ...(mealLabel ? { mealLabel } : {}) });
   });
 
-  return { state: next, entries: created };
+  return {
+    state: {
+      ...state,
+      entries: [...state.entries, ...created],
+      recents: upsertRecentsBatch(state.recents, touches),
+    },
+    entries: created,
+  };
 }
 
 export function updateEntry(
@@ -1347,6 +1382,7 @@ export function importMacroFactorRows(
   }
 
   const importedEntries: FoodEntry[] = [];
+  const recentTouches: RecentTouch[] = [];
   for (let i = 0; i < sortedRows.length; i += 1) {
     const row = sortedRows[i]!;
     const foodId = makeImportedFoodId(row.name);
@@ -1420,8 +1456,9 @@ export function importMacroFactorRows(
       loggedAt,
     });
 
-    recents = upsertRecent(recents, food, servingId, row.amount, loggedAt);
+    recentTouches.push({ food, servingId, amount: row.amount, nowIso: loggedAt });
   }
+  if (recentTouches.length > 0) recents = upsertRecentsBatch(recents, recentTouches);
 
   return {
     state: {

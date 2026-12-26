@@ -197,7 +197,29 @@ export async function syncHealthConnectWeights(options?: {
       // Capture endDate before IPC so a sync crossing local midnight doesn't shift the replaceWindow.
       const startNow = new Date();
       const endDate = toDateKey(startNow);
-      const rawRecords = await readWeightRecords(requestedDays);
+      // Run the permitted reads in parallel. Body composition reads are optional: each has its own
+      // catch so a failure there never fails the weight sync. A weight read failure still rejects.
+      const [rawRecords, mappedBodyFat, mappedLeanMass] = await Promise.all([
+        readWeightRecords(requestedDays),
+        (async () => {
+          if (!perms.readBodyFat) return undefined;
+          try {
+            return mapHealthConnectBodyFatRecords(await readBodyFatRecords(requestedDays));
+          } catch {
+            // Non-fatal: keep weight sync successful even if body fat read fails.
+            return undefined;
+          }
+        })(),
+        (async () => {
+          if (!perms.readLeanBodyMass) return undefined;
+          try {
+            return mapHealthConnectLeanBodyMassRecords(await readLeanBodyMassRecords(requestedDays));
+          } catch {
+            // Non-fatal: keep weight sync successful even if lean body mass read fails.
+            return undefined;
+          }
+        })(),
+      ]);
       const mapped = mapHealthConnectRecords(rawRecords);
       const replaceWindow = computeHealthConnectReplaceWindow(endDate, requestedDays);
 
@@ -212,27 +234,7 @@ export async function syncHealthConnectWeights(options?: {
         foodLogActions.mergeWeightEntries(mapped, { syncedAt, replaceWindow });
       }
 
-      // Sync body fat % and lean body mass whenever their permissions are granted.
-      let mappedBodyFat: ReturnType<typeof mapHealthConnectBodyFatRecords> | undefined;
-      if (perms.readBodyFat) {
-        try {
-          const rawBodyFat = await readBodyFatRecords(requestedDays);
-          mappedBodyFat = mapHealthConnectBodyFatRecords(rawBodyFat);
-        } catch {
-          // Non-fatal: keep weight sync successful even if body fat read fails.
-        }
-      }
-
-      let mappedLeanMass: ReturnType<typeof mapHealthConnectLeanBodyMassRecords> | undefined;
-      if (perms.readLeanBodyMass) {
-        try {
-          const rawLeanMass = await readLeanBodyMassRecords(requestedDays);
-          mappedLeanMass = mapHealthConnectLeanBodyMassRecords(rawLeanMass);
-        } catch {
-          // Non-fatal: keep weight sync successful even if lean body mass read fails.
-        }
-      }
-
+      // Sync body fat % and lean body mass whenever their permissions are granted (read above).
       const bodyFatChanged =
         mappedBodyFat !== undefined &&
         !areBodyFatEntriesEqual(
