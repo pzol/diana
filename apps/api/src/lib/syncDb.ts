@@ -406,50 +406,46 @@ export async function getSyncStatus(
 ): Promise<SyncStatusResponse> {
   await ensureSyncSchema(client);
 
-  const countsResult = ownerId
-    ? await client.execute({
-        sql: "SELECT entity_type, COUNT(*) AS cnt FROM sync_records WHERE owner_id = ? GROUP BY entity_type",
-        args: [ownerId],
-      })
-    : await client.execute("SELECT entity_type, COUNT(*) AS cnt FROM sync_records GROUP BY entity_type");
+  // The reads are independent, so one read batch costs a single round-trip on remote libSQL and sees one snapshot.
+  const [countsResult, seqResult, lastSyncResult] = await client.batch(
+    ownerId
+      ? [
+          {
+            sql: "SELECT entity_type, COUNT(*) AS cnt FROM sync_records WHERE owner_id = ? GROUP BY entity_type",
+            args: [ownerId],
+          },
+          {
+            sql: "SELECT COALESCE(MAX(server_seq), 0) AS seq FROM sync_records WHERE owner_id = ?",
+            args: [ownerId],
+          },
+          {
+            sql: "SELECT MAX(last_sync_at) AS last_sync_at FROM sync_devices WHERE owner_id = ?",
+            args: [ownerId],
+          },
+        ]
+      : [
+          "SELECT entity_type, COUNT(*) AS cnt FROM sync_records GROUP BY entity_type",
+          { sql: "SELECT value AS seq FROM sync_meta WHERE key = ?", args: [META_LAST_SERVER_SEQ_KEY] },
+          "SELECT MAX(last_sync_at) AS last_sync_at FROM sync_devices",
+        ],
+    "read",
+  );
 
   const countsByType: Record<string, number> = {};
   let totalRecords = 0;
-  for (const row of countsResult.rows) {
+  for (const row of countsResult?.rows ?? []) {
     const entityType = String(row.entity_type);
     const count = Number(row.cnt);
     countsByType[entityType] = count;
     totalRecords += count;
   }
 
-  let serverSeq = 0;
-  if (ownerId) {
-    const seqResult = await client.execute({
-      sql: "SELECT COALESCE(MAX(server_seq), 0) AS max_seq FROM sync_records WHERE owner_id = ?",
-      args: [ownerId],
-    });
-    const seqRow = seqResult.rows[0];
-    serverSeq = seqRow ? Number(seqRow.max_seq) : 0;
-  } else {
-    const metaResult = await client.execute({
-      sql: "SELECT value FROM sync_meta WHERE key = ?",
-      args: [META_LAST_SERVER_SEQ_KEY],
-    });
-    const metaRow = metaResult.rows[0];
-    if (metaRow) {
-      const parsed = Number.parseInt(String(metaRow.value), 10);
-      serverSeq = Number.isFinite(parsed) && parsed >= 0 ? parsed : 0;
-    }
-  }
+  // sync_meta has no row until the first push, and stores its value as text.
+  const parsedSeq = Number.parseInt(String(seqResult?.rows[0]?.seq ?? 0), 10);
+  const serverSeq = Number.isFinite(parsedSeq) && parsedSeq >= 0 ? parsedSeq : 0;
 
-  const lastSyncResult = ownerId
-    ? await client.execute({
-        sql: "SELECT MAX(last_sync_at) AS last_sync_at FROM sync_devices WHERE owner_id = ?",
-        args: [ownerId],
-      })
-    : await client.execute("SELECT MAX(last_sync_at) AS last_sync_at FROM sync_devices");
-  const lastSyncRow = lastSyncResult.rows[0];
-  const lastSyncAt = lastSyncRow && lastSyncRow.last_sync_at != null ? String(lastSyncRow.last_sync_at) : null;
+  const lastSyncValue = lastSyncResult?.rows[0]?.last_sync_at;
+  const lastSyncAt = lastSyncValue != null ? String(lastSyncValue) : null;
 
   return {
     ok: true,

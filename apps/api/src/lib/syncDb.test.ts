@@ -1,4 +1,4 @@
-import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { Client } from "@libsql/client";
 import { SYNC_SCHEMA_VERSION, type SyncPushRequest } from "@diana/contracts";
 import {
@@ -6,6 +6,7 @@ import {
   closeSyncDbForTests,
   createSyncDbClient,
   detectSyncDbDriver,
+  ensureSyncSchema,
   getSyncStatus,
   pullSyncRecords,
   verifySyncAuth,
@@ -261,6 +262,70 @@ describe("syncDb", () => {
     expect(statusAll.totalRecords).toBe(3);
     expect(statusAll.countsByType).toEqual({ food_entry: 2, daily_targets: 1 });
     expect(statusAll.serverSeq).toBe(3);
+  });
+
+  it("reads sync status in a single read batch with and without an owner", async () => {
+    const record = (ownerId: string, recordId: string, entityType: "food_entry" | "weight_entry") => ({
+      mutationId: `${ownerId}-${recordId}`,
+      ownerId,
+      entityType,
+      recordId,
+      op: "upsert" as const,
+      updatedAt: "2026-12-25T08:00:00.000Z",
+      dateKey: "2026-12-25",
+      payload: { recordId },
+    });
+    await applySyncPush(
+      client,
+      makePushRequest("owner-a", [record("owner-a", "f-1", "food_entry"), record("owner-a", "w-1", "weight_entry")]),
+    );
+    await applySyncPush(client, makePushRequest("owner-b", [record("owner-b", "f-1", "food_entry")]));
+    // Distinct timestamps prove which owner's devices lastSyncAt was read from.
+    await client.execute(
+      "UPDATE sync_devices SET last_sync_at = '2026-12-25T09:00:00.000Z' WHERE owner_id = 'owner-a'",
+    );
+    await client.execute(
+      "UPDATE sync_devices SET last_sync_at = '2026-12-25T10:00:00.000Z' WHERE owner_id = 'owner-b'",
+    );
+
+    const executeSpy = vi.spyOn(client, "execute");
+    const batchSpy = vi.spyOn(client, "batch");
+    const expectSingleReadBatch = () => {
+      expect(executeSpy).not.toHaveBeenCalled();
+      expect(batchSpy).toHaveBeenCalledTimes(1);
+      expect(batchSpy.mock.calls[0]?.[0]).toHaveLength(3);
+      expect(batchSpy.mock.calls[0]?.[1]).toBe("read");
+      batchSpy.mockClear();
+    };
+
+    expect(await getSyncStatus(client, "sqlite", "owner-a")).toStrictEqual({
+      ok: true,
+      driver: "sqlite",
+      ownerId: "owner-a",
+      serverSeq: 2,
+      totalRecords: 2,
+      countsByType: { food_entry: 1, weight_entry: 1 },
+      lastSyncAt: "2026-12-25T09:00:00.000Z",
+    });
+    expectSingleReadBatch();
+
+    expect(await getSyncStatus(client, "sqlite")).toStrictEqual({
+      ok: true,
+      driver: "sqlite",
+      serverSeq: 3,
+      totalRecords: 3,
+      countsByType: { food_entry: 2, weight_entry: 1 },
+      lastSyncAt: "2026-12-25T10:00:00.000Z",
+    });
+    expectSingleReadBatch();
+  });
+
+  it("returns zeroed sync status when the tables are empty", async () => {
+    await ensureSyncSchema(client);
+    const empty = { ok: true, driver: "sqlite", serverSeq: 0, totalRecords: 0, countsByType: {}, lastSyncAt: null };
+
+    expect(await getSyncStatus(client, "sqlite")).toStrictEqual(empty);
+    expect(await getSyncStatus(client, "sqlite", "owner-none")).toStrictEqual({ ...empty, ownerId: "owner-none" });
   });
 
   it("supports sinceSeq pagination and entityType/dateFrom/dateTo filters", async () => {

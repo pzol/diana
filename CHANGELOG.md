@@ -2,6 +2,7 @@
 
 ## Build 35 — unpushed
 
+- Made the server sync status check faster by fetching record counts, sequence and last sync time in one database round-trip instead of three.
 - Fixed Nutrition Label OCR losing the scanned EAN barcode when switching via the top **Barcode | Label** toggle, and made the **Linked Barcode (EAN)** field always visible in Custom Food.
 - Removed the compact **Quick Plan Another Frequent Meal** bar from the Food Log timeline in favor of the **"What Should I Eat?"** sparkle button, and moved **Partially Logged** / **Fasting Day** toggles to the bottom of the timeline.
 
