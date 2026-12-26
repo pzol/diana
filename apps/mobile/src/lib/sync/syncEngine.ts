@@ -2,7 +2,6 @@ import {
   SYNC_SCHEMA_VERSION,
   SyncPullResponseSchema,
   SyncPushResponseSchema,
-  SyncStatusResponseSchema,
   type SyncPlatform,
   type SyncPushRequest,
   type SyncPushResponse,
@@ -593,8 +592,8 @@ export class SyncEngine {
   }
 
   /**
-   * Checks the server on app activation; if the server has a newer `serverSeq` for this owner,
-   * pulls all delta pages since `lastServerSeq` and passes them + current `pendingKeys` to `applyRecords`.
+   * Pulls delta pages since `lastServerSeq` on app activation (an empty first page means up to date)
+   * and passes them + current `pendingKeys` to `applyRecords`.
    * Skipped within `pullCooldownMs` of the last completed check unless `force` is set. Failed or
    * partial pulls do not start the cooldown, so the next activation retries them.
    */
@@ -622,32 +621,14 @@ export class SyncEngine {
         ...(token ? { Authorization: `Bearer ${token}` } : {}),
       };
 
-      const statusController = new AbortController();
       this.pulling = true;
       this.emitStatus();
       try {
-        const statusUrl = `${baseUrl}/api/sync/status?ownerId=${encodeURIComponent(pullOwnerId)}`;
-        const statusRes = await this.fetchWithTimeout(statusUrl, { method: "GET", headers }, statusController);
-        if (pullEpoch !== this.ownerEpoch) return { pulled: 0, serverSeq: this.lastServerSeq };
-        this.lastStatus = statusRes.status;
-        if (!statusRes.ok) {
-          this.lastError = `Pull status HTTP ${statusRes.status}`;
-          return { pulled: 0, serverSeq: this.lastServerSeq };
-        }
-        const parsedStatus = SyncStatusResponseSchema.safeParse(await statusRes.json().catch(() => null));
-        if (!parsedStatus.success || pullEpoch !== this.ownerEpoch) {
-          return { pulled: 0, serverSeq: this.lastServerSeq };
-        }
-        this.lastError = null;
-        if (parsedStatus.data.serverSeq <= this.lastServerSeq) {
-          this.lastPulledCount = 0;
-          this.lastPullCompletedAt = this.now();
-          this.lastSyncAt = new Date(this.now()).toISOString();
-          return { pulled: 0, serverSeq: this.lastServerSeq };
-        }
-
+        // No `/api/sync/status` preflight: an empty first page is as cheap as the status check and
+        // saves a round trip whenever there is something to pull.
         let cursor = this.lastServerSeq;
         let hasMore = true;
+        let pageError: string | null = null;
         const collected: SyncServerRecord[] = [];
         let pages = 0;
 
@@ -657,10 +638,19 @@ export class SyncEngine {
           const pullController = new AbortController();
           const pullUrl = `${baseUrl}/api/sync/pull?ownerId=${encodeURIComponent(pullOwnerId)}&sinceSeq=${cursor}&limit=500`;
           const pullRes = await this.fetchWithTimeout(pullUrl, { method: "GET", headers }, pullController);
-          if (!pullRes.ok || pullEpoch !== this.ownerEpoch) break;
+          if (pullEpoch !== this.ownerEpoch) return { pulled: 0, serverSeq: this.lastServerSeq };
+          this.lastStatus = pullRes.status;
+          if (!pullRes.ok) {
+            pageError = `Pull HTTP ${pullRes.status}`;
+            break;
+          }
 
           const parsedPull = SyncPullResponseSchema.safeParse(await pullRes.json().catch(() => null));
-          if (!parsedPull.success || pullEpoch !== this.ownerEpoch) break;
+          if (pullEpoch !== this.ownerEpoch) return { pulled: 0, serverSeq: this.lastServerSeq };
+          if (!parsedPull.success) {
+            pageError = "Invalid sync pull response";
+            break;
+          }
 
           collected.push(...parsedPull.data.records);
           if (parsedPull.data.serverSeq > cursor) {
@@ -680,11 +670,19 @@ export class SyncEngine {
         if (cursor > this.lastServerSeq) {
           this.lastServerSeq = cursor;
           await this.opts.storage.setItem(this.lastServerSeqKeyFor(pullOwnerId), String(cursor)).catch(() => {});
-        }
-        if (!hasMore && pullEpoch === this.ownerEpoch) {
-          this.lastPullCompletedAt = this.now();
+          if (pullEpoch !== this.ownerEpoch) return { pulled: appliedCount, serverSeq: this.lastServerSeq };
         }
         this.lastPulledCount = appliedCount;
+        if (pageError !== null) {
+          // Records from earlier good pages are kept, but a failed page neither stamps lastSyncAt
+          // nor starts the cooldown, so the next activation retries straight away.
+          this.lastError = pageError;
+          return { pulled: appliedCount, serverSeq: this.lastServerSeq };
+        }
+        this.lastError = null;
+        if (!hasMore) {
+          this.lastPullCompletedAt = this.now();
+        }
         this.lastSyncAt = new Date(this.now()).toISOString();
         return { pulled: appliedCount, serverSeq: this.lastServerSeq };
       } catch (err) {
