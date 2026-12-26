@@ -2,6 +2,7 @@
 
 ## Build 35 — unpushed
 
+- Added a test that verifies mobile sync retries both pages after a later page fails, without saving partial results.
 - Faster server sync: pushes now batch database reads and writes into a few round-trips instead of two per record.
 - Made the server sync status check faster by fetching record counts, sequence and last sync time in one database round-trip instead of three.
 - Made the **Estimated Expenditure (Dynamic TDEE)** history chart faster to calculate for long food and weight logs, with identical results.

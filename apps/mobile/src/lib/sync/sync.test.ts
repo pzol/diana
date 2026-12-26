@@ -1459,4 +1459,80 @@ describe("SyncEngine self-push fast-forward and pull cooldown", () => {
     assert.equal(t.calls.pullSince.length, 2);
     t.engine.dispose();
   });
+
+  it("discards a partial pull when page two fails and retries both pages from the saved cursor", async (t) => {
+    const storage = createMemoryStorage();
+    storage.data.set(OWNER_ID_KEY, OWNER);
+    storage.data.set(SEQ_KEY, "10");
+    const pullSince: string[] = [];
+    const timestamp = "2026-12-26T08:00:00.000Z";
+    let now = Date.parse(timestamp);
+    let paginate = false;
+    let failSecondPage = true;
+    const records: SyncServerRecord[] = [11, 12].map((serverSeq) => {
+      const entry = sampleFoodEntry(`remote-${serverSeq}`);
+      return {
+        ownerId: OWNER,
+        entityType: "food_entry",
+        recordId: entry.id,
+        op: "upsert",
+        dateKey: entry.date,
+        payload: entry,
+        clientUpdatedAt: timestamp,
+        serverSeq,
+        deviceId: "other-device",
+        updatedAt: timestamp,
+      };
+    });
+    const engine = new SyncEngine({
+      storage,
+      serverUrl: () => "http://sync.test",
+      platform: "ios",
+      randomUUID: makeCounterId("uuid"),
+      now: () => now,
+      fetchFn: async (url) => {
+        const u = new URL(String(url));
+        assert.equal(u.pathname, "/api/sync/pull");
+        const sinceSeq = u.searchParams.get("sinceSeq") ?? "";
+        pullSince.push(sinceSeq);
+        if (!paginate) return Response.json({ ownerId: OWNER, serverSeq: 10, hasMore: false, records: [] });
+        if (sinceSeq === "10") {
+          return Response.json({ ownerId: OWNER, serverSeq: 11, hasMore: true, records: records.slice(0, 1) });
+        }
+        assert.equal(sinceSeq, "11");
+        if (failSecondPage) return new Response(null, { status: 500 });
+        return Response.json({ ownerId: OWNER, serverSeq: 12, hasMore: false, records: records.slice(1) });
+      },
+    });
+    t.after(() => engine.dispose());
+    const applyRecords = t.mock.fn((batch: readonly SyncServerRecord[]) => batch.length);
+
+    assert.deepEqual(await engine.pullIfNewer(applyRecords), { pulled: 0, serverSeq: 10 });
+    assert.equal(engine.getStatus().lastSyncAt, timestamp);
+    assert.equal(engine["lastPullCompletedAt"], now);
+
+    paginate = true;
+    now += PULL_COOLDOWN_MS;
+    assert.deepEqual(await engine.pullIfNewer(applyRecords), { pulled: 0, serverSeq: 10 });
+    assert.deepEqual(pullSince, ["10", "10", "11"]);
+    assert.equal(applyRecords.mock.callCount(), 0);
+    assert.equal(engine.getLastServerSeq(), 10);
+    assert.equal(storage.data.get(SEQ_KEY), "10");
+    const status = engine.getStatus();
+    assert.equal(status.lastSyncAt, timestamp);
+    assert.equal(engine["lastPullCompletedAt"], Date.parse(timestamp));
+    assert.equal(status.lastStatus, 500);
+    assert.equal(status.lastError, "Pull HTTP 500");
+
+    failSecondPage = false;
+    assert.deepEqual(await engine.pullIfNewer(applyRecords), { pulled: 2, serverSeq: 12 });
+    assert.deepEqual(pullSince, ["10", "10", "11", "10", "11"]);
+    assert.equal(applyRecords.mock.callCount(), 1);
+    assert.deepEqual(applyRecords.mock.calls[0]?.arguments[0], records);
+    assert.equal(storage.data.get(SEQ_KEY), "12");
+    assert.equal(engine.getStatus().lastStatus, 200);
+    assert.equal(engine.getStatus().lastError, null);
+    assert.equal(engine.getStatus().lastSyncAt, new Date(now).toISOString());
+    assert.equal(engine["lastPullCompletedAt"], now);
+  });
 });
