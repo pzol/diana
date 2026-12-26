@@ -12,6 +12,7 @@ import {
   type SyncPushRequest,
   type SyncRecordEnvelope,
   type WeightEntry,
+  type SyncServerRecord,
 } from "@diana/contracts";
 import { createInitialFoodLogState, type FoodLogState } from "../../store/foodLogEngine";
 import { diffFoodLogState, hasSyncableUserData, snapshotAllSyncRecords } from "./syncDiff";
@@ -266,6 +267,146 @@ describe("syncDiff", () => {
       assert.equal(rec.op, "upsert");
       assert.equal(SyncRecordEnvelopeSchema.safeParse(rec).success, true);
     }
+  });
+});
+
+describe("applyServerSyncRecords", () => {
+  type EntityType = SyncServerRecord["entityType"];
+
+  function serverUpsert(
+    entityType: EntityType,
+    item: object,
+    recordId = (item as { id: string }).id,
+  ): SyncServerRecord {
+    return {
+      ownerId: "owner-1",
+      entityType,
+      recordId,
+      op: "upsert",
+      dateKey: null,
+      payload: { ...item },
+      clientUpdatedAt: "2026-12-25T08:00:00.000Z",
+      serverSeq: 1,
+      deviceId: "device-2",
+      updatedAt: "2026-12-25T08:00:00.000Z",
+    };
+  }
+
+  function serverDelete(entityType: EntityType, recordId: string): SyncServerRecord {
+    return { ...serverUpsert(entityType, {}, recordId), op: "delete", payload: null };
+  }
+
+  function ids(list: readonly { id: string }[]): string[] {
+    return list.map((x) => x.id);
+  }
+
+  it("preserves exact order for mixed inserts, in-place updates and deletes in one batch", () => {
+    const prev: FoodLogState = {
+      ...createInitialFoodLogState(),
+      entries: ["a", "b", "c", "d"].map((id) => sampleFoodEntry(id)),
+    };
+    Object.freeze(prev.entries);
+
+    const { state, appliedCount } = applyServerSyncRecords(
+      prev,
+      [
+        serverUpsert("food_entry", sampleFoodEntry("e")),
+        serverUpsert("food_entry", sampleFoodEntry("b", 999)), // updates in place
+        serverDelete("food_entry", "a"),
+        serverUpsert("food_entry", sampleFoodEntry("f")),
+        serverDelete("food_entry", "missing"), // no-op tombstone still counts as applied
+        serverDelete("food_entry", "c"),
+        serverUpsert("food_entry", sampleFoodEntry("c", 111)), // re-insert after delete goes to the end
+        serverUpsert("food_entry", sampleFoodEntry("e", 222)), // updates a row inserted by this batch
+        serverUpsert("food_entry", { id: "bad" }), // invalid payload is skipped
+        serverDelete("food_entry", "d"), // pending locally, skipped
+      ],
+      new Set(["food_entry:d"]),
+    );
+
+    assert.equal(appliedCount, 8);
+    assert.deepEqual(state.entries, [
+      sampleFoodEntry("b", 999),
+      sampleFoodEntry("d"),
+      sampleFoodEntry("e", 222),
+      sampleFoodEntry("f"),
+      sampleFoodEntry("c", 111),
+    ]);
+    assert.deepEqual(ids(prev.entries), ["a", "b", "c", "d"]);
+  });
+
+  it("applies an interleaved batch to every collection independently", () => {
+    const base = createInitialFoodLogState();
+    const prev: FoodLogState = {
+      ...base,
+      entries: [sampleFoodEntry("1"), sampleFoodEntry("2")],
+      customFoods: [sampleCustomFood("1"), sampleCustomFood("2")],
+      savedMeals: [sampleSavedMeal("1"), sampleSavedMeal("2")],
+      weightEntries: [sampleWeightEntry("1"), sampleWeightEntry("2")],
+      bodyFatEntries: [sampleBodyFatEntry("1"), sampleBodyFatEntry("2")],
+      leanBodyMassEntries: [sampleLeanMassEntry("1"), sampleLeanMassEntry("2")],
+      goalPlan: sampleGoalPlan(),
+    };
+    const lists = [
+      prev.entries,
+      prev.customFoods,
+      prev.savedMeals,
+      prev.weightEntries,
+      prev.bodyFatEntries,
+      prev.leanBodyMassEntries,
+    ];
+    for (const list of lists) Object.freeze(list);
+
+    // Same record ids everywhere: collections must not leak into each other.
+    const samples: [EntityType, (id: string) => { id: string }][] = [
+      ["food_entry", (id) => sampleFoodEntry(id, 777)],
+      ["custom_food", (id) => ({ ...sampleCustomFood(id), name: "Updated" })],
+      ["saved_meal", (id) => ({ ...sampleSavedMeal(id), title: "Updated" })],
+      ["weight_entry", (id) => sampleWeightEntry(id, 70)],
+      ["body_fat_entry", (id) => sampleBodyFatEntry(id, 12)],
+      ["lean_body_mass_entry", (id) => sampleLeanMassEntry(id, 60)],
+    ];
+    const { state, appliedCount } = applyServerSyncRecords(prev, [
+      ...samples.map(([type, make]) => serverUpsert(type, make("3"))),
+      ...samples.map(([type, make]) => serverUpsert(type, make("2"))),
+      ...samples.map(([type]) => serverDelete(type, "1")),
+      serverUpsert("weight_entry", { ...sampleWeightEntry("early"), date: "2026-12-01" }),
+      serverDelete("goal_plan", "current"),
+      serverUpsert("preferences", { showAllHours: !base.showAllHours }, "current"),
+    ]);
+
+    assert.equal(appliedCount, 21);
+    assert.deepEqual(state.entries, [sampleFoodEntry("2", 777), sampleFoodEntry("3", 777)]);
+    assert.deepEqual(ids(state.customFoods), ["2", "3"]);
+    assert.ok(state.customFoods.every((f) => f.name === "Updated"));
+    assert.deepEqual(ids(state.savedMeals), ["2", "3"]);
+    assert.ok(state.savedMeals.every((m) => m.title === "Updated"));
+    // Body metrics are sorted by date; equal dates keep merge order.
+    assert.deepEqual(state.weightEntries, [
+      { ...sampleWeightEntry("early"), date: "2026-12-01" },
+      sampleWeightEntry("2", 70),
+      sampleWeightEntry("3", 70),
+    ]);
+    assert.deepEqual(state.bodyFatEntries, [sampleBodyFatEntry("2", 12), sampleBodyFatEntry("3", 12)]);
+    assert.deepEqual(state.leanBodyMassEntries, [sampleLeanMassEntry("2", 60), sampleLeanMassEntry("3", 60)]);
+    assert.equal("goalPlan" in state, false);
+    assert.equal(state.showAllHours, !base.showAllHours);
+  });
+
+  it("keeps references of untouched collections and returns prev when nothing applies", () => {
+    const prev: FoodLogState = {
+      ...createInitialFoodLogState(),
+      entries: [sampleFoodEntry("a")],
+      savedMeals: [sampleSavedMeal("m")],
+      customFoods: [sampleCustomFood("c")],
+    };
+    const { state } = applyServerSyncRecords(prev, [serverUpsert("food_entry", sampleFoodEntry("b"))]);
+    assert.equal(state.savedMeals, prev.savedMeals);
+    assert.equal(state.customFoods, prev.customFoods);
+
+    const skipped = applyServerSyncRecords(prev, [serverUpsert("food_entry", { id: "bad" })]);
+    assert.equal(skipped.state, prev);
+    assert.equal(skipped.appliedCount, 0);
   });
 });
 
