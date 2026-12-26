@@ -562,10 +562,12 @@ async function executeTool(
       const ownerId = await resolveOwnerId(client, args.ownerId, auth);
       const days = Math.max(1, Math.min(365, Math.floor(asNonNegNumber(args.days, 30)) || 30));
       const cutoff = shiftDateKey(todayKey, -(days - 1));
+      // Bound the read at `cutoff` so SQLite seeks the owner/type/date index instead of reading all history. Legacy
+      // rows with a NULL `date_key` still load and are filtered on their payload date below.
       const data = await loadTargetedOwnerData(client, ownerId, [
-        { entityType: "weight_entry" },
-        { entityType: "body_fat_entry" },
-        { entityType: "lean_body_mass_entry" },
+        { entityType: "weight_entry", dateFrom: cutoff },
+        { entityType: "body_fat_entry", dateFrom: cutoff },
+        { entityType: "lean_body_mass_entry", dateFrom: cutoff },
       ]);
       const weights = data.weightEntries.filter((w) => w.date >= cutoff);
       const bodyFat = data.bodyFatEntries.filter((b) => b.date >= cutoff);

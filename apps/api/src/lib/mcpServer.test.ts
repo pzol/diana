@@ -565,7 +565,7 @@ describe("Diana MCP server", () => {
     expect(comp7Res.rowsRead).toBeLessThan(40); // ~10 days * 3 meals + 1 daily_targets
     expect(comp7Res.data.compliance).toEqual(computeMacroCompliance(allFoodEntries, targets, todayKey, 7));
 
-    // 5. get_weight_and_body_composition (30d): 1 round-trip, skips all 600 food entries
+    // 5. get_weight_and_body_composition (30d): 1 round-trip, skips all 600 food entries and pre-cutoff history
     const cutoff30 = shiftDateKey(todayKey, -29);
     const bodyRes = await callTool<{
       ownerId: string;
@@ -578,7 +578,9 @@ describe("Diana MCP server", () => {
       leanBodyMassEntries: LeanBodyMassEntry[];
     }>("get_weight_and_body_composition", { days: 30 });
     expect(bodyRes.roundTrips).toBe(1);
-    expect(bodyRes.rowsRead).toBe(allWeightEntries.length + allBodyFatEntries.length + allLeanMassEntries.length);
+    expect(bodyRes.rowsRead).toBe(
+      [...allWeightEntries, ...allBodyFatEntries, ...allLeanMassEntries].filter((e) => e.date >= cutoff30).length,
+    );
     expect(bodyRes.data.weightEntries).toEqual(allWeightEntries.filter((w) => w.date >= cutoff30));
     expect(bodyRes.data.bodyFatEntries).toEqual(allBodyFatEntries.filter((b) => b.date >= cutoff30));
     expect(bodyRes.data.leanBodyMassEntries).toEqual(allLeanMassEntries.filter((m) => m.date >= cutoff30));
@@ -795,6 +797,183 @@ describe("Diana MCP server", () => {
         if (typeof stmt === "string") throw new Error("Expected a parameterized statement");
         const plan = await client.execute({ ...stmt, sql: `EXPLAIN QUERY PLAN ${stmt.sql}` });
         expect(plan.rows.map((row) => String(row.detail)).join("\n")).toContain("idx_sync_records_owner_type_date");
+      }
+    });
+  });
+
+  describe("get_weight_and_body_composition date-bounded loading", () => {
+    const ownerId = "body-owner";
+    const today = "2026-12-25";
+    type PushRecord = Parameters<typeof applySyncPush>[1]["records"][number];
+    type BodyComp = {
+      days: number;
+      latestWeight: WeightEntry | null;
+      latestBodyFat: BodyFatEntry | null;
+      latestLeanBodyMass: LeanBodyMassEntry | null;
+      weightEntries: WeightEntry[];
+      bodyFatEntries: BodyFatEntry[];
+      leanBodyMassEntries: LeanBodyMassEntry[];
+    };
+    type Seeded = { weights: WeightEntry[]; bodyFat: BodyFatEntry[]; leanMass: LeanBodyMassEntry[] };
+
+    /** Seeds one weight, body fat and lean mass reading per day for each `daysBefore` offset. */
+    const seed = async (offsets: number[], nullDateKeyOffsets: number[] = []): Promise<Seeded> => {
+      const seeded: Seeded = { weights: [], bodyFat: [], leanMass: [] };
+      const records: PushRecord[] = [];
+      const toRecord = (
+        entityType: PushRecord["entityType"],
+        entry: { id: string; date: string },
+        nullDateKey: boolean,
+      ): PushRecord => ({
+        mutationId: `mut-${entry.id}`,
+        ownerId,
+        entityType,
+        recordId: entry.id,
+        op: "upsert",
+        updatedAt: "2026-12-25T08:00:00.000Z",
+        ...(nullDateKey ? {} : { dateKey: entry.date }),
+        payload: entry as unknown as Record<string, unknown>,
+      });
+      const rows = [
+        ...offsets.map((d) => ({ d, nullDateKey: false })),
+        ...nullDateKeyOffsets.map((d) => ({ d, nullDateKey: true })),
+      ];
+      for (const { d, nullDateKey } of rows) {
+        const suffix = nullDateKey ? `legacy-${d}` : `${d}`;
+        const date = shiftDateKey(today, -d);
+        const recordedAt = `${date}T07:00:00.000Z`;
+        const w: WeightEntry = { id: `w-${suffix}`, date, recordedAt, weightKg: 80 + d * 0.01, source: "manual" };
+        const bf: BodyFatEntry = { id: `bf-${suffix}`, date, recordedAt, percentage: 18 + d * 0.01, source: "manual" };
+        const lbm: LeanBodyMassEntry = {
+          id: `lbm-${suffix}`,
+          date,
+          recordedAt,
+          massKg: 66 - d * 0.01,
+          source: "manual",
+        };
+        seeded.weights.push(w);
+        seeded.bodyFat.push(bf);
+        seeded.leanMass.push(lbm);
+        records.push(
+          toRecord("weight_entry", w, nullDateKey),
+          toRecord("body_fat_entry", bf, nullDateKey),
+          toRecord("lean_body_mass_entry", lbm, nullDateKey),
+        );
+      }
+      for (let i = 0; i < records.length; i += 100) {
+        await applySyncPush(client, {
+          schemaVersion: SYNC_SCHEMA_VERSION,
+          ownerId,
+          deviceId: "test-device",
+          platform: "ios",
+          records: records.slice(i, i + 100),
+        });
+      }
+      const byDate = (a: { date: string }, b: { date: string }) => a.date.localeCompare(b.date);
+      seeded.weights.sort(byDate);
+      seeded.bodyFat.sort(byDate);
+      seeded.leanMass.sort(byDate);
+      return seeded;
+    };
+
+    /** Reference result: the old behaviour of loading every row and filtering in JS. */
+    const expected = (seeded: Seeded, days: number): BodyComp => {
+      const cutoff = shiftDateKey(today, -(days - 1));
+      const weightEntries = seeded.weights.filter((e) => e.date >= cutoff);
+      const bodyFatEntries = seeded.bodyFat.filter((e) => e.date >= cutoff);
+      const leanBodyMassEntries = seeded.leanMass.filter((e) => e.date >= cutoff);
+      return {
+        days,
+        latestWeight: weightEntries[weightEntries.length - 1] ?? null,
+        latestBodyFat: bodyFatEntries[bodyFatEntries.length - 1] ?? null,
+        latestLeanBodyMass: leanBodyMassEntries[leanBodyMassEntries.length - 1] ?? null,
+        weightEntries,
+        bodyFatEntries,
+        leanBodyMassEntries,
+      };
+    };
+
+    const callBodyComp = async (days: number) => {
+      const statements: InStatement[] = [];
+      let rowsRead = 0;
+      const metered = new Proxy(client, {
+        get(target, prop, receiver) {
+          if (prop === "batch") {
+            return async (stmts: InStatement[], mode?: TransactionMode) => {
+              statements.push(...stmts);
+              const results = await target.batch(stmts, mode);
+              for (const r of results) rowsRead += r.rows.length;
+              return results;
+            };
+          }
+          const value = Reflect.get(target, prop, receiver);
+          return typeof value === "function" ? value.bind(target) : value;
+        },
+      });
+      // Schema setup is memoised per client object, so run it on the proxy first and only count the tool's reads.
+      await ensureSyncSchema(metered);
+      statements.length = 0;
+      rowsRead = 0;
+      const res = await handleMcpRpc(
+        metered,
+        "sqlite",
+        {
+          jsonrpc: "2.0",
+          id: 1,
+          method: "tools/call",
+          params: { name: "get_weight_and_body_composition", arguments: { days } },
+        },
+        fixedNow,
+        { mode: "session", ownerId },
+      );
+      const result = res?.result as { isError: boolean; structuredContent: BodyComp & { ownerId: string } };
+      expect(result.isError).toBe(false);
+      const { ownerId: returnedOwner, ...data } = result.structuredContent;
+      expect(returnedOwner).toBe(ownerId);
+      return { data, rowsRead, statements };
+    };
+
+    const year = Array.from({ length: 365 }, (_, i) => i);
+
+    it("keeps exact parity for days=30 over a year of history, including legacy NULL date_key rows", async () => {
+      // Legacy rows without a date_key: one inside the window (must be returned), one far outside (must be dropped).
+      const seeded = await seed(year, [3, 200]);
+      const { data, rowsRead } = await callBodyComp(30);
+      expect(data).toEqual(expected(seeded, 30));
+      expect(data.weightEntries).toHaveLength(31);
+      expect(data.latestWeight?.date).toBe(today);
+      // 30 days x 3 types, plus the 2 x 3 NULL date_key rows the SQL bound must still include.
+      expect(rowsRead).toBe(30 * 3 + 2 * 3);
+    });
+
+    it("returns empty arrays and null latest values when every reading predates the window", async () => {
+      const seeded = await seed(Array.from({ length: 100 }, (_, i) => 60 + i));
+      const { data, rowsRead } = await callBodyComp(30);
+      expect(data).toEqual(expected(seeded, 30));
+      expect(data).toMatchObject({
+        latestWeight: null,
+        latestBodyFat: null,
+        latestLeanBodyMass: null,
+        weightEntries: [],
+        bodyFatEntries: [],
+        leanBodyMassEntries: [],
+      });
+      expect(rowsRead).toBe(0);
+    });
+
+    it("reads rows in proportion to days on the owner/type/date index", async () => {
+      const seeded = await seed(year);
+      for (const days of [1, 7, 30, 90, 365]) {
+        const { data, rowsRead, statements } = await callBodyComp(days);
+        expect(data).toEqual(expected(seeded, days));
+        expect(rowsRead).toBe(days * 3);
+        expect(statements).toHaveLength(3);
+        for (const stmt of statements) {
+          if (typeof stmt === "string") throw new Error("Expected a parameterized statement");
+          expect(stmt.sql).toContain("date_key >= ?");
+          const plan = await client.execute({ ...stmt, sql: `EXPLAIN QUERY PLAN ${stmt.sql}` });
+          expect(plan.rows.map((row) => String(row.detail)).join("\n")).toContain("idx_sync_records_owner_type_date");
+        }
       }
     });
   });
