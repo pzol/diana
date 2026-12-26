@@ -1,5 +1,5 @@
 import crypto from "node:crypto";
-import type { Client } from "@libsql/client";
+import type { Client, InStatement } from "@libsql/client";
 import type { AuthUser, GoogleAuthExchangeResponse } from "@diana/contracts";
 import type { VerifiedGoogleIdentity } from "./googleAuth";
 import { ensureLocalSqlitePragmas } from "./syncDb";
@@ -88,39 +88,33 @@ export async function bindGoogleAccountAndCreateSession(
 
   const tx = await client.transaction("write");
   try {
-    const existingResult = await tx.execute({
-      sql: `SELECT google_sub, owner_id, created_at FROM owner_accounts WHERE google_sub = ?`,
-      args: [identity.sub],
+    const candidateOwnerId = opts?.currentOwnerId?.trim();
+    const { rows } = await tx.execute({
+      sql: `SELECT owner_id, google_sub, email, name AS display_name, picture AS avatar_url, created_at
+            FROM owner_accounts WHERE google_sub = ?${candidateOwnerId ? " OR owner_id = ?" : ""}`,
+      args: candidateOwnerId ? [identity.sub, candidateOwnerId] : [identity.sub],
     });
-    const existingRow = existingResult.rows[0];
+    const existingRow = rows.find((row) => String(row.google_sub) === identity.sub);
+    const candidateTaken = rows.some((row) => String(row.owner_id) === candidateOwnerId);
 
     let ownerId: string;
     let boundAt: string;
     let adoptedExistingOwner: boolean;
+    let accountWrite: InStatement;
 
     if (existingRow) {
       ownerId = String(existingRow.owner_id);
       boundAt = String(existingRow.created_at);
       adoptedExistingOwner = false;
 
-      await tx.execute({
+      accountWrite = {
         sql: `UPDATE owner_accounts
               SET email = ?, name = ?, picture = ?, updated_at = ?
               WHERE google_sub = ?`,
         args: [identity.email, identity.name ?? null, identity.picture ?? null, nowIso, identity.sub],
-      });
+      };
     } else {
-      const candidateOwnerId = opts?.currentOwnerId?.trim();
-      let canAdoptCandidate = false;
-      if (candidateOwnerId && candidateOwnerId.length > 0) {
-        const ownerCheck = await tx.execute({
-          sql: `SELECT google_sub FROM owner_accounts WHERE owner_id = ? LIMIT 1`,
-          args: [candidateOwnerId],
-        });
-        canAdoptCandidate = ownerCheck.rows.length === 0;
-      }
-
-      if (canAdoptCandidate && candidateOwnerId) {
+      if (candidateOwnerId && !candidateTaken) {
         ownerId = candidateOwnerId;
         adoptedExistingOwner = true;
       } else {
@@ -129,20 +123,23 @@ export async function bindGoogleAccountAndCreateSession(
       }
       boundAt = nowIso;
 
-      await tx.execute({
+      accountWrite = {
         sql: `INSERT INTO owner_accounts (
                 google_sub, owner_id, email, name, picture, created_at, updated_at
               ) VALUES (?, ?, ?, ?, ?, ?, ?)`,
         args: [identity.sub, ownerId, identity.email, identity.name ?? null, identity.picture ?? null, boundAt, nowIso],
-      });
+      };
     }
 
-    await tx.execute({
-      sql: `INSERT INTO auth_sessions (
-              token_hash, owner_id, google_sub, device_id, expires_at, created_at, last_used_at
-            ) VALUES (?, ?, ?, ?, ?, ?, ?)`,
-      args: [tokenHash, ownerId, identity.sub, opts?.deviceId ?? null, expiresAt, nowIso, nowIso],
-    });
+    await tx.batch([
+      accountWrite,
+      {
+        sql: `INSERT INTO auth_sessions (
+                token_hash, owner_id, google_sub, device_id, expires_at, created_at, last_used_at
+              ) VALUES (?, ?, ?, ?, ?, ?, ?)`,
+        args: [tokenHash, ownerId, identity.sub, opts?.deviceId ?? null, expiresAt, nowIso, nowIso],
+      },
+    ]);
 
     await tx.commit();
 
