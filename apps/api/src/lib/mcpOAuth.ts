@@ -861,8 +861,6 @@ export async function exchangeOAuthToken(client: Client, params: TokenRequestPar
         await tx.rollback();
         throw new OAuthError("invalid_grant", "Invalid or already-used authorization code", 400);
       }
-      // Single-use: burn code even on validation failure.
-      await tx.execute({ sql: `DELETE FROM oauth_auth_codes WHERE code_hash = ?`, args: [codeHash] });
 
       const rowClientId = String(row.client_id);
       const rowRedirectUri = String(row.redirect_uri);
@@ -872,35 +870,49 @@ export async function exchangeOAuthToken(client: Client, params: TokenRequestPar
       const scope = String(row.scope);
       const expiresAt = String(row.expires_at);
 
+      let failure: string | null = null;
       if (Date.parse(expiresAt) <= now.getTime()) {
-        await tx.commit();
-        throw new OAuthError("invalid_grant", "Authorization code has expired", 400);
-      }
-      if (rowClientId !== storedClient.clientId) {
-        await tx.commit();
-        throw new OAuthError("invalid_grant", "Authorization code was not issued to this client", 400);
-      }
-      if (rowRedirectUri !== redirectUri) {
-        await tx.commit();
-        throw new OAuthError("invalid_grant", "redirect_uri mismatch", 400);
-      }
-      if (!verifyPkceS256(codeVerifier, rowChallenge)) {
-        await tx.commit();
-        throw new OAuthError("invalid_grant", "Invalid PKCE code_verifier", 400);
+        failure = "Authorization code has expired";
+      } else if (rowClientId !== storedClient.clientId) {
+        failure = "Authorization code was not issued to this client";
+      } else if (rowRedirectUri !== redirectUri) {
+        failure = "redirect_uri mismatch";
+      } else if (!verifyPkceS256(codeVerifier, rowChallenge)) {
+        failure = "Invalid PKCE code_verifier";
       }
 
-      await tx.execute({
-        sql: `INSERT INTO auth_sessions (
-                token_hash, owner_id, google_sub, device_id, expires_at, created_at, last_used_at
-              ) VALUES (?, ?, ?, ?, ?, ?, ?)`,
-        args: [sessionHash, ownerId, googleSub, `mcp-oauth:${storedClient.clientId}`, sessionExpiresAt, nowIso, nowIso],
-      });
-      await tx.execute({
-        sql: `INSERT INTO oauth_refresh_tokens (
-                token_hash, client_id, owner_id, google_sub, scope, expires_at, created_at
-              ) VALUES (?, ?, ?, ?, ?, ?, ?)`,
-        args: [refreshHash, storedClient.clientId, ownerId, googleSub, scope, refreshExpiresAt, nowIso],
-      });
+      const deleteCode = { sql: `DELETE FROM oauth_auth_codes WHERE code_hash = ?`, args: [codeHash] };
+      if (failure) {
+        // Single-use: burn the code even on validation failure.
+        await tx.execute(deleteCode);
+        await tx.commit();
+        throw new OAuthError("invalid_grant", failure, 400);
+      }
+
+      // Burn the code and issue tokens in one round-trip.
+      await tx.batch([
+        deleteCode,
+        {
+          sql: `INSERT INTO auth_sessions (
+                  token_hash, owner_id, google_sub, device_id, expires_at, created_at, last_used_at
+                ) VALUES (?, ?, ?, ?, ?, ?, ?)`,
+          args: [
+            sessionHash,
+            ownerId,
+            googleSub,
+            `mcp-oauth:${storedClient.clientId}`,
+            sessionExpiresAt,
+            nowIso,
+            nowIso,
+          ],
+        },
+        {
+          sql: `INSERT INTO oauth_refresh_tokens (
+                  token_hash, client_id, owner_id, google_sub, scope, expires_at, created_at
+                ) VALUES (?, ?, ?, ?, ?, ?, ?)`,
+          args: [refreshHash, storedClient.clientId, ownerId, googleSub, scope, refreshExpiresAt, nowIso],
+        },
+      ]);
       await tx.commit();
 
       return {
@@ -960,25 +972,38 @@ export async function exchangeOAuthToken(client: Client, params: TokenRequestPar
         throw new OAuthError("invalid_grant", "refresh_token was not issued to this client", 400);
       }
 
-      await tx.execute({ sql: `DELETE FROM oauth_refresh_tokens WHERE token_hash = ?`, args: [refreshHash] });
-
+      const deleteRefresh = { sql: `DELETE FROM oauth_refresh_tokens WHERE token_hash = ?`, args: [refreshHash] };
       if (Date.parse(expiresAt) <= now.getTime()) {
+        // Single-use: burn the expired token.
+        await tx.execute(deleteRefresh);
         await tx.commit();
         throw new OAuthError("invalid_grant", "refresh_token has expired", 400);
       }
 
-      await tx.execute({
-        sql: `INSERT INTO auth_sessions (
-                token_hash, owner_id, google_sub, device_id, expires_at, created_at, last_used_at
-              ) VALUES (?, ?, ?, ?, ?, ?, ?)`,
-        args: [sessionHash, ownerId, googleSub, `mcp-oauth:${storedClient.clientId}`, sessionExpiresAt, nowIso, nowIso],
-      });
-      await tx.execute({
-        sql: `INSERT INTO oauth_refresh_tokens (
-                token_hash, client_id, owner_id, google_sub, scope, expires_at, created_at
-              ) VALUES (?, ?, ?, ?, ?, ?, ?)`,
-        args: [nextRefreshHash, storedClient.clientId, ownerId, googleSub, scope, nextRefreshExpiresAt, nowIso],
-      });
+      // Rotate: burn the old token and issue new tokens in one round-trip.
+      await tx.batch([
+        deleteRefresh,
+        {
+          sql: `INSERT INTO auth_sessions (
+                  token_hash, owner_id, google_sub, device_id, expires_at, created_at, last_used_at
+                ) VALUES (?, ?, ?, ?, ?, ?, ?)`,
+          args: [
+            sessionHash,
+            ownerId,
+            googleSub,
+            `mcp-oauth:${storedClient.clientId}`,
+            sessionExpiresAt,
+            nowIso,
+            nowIso,
+          ],
+        },
+        {
+          sql: `INSERT INTO oauth_refresh_tokens (
+                  token_hash, client_id, owner_id, google_sub, scope, expires_at, created_at
+                ) VALUES (?, ?, ?, ?, ?, ?, ?)`,
+          args: [nextRefreshHash, storedClient.clientId, ownerId, googleSub, scope, nextRefreshExpiresAt, nowIso],
+        },
+      ]);
       await tx.commit();
 
       return {

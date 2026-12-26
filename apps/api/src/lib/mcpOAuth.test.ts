@@ -8,7 +8,7 @@ import { POST as postMcp } from "@/app/api/mcp/route";
 import { GET as getAuthorize, POST as postAuthorize } from "@/app/api/oauth/authorize/route";
 import { POST as postRegister } from "@/app/api/oauth/register/route";
 import { POST as postToken } from "@/app/api/oauth/token/route";
-import { bindGoogleAccountAndCreateSession } from "./authDb";
+import { bindGoogleAccountAndCreateSession, hashSessionToken } from "./authDb";
 import { resetGoogleJwksCacheForTests, setGoogleTokenVerifierForTests } from "./googleAuth";
 import {
   completeConsentAndBuildGoogleUrl,
@@ -27,6 +27,85 @@ function makePkcePair(): { verifier: string; challenge: string } {
   const verifier = crypto.randomBytes(32).toString("base64url");
   const challenge = crypto.createHash("sha256").update(verifier, "ascii").digest("base64url");
   return { verifier, challenge };
+}
+
+interface TxCounts {
+  execute: number;
+  batch: number;
+}
+
+/** Wraps a client so every transaction counts its `execute` / `batch` round-trips. */
+function countTxRoundTrips(client: Client): { client: Client; counts: TxCounts } {
+  const counts: TxCounts = { execute: 0, batch: 0 };
+  const wrapped = new Proxy(client, {
+    get(target, prop) {
+      if (prop === "transaction") {
+        return async (...args: Parameters<Client["transaction"]>) => {
+          const tx = await target.transaction(...args);
+          return new Proxy(tx, {
+            get(t, p) {
+              const value: unknown = Reflect.get(t, p, t);
+              if (p === "execute" || p === "batch") {
+                counts[p] += 1;
+              }
+              return typeof value === "function" ? (value as (...a: unknown[]) => unknown).bind(t) : value;
+            },
+          });
+        };
+      }
+      const value: unknown = Reflect.get(target, prop, target);
+      return typeof value === "function" ? (value as (...a: unknown[]) => unknown).bind(target) : value;
+    },
+  });
+  return { client: wrapped, counts };
+}
+
+async function seedAuthCode(
+  db: Client,
+  opts: { clientId: string; redirectUri: string; challenge: string; expiresAt: string },
+): Promise<string> {
+  const code = `diana_code_${crypto.randomBytes(16).toString("hex")}`;
+  await db.execute({
+    sql: `INSERT INTO oauth_auth_codes (
+            code_hash, client_id, redirect_uri, code_challenge, owner_id, google_sub, scope, expires_at, created_at
+          ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+    args: [
+      hashSessionToken(code),
+      opts.clientId,
+      opts.redirectUri,
+      opts.challenge,
+      "44444444-4444-4444-8444-444444444444",
+      "google-sub-seeded",
+      "diana:mcp",
+      opts.expiresAt,
+      new Date().toISOString(),
+    ],
+  });
+  return code;
+}
+
+async function seedRefreshToken(db: Client, opts: { clientId: string; expiresAt: string }): Promise<string> {
+  const token = `diana_rt_${crypto.randomBytes(16).toString("hex")}`;
+  await db.execute({
+    sql: `INSERT INTO oauth_refresh_tokens (
+            token_hash, client_id, owner_id, google_sub, scope, expires_at, created_at
+          ) VALUES (?, ?, ?, ?, ?, ?, ?)`,
+    args: [
+      hashSessionToken(token),
+      opts.clientId,
+      "44444444-4444-4444-8444-444444444444",
+      "google-sub-seeded",
+      "diana:mcp",
+      opts.expiresAt,
+      new Date().toISOString(),
+    ],
+  });
+  return token;
+}
+
+async function countSessions(db: Client): Promise<number> {
+  const res = await db.execute(`SELECT COUNT(*) AS n FROM auth_sessions`);
+  return Number(res.rows[0]?.n);
 }
 
 function makeSignedRs256Jwt(privateKey: crypto.KeyObject, kid: string, payload: Record<string, unknown>): string {
@@ -518,5 +597,133 @@ describe("MCP Google OAuth 2.1 + PKCE", () => {
         codeVerifier: "wrong-verifier-that-is-at-least-43-characters-long-12345",
       }),
     ).rejects.toThrow(OAuthError);
+  });
+
+  describe("token exchange round-trips and single-use burn", () => {
+    const redirectUri = "http://localhost:7777/cb";
+    const future = () => new Date(Date.now() + 60_000).toISOString();
+    const past = () => new Date(Date.now() - 60_000).toISOString();
+
+    async function registerClient(name = "Batch Client") {
+      return registerOAuthClient(db, { client_name: name, redirect_uris: [redirectUri] });
+    }
+
+    it("authorization_code happy path uses 1 execute + 1 batch and burns the code", async () => {
+      const clientMeta = await registerClient();
+      const pkce = makePkcePair();
+      const code = await seedAuthCode(db, {
+        clientId: clientMeta.client_id,
+        redirectUri,
+        challenge: pkce.challenge,
+        expiresAt: future(),
+      });
+      const params = {
+        grantType: "authorization_code" as const,
+        clientId: clientMeta.client_id,
+        code,
+        redirectUri,
+        codeVerifier: pkce.verifier,
+      };
+
+      const counted = countTxRoundTrips(db);
+      const tokens = await exchangeOAuthToken(counted.client, params);
+      expect(counted.counts).toEqual({ execute: 1, batch: 1 });
+      expect(tokens.access_token).toMatch(/^diana_sess_/);
+      expect(tokens.refresh_token).toMatch(/^diana_rt_/);
+      expect(await countSessions(db)).toBe(1);
+
+      await expect(exchangeOAuthToken(db, params)).rejects.toThrow(/already-used/i);
+      // The issued refresh token was persisted by the batch.
+      await expect(
+        exchangeOAuthToken(db, {
+          grantType: "refresh_token",
+          clientId: clientMeta.client_id,
+          refreshToken: tokens.refresh_token,
+        }),
+      ).resolves.toMatchObject({ token_type: "Bearer" });
+    });
+
+    it("refresh_token happy path uses 1 execute + 1 batch and rotates the token", async () => {
+      const clientMeta = await registerClient();
+      const refreshToken = await seedRefreshToken(db, { clientId: clientMeta.client_id, expiresAt: future() });
+      const params = { grantType: "refresh_token" as const, clientId: clientMeta.client_id, refreshToken };
+
+      const counted = countTxRoundTrips(db);
+      const rotated = await exchangeOAuthToken(counted.client, params);
+      expect(counted.counts).toEqual({ execute: 1, batch: 1 });
+      expect(rotated.refresh_token).not.toBe(refreshToken);
+      expect(await countSessions(db)).toBe(1);
+
+      await expect(exchangeOAuthToken(db, params)).rejects.toThrow(/Invalid or revoked/i);
+      await expect(exchangeOAuthToken(db, { ...params, refreshToken: rotated.refresh_token })).resolves.toMatchObject({
+        token_type: "Bearer",
+      });
+    });
+
+    it.each([
+      ["expired code", { expired: true }, /has expired/i],
+      ["bad PKCE verifier", { badVerifier: true }, /PKCE/i],
+      ["mismatched client", { otherClient: true }, /not issued to this client/i],
+      ["mismatched redirect_uri", { otherRedirect: true }, /redirect_uri mismatch/i],
+    ] as const)("authorization_code %s still burns the code", async (_label, variant, message) => {
+      const clientMeta = await registerClient();
+      const otherClient = await registerClient("Other Client");
+      const pkce = makePkcePair();
+      const code = await seedAuthCode(db, {
+        clientId: clientMeta.client_id,
+        redirectUri,
+        challenge: pkce.challenge,
+        expiresAt: "expired" in variant ? past() : future(),
+      });
+      const valid = {
+        grantType: "authorization_code" as const,
+        clientId: clientMeta.client_id,
+        code,
+        redirectUri,
+        codeVerifier: pkce.verifier,
+      };
+
+      const counted = countTxRoundTrips(db);
+      await expect(
+        exchangeOAuthToken(counted.client, {
+          ...valid,
+          clientId: "otherClient" in variant ? otherClient.client_id : valid.clientId,
+          redirectUri: "otherRedirect" in variant ? "http://localhost:7778/cb" : redirectUri,
+          codeVerifier: "badVerifier" in variant ? makePkcePair().verifier : pkce.verifier,
+        }),
+      ).rejects.toThrow(message);
+      // SELECT + DELETE, committed; no tokens issued.
+      expect(counted.counts).toEqual({ execute: 2, batch: 0 });
+      expect(await countSessions(db)).toBe(0);
+
+      // Replay with otherwise-valid params fails: the code was burned.
+      await expect(exchangeOAuthToken(db, valid)).rejects.toThrow(/already-used/i);
+    });
+
+    it("expired refresh_token is burned so replay fails", async () => {
+      const clientMeta = await registerClient();
+      const refreshToken = await seedRefreshToken(db, { clientId: clientMeta.client_id, expiresAt: past() });
+      const params = { grantType: "refresh_token" as const, clientId: clientMeta.client_id, refreshToken };
+
+      const counted = countTxRoundTrips(db);
+      await expect(exchangeOAuthToken(counted.client, params)).rejects.toThrow(/has expired/i);
+      expect(counted.counts).toEqual({ execute: 2, batch: 0 });
+      expect(await countSessions(db)).toBe(0);
+
+      await expect(exchangeOAuthToken(db, params)).rejects.toThrow(/Invalid or revoked/i);
+    });
+
+    it("refresh_token presented by another client is rejected without burning it", async () => {
+      const clientMeta = await registerClient();
+      const otherClient = await registerClient("Other Client");
+      const refreshToken = await seedRefreshToken(db, { clientId: clientMeta.client_id, expiresAt: future() });
+
+      await expect(
+        exchangeOAuthToken(db, { grantType: "refresh_token", clientId: otherClient.client_id, refreshToken }),
+      ).rejects.toThrow(/not issued to this client/i);
+      await expect(
+        exchangeOAuthToken(db, { grantType: "refresh_token", clientId: clientMeta.client_id, refreshToken }),
+      ).resolves.toMatchObject({ token_type: "Bearer" });
+    });
   });
 });
