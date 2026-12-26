@@ -1,5 +1,9 @@
 # Changelog
 
+## Build 19 — unpushed
+
+- Enabled Next.js `output: "standalone"` in `@diana/api` for lightweight remote deploys without running `next build` on constrained servers, and added path filters to the GitHub Pages workflow so API/docs-only pushes skip Expo Web builds.
+
 ## Build 18 — 2026-12-20
 
 - Fixed Android startup freeze and crash on the splash screen caused by a self-referencing promise cycle in the offline SQLite food database preloader.
