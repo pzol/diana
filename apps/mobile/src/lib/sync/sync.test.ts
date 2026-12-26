@@ -988,6 +988,7 @@ describe("SyncEngine", () => {
       ],
     };
 
+    const paths: string[] = [];
     const engine = new SyncEngine({
       storage,
       serverUrl: () => "http://100.93.140.117:8000",
@@ -996,21 +997,7 @@ describe("SyncEngine", () => {
       idleDebounceMs: 10_000,
       maxWaitMs: 60_000,
       fetchFn: (async (url) => {
-        const u = String(url);
-        if (u.includes("/api/sync/status")) {
-          return new Response(
-            JSON.stringify({
-              ok: true,
-              driver: "sqlite",
-              ownerId: engine.getOwnerId(),
-              serverSeq: 5,
-              totalRecords: 2,
-              countsByType: { food_entry: 2 },
-              lastSyncAt: "2026-12-25T09:00:00.000Z",
-            }),
-            { status: 200 },
-          );
-        }
+        paths.push(new URL(String(url)).pathname);
         return new Response(
           JSON.stringify({
             ownerId: engine.getOwnerId(),
@@ -1064,6 +1051,7 @@ describe("SyncEngine", () => {
       return applied.appliedCount;
     });
 
+    assert.deepEqual(paths, ["/api/sync/pull"]);
     assert.equal(res.pulled, 1);
     assert.equal(res.serverSeq, 5);
     assert.equal(engine.getLastServerSeq(), 5);
@@ -1107,20 +1095,6 @@ describe("SyncEngine", () => {
           );
         }
         seenRequests.push({ url: u, authHeader });
-        if (u.includes("/api/sync/status")) {
-          return new Response(
-            JSON.stringify({
-              ok: true,
-              driver: "sqlite",
-              ownerId: "canonical-owner-1",
-              serverSeq: 20,
-              totalRecords: 1,
-              countsByType: { food_entry: 1 },
-              lastSyncAt: "2026-12-25T09:10:00.000Z",
-            }),
-            { status: 200 },
-          );
-        }
         return new Response(
           JSON.stringify({
             ownerId: "canonical-owner-1",
@@ -1156,9 +1130,7 @@ describe("SyncEngine", () => {
 
     // Pull should start from sinceSeq=0 using the session Bearer token.
     await engine.pullIfNewer(() => 0);
-    const statusReq = seenRequests.find((r) => r.url.includes("/api/sync/status"));
     const pullReq = seenRequests.find((r) => r.url.includes("/api/sync/pull"));
-    assert.equal(statusReq?.authHeader, "Bearer diana_sess_live_token");
     assert.equal(pullReq?.authHeader, "Bearer diana_sess_live_token");
     assert.ok(pullReq?.url.includes("ownerId=canonical-owner-1"));
     assert.ok(pullReq?.url.includes("sinceSeq=0"));
@@ -1237,7 +1209,7 @@ describe("SyncEngine", () => {
     storage.data.set(OWNER_ID_KEY, "old-anon-owner");
 
     let resolveOldPush!: (res: Response) => void;
-    let resolveOldStatus!: (res: Response) => void;
+    let resolveOldPull!: (res: Response) => void;
     let pushCalls = 0;
 
     const engine = new SyncEngine({
@@ -1273,7 +1245,7 @@ describe("SyncEngine", () => {
           );
         }
         return new Promise<Response>((resolve) => {
-          resolveOldStatus = resolve;
+          resolveOldPull = resolve;
         });
       }) as typeof fetch,
     });
@@ -1304,16 +1276,13 @@ describe("SyncEngine", () => {
         { status: 200 },
       ),
     );
-    resolveOldStatus(
+    resolveOldPull(
       new Response(
         JSON.stringify({
-          ok: true,
-          driver: "sqlite",
           ownerId: "old-anon-owner",
           serverSeq: 500,
-          totalRecords: 10,
-          countsByType: {},
-          lastSyncAt: null,
+          hasMore: false,
+          records: [],
         }),
         { status: 200 },
       ),
@@ -1340,7 +1309,7 @@ describe("SyncEngine self-push fast-forward and pull cooldown", () => {
     const storage = createMemoryStorage();
     storage.data.set(OWNER_ID_KEY, OWNER);
     storage.data.set(SEQ_KEY, String(startSeq));
-    const server = { seq: push.serverSeq, statusCode: 200, pullCode: 200 };
+    const server = { seq: push.serverSeq, pullCode: 200, invalidPull: false };
     const clock = { ms: Date.parse("2026-12-26T08:00:00.000Z") };
     const calls = { status: 0, pullSince: [] as string[] };
     const engine = new SyncEngine({
@@ -1363,22 +1332,14 @@ describe("SyncEngine self-push fast-forward and pull cooldown", () => {
         }
         if (u.pathname === "/api/sync/status") {
           calls.status += 1;
-          return Response.json(
-            {
-              ok: true,
-              driver: "sqlite",
-              ownerId: OWNER,
-              serverSeq: server.seq,
-              totalRecords: 1,
-              countsByType: {},
-              lastSyncAt: null,
-            },
-            { status: server.statusCode },
-          );
+          return new Response(null, { status: 500 });
         }
+        assert.equal(u.pathname, "/api/sync/pull");
+        assert.equal(init?.method, "GET");
+        assert.equal(u.searchParams.get("limit"), "500");
         calls.pullSince.push(u.searchParams.get("sinceSeq") ?? "");
         return Response.json(
-          { ownerId: OWNER, serverSeq: server.seq, hasMore: false, records: [] },
+          server.invalidPull ? {} : { ownerId: OWNER, serverSeq: server.seq, hasMore: false, records: [] },
           { status: server.pullCode },
         );
       }) as typeof fetch,
@@ -1401,8 +1362,8 @@ describe("SyncEngine self-push fast-forward and pull cooldown", () => {
     assert.equal(t.engine.getLastServerSeq(), 12);
     assert.equal(t.storage.data.get(SEQ_KEY), "12");
     await t.engine.pullIfNewer(() => 0);
-    assert.equal(t.calls.status, 1);
-    assert.deepEqual(t.calls.pullSince, []);
+    assert.equal(t.calls.status, 0);
+    assert.deepEqual(t.calls.pullSince, ["12"]);
     t.engine.dispose();
   });
 
@@ -1419,7 +1380,7 @@ describe("SyncEngine self-push fast-forward and pull cooldown", () => {
       assert.equal(t.engine.getLastServerSeq(), startSeq);
       assert.equal(t.storage.data.get(SEQ_KEY), String(startSeq));
       await t.engine.pullIfNewer(() => 0);
-      assert.deepEqual(t.calls.pullSince, push.serverSeq > startSeq ? [String(startSeq)] : []);
+      assert.deepEqual(t.calls.pullSince, [String(startSeq)]);
       t.engine.dispose();
     });
   }
@@ -1430,29 +1391,63 @@ describe("SyncEngine self-push fast-forward and pull cooldown", () => {
     t.server.seq = 11;
     t.clock.ms += PULL_COOLDOWN_MS - 1;
     assert.deepEqual(await t.engine.pullIfNewer(() => 0), { pulled: 0, serverSeq: 10 });
-    assert.equal(t.calls.status, 1);
+    assert.equal(t.calls.pullSince.length, 1);
 
     assert.equal((await t.engine.pullIfNewer(() => 0, { force: true })).serverSeq, 11);
-    assert.equal(t.calls.status, 2);
+    assert.equal(t.calls.pullSince.length, 2);
 
     await t.engine.pullIfNewer(() => 0);
-    assert.equal(t.calls.status, 2);
+    assert.equal(t.calls.pullSince.length, 2);
     t.clock.ms += PULL_COOLDOWN_MS;
     await t.engine.pullIfNewer(() => 0);
-    assert.equal(t.calls.status, 3);
+    assert.equal(t.calls.pullSince.length, 3);
     t.engine.dispose();
   });
 
-  it("does not start the cooldown after a failed status check or a failed pull page", async () => {
-    const t = await setup(10, { serverSeq: 11, applied: 0, ignoredStale: 0 });
-    t.server.statusCode = 503;
+  it("uses one pull request when the foreground cursor is up to date", async () => {
+    const t = await setup(10, { serverSeq: 10, applied: 0, ignoredStale: 0 });
+    const result = await t.engine.pullIfNewer(() => assert.fail("An empty page should not be applied"));
+
+    assert.deepEqual(result, { pulled: 0, serverSeq: 10 });
+    assert.equal(t.calls.status, 0);
+    assert.deepEqual(t.calls.pullSince, ["10"]);
+    assert.equal(t.engine.getStatus().lastStatus, 200);
+    assert.equal(t.engine.getStatus().lastSyncAt, new Date(t.clock.ms).toISOString());
+    t.engine.dispose();
+  });
+
+  it("reports HTTP and schema errors and retries immediately after a failed forced pull", async () => {
+    const t = await setup(10, { serverSeq: 10, applied: 0, ignoredStale: 0 });
     await t.engine.pullIfNewer(() => 0);
-    t.server.statusCode = 200;
+    const lastSyncAt = t.engine.getStatus().lastSyncAt;
+    const notifications: ReturnType<SyncEngine["getStatus"]>[] = [];
+    const unsubscribe = t.engine.subscribe(() => notifications.push(t.engine.getStatus()));
+
+    t.clock.ms += 1;
+    t.server.seq = 11;
     t.server.pullCode = 503;
-    await t.engine.pullIfNewer(() => 0);
+    assert.deepEqual(await t.engine.pullIfNewer(() => 0, { force: true }), { pulled: 0, serverSeq: 10 });
+    assert.equal(notifications.at(-1)?.lastStatus, 503);
+    assert.equal(notifications.at(-1)?.lastError, "Pull HTTP 503");
+    assert.equal(notifications.at(-1)?.lastSyncAt, lastSyncAt);
+
     t.server.pullCode = 200;
-    assert.equal((await t.engine.pullIfNewer(() => 0)).serverSeq, 11);
-    assert.equal(t.calls.status, 3);
+    t.server.invalidPull = true;
+    assert.deepEqual(await t.engine.pullIfNewer(() => 0), { pulled: 0, serverSeq: 10 });
+    assert.equal(t.engine.getStatus().lastStatus, 200);
+    assert.equal(t.engine.getStatus().lastError, "Invalid pull response");
+    assert.equal(t.engine.getStatus().lastSyncAt, lastSyncAt);
+    assert.equal(t.storage.data.get(SEQ_KEY), "10");
+
+    t.server.invalidPull = false;
+    assert.deepEqual(await t.engine.pullIfNewer(() => 0), { pulled: 0, serverSeq: 11 });
+    assert.equal(t.engine.getStatus().lastStatus, 200);
+    assert.equal(t.engine.getStatus().lastError, null);
+    assert.equal(t.engine.getStatus().lastSyncAt, new Date(t.clock.ms).toISOString());
+    assert.equal(t.storage.data.get(SEQ_KEY), "11");
+    assert.deepEqual(t.calls.pullSince, ["10", "10", "10", "10"]);
+    assert.equal(t.calls.status, 0);
+    unsubscribe();
     t.engine.dispose();
   });
 
@@ -1461,7 +1456,83 @@ describe("SyncEngine self-push fast-forward and pull cooldown", () => {
     await t.engine.pullIfNewer(() => 0);
     await t.engine.adoptAuthenticatedOwner(OWNER, "session-token");
     await t.engine.pullIfNewer(() => 0);
-    assert.equal(t.calls.status, 2);
+    assert.equal(t.calls.pullSince.length, 2);
     t.engine.dispose();
+  });
+
+  it("discards a partial pull when page two fails and retries both pages from the saved cursor", async (t) => {
+    const storage = createMemoryStorage();
+    storage.data.set(OWNER_ID_KEY, OWNER);
+    storage.data.set(SEQ_KEY, "10");
+    const pullSince: string[] = [];
+    const timestamp = "2026-12-26T08:00:00.000Z";
+    let now = Date.parse(timestamp);
+    let paginate = false;
+    let failSecondPage = true;
+    const records: SyncServerRecord[] = [11, 12].map((serverSeq) => {
+      const entry = sampleFoodEntry(`remote-${serverSeq}`);
+      return {
+        ownerId: OWNER,
+        entityType: "food_entry",
+        recordId: entry.id,
+        op: "upsert",
+        dateKey: entry.date,
+        payload: entry,
+        clientUpdatedAt: timestamp,
+        serverSeq,
+        deviceId: "other-device",
+        updatedAt: timestamp,
+      };
+    });
+    const engine = new SyncEngine({
+      storage,
+      serverUrl: () => "http://sync.test",
+      platform: "ios",
+      randomUUID: makeCounterId("uuid"),
+      now: () => now,
+      fetchFn: async (url) => {
+        const u = new URL(String(url));
+        assert.equal(u.pathname, "/api/sync/pull");
+        const sinceSeq = u.searchParams.get("sinceSeq") ?? "";
+        pullSince.push(sinceSeq);
+        if (!paginate) return Response.json({ ownerId: OWNER, serverSeq: 10, hasMore: false, records: [] });
+        if (sinceSeq === "10") {
+          return Response.json({ ownerId: OWNER, serverSeq: 11, hasMore: true, records: records.slice(0, 1) });
+        }
+        assert.equal(sinceSeq, "11");
+        if (failSecondPage) return new Response(null, { status: 500 });
+        return Response.json({ ownerId: OWNER, serverSeq: 12, hasMore: false, records: records.slice(1) });
+      },
+    });
+    t.after(() => engine.dispose());
+    const applyRecords = t.mock.fn((batch: readonly SyncServerRecord[]) => batch.length);
+
+    assert.deepEqual(await engine.pullIfNewer(applyRecords), { pulled: 0, serverSeq: 10 });
+    assert.equal(engine.getStatus().lastSyncAt, timestamp);
+    assert.equal(engine["lastPullCompletedAt"], now);
+
+    paginate = true;
+    now += PULL_COOLDOWN_MS;
+    assert.deepEqual(await engine.pullIfNewer(applyRecords), { pulled: 0, serverSeq: 10 });
+    assert.deepEqual(pullSince, ["10", "10", "11"]);
+    assert.equal(applyRecords.mock.callCount(), 0);
+    assert.equal(engine.getLastServerSeq(), 10);
+    assert.equal(storage.data.get(SEQ_KEY), "10");
+    const status = engine.getStatus();
+    assert.equal(status.lastSyncAt, timestamp);
+    assert.equal(engine["lastPullCompletedAt"], Date.parse(timestamp));
+    assert.equal(status.lastStatus, 500);
+    assert.equal(status.lastError, "Pull HTTP 500");
+
+    failSecondPage = false;
+    assert.deepEqual(await engine.pullIfNewer(applyRecords), { pulled: 2, serverSeq: 12 });
+    assert.deepEqual(pullSince, ["10", "10", "11", "10", "11"]);
+    assert.equal(applyRecords.mock.callCount(), 1);
+    assert.deepEqual(applyRecords.mock.calls[0]?.arguments[0], records);
+    assert.equal(storage.data.get(SEQ_KEY), "12");
+    assert.equal(engine.getStatus().lastStatus, 200);
+    assert.equal(engine.getStatus().lastError, null);
+    assert.equal(engine.getStatus().lastSyncAt, new Date(now).toISOString());
+    assert.equal(engine["lastPullCompletedAt"], now);
   });
 });
