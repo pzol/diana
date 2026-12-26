@@ -124,8 +124,12 @@ export function BodyFatTrendSheet({
   const [range, setRange] = useState<RangeDays>(30);
   const [chartWidth, setChartWidth] = useState(0);
 
-  const bfTrend = useMemo(() => computeBodyFatTrend(bodyFatEntries), [bodyFatEntries]);
-  const lbmTrend = useMemo(() => computeLeanBodyMassTrend(leanBodyMassEntries), [leanBodyMassEntries]);
+  // Hidden on every Dashboard render, so skip the trend work until the sheet is open.
+  const bfTrend = useMemo(() => computeBodyFatTrend(visible ? bodyFatEntries : []), [visible, bodyFatEntries]);
+  const lbmTrend = useMemo(
+    () => computeLeanBodyMassTrend(visible ? leanBodyMassEntries : []),
+    [visible, leanBodyMassEntries],
+  );
 
   const chartPoints = useMemo(() => {
     if (range === 0 || bfTrend.points.length <= 1) return bfTrend.points;

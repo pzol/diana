@@ -53,6 +53,8 @@ export type FoodLogState = {
   liveActivityEnabled: boolean;
 };
 
+type EntriesSlice = Pick<FoodLogState, "entries">;
+
 export const MAX_RECENTS = 100;
 
 export function createInitialFoodLogState(): FoodLogState {
@@ -549,7 +551,7 @@ export type RepeatDayOption = {
  * 2) The same weekday one week earlier (`targetDate - 7d`, e.g. "Repeat Last Monday")
  * Only candidates with at least one logged entry are returned.
  */
-export function getRepeatDayOptions(state: FoodLogState, targetDate: DateKey, todayDate: DateKey): RepeatDayOption[] {
+export function getRepeatDayOptions(state: EntriesSlice, targetDate: DateKey, todayDate: DateKey): RepeatDayOption[] {
   const options: RepeatDayOption[] = [];
 
   const prevDate = shiftDateKey(targetDate, -1);
@@ -747,15 +749,18 @@ export function updateTimelinePrefs(
   return { ...state, ...prefs };
 }
 
-export function entriesForDate(state: FoodLogState, date: DateKey): FoodEntry[] {
-  return state.entries
-    .filter((entry) => entry.date === date)
-    .sort((a, b) => a.hour - b.hour || a.loggedAt.localeCompare(b.loggedAt));
+function compareTimelineOrder(a: FoodEntry, b: FoodEntry): number {
+  return a.hour - b.hour || a.loggedAt.localeCompare(b.loggedAt);
 }
 
-export function entriesByHour(state: FoodLogState, date: DateKey): Map<Hour, FoodEntry[]> {
+export function entriesForDate(state: EntriesSlice, date: DateKey): FoodEntry[] {
+  return state.entries.filter((entry) => entry.date === date).sort(compareTimelineOrder);
+}
+
+/** Groups one day's entries (already in `entriesForDate` order) by hour. */
+export function groupEntriesByHour(dayEntries: readonly FoodEntry[]): Map<Hour, FoodEntry[]> {
   const map = new Map<Hour, FoodEntry[]>();
-  for (const entry of entriesForDate(state, date)) {
+  for (const entry of dayEntries) {
     const bucket = map.get(entry.hour);
     if (bucket) bucket.push(entry);
     else map.set(entry.hour, [entry]);
@@ -763,12 +768,62 @@ export function entriesByHour(state: FoodLogState, date: DateKey): Map<Hour, Foo
   return map;
 }
 
-export function dayMacros(state: FoodLogState, date: DateKey): Macros {
-  return sumMacros(entriesForDate(state, date).filter((e) => e.status !== "planned"));
+/** Eaten macros of one day's entries (already in `entriesForDate` order). */
+export function eatenMacros(dayEntries: readonly FoodEntry[]): Macros {
+  return sumMacros(dayEntries.filter((e) => e.status !== "planned"));
 }
 
-export function dayPlannedMacros(state: FoodLogState, date: DateKey): Macros {
-  return sumMacros(entriesForDate(state, date).filter((e) => e.status === "planned"));
+/** Planned macros of one day's entries (already in `entriesForDate` order). */
+export function plannedMacros(dayEntries: readonly FoodEntry[]): Macros {
+  return sumMacros(dayEntries.filter((e) => e.status === "planned"));
+}
+
+export function entriesByHour(state: EntriesSlice, date: DateKey): Map<Hour, FoodEntry[]> {
+  return groupEntriesByHour(entriesForDate(state, date));
+}
+
+export function dayMacros(state: EntriesSlice, date: DateKey): Macros {
+  return eatenMacros(entriesForDate(state, date));
+}
+
+export function dayPlannedMacros(state: EntriesSlice, date: DateKey): Macros {
+  return plannedMacros(entriesForDate(state, date));
+}
+
+export type DayKcal = { eatenKcal: number; plannedKcal: number };
+
+/**
+ * Eaten and planned kcal for each of `dateKeys` in one pass over `entries`.
+ * Matches `dayMacros().kcal` and `dayPlannedMacros().kcal`; days without entries are 0.
+ */
+export function weekStripDayKcalMap(
+  entries: readonly FoodEntry[],
+  dateKeys: readonly DateKey[],
+): Map<DateKey, DayKcal> {
+  const byDate = new Map<DateKey, FoodEntry[]>(dateKeys.map((date) => [date, []]));
+  for (const entry of entries) byDate.get(entry.date)?.push(entry);
+
+  const totals = new Map<DateKey, DayKcal>();
+  for (const [date, dayEntries] of byDate) {
+    // Same summation order as `entriesForDate`, so fractional kcal round identically.
+    dayEntries.sort(compareTimelineOrder);
+    totals.set(date, { eatenKcal: eatenMacros(dayEntries).kcal, plannedKcal: plannedMacros(dayEntries).kcal });
+  }
+  return totals;
+}
+
+/** `dayCaloriesMap` (eaten) and `dayPlannedCaloriesMap` (planned) in one pass over `entries`. */
+export function dayCaloriesAndPlannedMaps(entries: readonly FoodEntry[]): {
+  eaten: Record<DateKey, number>;
+  planned: Record<DateKey, number>;
+} {
+  const eaten: Record<DateKey, number> = {};
+  const planned: Record<DateKey, number> = {};
+  for (const entry of entries) {
+    const totals = entry.status === "planned" ? planned : eaten;
+    totals[entry.date] = roundKcal((totals[entry.date] ?? 0) + entry.kcal);
+  }
+  return { eaten, planned };
 }
 
 export function dayCaloriesMap(state: FoodLogState): Record<DateKey, number> {
@@ -914,7 +969,10 @@ export function buildMealBundleFromEntries(
  * (multi-item meals grouped by `mealId` or `(date, hour)`).
  * Saved meals override matching auto-detected bundles while preserving their use count.
  */
-export function extractFrequentMeals(state: FoodLogState, limit = 6): FrequentMealBundle[] {
+export function extractFrequentMeals(
+  state: Pick<FoodLogState, "entries" | "savedMeals" | "hiddenMealSignatures">,
+  limit = 6,
+): FrequentMealBundle[] {
   const groups = new Map<string, FoodEntry[]>();
   for (const entry of state.entries) {
     if (entry.status === "planned") continue;

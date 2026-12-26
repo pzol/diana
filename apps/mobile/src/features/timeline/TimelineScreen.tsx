@@ -19,14 +19,13 @@ import { EditMealSheet, type EditMealDraft } from "@/features/plan/EditMealSheet
 import { openAddFoodModal } from "@/store/addFoodModalStore";
 import {
   buildMealBundleFromEntries,
-  dayCaloriesMap,
-  dayMacros,
-  dayPlannedCaloriesMap,
-  dayPlannedMacros,
-  entriesByHour,
+  dayCaloriesAndPlannedMaps,
+  eatenMacros,
   entriesForDate,
   extractFrequentMeals,
   getRepeatDayOptions,
+  groupEntriesByHour,
+  plannedMacros,
   type RepeatDayOption,
 } from "@/store/foodLogEngine";
 import { foodLogActions, getFoodLogStateSnapshot, useFoodLog } from "@/store/foodLogStore";
@@ -301,6 +300,7 @@ function formatHeaderDate(key: DateKey, todayKey: DateKey): string {
 export function TimelineScreen() {
   const st = useSt();
   const { state, selectedDate, todayDate: todayKey } = useFoodLog();
+  const { entries, savedMeals, hiddenMealSignatures } = state;
   const currentHour = clampHour(new Date().getHours());
 
   const [editingEntry, setEditingEntry] = useState<FoodEntry | null>(null);
@@ -364,15 +364,21 @@ export function TimelineScreen() {
     });
   };
 
-  const caloriesByDate = useMemo(() => dayCaloriesMap(state), [state]);
-  const plannedCaloriesByDate = useMemo(() => dayPlannedCaloriesMap(state), [state]);
-  const totals = useMemo(() => dayMacros(state, selectedDate), [state, selectedDate]);
-  const plannedTotals = useMemo(() => dayPlannedMacros(state, selectedDate), [state, selectedDate]);
-  const byHour = useMemo(() => entriesByHour(state, selectedDate), [state, selectedDate]);
-  const frequentMeals = useMemo(() => extractFrequentMeals(state, 5), [state]);
+  const { eaten: caloriesByDate, planned: plannedCaloriesByDate } = useMemo(
+    () => dayCaloriesAndPlannedMaps(entries),
+    [entries],
+  );
+  const dayEntries = useMemo(() => entriesForDate({ entries }, selectedDate), [entries, selectedDate]);
+  const totals = useMemo(() => eatenMacros(dayEntries), [dayEntries]);
+  const plannedTotals = useMemo(() => plannedMacros(dayEntries), [dayEntries]);
+  const byHour = useMemo(() => groupEntriesByHour(dayEntries), [dayEntries]);
+  const frequentMeals = useMemo(
+    () => extractFrequentMeals({ entries, savedMeals, hiddenMealSignatures }, 5),
+    [entries, savedMeals, hiddenMealSignatures],
+  );
   const repeatDayOptions = useMemo(
-    () => getRepeatDayOptions(state, selectedDate, todayKey),
-    [state, selectedDate, todayKey],
+    () => getRepeatDayOptions({ entries }, selectedDate, todayKey),
+    [entries, selectedDate, todayKey],
   );
 
   const visibleHours = useMemo<Hour[]>(() => {
