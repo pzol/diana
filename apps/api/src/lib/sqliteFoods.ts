@@ -1,6 +1,6 @@
 import { existsSync } from "node:fs";
 import path from "node:path";
-import { DatabaseSync } from "node:sqlite";
+import { DatabaseSync, type StatementSync } from "node:sqlite";
 import { normalizePolish, roundKcal, roundMacro, type FoodItem, type ServingOption } from "@diana/contracts";
 
 type SqliteFoodRow = {
@@ -25,7 +25,52 @@ export type SqliteFoodStats = {
   countryFilter: string | null;
 };
 
-const openDbs = new Map<string, DatabaseSync>();
+type CachedDb = {
+  db: DatabaseSync;
+  metaStmt: StatementSync;
+  searchStmt: StatementSync;
+  barcodeStmt: StatementSync;
+};
+
+const openDbs = new Map<string, CachedDb>();
+
+const SEARCH_SQL = `
+  SELECT
+    f.code,
+    f.name,
+    f.brand,
+    f.category,
+    f.kcal_100g,
+    f.protein_100g,
+    f.fat_100g,
+    f.carbs_100g,
+    f.serving_grams,
+    f.serving_label,
+    f.scans_n
+  FROM foods_fts
+  JOIN foods f ON f.rowid = foods_fts.rowid
+  WHERE foods_fts MATCH ?
+  ORDER BY (bm25(foods_fts, 4.0, 2.0, 1.0) - (CASE WHEN f.scans_n > 0 THEN 0.5 ELSE 0 END)) ASC, f.scans_n DESC
+  LIMIT ?
+`;
+
+const BARCODE_SQL = `
+  SELECT
+    code,
+    name,
+    brand,
+    category,
+    kcal_100g,
+    protein_100g,
+    fat_100g,
+    carbs_100g,
+    serving_grams,
+    serving_label,
+    scans_n
+  FROM foods
+  WHERE code = ?
+  LIMIT 1
+`;
 
 export function resolveSqlitePath(explicitPath?: string): string {
   if (explicitPath) return explicitPath;
@@ -42,23 +87,29 @@ export function resolveSqlitePath(explicitPath?: string): string {
   return candidates[0] ?? path.join(process.cwd(), "data", "openfoodfacts-pl.sqlite");
 }
 
-function getDb(dbPath: string): DatabaseSync | null {
+function getDb(dbPath: string): CachedDb | null {
   const cached = openDbs.get(dbPath);
   if (cached) return cached;
   if (!existsSync(/* turbopackIgnore: true */ dbPath)) return null;
   try {
     const db = new DatabaseSync(dbPath, { readOnly: true });
-    openDbs.set(dbPath, db);
-    return db;
+    const entry: CachedDb = {
+      db,
+      metaStmt: db.prepare("SELECT key, value FROM meta"),
+      searchStmt: db.prepare(SEARCH_SQL),
+      barcodeStmt: db.prepare(BARCODE_SQL),
+    };
+    openDbs.set(dbPath, entry);
+    return entry;
   } catch {
     return null;
   }
 }
 
 export function closeSqliteCaches(): void {
-  for (const db of openDbs.values()) {
+  for (const entry of openDbs.values()) {
     try {
-      db.close();
+      entry.db.close();
     } catch {
       // Ignore close errors.
     }
@@ -108,12 +159,12 @@ function buildFtsMatchQuery(rawQuery: string): string | null {
 
 export function getSqliteStats(explicitPath?: string): SqliteFoodStats {
   const dbPath = resolveSqlitePath(explicitPath);
-  const db = getDb(dbPath);
-  if (!db) {
+  const entry = getDb(dbPath);
+  if (!entry) {
     return { available: false, path: dbPath, productCount: 0, importedAt: null, countryFilter: null };
   }
   try {
-    const rows = db.prepare("SELECT key, value FROM meta").all() as Array<{ key: string; value: string }>;
+    const rows = entry.metaStmt.all() as Array<{ key: string; value: string }>;
     const meta = new Map(rows.map((r) => [r.key, r.value]));
     return {
       available: true,
@@ -133,33 +184,14 @@ export function searchSqliteFoods(
   explicitPath?: string,
 ): { items: FoodItem[]; available: boolean } {
   const dbPath = resolveSqlitePath(explicitPath);
-  const db = getDb(dbPath);
-  if (!db) return { items: [], available: false };
+  const entry = getDb(dbPath);
+  if (!entry) return { items: [], available: false };
 
   const ftsQuery = buildFtsMatchQuery(query);
   if (!ftsQuery) return { items: [], available: true };
 
   try {
-    const stmt = db.prepare(`
-      SELECT
-        f.code,
-        f.name,
-        f.brand,
-        f.category,
-        f.kcal_100g,
-        f.protein_100g,
-        f.fat_100g,
-        f.carbs_100g,
-        f.serving_grams,
-        f.serving_label,
-        f.scans_n
-      FROM foods_fts
-      JOIN foods f ON f.rowid = foods_fts.rowid
-      WHERE foods_fts MATCH ?
-      ORDER BY (bm25(foods_fts, 4.0, 2.0, 1.0) - (CASE WHEN f.scans_n > 0 THEN 0.5 ELSE 0 END)) ASC, f.scans_n DESC
-      LIMIT ?
-    `);
-    const rows = stmt.all(ftsQuery, Math.max(1, Math.min(50, limit))) as SqliteFoodRow[];
+    const rows = entry.searchStmt.all(ftsQuery, Math.max(1, Math.min(50, limit))) as SqliteFoodRow[];
     return { items: rows.map(rowToFoodItem), available: true };
   } catch {
     return { items: [], available: false };
@@ -171,31 +203,14 @@ export function lookupSqliteBarcode(
   explicitPath?: string,
 ): { item: FoodItem | null; available: boolean } {
   const dbPath = resolveSqlitePath(explicitPath);
-  const db = getDb(dbPath);
-  if (!db) return { item: null, available: false };
+  const entry = getDb(dbPath);
+  if (!entry) return { item: null, available: false };
 
   const clean = barcode.replace(/\D/g, "");
   if (clean.length < 4) return { item: null, available: true };
 
   try {
-    const stmt = db.prepare(`
-      SELECT
-        code,
-        name,
-        brand,
-        category,
-        kcal_100g,
-        protein_100g,
-        fat_100g,
-        carbs_100g,
-        serving_grams,
-        serving_label,
-        scans_n
-      FROM foods
-      WHERE code = ?
-      LIMIT 1
-    `);
-    const row = stmt.get(clean) as SqliteFoodRow | undefined;
+    const row = entry.barcodeStmt.get(clean) as SqliteFoodRow | undefined;
     return { item: row ? rowToFoodItem(row) : null, available: true };
   } catch {
     return { item: null, available: false };

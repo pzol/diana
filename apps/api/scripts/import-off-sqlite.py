@@ -117,10 +117,21 @@ def resolve_redirect_once(url: str) -> str:
         raise
 
 
-def iter_parquet_rows(source: str, country: str, limit: int) -> Iterable[tuple[object, ...]]:
+def iter_parquet_rows(
+    source: str,
+    country: str,
+    limit: int,
+    memory_limit: str = "2GB",
+    threads: int = 4,
+) -> Iterable[tuple[object, ...]]:
     import duckdb
 
     duck = duckdb.connect()
+    if memory_limit:
+        safe_mem = memory_limit.replace("'", "''")
+        duck.execute(f"SET memory_limit = '{safe_mem}';")
+    if threads > 0:
+        duck.execute(f"SET threads = {int(threads)};")
     resolved = source
     if source.startswith("http://") or source.startswith("https://"):
         if "huggingface.co/" in source:
@@ -342,6 +353,17 @@ def main() -> int:
         help="Open Food Facts country tag filter (default: en:poland; use 'all' for global)",
     )
     parser.add_argument("--limit", type=int, default=0, help="Optional max rows (0 = unlimited)")
+    parser.add_argument(
+        "--memory-limit",
+        default="2GB",
+        help="DuckDB memory cap for Parquet imports (default: 2GB)",
+    )
+    parser.add_argument(
+        "--threads",
+        type=int,
+        default=4,
+        help="DuckDB worker thread cap for Parquet imports (default: 4)",
+    )
     args = parser.parse_args()
 
     out_path = Path(args.output).resolve()
@@ -419,7 +441,13 @@ def main() -> int:
     )
 
     row_iter = (
-        iter_parquet_rows(source, args.country, args.limit)
+        iter_parquet_rows(
+            source,
+            args.country,
+            args.limit,
+            memory_limit=args.memory_limit,
+            threads=args.threads,
+        )
         if mode == "parquet"
         else iter_csv_gz_rows(source, args.country, args.limit)
     )

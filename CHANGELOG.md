@@ -1,5 +1,9 @@
 # Changelog
 
+## Build 19 — unpushed
+
+- Added configurable DuckDB RAM (`--memory-limit`, default `2GB`) and CPU thread (`--threads`, default `4`) caps to the Open Food Facts importer, and cached SQLite prepared statements per connection in `@diana/api` food search and barcode lookup.
+
 ## Build 18 — 2026-12-20
 
 - Fixed Android startup freeze and crash on the splash screen caused by a self-referencing promise cycle in the offline SQLite food database preloader.
