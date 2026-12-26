@@ -5,6 +5,8 @@
     "noUncheckedIndexedAccess": true,
     "noFallthroughCasesInSwitch": true,
     "noImplicitOverride": true,
+    "incremental": true,
+    "tsBuildInfoFile": "../../.cache/tsbuildinfo/mobile.tsbuildinfo",
     "types": ["node"],
     "paths": {
       "@/*": [

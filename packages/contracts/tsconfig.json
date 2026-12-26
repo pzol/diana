@@ -9,7 +9,9 @@
     "noImplicitOverride": true,
     "noEmit": true,
     "skipLibCheck": true,
-    "isolatedModules": true
+    "isolatedModules": true,
+    "incremental": true,
+    "tsBuildInfoFile": "../../.cache/tsbuildinfo/contracts.tsbuildinfo"
   },
   "include": ["src"]
 }
