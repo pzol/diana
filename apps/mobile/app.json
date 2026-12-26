@@ -49,7 +49,7 @@
       "./plugins/withDianaWidget",
       "./plugins/withHealthConnect",
       "./plugins/withTailscaleCleartext",
-      "./plugins/withAndroidBuildPerf"
+      "./plugins/withFastAndroidBuild"
     ],
     "experiments": {
       "typedRoutes": true,
