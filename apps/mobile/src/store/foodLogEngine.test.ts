@@ -10,6 +10,7 @@ import {
   copyDay,
   copyDayWithIds,
   copyEntries,
+  copyEntriesWithIds,
   copyHour,
   createInitialFoodLogState,
   dayCaloriesMap,
@@ -37,6 +38,7 @@ import {
   saveMeal,
   setDayFlag,
   seedSamplePolishDays,
+  stagedItemsToSavedMealItems,
   unhideFrequentMeal,
   updateEntry,
   updateTargets,
@@ -138,7 +140,6 @@ describe("foodLogEngine", () => {
     assert.equal(entriesByHour(state, "2026-12-21").get(10)?.length, 1);
     assert.equal(entriesByHour(state, "2026-12-21").get(10)?.[0]?.status, "planned");
 
-    // Move entire hour 10:00 on 2026-12-21 to 11:00
     state = moveHour(state, "2026-12-21", 10, "2026-12-21", 11);
     assert.equal(entriesByHour(state, "2026-12-21").get(10), undefined);
     assert.equal(entriesByHour(state, "2026-12-21").get(11)?.length, 1);
@@ -236,7 +237,6 @@ describe("foodLogEngine", () => {
     assert.equal(dayPlannedMacros(plannedState, "2026-12-21").kcal, breakfast.totals.kcal);
     assert.equal(dayPlannedCaloriesMap(plannedState)["2026-12-21"], breakfast.totals.kcal);
 
-    // Confirm single entry first
     const partial = confirmEntriesEaten(plannedState, [plannedEntries[0]!.id]);
     assert.equal(dayMacros(partial, "2026-12-21").kcal, plannedEntries[0]!.kcal);
 
@@ -270,7 +270,6 @@ describe("foodLogEngine", () => {
     assert.equal(singleWeek.mealsPlanned, 6);
     assert.equal(dayPlannedMacros(singleWeek.state, "2026-12-21").kcal, breakfast.totals.kcal);
 
-    // Planning full routine across the next 7 days fills remaining empty meal slots cleanly
     const routineRes = planRoutineForDates(seeded, { dates: ["2026-12-21", "2026-12-22"] });
     assert.ok(routineRes.mealsPlanned >= 6);
     assert.ok(dayPlannedMacros(routineRes.state, "2026-12-21").kcal > 1000);
@@ -305,7 +304,6 @@ describe("foodLogEngine", () => {
     const afterDelete = deleteSavedMeal(withSaved, "saved-b1");
     assert.equal(afterDelete.savedMeals.length, 0);
 
-    // Undo delete restore check
     const firstEntry = seeded.entries[0]!;
     const removed = deleteEntries(seeded, [firstEntry.id]);
     assert.equal(removed.entries.length, seeded.entries.length - 1);
@@ -441,7 +439,6 @@ describe("foodLogEngine", () => {
     assert.equal(pastOpts[0]?.label, "Repeat Previous Day");
     assert.equal(pastOpts[0]?.sourceDate, "2026-12-14");
 
-    // Empty source dates return no options
     const emptyOpts = getRepeatDayOptions(createInitialFoodLogState(), "2026-12-21", "2026-12-21");
     assert.equal(emptyOpts.length, 0);
   });
@@ -493,6 +490,132 @@ describe("foodLogEngine", () => {
     state = setDayFlag(state, "2026-12-21", null);
     assert.equal(state.dayFlags["2026-12-21"], undefined);
     assert.equal(Object.keys(state.dayFlags).length, 0);
+  });
+
+  test("copyEntriesWithIds remaps mealId so copied meals do not corrupt extractFrequentMeals", () => {
+    const initial = createInitialFoodLogState();
+    const { state: logged, entries } = logMealBatch(initial, {
+      date: "2026-12-20",
+      hour: 8,
+      mealLabel: "Morning Bowl",
+      items: [
+        { kind: "food", key: "1", food: skyr, servingId: "opak", amount: 1 },
+        { kind: "food", key: "2", food: jajko, servingId: "szt", amount: 2 },
+      ],
+    });
+    const sourceMealId = entries[0]?.mealId;
+    assert.ok(sourceMealId);
+
+    const { state: copied, createdIds } = copyEntriesWithIds(
+      logged,
+      entries.map((e) => e.id),
+      "2026-12-21",
+      8,
+      { todayKey: "2026-12-21", currentHour: 12 },
+    );
+    const clonedEntries = copied.entries.filter((e) => createdIds.includes(e.id));
+    assert.equal(clonedEntries.length, 2);
+    assert.ok(clonedEntries[0]?.mealId);
+    assert.notEqual(clonedEntries[0]?.mealId, sourceMealId);
+    assert.equal(clonedEntries[0]?.mealId, clonedEntries[1]?.mealId);
+
+    const bundles = extractFrequentMeals(copied, 5);
+    assert.equal(bundles.length, 1);
+    assert.equal(bundles[0]?.timesLogged, 2);
+    assert.equal(bundles[0]?.items.length, 2);
+    assert.equal(bundles[0]?.totals.kcal, dayMacros(logged, "2026-12-20").kcal);
+  });
+
+  test("updateEntry applies serving and amount patches when amount is omitted or kcal is provided", () => {
+    const { state: s1, entry } = logFoodItem(createInitialFoodLogState(), {
+      food: skyr,
+      date: "2026-12-20",
+      hour: 10,
+      servingId: "opak",
+      amount: 1,
+    });
+
+    // Patching serving fields without amount or food scales totalGrams and macros
+    const servingOnly = updateEntry(s1, entry.id, {
+      servingId: "large-cup",
+      servingLabel: "duży kubek",
+      servingGrams: 300,
+    });
+    assert.equal(servingOnly.entries[0]?.servingId, "large-cup");
+    assert.equal(servingOnly.entries[0]?.servingLabel, "duży kubek");
+    assert.equal(servingOnly.entries[0]?.servingGrams, 300);
+    assert.equal(servingOnly.entries[0]?.totalGrams, 300);
+    assert.equal(servingOnly.entries[0]?.kcal, entry.kcal * 2);
+
+    // Patching amount and serving fields alongside an explicit kcal preserves serving/amount and recalculates totalGrams
+    const withExplicitKcal = updateEntry(s1, entry.id, {
+      servingId: "g",
+      servingLabel: "g",
+      servingGrams: 1,
+      amount: 250,
+      kcal: 210,
+      protein: 28,
+    });
+    assert.equal(withExplicitKcal.entries[0]?.servingId, "g");
+    assert.equal(withExplicitKcal.entries[0]?.servingLabel, "g");
+    assert.equal(withExplicitKcal.entries[0]?.servingGrams, 1);
+    assert.equal(withExplicitKcal.entries[0]?.amount, 250);
+    assert.equal(withExplicitKcal.entries[0]?.totalGrams, 250);
+    assert.equal(withExplicitKcal.entries[0]?.kcal, 210);
+    assert.equal(withExplicitKcal.entries[0]?.protein, 28);
+  });
+
+  test("importMacroFactorRows excludes skipped duplicate rows from importedDays in merge mode", () => {
+    const csv = `"Date","Time","Food Name","Serving Size","Serving Qty","Serving Weight (g)","Calories (kcal)","Fat (g)","Carbs (g)","Protein (g)"
+"2026-12-20","08:08","Skyr","g","200.0","1.0","128","0","8","24"
+"2026-12-21","09:00","Blueberries, Fresh","g","100.0","1.0","57","0","14","1"
+`;
+    const parsed = parseMacroFactorCsv(csv);
+    const first = importMacroFactorRows(createInitialFoodLogState(), parsed.rows, "merge");
+    assert.equal(first.importedCount, 2);
+    assert.equal(first.importedDays, 2);
+
+    const dupMerge = importMacroFactorRows(first.state, parsed.rows, "merge");
+    assert.equal(dupMerge.importedCount, 0);
+    assert.equal(dupMerge.importedDays, 0);
+
+    const partialCsv = `"Date","Time","Food Name","Serving Size","Serving Qty","Serving Weight (g)","Calories (kcal)","Fat (g)","Carbs (g)","Protein (g)"
+"2026-12-20","08:08","Skyr","g","200.0","1.0","128","0","8","24"
+"2026-12-22","12:00","Oats","g","80.0","1.0","300","5","52","10"
+`;
+    const partialMerge = importMacroFactorRows(first.state, parseMacroFactorCsv(partialCsv).rows, "merge");
+    assert.equal(partialMerge.importedCount, 1);
+    assert.equal(partialMerge.importedDays, 1);
+  });
+
+  test("stagedItemsToSavedMealItems uses rounded kcal in quick-add foodId and default name matching logQuickAdd", () => {
+    const quick = logQuickAdd(createInitialFoodLogState(), {
+      date: "2026-12-20",
+      hour: 12,
+      kcal: 123.6,
+      protein: 10.24,
+      fat: 5.55,
+      carbs: 12.11,
+    });
+    const [savedDefault] = stagedItemsToSavedMealItems([
+      { kind: "quick", key: "q1", kcal: 123.6, protein: 10.24, fat: 5.55, carbs: 12.11 },
+    ]);
+    assert.equal(savedDefault?.kcal, 124);
+    assert.equal(savedDefault?.name, quick.entry.name);
+    assert.equal(savedDefault?.foodId, quick.entry.foodId);
+
+    const quickNamed = logQuickAdd(createInitialFoodLogState(), {
+      date: "2026-12-20",
+      hour: 12,
+      kcal: 249.4,
+      name: "Kawa z mlekiem",
+    });
+    const [savedNamed] = stagedItemsToSavedMealItems([
+      { kind: "quick", key: "q2", kcal: 249.4, protein: 0, fat: 0, carbs: 0, name: "Kawa z mlekiem" },
+    ]);
+    assert.equal(savedNamed?.kcal, 249);
+    assert.equal(savedNamed?.name, quickNamed.entry.name);
+    assert.equal(savedNamed?.foodId, quickNamed.entry.foodId);
   });
 
   test("property: moving entries on the same day always conserves total daily calories", () => {

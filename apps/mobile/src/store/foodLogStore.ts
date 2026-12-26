@@ -8,6 +8,7 @@ import {
   FoodEntrySchema,
   FoodItemSchema,
   GoalPlanSchema,
+  HourSchema,
   LeanBodyMassEntrySchema,
   RecentFoodSchema,
   SavedMealSchema,
@@ -36,14 +37,12 @@ import { endLiveActivity, startLiveActivity, syncWidgetSnapshot, updateLiveActiv
 import { resolveActivationDates } from "./activeDate";
 import {
   applyGoalPlan as engineApplyGoalPlan,
-  clearGoalPlan as engineClearGoalPlan,
   confirmEntriesEaten as engineConfirmEntriesEaten,
   confirmHourEaten as engineConfirmHourEaten,
   copyDayWithIds as engineCopyDayWithIds,
   copyEntries as engineCopyEntries,
   copyHour as engineCopyHour,
   createInitialFoodLogState,
-  deleteCustomFood as engineDeleteCustomFood,
   deleteEntries as engineDeleteEntries,
   deleteSavedMeal as engineDeleteSavedMeal,
   hideFrequentMeal as engineHideFrequentMeal,
@@ -52,7 +51,6 @@ import {
   logFoodItem as engineLogFoodItem,
   logManualWeight as engineLogManualWeight,
   logMealBatch as engineLogMealBatch,
-  logQuickAdd as engineLogQuickAdd,
   mergeSyncedBodyCompositionEntries as engineMergeSyncedBodyCompositionEntries,
   mergeSyncedWeightEntries as engineMergeSyncedWeightEntries,
   moveEntries as engineMoveEntries,
@@ -93,7 +91,7 @@ function filterValidItems<T>(raw: unknown, schema: z.ZodType<T>): T[] {
 function filterValidDayFlags(raw: unknown): Record<DateKey, DayLogFlag> {
   if (!raw || typeof raw !== "object" || Array.isArray(raw)) return {};
   const valid: Record<DateKey, DayLogFlag> = {};
-  for (const [k, v] of Object.entries(raw as Record<string, unknown>)) {
+  for (const [k, v] of Object.entries(raw)) {
     const parsedKey = DateKeySchema.safeParse(k);
     const parsedVal = DayLogFlagSchema.safeParse(v);
     if (parsedKey.success && parsedVal.success) {
@@ -111,8 +109,8 @@ function parsePersistedStateDefensively(rawJson: unknown): FoodLogState | null {
   const base = createInitialFoodLogState();
   const parsedTargets = DailyTargetsSchema.safeParse(obj.targets);
   const parsedGoalPlan = GoalPlanSchema.safeParse(obj.goalPlan);
-  const startH = z.number().int().min(0).max(23).safeParse(obj.timelineStartHour);
-  const endH = z.number().int().min(0).max(23).safeParse(obj.timelineEndHour);
+  const startH = HourSchema.safeParse(obj.timelineStartHour);
+  const endH = HourSchema.safeParse(obj.timelineEndHour);
   const lastSynced = z.string().min(1).safeParse(obj.healthConnectLastSyncedAt);
 
   return {
@@ -125,8 +123,8 @@ function parsePersistedStateDefensively(rawJson: unknown): FoodLogState | null {
     dayFlags: filterValidDayFlags(obj.dayFlags),
     targets: parsedTargets.success ? parsedTargets.data : base.targets,
     ...(parsedGoalPlan.success ? { goalPlan: parsedGoalPlan.data } : {}),
-    timelineStartHour: (startH.success ? startH.data : base.timelineStartHour) as Hour,
-    timelineEndHour: (endH.success ? endH.data : base.timelineEndHour) as Hour,
+    timelineStartHour: startH.success ? startH.data : base.timelineStartHour,
+    timelineEndHour: endH.success ? endH.data : base.timelineEndHour,
     showAllHours: typeof obj.showAllHours === "boolean" ? obj.showAllHours : base.showAllHours,
     onlineFoodDbEnabled:
       typeof obj.onlineFoodDbEnabled === "boolean" ? obj.onlineFoodDbEnabled : base.onlineFoodDbEnabled,
@@ -157,8 +155,14 @@ let snapshot: StoreSnapshot = {
   state: createInitialFoodLogState(),
 };
 
+type PendingPreHydrationMutation =
+  | { kind: "commit"; updater: (prev: FoodLogState) => FoodLogState }
+  | { kind: "syncPull"; records: SyncServerRecord[]; pendingKeys: Set<string> };
+
 let hydratePromise: Promise<void> | null = null;
-let didMutateBeforeHydration = false;
+let hydrated = false;
+let pendingPreHydrationMutations: PendingPreHydrationMutation[] = [];
+let persistChain: Promise<void> = Promise.resolve();
 let liveActivityEpoch = 0;
 let liveActivityChain: Promise<void> = Promise.resolve();
 const listeners = new Set<() => void>();
@@ -168,9 +172,12 @@ function emit() {
 }
 
 function persist(nextState: FoodLogState) {
-  void AsyncStorage.setItem(STORAGE_KEY, JSON.stringify(nextState)).catch(() => {
-    // Non-fatal storage error.
-  });
+  const payload = JSON.stringify(nextState);
+  persistChain = persistChain
+    .then(() => AsyncStorage.setItem(STORAGE_KEY, payload))
+    .catch(() => {
+      // Non-fatal storage error.
+    });
 }
 
 function buildSerializedWidgetSnapshot(state: FoodLogState): string {
@@ -210,8 +217,13 @@ export function syncFoodLogWidget(): void {
 }
 
 function commit(updater: (prev: FoodLogState) => FoodLogState) {
-  if (snapshot.loading) {
-    didMutateBeforeHydration = true;
+  if (!hydrated) {
+    pendingPreHydrationMutations.push({ kind: "commit", updater });
+    void hydrateFoodLog();
+    const nextState = updater(snapshot.state);
+    snapshot = { ...snapshot, state: nextState };
+    emit();
+    return;
   }
   const prevState = snapshot.state;
   const nextState = updater(prevState);
@@ -227,6 +239,19 @@ function commit(updater: (prev: FoodLogState) => FoodLogState) {
  * back into the outbound sync queue.
  */
 export function applyPulledSyncRecords(records: readonly SyncServerRecord[], pendingKeys: ReadonlySet<string>): number {
+  if (!hydrated) {
+    pendingPreHydrationMutations.push({
+      kind: "syncPull",
+      records: [...records],
+      pendingKeys: new Set(pendingKeys),
+    });
+    void hydrateFoodLog();
+    const { state: nextState, appliedCount } = applyServerSyncRecords(snapshot.state, records, pendingKeys);
+    if (appliedCount === 0 || nextState === snapshot.state) return 0;
+    snapshot = { ...snapshot, state: nextState };
+    emit();
+    return appliedCount;
+  }
   const { state: nextState, appliedCount } = applyServerSyncRecords(snapshot.state, records, pendingKeys);
   if (appliedCount === 0 || nextState === snapshot.state) return 0;
   snapshot = { ...snapshot, loading: false, state: nextState };
@@ -236,50 +261,90 @@ export function applyPulledSyncRecords(records: readonly SyncServerRecord[], pen
   return appliedCount;
 }
 
+function replayPendingPreHydrationMutations(baseState: FoodLogState): {
+  nextState: FoodLogState;
+  commitDiffs: { prev: FoodLogState; next: FoodLogState }[];
+  hadMutations: boolean;
+} {
+  if (pendingPreHydrationMutations.length === 0) {
+    return { nextState: baseState, commitDiffs: [], hadMutations: false };
+  }
+  const queued = pendingPreHydrationMutations;
+  pendingPreHydrationMutations = [];
+  let nextState = baseState;
+  const commitDiffs: { prev: FoodLogState; next: FoodLogState }[] = [];
+  for (const mutation of queued) {
+    if (mutation.kind === "commit") {
+      const prev = nextState;
+      nextState = mutation.updater(prev);
+      commitDiffs.push({ prev, next: nextState });
+    } else {
+      const res = applyServerSyncRecords(nextState, mutation.records, mutation.pendingKeys);
+      if (res.appliedCount > 0 && res.state !== nextState) {
+        nextState = res.state;
+      }
+    }
+  }
+  return { nextState, commitDiffs, hadMutations: true };
+}
+
 export function hydrateFoodLog(): Promise<void> {
   if (hydratePromise) return hydratePromise;
   hydratePromise = (async () => {
     try {
       const raw = await AsyncStorage.getItem(STORAGE_KEY);
-      // If a mutation already committed before AsyncStorage resolved, do not overwrite it.
-      if (didMutateBeforeHydration) {
-        snapshot = { ...snapshot, loading: false };
-        emit();
-        return;
-      }
       if (raw) {
         let parsedJson: unknown;
         try {
           parsedJson = JSON.parse(raw);
         } catch {
           // Corrupted JSON on disk: never overwrite raw storage with an empty state.
+          hydrated = true;
+          pendingPreHydrationMutations = [];
           snapshot = { ...snapshot, loading: false };
           emit();
           return;
         }
         const recovered = parsePersistedStateDefensively(parsedJson);
         if (recovered) {
+          const replayed = replayPendingPreHydrationMutations(recovered);
+          hydrated = true;
           snapshot = {
             ...snapshot,
             loading: false,
-            state: recovered,
+            state: replayed.nextState,
           };
           emit();
-          syncWidget(snapshot.state);
+          if (replayed.hadMutations) {
+            persist(replayed.nextState);
+          }
+          syncWidget(replayed.nextState);
+          for (const diff of replayed.commitDiffs) {
+            enqueueStateDiff(diff.prev, diff.next);
+          }
           return;
         }
         // Unrecognized non-object payload: leave storage untouched instead of wiping.
+        hydrated = true;
+        pendingPreHydrationMutations = [];
         snapshot = { ...snapshot, loading: false };
         emit();
         return;
       }
       // Genuine first launch (no stored key): start completely empty.
       const initial = createInitialFoodLogState();
-      snapshot = { ...snapshot, loading: false, state: initial };
+      const replayed = replayPendingPreHydrationMutations(initial);
+      hydrated = true;
+      snapshot = { ...snapshot, loading: false, state: replayed.nextState };
       emit();
-      persist(initial);
-      syncWidget(initial);
+      persist(replayed.nextState);
+      syncWidget(replayed.nextState);
+      for (const diff of replayed.commitDiffs) {
+        enqueueStateDiff(diff.prev, diff.next);
+      }
     } catch {
+      hydrated = true;
+      pendingPreHydrationMutations = [];
       snapshot = { ...snapshot, loading: false };
       emit();
     }
@@ -310,20 +375,8 @@ export function resetDatesToToday(now: Date = new Date()): void {
 
 export const foodLogActions = {
   setSelectedDate,
-  resetDatesToToday,
   logFoodItem(input: { food: FoodItem; date: DateKey; hour: Hour; servingId?: string; amount?: number }) {
     commit((prev) => engineLogFoodItem(prev, input).state);
-  },
-  logQuickAdd(input: {
-    date: DateKey;
-    hour: Hour;
-    kcal: number;
-    protein?: number;
-    fat?: number;
-    carbs?: number;
-    name?: string;
-  }) {
-    commit((prev) => engineLogQuickAdd(prev, input).state);
   },
   logMealBatch(input: { date: DateKey; hour: Hour; items: readonly StagedMealItem[]; mealLabel?: string }) {
     commit((prev) => engineLogMealBatch(prev, input).state);
@@ -400,9 +453,6 @@ export const foodLogActions = {
   saveCustomFood(food: FoodItem) {
     commit((prev) => engineSaveCustomFood(prev, food));
   },
-  deleteCustomFood(foodId: string) {
-    commit((prev) => engineDeleteCustomFood(prev, foodId));
-  },
   saveMeal(meal: SavedMeal) {
     commit((prev) => engineSaveMeal(prev, meal));
   },
@@ -420,9 +470,6 @@ export const foodLogActions = {
   },
   applyGoalPlan(plan: GoalPlan) {
     commit((prev) => engineApplyGoalPlan(prev, plan));
-  },
-  clearGoalPlan() {
-    commit((prev) => engineClearGoalPlan(prev));
   },
   updateTimelinePrefs(prefs: Parameters<typeof engineUpdateTimelinePrefs>[1]) {
     commit((prev) => engineUpdateTimelinePrefs(prev, prefs));

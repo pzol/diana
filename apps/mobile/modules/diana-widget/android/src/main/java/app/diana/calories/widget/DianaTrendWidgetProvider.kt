@@ -42,13 +42,10 @@ class DianaTrendWidgetProvider : AppWidgetProvider() {
     val weightTargetKg: Double?,
     val weightDelta7dKg: Double?,
     val trendPoints: List<Double>,
-    val scalePoints: List<Double>,
+    val scalePoints: List<Double?>,
   )
 
   companion object {
-    private const val PREFS_NAME = "diana_widget_prefs"
-    private const val KEY_SNAPSHOT_JSON = "snapshot_json"
-
     private const val TRACK_COLOR = 0xFF1E293B.toInt()
     private const val EMERALD_COLOR = 0xFF10B981.toInt()
     private const val EMERALD_TOP_FILL = 0x4410B981
@@ -73,14 +70,25 @@ class DianaTrendWidgetProvider : AppWidgetProvider() {
       }
     }
 
-    private fun parseDoubleList(arr: JSONArray?): List<Double> {
-      if (arr == null) return emptyList()
-      val out = ArrayList<Double>(arr.length())
-      for (i in 0 until arr.length()) {
-        val v = arr.optDouble(i, Double.NaN)
-        if (v.isFinite() && v > 0.0) out.add(v)
+    private fun parseAlignedPoints(
+      trendArr: JSONArray?,
+      scaleArr: JSONArray?,
+    ): Pair<List<Double>, List<Double?>> {
+      if (trendArr == null) return emptyList<Double>() to emptyList()
+      val trendOut = ArrayList<Double>(trendArr.length())
+      val scaleOut = ArrayList<Double?>(trendArr.length())
+      for (i in 0 until trendArr.length()) {
+        val trendVal = trendArr.optDouble(i, Double.NaN)
+        if (!trendVal.isFinite() || trendVal <= 0.0) continue
+        trendOut.add(trendVal)
+        val scaleVal = if (scaleArr != null && i < scaleArr.length()) {
+          scaleArr.optDouble(i, Double.NaN).takeIf { it.isFinite() && it > 0.0 }
+        } else {
+          null
+        }
+        scaleOut.add(scaleVal)
       }
-      return out
+      return trendOut to scaleOut
     }
 
     private fun optNullableDouble(obj: JSONObject, key: String): Double? {
@@ -98,18 +106,22 @@ class DianaTrendWidgetProvider : AppWidgetProvider() {
         trendPoints = emptyList(),
         scalePoints = emptyList(),
       )
-      val raw = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
-        .getString(KEY_SNAPSHOT_JSON, null) ?: return empty
+      val raw = context.getSharedPreferences(DianaWidgetProvider.PREFS_NAME, Context.MODE_PRIVATE)
+        .getString(DianaWidgetProvider.KEY_SNAPSHOT_JSON, null) ?: return empty
 
       return try {
         val obj = JSONObject(raw)
+        val (trendPoints, scalePoints) = parseAlignedPoints(
+          obj.optJSONArray("weightTrendPoints"),
+          obj.optJSONArray("weightScalePoints"),
+        )
         WeightTrendData(
           weightScaleKg = optNullableDouble(obj, "weightScaleKg"),
           weightTrendKg = optNullableDouble(obj, "weightTrendKg"),
           weightTargetKg = optNullableDouble(obj, "weightTargetKg"),
           weightDelta7dKg = optNullableDouble(obj, "weightDelta7dKg"),
-          trendPoints = parseDoubleList(obj.optJSONArray("weightTrendPoints")),
-          scalePoints = parseDoubleList(obj.optJSONArray("weightScalePoints")),
+          trendPoints = trendPoints,
+          scalePoints = scalePoints,
         )
       } catch (_: Throwable) {
         empty
@@ -119,7 +131,7 @@ class DianaTrendWidgetProvider : AppWidgetProvider() {
     private fun renderSparklineBitmap(
       context: Context,
       trendPoints: List<Double>,
-      scalePoints: List<Double>,
+      scalePoints: List<Double?>,
       targetKg: Double?,
     ): Bitmap {
       val density = max(1f, context.resources.displayMetrics.density)
@@ -162,7 +174,7 @@ class DianaTrendWidgetProvider : AppWidgetProvider() {
         return bitmap
       }
 
-      val combined = trendPoints + scalePoints
+      val combined = trendPoints + scalePoints.filterNotNull()
       val rawMin = combined.minOrNull() ?: 0.0
       val rawMax = combined.maxOrNull() ?: 0.0
       val padKg = max(0.3, (rawMax - rawMin) * 0.16)
@@ -170,7 +182,6 @@ class DianaTrendWidgetProvider : AppWidgetProvider() {
       val maxKg = rawMax + padKg
       val spanKg = max(0.6, maxKg - minKg)
 
-      // Subtle Y-axis labels (top & bottom)
       val topLabel = String.format(Locale.US, "%.1f", maxKg)
       val botLabel = String.format(Locale.US, "%.1f", minKg)
       canvas.drawText(topLabel, 0f, padTop + labelTextSize * 0.35f, labelPaint)
@@ -182,7 +193,6 @@ class DianaTrendWidgetProvider : AppWidgetProvider() {
       fun toY(kg: Double): Float =
         padTop + (1f - ((kg - minKg) / spanKg).toFloat()) * innerH
 
-      // Optional dashed target reference line if it falls inside the visible band
       if (targetKg != null && targetKg >= minKg && targetKg <= maxKg) {
         val goalY = toY(targetKg)
         val goalPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
@@ -198,7 +208,6 @@ class DianaTrendWidgetProvider : AppWidgetProvider() {
         canvas.drawPath(goalPath, goalPaint)
       }
 
-      // Soft emerald area gradient under trend curve
       val fillPath = Path()
       val linePath = Path()
       for (i in trendPoints.indices) {
@@ -230,17 +239,16 @@ class DianaTrendWidgetProvider : AppWidgetProvider() {
       }
       canvas.drawPath(fillPath, areaPaint)
 
-      // Muted scale dots
       val dotPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
         style = Paint.Style.FILL
         color = DOT_COLOR
       }
       val dotCount = min(scalePoints.size, trendPoints.size)
       for (i in 0 until dotCount) {
-        canvas.drawCircle(toX(i, dotCount), toY(scalePoints[i]), 3.5f, dotPaint)
+        val scaleKg = scalePoints[i] ?: continue
+        canvas.drawCircle(toX(i, trendPoints.size), toY(scaleKg), 3.5f, dotPaint)
       }
 
-      // Smooth emerald trend curve
       val linePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
         style = Paint.Style.STROKE
         strokeWidth = 4.8f
@@ -250,7 +258,6 @@ class DianaTrendWidgetProvider : AppWidgetProvider() {
       }
       canvas.drawPath(linePath, linePaint)
 
-      // Highlight latest trend point with subtle halo
       val lastX = toX(trendPoints.lastIndex, trendPoints.size)
       val lastY = toY(trendPoints.last())
       val haloPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {

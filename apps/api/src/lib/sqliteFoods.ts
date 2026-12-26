@@ -14,7 +14,6 @@ type SqliteFoodRow = {
   carbs_100g: number;
   serving_grams: number | null;
   serving_label: string | null;
-  scans_n: number;
 };
 
 export type SqliteFoodStats = {
@@ -45,8 +44,7 @@ const SEARCH_SQL = `
     f.fat_100g,
     f.carbs_100g,
     f.serving_grams,
-    f.serving_label,
-    f.scans_n
+    f.serving_label
   FROM foods_fts
   JOIN foods f ON f.rowid = foods_fts.rowid
   WHERE foods_fts MATCH ?
@@ -65,14 +63,13 @@ const BARCODE_SQL = `
     fat_100g,
     carbs_100g,
     serving_grams,
-    serving_label,
-    scans_n
+    serving_label
   FROM foods
   WHERE code = ?
   LIMIT 1
 `;
 
-export function resolveSqlitePath(explicitPath?: string): string {
+function resolveSqlitePath(explicitPath?: string): string {
   if (explicitPath) return explicitPath;
   const envPath = process.env.DIANA_OFF_SQLITE_PATH?.trim();
   if (envPath) return envPath;
@@ -209,9 +206,20 @@ export function lookupSqliteBarcode(
   const clean = barcode.replace(/\D/g, "");
   if (clean.length < 4) return { item: null, available: true };
 
+  // Match both 12-digit UPC-A and 0-prefixed 13-digit EAN-13 variants stored in Open Food Facts.
+  const candidates = [clean];
+  if (clean.length === 12) {
+    candidates.push(`0${clean}`);
+  } else if (clean.length === 13 && clean.startsWith("0")) {
+    candidates.push(clean.slice(1));
+  }
+
   try {
-    const row = entry.barcodeStmt.get(clean) as SqliteFoodRow | undefined;
-    return { item: row ? rowToFoodItem(row) : null, available: true };
+    for (const candidate of candidates) {
+      const row = entry.barcodeStmt.get(candidate) as SqliteFoodRow | undefined;
+      if (row) return { item: rowToFoodItem(row), available: true };
+    }
+    return { item: null, available: true };
   } catch {
     return { item: null, available: false };
   }

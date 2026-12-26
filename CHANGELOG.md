@@ -2,6 +2,7 @@
 
 ## Build 35 — unpushed
 
+- Fixed 46 bugs uncovered by a full-codebase audit (including pre-hydration AsyncStorage data-loss protection, serialized persistence writes, copied meal `mealId` remapping, offline SQLite search visibility on native when online search is off, meal unit cycling, EU 3-decimal CSV parsing, web CSV download Blob revocation, barcode scanner camera cleanup, and safe Python SQLite importer failure handling) and removed low-risk redundant code and comments across mobile, API, contracts, and native widgets.
 - Optimized build, lint, typecheck, deploy, and database compute: defaulted local Android APK builds to `arm64-v8a` with Gradle build caching & 4 GB heap (`withAndroidBuildPerf`), enabled incremental ESLint/TypeScript/Prettier caches and fixed mobile ESLint ignores (`.expo/**`, `dist/**`), parallelized workspace quality gates (`scripts/run-workspaces.mjs`), added compute guardrails to `AGENTS.md`, enabled Next.js `output: "standalone"` with GitHub Pages path filters, and added DuckDB RAM/thread caps plus SQLite prepared statement caching.
 - Fixed Nutrition Label OCR losing the scanned EAN barcode when switching via the top **Barcode | Label** toggle, and made the **Linked Barcode (EAN)** field always visible in Custom Food.
 - Removed the compact **Quick Plan Another Frequent Meal** bar from the Food Log timeline in favor of the **"What Should I Eat?"** sparkle button, and moved **Partially Logged** / **Fasting Day** toggles to the bottom of the timeline.

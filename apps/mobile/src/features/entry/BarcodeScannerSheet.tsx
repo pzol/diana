@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useRef, useState, type ComponentRef } from "react";
+import { useEffect, useRef, useState, type ComponentRef } from "react";
 import { ActivityIndicator, Platform, View } from "react-native";
 import { CameraView, useCameraPermissions, type BarcodeScanningResult } from "expo-camera";
 import {
@@ -149,7 +149,8 @@ function WebCameraScanner({
     const start = async () => {
       try {
         const nav = globalThis.navigator as Navigator | undefined;
-        if (!nav?.mediaDevices?.getUserMedia) {
+        const DetectorCtor = (globalThis as unknown as WebBarcodeWindow).BarcodeDetector;
+        if (!nav?.mediaDevices?.getUserMedia || !DetectorCtor) {
           setStatus("unsupported");
           return;
         }
@@ -159,11 +160,16 @@ function WebCameraScanner({
         });
         if (cancelled) {
           stream.getTracks().forEach((t) => t.stop());
+          stream = null;
           return;
         }
         const doc = (globalThis as { document?: Document }).document;
         const container = videoContainerRef.current as unknown as HTMLElement | null;
-        if (!doc || !container) return;
+        if (!doc || !container) {
+          stream.getTracks().forEach((t) => t.stop());
+          stream = null;
+          return;
+        }
 
         videoEl = doc.createElement("video");
         videoEl.srcObject = stream;
@@ -177,12 +183,8 @@ function WebCameraScanner({
         container.innerHTML = "";
         container.appendChild(videoEl);
         await videoEl.play();
+        if (cancelled) return;
 
-        const DetectorCtor = (globalThis as unknown as WebBarcodeWindow).BarcodeDetector;
-        if (!DetectorCtor) {
-          setStatus("unsupported");
-          return;
-        }
         const detector = new DetectorCtor({
           formats: ["ean_13", "ean_8", "upc_a", "upc_e", "code_128"],
         });
@@ -201,6 +203,15 @@ function WebCameraScanner({
             });
         }, 350);
       } catch (err) {
+        if (stream) {
+          stream.getTracks().forEach((t) => t.stop());
+          stream = null;
+        }
+        if (videoEl) {
+          videoEl.srcObject = null;
+          videoEl.remove();
+          videoEl = null;
+        }
         if (!cancelled) {
           setErrorText(err instanceof Error ? err.message : "Camera access denied.");
           setStatus("error");
@@ -290,7 +301,14 @@ function BarcodeScannerSheetContent({
   >({ kind: "idle" });
 
   const lockedRef = useRef(false);
+  const lookupSeqRef = useRef(0);
   const autoRequestedPermRef = useRef(false);
+
+  useEffect(() => {
+    return () => {
+      lookupSeqRef.current += 1;
+    };
+  }, []);
 
   useEffect(() => {
     if (Platform.OS === "web") return;
@@ -300,31 +318,31 @@ function BarcodeScannerSheetContent({
     }
   }, [permission, requestPermission]);
 
-  const performLookup = useCallback(
-    async (rawCode: string) => {
-      const clean = rawCode.replace(/\D/g, "");
-      if (clean.length < 4 || lockedRef.current) return;
-      lockedRef.current = true;
-      setLookupState({ kind: "loading", code: clean });
+  const performLookup = async (rawCode: string, options?: { force?: boolean }) => {
+    const clean = rawCode.replace(/\D/g, "");
+    if (clean.length < 4 || (!options?.force && lockedRef.current)) return;
+    lockedRef.current = true;
+    const seq = ++lookupSeqRef.current;
+    setLookupState({ kind: "loading", code: clean });
 
-      const res = await lookupBarcodePolish(clean, { customFoods });
-      if (res.item) {
-        setLookupState({ kind: "found", code: clean, food: res.item });
-      } else {
-        setLookupState({
-          kind: "not-found",
-          code: clean,
-          message:
-            res.status === "degraded"
-              ? "Could not reach Polish food database right now."
-              : `No product found for barcode ${clean}.`,
-        });
-      }
-    },
-    [customFoods],
-  );
+    const res = await lookupBarcodePolish(clean, { customFoods });
+    if (lookupSeqRef.current !== seq) return;
+    if (res.item) {
+      setLookupState({ kind: "found", code: clean, food: res.item });
+    } else {
+      setLookupState({
+        kind: "not-found",
+        code: clean,
+        message:
+          res.status === "degraded"
+            ? "Could not reach Polish food database right now."
+            : `No product found for barcode ${clean}.`,
+      });
+    }
+  };
 
   const resetScan = () => {
+    lookupSeqRef.current += 1;
     lockedRef.current = false;
     setLookupState({ kind: "idle" });
   };
@@ -504,7 +522,6 @@ function BarcodeScannerSheetContent({
           </Card>
         ) : null}
 
-        {/* Manual EAN fallback right below camera */}
         <View style={st.manualRow}>
           <TextField
             label="Or enter EAN manually"
@@ -515,8 +532,7 @@ function BarcodeScannerSheetContent({
             clearable
             style={{ flex: 1 }}
             onSubmitEditing={() => {
-              lockedRef.current = false;
-              void performLookup(manualCode);
+              void performLookup(manualCode, { force: true });
             }}
           />
           <Button
@@ -525,8 +541,7 @@ function BarcodeScannerSheetContent({
             variant="secondary"
             disabled={manualCode.replace(/\D/g, "").length < 4}
             onPress={() => {
-              lockedRef.current = false;
-              void performLookup(manualCode);
+              void performLookup(manualCode, { force: true });
             }}
           />
         </View>

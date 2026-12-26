@@ -67,7 +67,6 @@ function widgetEntitlementsPlist() {
  *      to the generated Xcode project.
  */
 function withDianaWidget(config) {
-  // 1. Add App Group entitlement to main iOS app target.
   config = withEntitlementsPlist(config, (mod) => {
     const existing = Array.isArray(mod.modResults["com.apple.security.application-groups"])
       ? mod.modResults["com.apple.security.application-groups"]
@@ -78,13 +77,11 @@ function withDianaWidget(config) {
     return mod;
   });
 
-  // 1b. Enable iOS Live Activities in the main app Info.plist.
   config = withInfoPlist(config, (mod) => {
     mod.modResults.NSSupportsLiveActivities = true;
     return mod;
   });
 
-  // 2. Copy SwiftUI widget & Live Activity sources + Info.plist + entitlements into ios/DianaWidgetExtension/.
   config = withDangerousMod(config, [
     "ios",
     async (mod) => {
@@ -110,7 +107,6 @@ function withDianaWidget(config) {
     },
   ]);
 
-  // 3. Idempotently add or update the WidgetKit app extension target in the Xcode project.
   config = withXcodeProject(config, (mod) => {
     const xcodeProject = mod.modResults;
     const appBundleId = mod.ios?.bundleIdentifier || "app.diana.calories";

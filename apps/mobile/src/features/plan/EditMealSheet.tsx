@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useRef, useState, type ComponentRef } from "react";
-import { ActivityIndicator, Keyboard, ScrollView, View } from "react-native";
+import { ActivityIndicator, Keyboard, Platform, ScrollView, View } from "react-native";
 import {
   computeEntryNutrition,
   computeTotalGrams,
@@ -17,7 +17,6 @@ import {
   type FoodSource,
   type Hour,
   type RecentFood,
-  type RemoteSourceStatus,
   type SavedMeal,
   type SavedMealItem,
 } from "@diana/contracts";
@@ -207,8 +206,7 @@ function EditMealSheetContent({
   const [remoteState, setRemoteState] = useState<{
     forQuery: string;
     items: FoodItem[];
-    status: RemoteSourceStatus;
-  }>({ forQuery: "", items: [], status: "skipped" });
+  }>({ forQuery: "", items: [] });
   const [barcodeLoading, setBarcodeLoading] = useState(false);
   const [barcodeError, setBarcodeError] = useState<string | null>(null);
   const [scannerOpen, setScannerOpen] = useState(false);
@@ -216,20 +214,21 @@ function EditMealSheetContent({
 
   const trimmedQuery = searchQuery.trim();
   const looksLikeBarcode = /^\d{6,14}$/.test(trimmedQuery);
-  const shouldFetchRemote = onlineFoodDbEnabled && trimmedQuery.length >= 2 && !looksLikeBarcode;
+  const canQueryCatalog = Platform.OS !== "web" || onlineFoodDbEnabled;
+  const shouldFetchRemote = canQueryCatalog && trimmedQuery.length >= 2 && !looksLikeBarcode;
 
   useEffect(() => {
     if (!shouldFetchRemote) return;
     const seq = ++searchSeqRef.current;
     const activeQuery = trimmedQuery;
     const timer = setTimeout(() => {
-      void searchRemotePolishFoods(activeQuery, { enabled: true, limit: 12 }).then((res) => {
+      void searchRemotePolishFoods(activeQuery, { enabled: onlineFoodDbEnabled, limit: 12 }).then((res) => {
         if (searchSeqRef.current !== seq) return;
-        setRemoteState({ forQuery: activeQuery, items: res.items, status: res.status });
+        setRemoteState({ forQuery: activeQuery, items: res.items });
       });
     }, 220);
     return () => clearTimeout(timer);
-  }, [shouldFetchRemote, trimmedQuery]);
+  }, [shouldFetchRemote, trimmedQuery, onlineFoodDbEnabled]);
 
   const remoteLoading = shouldFetchRemote && remoteState.forQuery !== trimmedQuery;
 
@@ -293,7 +292,10 @@ function EditMealSheetContent({
       prev.map((item) => {
         if (item.id !== itemId) return item;
         const step = item.servingId === "g" ? 25 : 0.5;
-        const nextAmount = Math.max(step, Math.round((item.amount + direction * step) * 10) / 10);
+        const minAmount = item.servingId === "g" ? 1 : 0.1;
+        const rawNext = Math.round((item.amount + direction * step) * 10) / 10;
+        const nextAmount =
+          direction < 0 ? Math.min(item.amount, Math.max(minAmount, rawNext)) : Math.max(minAmount, rawNext);
         const ratio = item.amount > 0 ? nextAmount / item.amount : 1;
         return {
           ...item,
@@ -324,15 +326,16 @@ function EditMealSheetContent({
           seen.add(opt.id);
           options.push(opt);
         };
-        pushOpt({ id: item.servingId, label: item.servingLabel, grams: item.servingGrams });
         if (matchedFood) {
           for (const s of matchedFood.servings) pushOpt(s);
         }
         pushOpt({ id: "g", label: "g", grams: 1 });
+        pushOpt({ id: item.servingId, label: item.servingLabel, grams: item.servingGrams });
         if (options.length <= 1) return item;
 
         const currentIdx = options.findIndex((o) => o.id === item.servingId);
-        const nextOpt = options[(currentIdx + 1) % options.length]!;
+        const nextOpt = options[(currentIdx + 1) % options.length];
+        if (!nextOpt) return item;
         const converted = nextOpt.grams > 0 ? item.totalGrams / nextOpt.grams : item.amount;
         const nextAmount =
           nextOpt.id === "g" || nextOpt.label === "g"

@@ -86,14 +86,10 @@ const useSt = themedStyles((c) => ({
 }));
 
 function formatShortDate(dateKey: string): string {
-  try {
-    return parseDateKey(dateKey).toLocaleDateString("en-GB", {
-      day: "numeric",
-      month: "short",
-    });
-  } catch {
-    return dateKey;
-  }
+  return parseDateKey(dateKey).toLocaleDateString("en-GB", {
+    day: "numeric",
+    month: "short",
+  });
 }
 
 export function WeightTrendCard({
@@ -118,7 +114,7 @@ export function WeightTrendCard({
   const trend = useMemo(() => computeWeightTrend(weightEntries), [weightEntries]);
   const bfTrend = useMemo(() => computeBodyFatTrend(bodyFatEntries), [bodyFatEntries]);
 
-  const chartPoints = useMemo(() => trend.points.slice(-30), [trend.points]);
+  const chartPoints = trend.points.slice(-30);
 
   if (trend.latestScaleKg === null || trend.latestTrendKg === null || !trend.latestEntry) {
     return null;

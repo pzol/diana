@@ -20,8 +20,6 @@ import {
 import { findCustomFoodByBarcode } from "./customBarcodeMatch";
 import { getLocalSqliteFoodStats, lookupLocalSqliteBarcode, searchLocalSqliteFoods } from "./localSqliteFoods";
 
-export { findCustomFoodByBarcode };
-
 const OFF_PL_BASE = "https://pl.openfoodfacts.org";
 const OFF_SEARCH_BASE = "https://search.openfoodfacts.org/search";
 const USER_AGENT = "DianaCalorieTracker/1.0 (Expo Mobile)";
@@ -70,6 +68,19 @@ function toNum(value: unknown): number | null {
   return null;
 }
 
+function parseServingQuantity(product: OffProduct): number | null {
+  const direct = toNum(product.serving_quantity);
+  if (direct && direct >= 5 && direct <= 1500) return Math.round(direct);
+  if (typeof product.serving_size === "string") {
+    const match = /(\d+(?:[.,]\d+)?)\s*(?:g|ml)\b/i.exec(product.serving_size);
+    if (match?.[1]) {
+      const parsed = Number(match[1].replace(",", "."));
+      if (Number.isFinite(parsed) && parsed >= 5 && parsed <= 1500) return Math.round(parsed);
+    }
+  }
+  return null;
+}
+
 function mapOffProduct(product: OffProduct): FoodItem | null {
   const name =
     (typeof product.product_name_pl === "string" && product.product_name_pl.trim()) ||
@@ -90,10 +101,9 @@ function mapOffProduct(product: OffProduct): FoodItem | null {
   const brand = extractOffBrandOrStore(product.brands, product.stores, name);
 
   const servings: ServingOption[] = [{ id: "g", label: "g", grams: 1 }];
-  const servingQty = toNum(product.serving_quantity);
-  if (servingQty && servingQty >= 5 && servingQty <= 1500) {
-    const rounded = Math.round(servingQty);
-    servings.push({ id: "porcja", label: `porcja (${rounded} g)`, grams: rounded });
+  const servingQty = parseServingQuantity(product);
+  if (servingQty) {
+    servings.push({ id: "porcja", label: `porcja (${servingQty} g)`, grams: servingQty });
   }
 
   return {
@@ -281,7 +291,7 @@ export async function lookupBarcodePolish(
   const controller = new AbortController();
   const timer = setTimeout(() => controller.abort(), 5000);
   try {
-    const fields = "code,product_name,product_name_pl,brands,nutriments,serving_size,serving_quantity";
+    const fields = "code,product_name,product_name_pl,brands,stores,nutriments,serving_size,serving_quantity";
     const res = await fetch(`${OFF_PL_BASE}/api/v2/product/${encodeURIComponent(clean)}.json?fields=${fields}`, {
       signal: controller.signal,
       headers: offRequestHeaders(),
@@ -325,7 +335,6 @@ export async function getPolishFoodDatabaseStats(options?: {
   const forceRefresh = Boolean(options?.forceRefresh);
   const onlineEnabled = options?.onlineEnabled ?? true;
 
-  // 1. On native APK (Android/iOS), inspect the bundled on-device SQLite database first.
   if (Platform.OS !== "web") {
     try {
       const stats = await getLocalSqliteFoodStats(forceRefresh);
@@ -345,7 +354,6 @@ export async function getPolishFoodDatabaseStats(options?: {
     }
   }
 
-  // 2. Check @diana/api BFF /api/health (only when online DB is enabled).
   const apiBase = resolveApiBaseUrl();
   if (onlineEnabled && !shouldSkipLocalBff(apiBase)) {
     try {

@@ -77,4 +77,56 @@ describe("SQLite FTS5 Polish food search", () => {
     expect(res.item?.brand).toBe("Piątnica");
     expect(res.item?.defaultServingId).toBe("porcja");
   });
+
+  it("matches equivalent 12-digit UPC-A and 0-prefixed 13-digit EAN-13 barcodes", () => {
+    const upcDir = mkdtempSync(path.join(os.tmpdir(), "diana-off-upc-test-"));
+    const upcDbPath = path.join(upcDir, "openfoodfacts-pl.sqlite");
+    const db = new DatabaseSync(upcDbPath);
+    db.exec(`
+      CREATE TABLE meta (key TEXT PRIMARY KEY, value TEXT NOT NULL);
+      CREATE TABLE foods (
+        rowid INTEGER PRIMARY KEY,
+        code TEXT NOT NULL UNIQUE,
+        name TEXT NOT NULL,
+        brand TEXT,
+        category TEXT,
+        name_norm TEXT NOT NULL,
+        brand_norm TEXT NOT NULL,
+        kcal_100g REAL NOT NULL,
+        protein_100g REAL NOT NULL,
+        fat_100g REAL NOT NULL,
+        carbs_100g REAL NOT NULL,
+        serving_grams REAL,
+        serving_label TEXT,
+        scans_n INTEGER NOT NULL DEFAULT 0,
+        completeness REAL NOT NULL DEFAULT 0
+      );
+      CREATE VIRTUAL TABLE foods_fts USING fts5(
+        name_norm, brand_norm, code, content='foods', content_rowid='rowid', tokenize='unicode61'
+      );
+      INSERT INTO foods (
+        code, name, brand, category, name_norm, brand_norm,
+        kcal_100g, protein_100g, fat_100g, carbs_100g, serving_grams, serving_label, scans_n
+      ) VALUES
+        ('012345678905', 'Masło orzechowe UPC', 'Sante', 'Smarowidła', 'maslo orzechowe upc', 'sante', 590, 26, 48, 12, 20, 'porcja (20 g)', 100),
+        ('0098765432109', 'Batony owsiane EAN', 'Bakalland', 'Przekąski', 'batony owsiane ean', 'bakalland', 420, 8, 15, 62, 40, 'porcja (40 g)', 80);
+      INSERT INTO foods_fts(foods_fts) VALUES('rebuild');
+    `);
+    db.close();
+
+    try {
+      const viaEan13 = lookupSqliteBarcode("0012345678905", upcDbPath);
+      expect(viaEan13.available).toBe(true);
+      expect(viaEan13.item?.name).toBe("Masło orzechowe UPC");
+      expect(viaEan13.item?.barcode).toBe("012345678905");
+
+      const viaUpcA = lookupSqliteBarcode("098765432109", upcDbPath);
+      expect(viaUpcA.available).toBe(true);
+      expect(viaUpcA.item?.name).toBe("Batony owsiane EAN");
+      expect(viaUpcA.item?.barcode).toBe("0098765432109");
+    } finally {
+      closeSqliteCaches();
+      rmSync(upcDir, { recursive: true, force: true });
+    }
+  });
 });

@@ -15,14 +15,17 @@ from __future__ import annotations
 import argparse
 import csv
 import datetime as dt
+import math
 import os
 import re
 import sqlite3
 import subprocess
 import sys
+import tempfile
 import time
 import unicodedata
 import urllib.error
+import urllib.parse
 import urllib.request
 from pathlib import Path
 from typing import Iterable
@@ -70,12 +73,14 @@ def parse_float(value: object) -> float | None:
     if value is None:
         return None
     if isinstance(value, (int, float)):
-        return float(value)
+        parsed = float(value)
+        return parsed if math.isfinite(parsed) else None
     text = str(value).strip().replace(",", ".")
     if not text:
         return None
     try:
-        return float(text)
+        parsed = float(text)
+        return parsed if math.isfinite(parsed) else None
     except ValueError:
         return None
 
@@ -207,17 +212,26 @@ def iter_parquet_rows(
 def iter_csv_gz_rows(source: str, country: str, limit: int) -> Iterable[tuple[object, ...]]:
     """Stream official Open Food Facts tab-separated CSV.gz dump directly into Python without extra disk space."""
     is_url = source.startswith("http://") or source.startswith("https://")
+    curl_stderr = tempfile.TemporaryFile() if is_url else None
+    gzip_stderr = tempfile.TemporaryFile()
+
+    def read_stderr(fh: tempfile._TemporaryFileWrapper[bytes] | object | None) -> str:
+        if fh is None:
+            return ""
+        fh.seek(0)  # type: ignore[attr-defined]
+        return fh.read().decode("utf-8", errors="replace").strip()  # type: ignore[attr-defined]
+
     if is_url:
         curl_proc = subprocess.Popen(
             ["curl", "-sSL", "--fail", "--retry", "3", source],
             stdout=subprocess.PIPE,
-            stderr=subprocess.PIPE,
+            stderr=curl_stderr,
         )
         gzip_proc = subprocess.Popen(
             ["gzip", "-dc"],
             stdin=curl_proc.stdout,
             stdout=subprocess.PIPE,
-            stderr=subprocess.PIPE,
+            stderr=gzip_stderr,
             text=True,
             encoding="utf-8",
             errors="replace",
@@ -229,43 +243,79 @@ def iter_csv_gz_rows(source: str, country: str, limit: int) -> Iterable[tuple[ob
         gzip_proc = subprocess.Popen(
             ["gzip", "-dc", source],
             stdout=subprocess.PIPE,
-            stderr=subprocess.PIPE,
+            stderr=gzip_stderr,
             text=True,
             encoding="utf-8",
             errors="replace",
         )
 
-    assert gzip_proc.stdout is not None
-    reader = csv.reader(gzip_proc.stdout, delimiter="\t")
-    header = next(reader, None)
-    if not header:
-        raise RuntimeError("Empty Open Food Facts CSV stream")
-
-    col = {name: idx for idx, name in enumerate(header)}
-    idx_code = col["code"]
-    idx_name = col["product_name"]
-    idx_brands = col["brands"]
-    idx_cats = col["categories"]
-    idx_countries = col["countries_tags"]
-    idx_serving_size = col["serving_size"]
-    idx_serving_qty = col["serving_quantity"]
-    idx_scans = col["unique_scans_n"]
-    idx_complete = col["completeness"]
-    idx_kcal = col["energy-kcal_100g"]
-    idx_kj = col["energy_100g"]
-    idx_protein = col["proteins_100g"]
-    idx_fat = col["fat_100g"]
-    idx_carbs = col["carbohydrates_100g"]
-
-    country_lower = country.lower()
-    is_poland = country_lower == "en:poland"
-    is_all = country_lower == "all"
-
-    yielded = 0
-    scanned = 0
-    t0 = time.time()
+    stopped_early = False
+    completed_stream = False
+    gzip_rc = 0
+    curl_rc = 0
+    gzip_err = ""
+    curl_err = ""
 
     try:
+        assert gzip_proc.stdout is not None
+        reader = csv.reader(gzip_proc.stdout, delimiter="\t")
+        header = next(reader, None)
+        if not header:
+            gzip_proc.stdout.close()
+            gzip_rc = gzip_proc.wait()
+            curl_rc = curl_proc.wait() if curl_proc is not None else 0
+            details = "; ".join(
+                part
+                for part in (
+                    f"curl exit {curl_rc}: {read_stderr(curl_stderr) or 'no stderr'}"
+                    if curl_proc is not None and curl_rc != 0
+                    else "",
+                    f"gzip exit {gzip_rc}: {read_stderr(gzip_stderr) or 'no stderr'}" if gzip_rc != 0 else "",
+                )
+                if part
+            )
+            raise RuntimeError(f"Empty Open Food Facts CSV stream{f' ({details})' if details else ''}")
+
+        col = {name: idx for idx, name in enumerate(header)}
+        idx_code = col["code"]
+        idx_name = col["product_name"]
+        idx_brands = col["brands"]
+        idx_cats = col["categories"]
+        idx_countries = col["countries_tags"]
+        idx_serving_size = col["serving_size"]
+        idx_serving_qty = col["serving_quantity"]
+        idx_scans = col["unique_scans_n"]
+        idx_complete = col["completeness"]
+        idx_kcal = col["energy-kcal_100g"]
+        idx_kj = col["energy_100g"]
+        idx_protein = col["proteins_100g"]
+        idx_fat = col["fat_100g"]
+        idx_carbs = col["carbohydrates_100g"]
+        max_col_idx = max(
+            idx_code,
+            idx_name,
+            idx_brands,
+            idx_cats,
+            idx_countries,
+            idx_serving_size,
+            idx_serving_qty,
+            idx_scans,
+            idx_complete,
+            idx_kcal,
+            idx_kj,
+            idx_protein,
+            idx_fat,
+            idx_carbs,
+        )
+
+        country_lower = country.lower()
+        is_poland = country_lower == "en:poland"
+        is_all = country_lower == "all"
+
+        yielded = 0
+        scanned = 0
+        t0 = time.time()
+
         for row in reader:
             scanned += 1
             if scanned % 500_000 == 0:
@@ -273,7 +323,7 @@ def iter_csv_gz_rows(source: str, country: str, limit: int) -> Iterable[tuple[ob
                     f"[off-import] Scanned {scanned:,} global rows -> matched {yielded:,} Polish products ({time.time() - t0:.1f}s)",
                     flush=True,
                 )
-            if len(row) <= idx_protein:
+            if len(row) <= max_col_idx:
                 continue
 
             code = row[idx_code].strip()
@@ -297,7 +347,7 @@ def iter_csv_gz_rows(source: str, country: str, limit: int) -> Iterable[tuple[ob
                 kj = parse_float(row[idx_kj])
                 if kj is not None:
                     kcal = kj / 4.184
-            if kcal is None or kcal < 0 or kcal > 1000:
+            if kcal is None or not (0 <= kcal <= 1000):
                 continue
 
             protein = parse_float(row[idx_protein]) or 0.0
@@ -325,12 +375,34 @@ def iter_csv_gz_rows(source: str, country: str, limit: int) -> Iterable[tuple[ob
             )
             yielded += 1
             if limit > 0 and yielded >= limit:
+                stopped_early = True
                 break
+        completed_stream = not stopped_early
     finally:
-        gzip_proc.stdout.close()
-        gzip_proc.terminate()
-        if curl_proc is not None:
-            curl_proc.terminate()
+        if gzip_proc.stdout is not None and not gzip_proc.stdout.closed:
+            gzip_proc.stdout.close()
+        if completed_stream:
+            gzip_rc = gzip_proc.wait()
+            curl_rc = curl_proc.wait() if curl_proc is not None else 0
+            gzip_err = read_stderr(gzip_stderr)
+            curl_err = read_stderr(curl_stderr)
+        else:
+            if gzip_proc.poll() is None:
+                gzip_proc.terminate()
+            if curl_proc is not None and curl_proc.poll() is None:
+                curl_proc.terminate()
+            gzip_proc.wait()
+            if curl_proc is not None:
+                curl_proc.wait()
+        gzip_stderr.close()
+        if curl_stderr is not None:
+            curl_stderr.close()
+
+    if completed_stream:
+        if curl_proc is not None and curl_rc != 0:
+            raise RuntimeError(f"curl failed with exit code {curl_rc}: {curl_err or 'no stderr'}")
+        if gzip_rc != 0:
+            raise RuntimeError(f"gzip failed with exit code {gzip_rc}: {gzip_err or 'no stderr'}")
 
 
 def main() -> int:
@@ -377,10 +449,16 @@ def main() -> int:
     source = args.source.strip()
 
     if mode == "auto":
-        if source.endswith(".csv.gz"):
-            mode = "csv"
-        elif source.endswith(".parquet"):
-            mode = "parquet"
+        if source:
+            source_path = urllib.parse.urlparse(source).path.lower() if "://" in source else source.lower()
+            if source_path.endswith(".csv.gz") or source_path.endswith(".tsv.gz"):
+                mode = "csv"
+            elif source_path.endswith(".parquet"):
+                mode = "parquet"
+            else:
+                parser.error(
+                    f"Cannot infer --format for custom --source '{source}'; pass --format parquet or --format csv"
+                )
         else:
             try:
                 resolve_redirect_once(HF_PARQUET_URL)
@@ -426,7 +504,6 @@ def main() -> int:
           completeness REAL NOT NULL DEFAULT 0
         );
 
-        CREATE INDEX idx_foods_code ON foods(code);
         CREATE INDEX idx_foods_scans ON foods(scans_n DESC);
 
         CREATE VIRTUAL TABLE foods_fts USING fts5(
@@ -456,6 +533,23 @@ def main() -> int:
     seen_codes: set[str] = set()
     batch: list[tuple[object, ...]] = []
     batch_size = 5000
+
+    def flush_batch() -> None:
+        nonlocal inserted
+        if not batch:
+            return
+        conn.executemany(
+            """
+            INSERT OR IGNORE INTO foods (
+              code, name, brand, category, name_norm, brand_norm,
+              kcal_100g, protein_100g, fat_100g, carbs_100g,
+              serving_grams, serving_label, scans_n, completeness
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+            """,
+            batch,
+        )
+        inserted += len(batch)
+        batch.clear()
 
     for row in row_iter:
         (
@@ -510,34 +604,11 @@ def main() -> int:
         )
 
         if len(batch) >= batch_size:
-            conn.executemany(
-                """
-                INSERT OR IGNORE INTO foods (
-                  code, name, brand, category, name_norm, brand_norm,
-                  kcal_100g, protein_100g, fat_100g, carbs_100g,
-                  serving_grams, serving_label, scans_n, completeness
-                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-                """,
-                batch,
-            )
-            inserted += len(batch)
-            batch.clear()
+            flush_batch()
             if inserted % 25000 < batch_size:
                 print(f"[off-import] Inserted {inserted:,} Polish products ({time.time() - t0:.1f}s)...", flush=True)
 
-    if batch:
-        conn.executemany(
-            """
-            INSERT OR IGNORE INTO foods (
-              code, name, brand, category, name_norm, brand_norm,
-              kcal_100g, protein_100g, fat_100g, carbs_100g,
-              serving_grams, serving_label, scans_n, completeness
-            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-            """,
-            batch,
-        )
-        inserted += len(batch)
-        batch.clear()
+    flush_batch()
 
     print(f"[off-import] Building FTS5 index for {inserted:,} products...", flush=True)
     conn.execute("INSERT INTO foods_fts(foods_fts) VALUES('rebuild');")

@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import { describe, it } from "node:test";
 import * as fc from "fast-check";
 import { computeGoalPlan, daysBetweenDateKeys, goalDirectionLabel } from "./goalPlanner";
+import { shiftDateKey } from "./nutrition";
 import { GoalPlanSchema } from "./schemas";
 
 describe("Weight & Calorie Goal Planner", () => {
@@ -81,14 +82,10 @@ describe("Weight & Calorie Goal Planner", () => {
         fc.constantFrom("high-protein" as const, "balanced" as const, "low-carb" as const, "high-carb" as const),
         fc.constantFrom("sedentary" as const, "light" as const, "moderate" as const, "active" as const),
         (curr, tgt, offsetDays, priority, activityLevel) => {
-          const base = new Date(2026, 11, 20 + offsetDays);
-          const y = base.getFullYear();
-          const m = String(base.getMonth() + 1).padStart(2, "0");
-          const d = String(base.getDate()).padStart(2, "0");
           const plan = computeGoalPlan({
             currentWeightKg: curr,
             targetWeightKg: tgt,
-            targetDate: `${y}-${m}-${d}`,
+            targetDate: shiftDateKey("2026-12-20", offsetDays),
             todayKey: "2026-12-20",
             priority,
             activityLevel,

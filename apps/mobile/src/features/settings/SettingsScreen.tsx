@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import { PermissionsAndroid, Platform, ScrollView, Switch, TextInput, View } from "react-native";
 import Constants from "expo-constants";
 import {
@@ -108,11 +108,6 @@ const useSt = themedStyles((c) => ({
     borderColor: c.primary,
     backgroundColor: c.primarySoft,
   },
-  priorityGrid: {
-    flexDirection: "row",
-    flexWrap: "wrap",
-    gap: space.xs,
-  },
   priorityTile: {
     flexBasis: "48%",
     flexGrow: 1,
@@ -123,10 +118,6 @@ const useSt = themedStyles((c) => ({
     borderColor: c.border,
     backgroundColor: c.surfaceMuted,
     gap: 2,
-  },
-  priorityTileActive: {
-    borderColor: c.primary,
-    backgroundColor: c.primarySoft,
   },
   previewBox: {
     borderRadius: radius.md,
@@ -176,14 +167,6 @@ const useSt = themedStyles((c) => ({
     height: 1,
     backgroundColor: c.border,
   },
-  importSummaryBox: {
-    borderRadius: radius.md,
-    padding: space.md,
-    backgroundColor: c.surfaceMuted,
-    borderWidth: 1,
-    borderColor: c.border,
-    gap: space.xs,
-  },
   pasteInput: {
     minHeight: 140,
     maxHeight: 240,
@@ -197,12 +180,6 @@ const useSt = themedStyles((c) => ({
     textAlignVertical: "top",
   },
 }));
-
-function formatCount(n: number): string {
-  return Math.round(n)
-    .toString()
-    .replace(/\B(?=(\d{3})+(?!\d))/g, " ");
-}
 
 function formatDbTimestamp(iso: string | null): string {
   if (!iso) return "Bundled";
@@ -416,7 +393,7 @@ function GoalPlannerCard({
 
       <View style={{ gap: space.xs }}>
         <Text variant="label">Macro Priority</Text>
-        <View style={st.priorityGrid}>
+        <View style={st.chipWrap}>
           {GOAL_PRIORITIES.map((id) => {
             const meta = GOAL_PRIORITY_META[id];
             const active = priority === id;
@@ -426,7 +403,7 @@ function GoalPlannerCard({
                 label={`Macro priority ${meta.label}`}
                 selected={active}
                 onPress={() => setPriority(id)}
-                style={[st.priorityTile, active ? st.priorityTileActive : null]}
+                style={[st.priorityTile, active ? st.chipActive : null]}
               >
                 <Text variant="smallStrong" color={active ? "primary" : "text"}>
                   {meta.label}
@@ -687,7 +664,7 @@ function ImportExportCsvCard({ entries }: { entries: readonly FoodEntry[] }) {
       if (result.ok) {
         setNotice({
           tone: "success",
-          text: `Exported ${formatCount(exported.rowCount)} entries (${rangeLabel}) to ${filename}.`,
+          text: `Exported ${formatKcal(exported.rowCount)} entries (${rangeLabel}) to ${filename}.`,
         });
       } else if (!result.cancelled) {
         setNotice({ tone: "error", text: result.message });
@@ -724,7 +701,7 @@ function ImportExportCsvCard({ entries }: { entries: readonly FoodEntry[] }) {
         : " (kept existing logs)";
     setNotice({
       tone: "success",
-      text: `Imported ${formatCount(summary.importedCount)} entries across ${summary.importedDays} ${
+      text: `Imported ${formatKcal(summary.importedCount)} entries across ${summary.importedDays} ${
         summary.importedDays === 1 ? "day" : "days"
       }${clearedSuffix}.`,
     });
@@ -751,7 +728,7 @@ function ImportExportCsvCard({ entries }: { entries: readonly FoodEntry[] }) {
         setWebExport(null);
         setNotice({
           tone: "success",
-          text: `Shared ${formatCount(webExport.rowCount)} entries (${webExport.rangeLabel}).`,
+          text: `Shared ${formatKcal(webExport.rowCount)} entries (${webExport.rangeLabel}).`,
         });
       } else if (!res.cancelled) {
         setWebExportError(res.message);
@@ -771,7 +748,7 @@ function ImportExportCsvCard({ entries }: { entries: readonly FoodEntry[] }) {
         setWebExport(null);
         setNotice({
           tone: "success",
-          text: `Copied ${formatCount(webExport.rowCount)} CSV rows (${webExport.rangeLabel}) to clipboard.`,
+          text: `Copied ${formatKcal(webExport.rowCount)} CSV rows (${webExport.rangeLabel}) to clipboard.`,
         });
       } else {
         setWebExportError("Could not copy CSV to clipboard.");
@@ -874,9 +851,9 @@ function ImportExportCsvCard({ entries }: { entries: readonly FoodEntry[] }) {
       >
         {webExport ? (
           <ScrollView contentContainerStyle={{ padding: space.lg, gap: space.md }}>
-            <View style={st.importSummaryBox}>
+            <View style={st.dbStatsBox}>
               <Text variant="bodyStrong" tabular>
-                {formatCount(webExport.rowCount)} entries across {webExport.dayCount}{" "}
+                {formatKcal(webExport.rowCount)} entries across {webExport.dayCount}{" "}
                 {webExport.dayCount === 1 ? "day" : "days"} ({webExport.rangeLabel})
               </Text>
               <Text variant="small" color="textMuted">
@@ -901,7 +878,7 @@ function ImportExportCsvCard({ entries }: { entries: readonly FoodEntry[] }) {
                   setWebExport(null);
                   setNotice({
                     tone: "success",
-                    text: `Exported ${formatCount(rowCount)} entries (${rangeLabel}) to ${filename}.`,
+                    text: `Exported ${formatKcal(rowCount)} entries (${rangeLabel}) to ${filename}.`,
                   });
                 }}
               />
@@ -976,9 +953,9 @@ function ImportExportCsvCard({ entries }: { entries: readonly FoodEntry[] }) {
       >
         {pendingImport ? (
           <ScrollView contentContainerStyle={{ padding: space.lg, gap: space.md }}>
-            <View style={st.importSummaryBox}>
+            <View style={st.dbStatsBox}>
               <Text variant="bodyStrong" tabular>
-                {formatCount(pendingImport.parsed.rows.length)} entries across {pendingImport.parsed.dates.length}{" "}
+                {formatKcal(pendingImport.parsed.rows.length)} entries across {pendingImport.parsed.dates.length}{" "}
                 {pendingImport.parsed.dates.length === 1 ? "day" : "days"}
               </Text>
               {pendingImport.parsed.minDate && pendingImport.parsed.maxDate ? (
@@ -1068,8 +1045,9 @@ export function SettingsScreen() {
   const [liveActivityNotice, setLiveActivityNotice] = useState<string | null>(null);
   const [liveActivityBusy, setLiveActivityBusy] = useState(false);
   const dbReqSeqRef = useRef(0);
+  const dbRefreshSeqRef = useRef(0);
 
-  const handleToggleLiveActivity = useCallback(async (nextValue: boolean) => {
+  const handleToggleLiveActivity = async (nextValue: boolean) => {
     setLiveActivityBusy(true);
     setLiveActivityNotice(null);
     try {
@@ -1093,10 +1071,11 @@ export function SettingsScreen() {
     } finally {
       setLiveActivityBusy(false);
     }
-  }, []);
+  };
 
-  const handleRefreshFoodDb = useCallback(async () => {
+  const handleRefreshFoodDb = async () => {
     const seq = ++dbReqSeqRef.current;
+    const refreshSeq = ++dbRefreshSeqRef.current;
     setDbRefreshing(true);
     try {
       const next = await getPolishFoodDatabaseStats({
@@ -1107,11 +1086,11 @@ export function SettingsScreen() {
         setDbStatus(next);
       }
     } finally {
-      if (dbReqSeqRef.current === seq) {
+      if (dbRefreshSeqRef.current === refreshSeq) {
         setDbRefreshing(false);
       }
     }
-  }, [state.onlineFoodDbEnabled]);
+  };
 
   useEffect(() => {
     const seq = ++dbReqSeqRef.current;
@@ -1123,13 +1102,15 @@ export function SettingsScreen() {
     });
     return () => {
       dbReqSeqRef.current += 1;
+      dbRefreshSeqRef.current += 1;
+      setDbRefreshing(false);
     };
   }, [state.onlineFoodDbEnabled]);
 
   const totalDbCount = (dbStatus?.productCount ?? 0) + POLISH_FOOD_STAPLES.length + state.customFoods.length;
   const catalogCountLabel = dbStatus
     ? dbStatus.productCount > 0
-      ? `${formatCount(dbStatus.productCount)}${dbStatus.isCountExact ? "" : "+"}`
+      ? `${formatKcal(dbStatus.productCount)}${dbStatus.isCountExact ? "" : "+"}`
       : "0"
     : "…";
 
@@ -1235,7 +1216,7 @@ export function SettingsScreen() {
           <View style={st.rowBetween}>
             <Heading level={3}>Polish Food Database</Heading>
             <Badge
-              label={dbStatus ? `${formatCount(totalDbCount)}${dbStatus.isCountExact ? "" : "+"} foods` : "Checking…"}
+              label={dbStatus ? `${formatKcal(totalDbCount)}${dbStatus.isCountExact ? "" : "+"} foods` : "Checking…"}
               tone={dbStatus?.onlineReachable ? "primary" : "neutral"}
             />
           </View>

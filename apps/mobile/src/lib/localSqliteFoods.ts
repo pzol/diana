@@ -38,8 +38,13 @@ async function openAndVerifyDb(forceOverwrite: boolean): Promise<SQLiteDatabase>
     forceOverwrite,
   });
   const db = await openDatabaseAsync(DB_NAME, { useNewConnection: true });
-  await db.getFirstAsync<{ ok: number }>("SELECT 1 AS ok FROM foods LIMIT 1");
-  return db;
+  try {
+    await db.getFirstAsync<{ ok: number }>("SELECT 1 AS ok FROM foods LIMIT 1");
+    return db;
+  } catch (error) {
+    await db.closeAsync().catch(() => {});
+    throw error;
+  }
 }
 
 async function initNativeDb(forceOverwrite = false): Promise<SQLiteDatabase | null> {
@@ -137,7 +142,6 @@ export async function searchLocalSqliteFoods(query: string, limit = 20): Promise
   const normTokens = normalizePolish(query)
     .replace(/[^\p{L}\p{N}%]+/gu, " ")
     .split(/\s+/)
-    .map((t) => t.trim())
     .filter((t) => t.length > 0);
   if (normTokens.length === 0) return [];
 

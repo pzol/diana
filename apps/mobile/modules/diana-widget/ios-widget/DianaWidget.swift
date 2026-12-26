@@ -253,7 +253,6 @@ private struct DianaWidgetView: View {
 
   var body: some View {
     HStack(spacing: 12) {
-      // Left + Middle: Emerald calorie ring & color-coded macro progress bars
       Link(destination: foodLogUrl) {
         HStack(spacing: 12) {
           ZStack {
@@ -313,7 +312,6 @@ private struct DianaWidgetView: View {
         }
       }
 
-      // Right: 3 Separate Rounded-Square Action Tiles (Emerald Camera Scan in Middle)
       VStack(spacing: 6) {
         Link(destination: foodLogUrl) {
           Image(systemName: "fork.knife")
@@ -481,7 +479,7 @@ private struct DianaTrendWidgetView: View {
       parts.append(String(format: "Goal %.1f kg", target))
     }
     if !parts.isEmpty { return parts.joined(separator: " · ") }
-    return entry.weightTrendKg != nil ? "7d smoothed trend" : "Health Connect or manual"
+    return entry.weightTrendKg != nil ? "7d smoothed trend" : "Apple Health or manual"
   }
 
   var body: some View {
@@ -566,7 +564,31 @@ struct DianaTrendWidget: Widget {
 }
 
 #if canImport(ActivityKit)
-@available(iOSApplicationExtension 16.2, *)
+private extension DianaLiveActivityAttributes.ContentState {
+  var remainingKcal: Int {
+    kcalTarget - kcal
+  }
+
+  func statusColor(isStale: Bool) -> Color {
+    if isStale { return Color(hex: 0x94A3B8) }
+    if kcalTarget <= 0 || remainingKcal >= 0 { return Color(hex: 0x10B981) }
+    return Color(hex: 0xF59E0B)
+  }
+
+  func statusLabel(isStale: Bool, compact: Bool = false) -> String {
+    if isStale {
+      return compact ? "Stale" : "Yesterday · open Diana"
+    }
+    if kcalTarget <= 0 {
+      return compact ? "—" : "No target"
+    }
+    if remainingKcal >= 0 {
+      return compact ? "\(remainingKcal) left" : "\(remainingKcal) kcal left"
+    }
+    return "\(abs(remainingKcal)) over"
+  }
+}
+
 private struct LiveActivityMacroPill: View {
   let label: String
   let grams: Int
@@ -601,38 +623,48 @@ private struct LiveActivityMacroPill: View {
   }
 }
 
-@available(iOSApplicationExtension 16.2, *)
+private struct LiveActivityMacroRow: View {
+  let state: DianaLiveActivityAttributes.ContentState
+
+  var body: some View {
+    HStack(spacing: 10) {
+      LiveActivityMacroPill(
+        label: "P",
+        grams: state.protein,
+        target: state.proteinTarget,
+        pct: state.proteinPct,
+        accent: Color(hex: 0xF43F5E)
+      )
+      LiveActivityMacroPill(
+        label: "F",
+        grams: state.fat,
+        target: state.fatTarget,
+        pct: state.fatPct,
+        accent: Color(hex: 0xF59E0B)
+      )
+      LiveActivityMacroPill(
+        label: "C",
+        grams: state.carbs,
+        target: state.carbsTarget,
+        pct: state.carbsPct,
+        accent: Color(hex: 0x38BDF8)
+      )
+    }
+  }
+}
+
 private struct DianaLiveActivityLockScreenView: View {
   let state: DianaLiveActivityAttributes.ContentState
   let isStale: Bool
 
-  private let emerald = Color(hex: 0x10B981)
-  private let amber = Color(hex: 0xF59E0B)
-  private let rose = Color(hex: 0xF43F5E)
-  private let sky = Color(hex: 0x38BDF8)
   private let muted = Color(hex: 0x94A3B8)
 
-  private var remaining: Int {
-    state.kcalTarget - state.kcal
-  }
-
   private var barColor: Color {
-    if isStale { return muted }
-    if state.kcalTarget <= 0 { return emerald }
-    return remaining >= 0 ? emerald : amber
+    state.statusColor(isStale: isStale)
   }
 
   private var statusLabel: String {
-    if isStale {
-      return "Yesterday · open Diana"
-    }
-    if state.kcalTarget <= 0 {
-      return "No target"
-    }
-    if remaining >= 0 {
-      return "\(remaining) kcal left"
-    }
-    return "\(abs(remaining)) over"
+    state.statusLabel(isStale: isStale)
   }
 
   var body: some View {
@@ -676,29 +708,7 @@ private struct DianaLiveActivityLockScreenView: View {
       }
       .frame(height: 6)
 
-      HStack(spacing: 10) {
-        LiveActivityMacroPill(
-          label: "P",
-          grams: state.protein,
-          target: state.proteinTarget,
-          pct: state.proteinPct,
-          accent: rose
-        )
-        LiveActivityMacroPill(
-          label: "F",
-          grams: state.fat,
-          target: state.fatTarget,
-          pct: state.fatPct,
-          accent: amber
-        )
-        LiveActivityMacroPill(
-          label: "C",
-          grams: state.carbs,
-          target: state.carbsTarget,
-          pct: state.carbsPct,
-          accent: sky
-        )
-      }
+      LiveActivityMacroRow(state: state)
     }
     .padding(.horizontal, 16)
     .padding(.vertical, 14)
@@ -707,7 +717,6 @@ private struct DianaLiveActivityLockScreenView: View {
   }
 }
 
-@available(iOSApplicationExtension 16.2, *)
 struct DianaCaloriesLiveActivity: Widget {
   var body: some WidgetConfiguration {
     ActivityConfiguration(for: DianaLiveActivityAttributes.self) { context in
@@ -715,13 +724,8 @@ struct DianaCaloriesLiveActivity: Widget {
         .activityBackgroundTint(Color(hex: 0x10161F))
         .activitySystemActionForegroundColor(Color(hex: 0x10B981))
     } dynamicIsland: { context in
-      let remaining = context.state.kcalTarget - context.state.kcal
-      let barColor: Color = context.isStale
-        ? Color(hex: 0x94A3B8)
-        : (context.state.kcalTarget <= 0 || remaining >= 0 ? Color(hex: 0x10B981) : Color(hex: 0xF59E0B))
-      let trailingLabel: String = context.isStale
-        ? "Stale"
-        : (context.state.kcalTarget <= 0 ? "—" : (remaining >= 0 ? "\(remaining) left" : "\(abs(remaining)) over"))
+      let barColor = context.state.statusColor(isStale: context.isStale)
+      let trailingLabel = context.state.statusLabel(isStale: context.isStale, compact: true)
       return DynamicIsland {
         DynamicIslandExpandedRegion(.leading) {
           VStack(alignment: .leading, spacing: 2) {
@@ -742,30 +746,8 @@ struct DianaCaloriesLiveActivity: Widget {
             .monospacedDigit()
         }
         DynamicIslandExpandedRegion(.bottom) {
-          HStack(spacing: 10) {
-            LiveActivityMacroPill(
-              label: "P",
-              grams: context.state.protein,
-              target: context.state.proteinTarget,
-              pct: context.state.proteinPct,
-              accent: Color(hex: 0xF43F5E)
-            )
-            LiveActivityMacroPill(
-              label: "F",
-              grams: context.state.fat,
-              target: context.state.fatTarget,
-              pct: context.state.fatPct,
-              accent: Color(hex: 0xF59E0B)
-            )
-            LiveActivityMacroPill(
-              label: "C",
-              grams: context.state.carbs,
-              target: context.state.carbsTarget,
-              pct: context.state.carbsPct,
-              accent: Color(hex: 0x38BDF8)
-            )
-          }
-          .padding(.top, 4)
+          LiveActivityMacroRow(state: context.state)
+            .padding(.top, 4)
         }
       } compactLeading: {
         Text("\(context.state.kcal)")

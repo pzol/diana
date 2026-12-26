@@ -16,6 +16,7 @@ import {
   type ServingOption,
 } from "@diana/contracts";
 import { Badge, Button, Card, Sheet, Tappable, Text, TextField, themedStyles, radius, space } from "@/ui";
+import { DAYTIME_HOURS } from "./CopyMoveSheet";
 
 const useSt = themedStyles((c) => ({
   content: {
@@ -60,7 +61,9 @@ const useSt = themedStyles((c) => ({
   },
 }));
 
-const DAYTIME_HOURS: readonly Hour[] = Array.from({ length: 18 }, (_, i) => (i + 6) as Hour);
+function isGramServing(opt: Pick<ServingOption, "id" | "grams">): boolean {
+  return opt.id === "g" && Math.abs(opt.grams - 1) < 0.01;
+}
 
 type EntryEditProps = {
   entry: FoodEntry;
@@ -100,9 +103,7 @@ function buildServingOptions(
   const options: ServingOption[] = [];
   const seen = new Set<string>();
   const add = (opt: ServingOption) => {
-    const key = `${opt.id}:${opt.grams}`;
-    if (seen.has(key) || seen.has(opt.id)) return;
-    seen.add(key);
+    if (seen.has(opt.id)) return;
     seen.add(opt.id);
     options.push(opt);
   };
@@ -180,13 +181,13 @@ function EntryEditSheetContent({
   const previewF = isQuickAdd ? roundMacro(Number(fatText.replace(",", ".")) || 0) : roundMacro(entry.fat * ratio);
   const previewC = isQuickAdd ? roundMacro(Number(carbsText.replace(",", ".")) || 0) : roundMacro(entry.carbs * ratio);
 
-  const isGramUnit = activeServing.id === "g" && Math.abs(activeServing.grams - 1) < 0.01;
+  const isGramUnit = isGramServing(activeServing);
   const presets = isGramUnit ? [50, 100, 150, 200, 250] : [0.5, 1, 1.5, 2, 3];
 
   const handleSelectServing = (next: ServingOption) => {
     if (next.id === activeServing.id) return;
     const converted = next.grams > 0 ? nextTotalGrams / next.grams : parsedAmount;
-    const nextIsGram = next.id === "g" && Math.abs(next.grams - 1) < 0.01;
+    const nextIsGram = isGramServing(next);
     const rounded = nextIsGram ? Math.max(1, Math.round(converted)) : Math.max(0.1, Math.round(converted * 10) / 10);
     setSelectedServingId(next.id);
     setAmountText(String(rounded));
@@ -279,7 +280,7 @@ function EntryEditSheetContent({
                 <View style={st.presetRow}>
                   {servingOptions.map((opt) => {
                     const active = opt.id === activeServing.id;
-                    const optIsGram = opt.id === "g" && Math.abs(opt.grams - 1) < 0.01;
+                    const optIsGram = isGramServing(opt);
                     const gramsPattern = new RegExp(`(^|\\D)${opt.grams}(?:[.,]0+)?\\s*g\\b`, "i");
                     const chipLabel = optIsGram
                       ? "g (grams)"

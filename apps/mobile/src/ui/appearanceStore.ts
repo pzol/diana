@@ -15,6 +15,7 @@ type StorageLike = {
 export function createAppearanceStore(storage: StorageLike) {
   let snapshot: AppearanceSnapshot = { loading: true, pref: "system" };
   let hydratePromise: Promise<void> | null = null;
+  let mutated = false;
   const listeners = new Set<() => void>();
 
   function emit() {
@@ -30,23 +31,26 @@ export function createAppearanceStore(storage: StorageLike) {
       };
     },
     hydrate: async () => {
+      if (mutated) return;
       if (hydratePromise) return hydratePromise;
       hydratePromise = (async () => {
+        let nextPref: AppearancePref = "system";
         try {
           const saved = await storage.getItem(STORAGE_KEY);
           if (saved === "light" || saved === "dark" || saved === "system") {
-            snapshot = { loading: false, pref: saved };
-          } else {
-            snapshot = { loading: false, pref: "system" };
+            nextPref = saved;
           }
         } catch {
-          snapshot = { loading: false, pref: "system" };
+          nextPref = "system";
         }
+        if (mutated) return;
+        snapshot = { loading: false, pref: nextPref };
         emit();
       })();
       return hydratePromise;
     },
     set: async (pref: AppearancePref) => {
+      mutated = true;
       snapshot = { loading: false, pref };
       emit();
       try {

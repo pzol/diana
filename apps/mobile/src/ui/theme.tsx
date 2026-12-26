@@ -1,4 +1,4 @@
-import { createContext, useContext, useEffect, useMemo, useSyncExternalStore, type ReactNode } from "react";
+import { createContext, useContext, useEffect, useSyncExternalStore, type ReactNode } from "react";
 import { Appearance, StyleSheet, useColorScheme } from "react-native";
 import AsyncStorage from "@react-native-async-storage/async-storage";
 import { createAppearanceStore, type AppearanceSnapshot } from "./appearanceStore";
@@ -22,13 +22,12 @@ store.subscribe(() => {
   }
 });
 
-export const hydrateAppearance = (): Promise<void> => store.hydrate();
 export const setAppearance = (pref: AppearancePref): Promise<void> => store.set(pref);
 
 export function useAppearance(): AppearanceSnapshot {
   const snap = useSyncExternalStore(store.subscribe, store.getSnapshot, store.getSnapshot);
   useEffect(() => {
-    void hydrateAppearance();
+    void store.hydrate();
   }, []);
   return snap;
 }
@@ -37,7 +36,7 @@ export function ThemeProvider({ children }: { children: ReactNode }) {
   const { pref } = useAppearance();
   const systemScheme = useColorScheme();
   const scheme = resolveScheme(pref, systemScheme);
-  const palette = useMemo(() => paletteFor(scheme), [scheme]);
+  const palette = paletteFor(scheme);
   return (
     <SchemeContext.Provider value={scheme}>
       <ThemeContext.Provider value={palette}>{children}</ThemeContext.Provider>

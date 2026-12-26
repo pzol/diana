@@ -247,7 +247,7 @@ export function computeDynamicTdee(input: {
     const span = daysBetweenDateKeys(candidate.date, endPt.date);
     if (span < MIN_SPAN_DAYS || span > MAX_SPAN_DAYS) continue;
     const dist = Math.abs(span - TARGET_SPAN_DAYS);
-    if (dist < bestDistance || (dist === bestDistance && bestStart && candidate.date < bestStart.date)) {
+    if (dist < bestDistance) {
       bestDistance = dist;
       bestStart = candidate;
     }
@@ -385,6 +385,18 @@ export type DynamicTdeeHistory = {
   avgTdeeKcal: number | null;
 };
 
+function emptyDynamicTdeeHistory(): DynamicTdeeHistory {
+  return {
+    points: [],
+    latestTdeeKcal: null,
+    latestTrendKcal: null,
+    delta7dKcal: null,
+    minTdeeKcal: null,
+    maxTdeeKcal: null,
+    avgTdeeKcal: null,
+  };
+}
+
 /**
  * Evaluates Dynamic TDEE across historical dates up to `todayKey` (capped to `maxDays`)
  * and computes a day-gap-aware 7-day EMA trend line plus 7-day delta.
@@ -405,15 +417,7 @@ export function computeDynamicTdeeHistory(input: {
 
   const trendSeries = buildWeightTrendSeries(weightEntries, todayKey);
   if (trendSeries.length < 2) {
-    return {
-      points: [],
-      latestTdeeKcal: null,
-      latestTrendKcal: null,
-      delta7dKcal: null,
-      minTdeeKcal: null,
-      maxTdeeKcal: null,
-      avgTdeeKcal: null,
-    };
+    return emptyDynamicTdeeHistory();
   }
 
   const earliestPossible = shiftDateKey(trendSeries[0]!.date, MIN_SPAN_DAYS);
@@ -421,15 +425,7 @@ export function computeDynamicTdeeHistory(input: {
   const startDate = earliestPossible > windowFloor ? earliestPossible : windowFloor;
 
   if (startDate > todayKey) {
-    return {
-      points: [],
-      latestTdeeKcal: null,
-      latestTrendKcal: null,
-      delta7dKcal: null,
-      minTdeeKcal: null,
-      maxTdeeKcal: null,
-      avgTdeeKcal: null,
-    };
+    return emptyDynamicTdeeHistory();
   }
 
   const totalDays = daysBetweenDateKeys(startDate, todayKey);
@@ -457,15 +453,7 @@ export function computeDynamicTdeeHistory(input: {
   }
 
   if (rawPoints.length === 0) {
-    return {
-      points: [],
-      latestTdeeKcal: null,
-      latestTrendKcal: null,
-      delta7dKcal: null,
-      minTdeeKcal: null,
-      maxTdeeKcal: null,
-      avgTdeeKcal: null,
-    };
+    return emptyDynamicTdeeHistory();
   }
 
   const dailyAlpha = 2 / (emaSpan + 1);

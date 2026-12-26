@@ -137,8 +137,8 @@ function parseNonNegNumber(raw: string | undefined, fallback = 0): number {
       cleaned = cleaned.replace(/,/g, "");
     }
   } else if (hasComma) {
-    // e.g. "1,200" or "1,234,567" -> thousands separator; "12,5" -> decimal comma.
-    if (/^\d{1,3}(,\d{3})+$/.test(cleaned)) {
+    // e.g. "1,200" or "1,234,567" -> thousands separator; "12,5" or "0,500" -> decimal comma.
+    if (/^[1-9]\d{0,2}(,\d{3})+$/.test(cleaned)) {
       cleaned = cleaned.replace(/,/g, "");
     } else {
       cleaned = cleaned.replace(",", ".");
@@ -313,19 +313,10 @@ export function parseMacroFactorCsv(csvText: string): MacroFactorCsvParseResult 
       isUnitGramOrMl ? 1 : 100,
     );
     const totalGrams = Math.min(MAX_CSV_NUMERIC_VALUE, Math.max(0.1, computeTotalGrams(servingGrams, amount)));
-    const kcal = Math.min(MAX_CSV_NUMERIC_VALUE, roundKcal(parseNonNegNumber(rec[idxKcal], 0)));
-    const fat = Math.min(
-      MAX_CSV_NUMERIC_VALUE,
-      roundMacro(parseNonNegNumber(idxFat !== undefined ? rec[idxFat] : undefined, 0)),
-    );
-    const carbs = Math.min(
-      MAX_CSV_NUMERIC_VALUE,
-      roundMacro(parseNonNegNumber(idxCarbs !== undefined ? rec[idxCarbs] : undefined, 0)),
-    );
-    const protein = Math.min(
-      MAX_CSV_NUMERIC_VALUE,
-      roundMacro(parseNonNegNumber(idxProtein !== undefined ? rec[idxProtein] : undefined, 0)),
-    );
+    const kcal = roundKcal(parseNonNegNumber(rec[idxKcal], 0));
+    const fat = roundMacro(parseNonNegNumber(idxFat !== undefined ? rec[idxFat] : undefined, 0));
+    const carbs = roundMacro(parseNonNegNumber(idxCarbs !== undefined ? rec[idxCarbs] : undefined, 0));
+    const protein = roundMacro(parseNonNegNumber(idxProtein !== undefined ? rec[idxProtein] : undefined, 0));
 
     dateSet.add(rawDate);
     rows.push({

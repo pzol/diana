@@ -5,6 +5,46 @@ import { shiftDateKey } from "./nutrition";
 import type { DateKey, FoodEntry, WeightEntry } from "./schemas";
 import { computeDynamicTdee } from "./tdee";
 
+function buildDailyFixtures(
+  start: DateKey,
+  dailyKcal: number,
+  weightForDay: (dayIndex: number) => number,
+  source: WeightEntry["source"],
+): { entries: FoodEntry[]; weightEntries: WeightEntry[] } {
+  const entries: FoodEntry[] = [];
+  const weightEntries: WeightEntry[] = [];
+  for (let i = 0; i <= 14; i += 1) {
+    const date = shiftDateKey(start, i);
+    entries.push({
+      id: `e-${i}`,
+      date,
+      hour: 12,
+      status: "eaten",
+      foodId: "f-1",
+      name: "Food",
+      source: "custom",
+      servingId: "g",
+      servingLabel: "g",
+      servingGrams: 1,
+      amount: 100,
+      totalGrams: 100,
+      kcal: dailyKcal,
+      protein: 100,
+      fat: 50,
+      carbs: 150,
+      loggedAt: `${date}T12:00:00.000Z`,
+    });
+    weightEntries.push({
+      id: `w-${i}`,
+      date,
+      recordedAt: `${date}T07:00:00.000Z`,
+      weightKg: weightForDay(i),
+      source,
+    });
+  }
+  return { entries, weightEntries };
+}
+
 describe("computeDynamicTdee properties", () => {
   test("constant weight over 14 days always yields TDEE equal to constant daily intake", () => {
     fc.assert(
@@ -12,38 +52,12 @@ describe("computeDynamicTdee properties", () => {
         fc.integer({ min: 1000, max: 5000 }),
         fc.double({ min: 45, max: 140, noNaN: true, noDefaultInfinity: true }),
         (dailyKcal, weightKg) => {
-          const start: DateKey = "2026-11-15";
-          const entries: FoodEntry[] = [];
-          const weightEntries: WeightEntry[] = [];
-          for (let i = 0; i <= 14; i += 1) {
-            const date = shiftDateKey(start, i);
-            entries.push({
-              id: `e-${i}`,
-              date,
-              hour: 12,
-              status: "eaten",
-              foodId: "f-1",
-              name: "Food",
-              source: "custom",
-              servingId: "g",
-              servingLabel: "g",
-              servingGrams: 1,
-              amount: 100,
-              totalGrams: 100,
-              kcal: dailyKcal,
-              protein: 100,
-              fat: 50,
-              carbs: 150,
-              loggedAt: `${date}T12:00:00.000Z`,
-            });
-            weightEntries.push({
-              id: `w-${i}`,
-              date,
-              recordedAt: `${date}T07:00:00.000Z`,
-              weightKg,
-              source: "health-connect",
-            });
-          }
+          const { entries, weightEntries } = buildDailyFixtures(
+            "2026-11-15",
+            dailyKcal,
+            () => weightKg,
+            "health-connect",
+          );
 
           const res = computeDynamicTdee({
             entries,
@@ -66,39 +80,12 @@ describe("computeDynamicTdee properties", () => {
         fc.double({ min: 50, max: 130, noNaN: true, noDefaultInfinity: true }),
         fc.double({ min: -0.4, max: 0.4, noNaN: true, noDefaultInfinity: true }),
         (dailyKcal, startKg, dailyDeltaKg) => {
-          const start: DateKey = "2026-11-01";
-          const entries: FoodEntry[] = [];
-          const weightEntries: WeightEntry[] = [];
-          for (let i = 0; i <= 14; i += 1) {
-            const date = shiftDateKey(start, i);
-            const kg = Math.max(25, Math.min(350, startKg + i * dailyDeltaKg));
-            entries.push({
-              id: `e-${i}`,
-              date,
-              hour: 12,
-              status: "eaten",
-              foodId: "f-1",
-              name: "Food",
-              source: "custom",
-              servingId: "g",
-              servingLabel: "g",
-              servingGrams: 1,
-              amount: 100,
-              totalGrams: 100,
-              kcal: dailyKcal,
-              protein: 100,
-              fat: 50,
-              carbs: 150,
-              loggedAt: `${date}T12:00:00.000Z`,
-            });
-            weightEntries.push({
-              id: `w-${i}`,
-              date,
-              recordedAt: `${date}T07:00:00.000Z`,
-              weightKg: kg,
-              source: "manual",
-            });
-          }
+          const { entries, weightEntries } = buildDailyFixtures(
+            "2026-11-01",
+            dailyKcal,
+            (i) => Math.max(25, Math.min(350, startKg + i * dailyDeltaKg)),
+            "manual",
+          );
 
           const res = computeDynamicTdee({
             entries,

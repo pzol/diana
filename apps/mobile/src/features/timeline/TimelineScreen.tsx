@@ -239,21 +239,6 @@ const useSt = themedStyles((c) => ({
     flexDirection: "row",
     gap: 6,
   },
-  fab: {
-    position: "absolute",
-    right: space.lg,
-    bottom: space.lg,
-    minWidth: 56,
-    height: 56,
-    paddingHorizontal: space.lg,
-    borderRadius: radius.pill,
-    backgroundColor: c.primary,
-    flexDirection: "row",
-    alignItems: "center",
-    justifyContent: "center",
-    gap: space.xs,
-    elevation: 4,
-  },
   selectionBar: {
     position: "absolute",
     left: space.lg,
@@ -307,6 +292,12 @@ export function TimelineScreen() {
   const [mealDraft, setMealDraft] = useState<EditMealDraft | null>(null);
   const [selectionMode, setSelectionMode] = useState(false);
   const [selectedIds, setSelectedIds] = useState<Set<string>>(() => new Set());
+  const [prevSelectedDate, setPrevSelectedDate] = useState(selectedDate);
+  if (selectedDate !== prevSelectedDate) {
+    setPrevSelectedDate(selectedDate);
+    if (selectionMode) setSelectionMode(false);
+    if (selectedIds.size > 0) setSelectedIds(new Set());
+  }
   const [copyMoveReq, setCopyMoveReq] = useState<CopyMoveRequest | null>(null);
   const [macroGapOpen, setMacroGapOpen] = useState(false);
   const [showEarlyHours, setShowEarlyHours] = useState(false);
@@ -456,7 +447,7 @@ export function TimelineScreen() {
         </View>
 
         <View style={st.headerActions}>
-          {hasEntriesToday ? (
+          {hasEntriesToday || selectionMode ? (
             <Button
               title={selectionMode ? "Done" : "Select"}
               variant={selectionMode ? "primary" : "outline"}

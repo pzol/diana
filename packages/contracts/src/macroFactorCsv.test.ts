@@ -114,6 +114,28 @@ describe("MacroFactor CSV import & export", () => {
     assert.equal(parsed.rows[2]?.protein, 0.3);
   });
 
+  test("parses leading-zero EU 3-decimal numbers like '0,500' as decimals rather than thousands", () => {
+    const csv = [
+      '"Date","Time","Food Name","Serving Size","Serving Qty","Serving Weight (g)","Calories (kcal)","Fat (g)","Carbs (g)","Protein (g)"',
+      '"2026-12-20","08:00","Olive Oil","tbsp","0,500","14","60","0,500","0,250","0,100"',
+      '"2026-12-20","12:00","Big Meal","serving","1","500","1,200","40","100","90"',
+    ].join("\n");
+
+    const parsed = parseMacroFactorCsv(csv);
+    assert.equal(parsed.error, undefined);
+    assert.equal(parsed.rows.length, 2);
+
+    const oil = parsed.rows[0]!;
+    assert.equal(oil.amount, 0.5);
+    assert.equal(oil.totalGrams, 7);
+    assert.equal(oil.fat, 0.5);
+    assert.equal(oil.carbs, 0.3);
+    assert.equal(oil.protein, 0.1);
+
+    const meal = parsed.rows[1]!;
+    assert.equal(meal.kcal, 1200);
+  });
+
   test("property: exported entries round-trip back through parseMacroFactorCsv", () => {
     fc.assert(
       fc.property(

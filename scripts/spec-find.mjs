@@ -27,7 +27,7 @@ function rows(file, kind) {
     .map((line) => {
       const columns = line.split("\t");
       const title = kind === "catalogue" ? columns[2] : kind === "spec" ? columns[1] : columns[3];
-      const metadata = kind === "catalogue" ? `${columns[1]} ${columns[3]}` : kind === "spec" ? columns[2] : columns[2];
+      const metadata = kind === "catalogue" ? `${columns[1]} ${columns[3]}` : columns[2];
       const filename = kind === "catalogue" ? columns[4] : kind === "spec" ? columns[3] : columns[4];
       const haystack = line.toLowerCase();
       const score = terms.reduce((total, term) => {

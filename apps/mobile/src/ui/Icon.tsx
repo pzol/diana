@@ -34,17 +34,13 @@ const ICONS = {
   eyeOff: "eye-off-outline",
   dots: "dots-horizontal",
   pencil: "pencil-outline",
-  food: "silverware-fork-knife",
-  fire: "fire",
   sun: "white-balance-sunny",
   moon: "weather-night",
   phone: "cellphone",
-  database: "database-search-outline",
   download: "download-outline",
   upload: "upload-outline",
   refresh: "refresh",
   sparkle: "creation-outline",
-  selectAll: "checkbox-multiple-marked-outline",
 } as const satisfies Record<string, Glyph>;
 
 export type IconName = keyof typeof ICONS;

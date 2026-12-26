@@ -171,7 +171,15 @@ export function CalendarScreen() {
   const grid = useMemo(() => getMonthGrid(viewYear, viewMonth), [viewYear, viewMonth]);
   const summary = useMemo(() => monthSummary(state, viewYear, viewMonth), [state, viewYear, viewMonth]);
   const pickedMacros = useMemo(() => dayMacros(state, pickedDate), [state, pickedDate]);
-  const pickedByHour = useMemo(() => entriesByHour(state, pickedDate), [state, pickedDate]);
+  const pickedEatenByHour = useMemo(
+    () =>
+      Array.from(entriesByHour(state, pickedDate).entries())
+        .map(([hour, items]) => [hour, items.filter((item) => item.status !== "planned")] as const)
+        .filter(([, items]) => items.length > 0)
+        .sort((a, b) => a[0] - b[0]),
+    [state, pickedDate],
+  );
+  const hasEatenEntries = pickedEatenByHour.length > 0;
 
   const monthTitle = new Date(viewYear, viewMonth, 1).toLocaleDateString("en-GB", {
     month: "long",
@@ -323,12 +331,12 @@ export function CalendarScreen() {
               </Text>
             </View>
             <Badge
-              label={pickedMacros.kcal > 0 ? `${formatKcal(pickedMacros.kcal)} kcal` : "No entries"}
-              tone={pickedMacros.kcal > 0 ? "primary" : "neutral"}
+              label={hasEatenEntries ? `${formatKcal(pickedMacros.kcal)} kcal` : "No entries"}
+              tone={hasEatenEntries ? "primary" : "neutral"}
             />
           </View>
 
-          {pickedMacros.kcal > 0 ? (
+          {hasEatenEntries ? (
             <>
               <View style={{ flexDirection: "row", gap: space.xs, flexWrap: "wrap" }}>
                 <Badge label={`Protein ${formatGrams(pickedMacros.protein)}g`} tone="protein" />
@@ -337,23 +345,21 @@ export function CalendarScreen() {
               </View>
 
               <View>
-                {Array.from(pickedByHour.entries())
-                  .sort((a, b) => a[0] - b[0])
-                  .map(([hour, items]) => {
-                    const totals = sumMacros(items);
-                    return (
-                      <View key={hour} style={st.hourPreviewRow}>
-                        <View style={{ flex: 1, paddingRight: space.sm }}>
-                          <Text variant="smallStrong" tabular>
-                            {formatHour(hour)} · {items.map((i) => i.name).join(", ")}
-                          </Text>
-                        </View>
-                        <Text variant="smallStrong" color="primary" tabular>
-                          {formatKcal(totals.kcal)} kcal
+                {pickedEatenByHour.map(([hour, items]) => {
+                  const totals = sumMacros(items);
+                  return (
+                    <View key={hour} style={st.hourPreviewRow}>
+                      <View style={{ flex: 1, paddingRight: space.sm }}>
+                        <Text variant="smallStrong" tabular>
+                          {formatHour(hour)} · {items.map((i) => i.name).join(", ")}
                         </Text>
                       </View>
-                    );
-                  })}
+                      <Text variant="smallStrong" color="primary" tabular>
+                        {formatKcal(totals.kcal)} kcal
+                      </Text>
+                    </View>
+                  );
+                })}
               </View>
             </>
           ) : (
@@ -372,7 +378,7 @@ export function CalendarScreen() {
                 router.navigate("/food-log");
               }}
             />
-            {pickedMacros.kcal > 0 ? (
+            {hasEatenEntries ? (
               <Button
                 title="Copy Day"
                 icon="copy"

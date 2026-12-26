@@ -45,18 +45,19 @@ self.addEventListener("fetch", (event) => {
     return;
   }
 
-  event.respondWith(
-    caches.match(request).then((cached) => {
-      const networkFetch = fetch(request)
-        .then((response) => {
-          if (response.ok) {
-            const copy = response.clone();
-            event.waitUntil(caches.open(CACHE_NAME).then((cache) => cache.put(request, copy)));
-          }
-          return response;
-        })
-        .catch(() => cached || Response.error());
-      return cached || networkFetch;
-    }),
-  );
+  const networkUpdate = fetch(request).then((response) => {
+    if (response.ok) {
+      const copy = response.clone();
+      return caches
+        .open(CACHE_NAME)
+        .then((cache) => cache.put(request, copy))
+        .catch(() => undefined)
+        .then(() => response);
+    }
+    return response;
+  });
+
+  event.waitUntil(networkUpdate.catch(() => undefined));
+
+  event.respondWith(caches.match(request).then((cached) => cached || networkUpdate.catch(() => Response.error())));
 });

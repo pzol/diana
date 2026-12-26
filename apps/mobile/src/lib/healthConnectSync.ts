@@ -63,10 +63,6 @@ export function isNativeHealthSyncSupported(): boolean {
   return (Platform.OS === "android" || Platform.OS === "ios") && isHealthConnectModuleAvailable();
 }
 
-export function isAndroidHealthConnectSupported(): boolean {
-  return isNativeHealthSyncSupported();
-}
-
 export async function getHealthConnectStatus(): Promise<HealthConnectStatusSnapshot> {
   const isAndroid = Platform.OS === "android";
   const isIos = Platform.OS === "ios";
@@ -121,7 +117,7 @@ export async function requestAndSyncHealthConnect(days = DEFAULT_HEALTH_CONNECT_
   permissions: HealthConnectPermissions;
   syncResult: HealthConnectSyncResult | null;
 }> {
-  if (!isAndroidHealthConnectSupported()) {
+  if (!isNativeHealthSyncSupported()) {
     return { permissions: { ...EMPTY_PERMISSIONS }, syncResult: null };
   }
 
@@ -167,7 +163,7 @@ export async function syncHealthConnectWeights(options?: {
   const requestedDays = options?.days ?? DEFAULT_HEALTH_CONNECT_SYNC_DAYS;
   const requiresTimestamp = !options?.silentIfUnchanged;
 
-  if (syncInFlight) {
+  while (syncInFlight) {
     if (requiresTimestamp) syncInFlightRequiresTimestamp = true;
     if (requestedDays <= syncInFlightDays) {
       return syncInFlight;
@@ -179,7 +175,7 @@ export async function syncHealthConnectWeights(options?: {
   syncInFlightRequiresTimestamp = requiresTimestamp;
 
   const task = (async (): Promise<HealthConnectSyncResult> => {
-    if (!isAndroidHealthConnectSupported()) {
+    if (!isNativeHealthSyncSupported()) {
       return { status: "unavailable", sdkStatus: "unavailable" };
     }
 
@@ -208,11 +204,12 @@ export async function syncHealthConnectWeights(options?: {
       const changedCount = unchanged ? 0 : countChangedReadings(prevEntries, nextEntries);
       const syncedAt = new Date().toISOString();
 
+      let timestampPersisted = false;
       if (!unchanged || syncInFlightRequiresTimestamp) {
         foodLogActions.mergeWeightEntries(mapped, { syncedAt, replaceWindow });
+        timestampPersisted = true;
       }
 
-      // Sync body fat % and lean body mass whenever their permissions are granted.
       let mappedBodyFat: ReturnType<typeof mapHealthConnectBodyFatRecords> | undefined;
       if (perms.readBodyFat) {
         try {
@@ -256,6 +253,8 @@ export async function syncHealthConnectWeights(options?: {
             : {}),
           syncedAt,
         });
+      } else if (!timestampPersisted && syncInFlightRequiresTimestamp) {
+        foodLogActions.mergeBodyCompositionEntries({ syncedAt });
       }
 
       return { status: "synced", readingsCount: mapped.length, changedCount, syncedAt };
@@ -278,7 +277,7 @@ export async function syncHealthConnectWeights(options?: {
 }
 
 export async function maybeAutoSyncHealthConnectWeights(): Promise<void> {
-  if (!isAndroidHealthConnectSupported()) return;
+  if (!isNativeHealthSyncSupported()) return;
   if (AppState.currentState !== "active") return;
   const state = getFoodLogStateSnapshot();
   if (!state.healthConnectEnabled) return;
@@ -287,11 +286,7 @@ export async function maybeAutoSyncHealthConnectWeights(): Promise<void> {
   if (now - lastAutoSyncAttemptMs < AUTO_SYNC_MIN_INTERVAL_MS) return;
   lastAutoSyncAttemptMs = now;
 
-  try {
-    await syncHealthConnectWeights({ days: DEFAULT_HEALTH_CONNECT_SYNC_DAYS, silentIfUnchanged: true });
-  } catch {
-    // Non-fatal background sync failure.
-  }
+  await syncHealthConnectWeights({ days: DEFAULT_HEALTH_CONNECT_SYNC_DAYS, silentIfUnchanged: true });
 }
 
 export async function logManualWeightAndSync(
@@ -299,7 +294,7 @@ export async function logManualWeightAndSync(
 ): Promise<{ entry: WeightEntry; syncedToHealthConnect: boolean }> {
   const entry = foodLogActions.logManualWeight({ weightKg });
 
-  if (!isAndroidHealthConnectSupported()) {
+  if (!isNativeHealthSyncSupported()) {
     return { entry, syncedToHealthConnect: false };
   }
 

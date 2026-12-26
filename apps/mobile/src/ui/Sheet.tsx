@@ -82,6 +82,7 @@ function useIosKeyboardHeight(enabled: boolean): number {
       onShow.remove();
       onChange.remove();
       onHide.remove();
+      setHeight(0);
     };
   }, [enabled]);
 
@@ -183,6 +184,23 @@ export function Sheet({
 
   if (!visible) return null;
 
+  const header = (
+    <View style={st.header}>
+      <View style={st.headerText}>
+        <Heading level={2} numberOfLines={1}>
+          {title}
+        </Heading>
+        {subtitle ? (
+          <Text variant="small" color="textMuted" numberOfLines={1}>
+            {subtitle}
+          </Text>
+        ) : null}
+      </View>
+      {headerRight}
+      <IconButton icon="close" label="Close" onPress={onClose} />
+    </View>
+  );
+
   if (variant === "full") {
     const isIos = Platform.OS === "ios";
     const fullContent = (
@@ -190,20 +208,7 @@ export function Sheet({
         testID={footer ? "diana-full-sheet-footered" : "diana-full-sheet"}
         style={[st.fullContainer, { paddingTop: insets.top }]}
       >
-        <View style={st.header}>
-          <View style={st.headerText}>
-            <Heading level={2} numberOfLines={1}>
-              {title}
-            </Heading>
-            {subtitle ? (
-              <Text variant="small" color="textMuted" numberOfLines={1}>
-                {subtitle}
-              </Text>
-            ) : null}
-          </View>
-          {headerRight}
-          <IconButton icon="close" label="Close" onPress={onClose} />
-        </View>
+        {header}
         <View style={{ flex: 1, minHeight: 0 }}>{children}</View>
         {footer ? (
           <View
@@ -278,20 +283,7 @@ export function Sheet({
           <View style={st.handleRow}>
             <View style={st.handle} />
           </View>
-          <View style={st.header}>
-            <View style={st.headerText}>
-              <Heading level={2} numberOfLines={1}>
-                {title}
-              </Heading>
-              {subtitle ? (
-                <Text variant="small" color="textMuted" numberOfLines={1}>
-                  {subtitle}
-                </Text>
-              ) : null}
-            </View>
-            {headerRight}
-            <IconButton icon="close" label="Close" onPress={onClose} />
-          </View>
+          {header}
           <View style={st.body}>{children}</View>
           {footer ? (
             <View testID="diana-sheet-footer" style={[st.footer, { paddingBottom: Math.max(insets.bottom, space.md) }]}>

@@ -5,7 +5,7 @@ import { Button, IconButton, Sheet, Tappable, Text, themedStyles, radius, space 
 
 export type CopyMoveMode = "copy" | "move";
 
-const DAYTIME_HOURS: readonly Hour[] = Array.from({ length: 18 }, (_, i) => (i + 6) as Hour);
+export const DAYTIME_HOURS: readonly Hour[] = Array.from({ length: 18 }, (_, i) => (i + 6) as Hour);
 
 const useSt = themedStyles((c) => ({
   content: {
@@ -83,7 +83,7 @@ function formatDateHeading(key: DateKey): string {
   return d.toLocaleDateString("en-GB", { weekday: "short", day: "numeric", month: "short", year: "numeric" });
 }
 
-export function CopyMoveSheet(props: {
+type CopyMoveSheetProps = {
   visible: boolean;
   initialMode: CopyMoveMode;
   allowModeSwitch?: boolean;
@@ -93,18 +93,19 @@ export function CopyMoveSheet(props: {
   defaultHour: Hour | "keep";
   onClose: () => void;
   onConfirm: (mode: CopyMoveMode, targetDate: DateKey, targetHour: Hour | "keep") => void;
-}) {
-  if (!props.visible) return null;
+};
+
+export function CopyMoveSheet({ visible, ...rest }: CopyMoveSheetProps) {
+  if (!visible) return null;
   return (
     <CopyMoveSheetContent
-      key={`${props.initialMode}-${props.defaultDate}-${String(props.defaultHour)}-${props.subjectLabel}`}
-      {...props}
+      key={`${rest.initialMode}-${rest.defaultDate}-${String(rest.defaultHour)}-${rest.subjectLabel}`}
+      {...rest}
     />
   );
 }
 
 function CopyMoveSheetContent({
-  visible,
   initialMode,
   allowModeSwitch = true,
   allowKeepHour = false,
@@ -113,17 +114,7 @@ function CopyMoveSheetContent({
   defaultHour,
   onClose,
   onConfirm,
-}: {
-  visible: boolean;
-  initialMode: CopyMoveMode;
-  allowModeSwitch?: boolean;
-  allowKeepHour?: boolean;
-  subjectLabel: string;
-  defaultDate: DateKey;
-  defaultHour: Hour | "keep";
-  onClose: () => void;
-  onConfirm: (mode: CopyMoveMode, targetDate: DateKey, targetHour: Hour | "keep") => void;
-}) {
+}: Omit<CopyMoveSheetProps, "visible">) {
   const st = useSt();
   const [mode, setMode] = useState<CopyMoveMode>(initialMode);
   const [targetDate, setTargetDate] = useState<DateKey>(defaultDate);
@@ -138,7 +129,7 @@ function CopyMoveSheetContent({
 
   return (
     <Sheet
-      visible={visible}
+      visible
       onClose={onClose}
       title={`${actionVerb} ${subjectLabel}`}
       subtitle="Choose target day and hour"

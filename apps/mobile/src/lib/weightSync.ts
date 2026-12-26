@@ -76,9 +76,6 @@ function isValidWeightEntry(entry: WeightEntry): boolean {
   );
 }
 
-/**
- * Pure mapper converting raw native Health Connect weight records into validated `WeightEntry` objects.
- */
 export function mapHealthConnectRecords(rawRecords: readonly RawHealthConnectWeightRecord[]): WeightEntry[] {
   const mapped: WeightEntry[] = [];
   for (const rec of rawRecords) {
@@ -123,9 +120,6 @@ function isNewerReading(
   return candidate.id > incumbent.id;
 }
 
-/**
- * Checks whether two normalized weight entry arrays are identical.
- */
 export function areWeightEntriesEqual(a: readonly WeightEntry[], b: readonly WeightEntry[]): boolean {
   if (a.length !== b.length) return false;
   for (let i = 0; i < a.length; i += 1) {

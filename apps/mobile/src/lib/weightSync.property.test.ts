@@ -44,7 +44,6 @@ describe("weightSync properties", () => {
             }
           }
 
-          // Re-merging merged output with itself is idempotent.
           const reMerged = mergeWeightEntries(merged, merged);
           assert.deepEqual(reMerged, merged);
         },

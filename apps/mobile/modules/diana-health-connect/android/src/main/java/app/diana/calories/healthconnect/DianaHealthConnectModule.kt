@@ -1,6 +1,5 @@
 package app.diana.calories.healthconnect
 
-import android.content.ActivityNotFoundException
 import android.content.Intent
 import android.net.Uri
 import android.os.Handler
@@ -24,7 +23,6 @@ import expo.modules.kotlin.Promise
 import expo.modules.kotlin.functions.Coroutine
 import expo.modules.kotlin.modules.Module
 import expo.modules.kotlin.modules.ModuleDefinition
-import kotlinx.coroutines.CancellationException
 import java.time.Instant
 import java.time.ZoneId
 import java.time.format.DateTimeFormatter
@@ -46,6 +44,12 @@ class DianaHealthConnectModule : Module() {
       WRITE_WEIGHT_PERMISSION,
       READ_BODY_FAT_PERMISSION,
       READ_LEAN_BODY_MASS_PERMISSION,
+    )
+    private val EMPTY_PERMISSIONS = mapOf(
+      "read" to false,
+      "write" to false,
+      "readBodyFat" to false,
+      "readLeanBodyMass" to false,
     )
   }
 
@@ -69,51 +73,35 @@ class DianaHealthConnectModule : Module() {
     }
 
     AsyncFunction("hasWeightPermissions") Coroutine { ->
-      val emptyPerms = mapOf(
-        "read" to false,
-        "write" to false,
-        "readBodyFat" to false,
-        "readLeanBodyMass" to false,
-      )
-      val context = appContext.reactContext ?: return@Coroutine emptyPerms
+      val context = appContext.reactContext ?: return@Coroutine EMPTY_PERMISSIONS
       if (HealthConnectClient.getSdkStatus(context) != HealthConnectClient.SDK_AVAILABLE) {
-        return@Coroutine emptyPerms
+        return@Coroutine EMPTY_PERMISSIONS
       }
-      try {
-        val client = HealthConnectClient.getOrCreate(context)
-        val granted = client.permissionController.getGrantedPermissions()
-        mapOf(
-          "read" to granted.contains(READ_WEIGHT_PERMISSION),
-          "write" to granted.contains(WRITE_WEIGHT_PERMISSION),
-          "readBodyFat" to granted.contains(READ_BODY_FAT_PERMISSION),
-          "readLeanBodyMass" to granted.contains(READ_LEAN_BODY_MASS_PERMISSION),
-        )
-      } catch (ce: CancellationException) {
-        throw ce
-      }
+      val client = HealthConnectClient.getOrCreate(context)
+      val granted = client.permissionController.getGrantedPermissions()
+      mapOf(
+        "read" to granted.contains(READ_WEIGHT_PERMISSION),
+        "write" to granted.contains(WRITE_WEIGHT_PERMISSION),
+        "readBodyFat" to granted.contains(READ_BODY_FAT_PERMISSION),
+        "readLeanBodyMass" to granted.contains(READ_LEAN_BODY_MASS_PERMISSION),
+      )
     }
 
     AsyncFunction("requestWeightPermissions") { promise: Promise ->
-      val emptyPerms = mapOf(
-        "read" to false,
-        "write" to false,
-        "readBodyFat" to false,
-        "readLeanBodyMass" to false,
-      )
       val context = appContext.reactContext
       if (context == null || HealthConnectClient.getSdkStatus(context) != HealthConnectClient.SDK_AVAILABLE) {
-        promise.resolve(emptyPerms)
+        promise.resolve(EMPTY_PERMISSIONS)
         return@AsyncFunction
       }
 
       val activity = appContext.currentActivity as? ComponentActivity
       if (activity == null || activity.isFinishing || activity.isDestroyed) {
-        promise.resolve(emptyPerms)
+        promise.resolve(EMPTY_PERMISSIONS)
         return@AsyncFunction
       }
 
       if (!permissionRequestInFlight.compareAndSet(false, true)) {
-        promise.resolve(emptyPerms)
+        promise.resolve(EMPTY_PERMISSIONS)
         return@AsyncFunction
       }
 
@@ -207,8 +195,6 @@ class DianaHealthConnectModule : Module() {
         try {
           context.startActivity(settingsIntent)
           return@AsyncFunction true
-        } catch (_: ActivityNotFoundException) {
-          // Fall through to Play Store listing for Health Connect.
         } catch (_: Throwable) {
           // Fall through to Play Store listing for Health Connect.
         }

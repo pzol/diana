@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState, type ReactNode } from "react";
+import { useCallback, useEffect, useMemo, useState, type ReactNode } from "react";
 import { Animated, PanResponder, Platform, View } from "react-native";
 import * as Haptics from "expo-haptics";
 import { Icon, Tappable, Text, themedStyles, useColors, radius, space, type IconName } from "@/ui";
@@ -100,11 +100,48 @@ export function SwipeToDeleteRow({
   const c = useColors();
   const [translateX] = useState(() => new Animated.Value(0));
   const [isOpen, setIsOpen] = useState(false);
+  const [prevDisabled, setPrevDisabled] = useState(disabled);
+  if (disabled !== prevDisabled) {
+    setPrevDisabled(disabled);
+    if (disabled && isOpen) {
+      setIsOpen(false);
+    }
+  }
 
   useEffect(() => {
     const state = getRowState(translateX, onDelete);
     state.onDelete = onDelete;
   }, [translateX, onDelete]);
+
+  useEffect(() => {
+    if (!disabled) return;
+    if (rowCallbacks.get(translateX)?.isDeleting) return;
+    Animated.spring(translateX, {
+      toValue: 0,
+      useNativeDriver: true,
+      bounciness: 0,
+      speed: 22,
+    }).start();
+  }, [disabled, translateX]);
+
+  const triggerDelete = useCallback(() => {
+    const state = rowCallbacks.get(translateX);
+    if (!state || state.isDeleting) return;
+    state.isDeleting = true;
+    fireHaptic("delete");
+    Animated.timing(translateX, {
+      toValue: -360,
+      duration: 150,
+      useNativeDriver: true,
+    }).start(({ finished }) => {
+      if (!finished) {
+        state.isDeleting = false;
+        return;
+      }
+      setIsOpen(false);
+      state.onDelete();
+    });
+  }, [translateX]);
 
   const panResponder = useMemo(() => {
     const hapticTracker = createSwipeHapticTracker();
@@ -116,25 +153,6 @@ export function SwipeToDeleteRow({
         bounciness: 0,
         speed: 22,
       }).start();
-    };
-
-    const triggerDelete = () => {
-      const state = rowCallbacks.get(translateX);
-      if (!state || state.isDeleting) return;
-      state.isDeleting = true;
-      fireHaptic("delete");
-      Animated.timing(translateX, {
-        toValue: -360,
-        duration: 150,
-        useNativeDriver: true,
-      }).start(({ finished }) => {
-        if (!finished) {
-          state.isDeleting = false;
-          return;
-        }
-        setIsOpen(false);
-        state.onDelete();
-      });
     };
 
     return PanResponder.create({
@@ -176,25 +194,12 @@ export function SwipeToDeleteRow({
         animateTo(0);
       },
     });
-  }, [translateX, disabled, isOpen]);
+  }, [translateX, disabled, isOpen, triggerDelete]);
 
   const handleDeletePress = () => {
-    const state = getRowState(translateX, onDelete);
-    if (disabled || state.isDeleting) return;
-    state.isDeleting = true;
-    fireHaptic("delete");
-    Animated.timing(translateX, {
-      toValue: -360,
-      duration: 150,
-      useNativeDriver: true,
-    }).start(({ finished }) => {
-      if (!finished) {
-        state.isDeleting = false;
-        return;
-      }
-      setIsOpen(false);
-      state.onDelete();
-    });
+    if (disabled) return;
+    getRowState(translateX, onDelete).onDelete = onDelete;
+    triggerDelete();
   };
 
   return (

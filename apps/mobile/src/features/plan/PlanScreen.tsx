@@ -302,7 +302,6 @@ export function PlanScreen() {
             onPress={() => handlePlanRoutine("the whole week", weekDates, tomorrowKey)}
           />
 
-          {/* 7-day upcoming status strip */}
           <View style={st.weekStrip}>
             {weekDates.map((dateKey, idx) => {
               const eaten = dayMacros(state, dateKey).kcal;

@@ -148,7 +148,7 @@ export function HealthConnectCard({
       }
     } catch (err) {
       if (mountedRef.current) {
-        setFeedback(err instanceof Error ? err.message : "Could not connect to Health Connect.");
+        setFeedback(err instanceof Error ? err.message : `Could not connect to ${platformLabel}.`);
       }
     } finally {
       if (mountedRef.current) setBusy(false);
@@ -194,7 +194,7 @@ export function HealthConnectCard({
       }
     } catch (err) {
       if (mountedRef.current) {
-        setFeedback(err instanceof Error ? err.message : "Failed to sync Health Connect weights.");
+        setFeedback(err instanceof Error ? err.message : `Failed to sync ${platformLabel} weights.`);
       }
     } finally {
       if (mountedRef.current) setBusy(false);
@@ -218,11 +218,11 @@ export function HealthConnectCard({
     void openHealthConnectSettings()
       .then((opened) => {
         if (!opened && mountedRef.current) {
-          setFeedback("Could not open Health Connect settings on this device.");
+          setFeedback(`Could not open ${platformLabel} settings on this device.`);
         }
       })
       .catch(() => {
-        if (mountedRef.current) setFeedback("Could not open Health Connect settings on this device.");
+        if (mountedRef.current) setFeedback(`Could not open ${platformLabel} settings on this device.`);
       });
   };
 

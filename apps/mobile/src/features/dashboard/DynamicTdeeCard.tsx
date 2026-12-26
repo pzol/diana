@@ -49,10 +49,6 @@ const useSt = themedStyles((c) => ({
     borderColor: c.border,
     gap: space.xs,
   },
-  progressRow: {
-    flexDirection: "row",
-    gap: space.sm,
-  },
 }));
 
 function confidenceBadge(confidence: "high" | "medium" | "low") {
@@ -120,7 +116,7 @@ export function DynamicTdeeCard({
           {hintText}
         </Text>
 
-        <View style={st.progressRow}>
+        <View style={st.statsRow}>
           <View style={st.statTile}>
             <Text variant="caption" color="textMuted">
               {foodLabel}

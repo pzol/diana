@@ -26,6 +26,7 @@ try {
     const start = text.indexOf(`## ${heading}`);
     if (start < 0) return "";
     const bodyStart = text.indexOf("\n", start);
+    if (bodyStart < 0) return "";
     const next = text.indexOf("\n## ", bodyStart + 1);
     return text.slice(bodyStart + 1, next < 0 ? text.length : next).trim();
   };

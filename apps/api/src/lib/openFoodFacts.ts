@@ -142,11 +142,39 @@ export function mapOffProductToFoodItem(product: OffProduct): FoodItem | null {
   };
 }
 
-export type FetchLike = typeof fetch;
+function buildOkSearchResponse(
+  query: string,
+  localHits: ReadonlyArray<FoodItem>,
+  remoteHits: ReadonlyArray<FoodItem>,
+  limit: number,
+): FoodSearchResponse {
+  const merged = mergeUniqueFoods(localHits, remoteHits, limit);
+  return {
+    query,
+    items: merged,
+    sources: {
+      localCount: localHits.length,
+      remoteCount: Math.max(0, merged.length - localHits.length),
+      remoteStatus: "ok",
+    },
+  };
+}
+
+function buildDegradedSearchResponse(
+  query: string,
+  localHits: ReadonlyArray<FoodItem>,
+  limit: number,
+): FoodSearchResponse {
+  return {
+    query,
+    items: localHits.slice(0, limit),
+    sources: { localCount: localHits.length, remoteCount: 0, remoteStatus: "degraded" },
+  };
+}
 
 export async function searchPolishFoods(
   query: string,
-  options?: { limit?: number; fetchImpl?: FetchLike; now?: number; timeoutMs?: number; skipSqlite?: boolean },
+  options?: { limit?: number; fetchImpl?: typeof fetch; now?: number; timeoutMs?: number; skipSqlite?: boolean },
 ): Promise<FoodSearchResponse> {
   const trimmed = query.trim();
   const limit = Math.max(1, Math.min(50, options?.limit ?? 25));
@@ -168,32 +196,14 @@ export async function searchPolishFoods(
   if (!options?.skipSqlite && !options?.fetchImpl) {
     const sqliteRes = searchSqliteFoods(trimmed, limit);
     if (sqliteRes.available && sqliteRes.items.length > 0) {
-      const merged = mergeUniqueFoods(localHits, sqliteRes.items, limit);
-      return {
-        query: trimmed,
-        items: merged,
-        sources: {
-          localCount: localHits.length,
-          remoteCount: Math.max(0, merged.length - localHits.length),
-          remoteStatus: "ok",
-        },
-      };
+      return buildOkSearchResponse(trimmed, localHits, sqliteRes.items, limit);
     }
   }
 
   const cacheKey = trimmed.toLowerCase();
   const cached = getCached(searchCache, cacheKey, now);
   if (cached !== undefined) {
-    const merged = mergeUniqueFoods(localHits, cached, limit);
-    return {
-      query: trimmed,
-      items: merged,
-      sources: {
-        localCount: localHits.length,
-        remoteCount: Math.max(0, merged.length - localHits.length),
-        remoteStatus: "ok",
-      },
-    };
+    return buildOkSearchResponse(trimmed, localHits, cached, limit);
   }
 
   const controller = new AbortController();
@@ -218,11 +228,7 @@ export async function searchPolishFoods(
     const luceneQuery = buildOffSearchQuery(trimmed);
     const primaryHits = luceneQuery ? await fetchOffHits(luceneQuery, Math.min(25, Math.max(limit, 20))) : [];
     if (primaryHits === null) {
-      return {
-        query: trimmed,
-        items: localHits.slice(0, limit),
-        sources: { localCount: localHits.length, remoteCount: 0, remoteStatus: "degraded" },
-      };
+      return buildDegradedSearchResponse(trimmed, localHits, limit);
     }
 
     const collected: OffProduct[] = [...primaryHits];
@@ -253,22 +259,9 @@ export async function searchPolishFoods(
       .filter((item): item is FoodItem => item !== null);
     setCached(searchCache, cacheKey, remoteItems, SEARCH_CACHE_TTL_MS, now);
 
-    const merged = mergeUniqueFoods(localHits, remoteItems, limit);
-    return {
-      query: trimmed,
-      items: merged,
-      sources: {
-        localCount: localHits.length,
-        remoteCount: Math.max(0, merged.length - localHits.length),
-        remoteStatus: "ok",
-      },
-    };
+    return buildOkSearchResponse(trimmed, localHits, remoteItems, limit);
   } catch {
-    return {
-      query: trimmed,
-      items: localHits.slice(0, limit),
-      sources: { localCount: localHits.length, remoteCount: 0, remoteStatus: "degraded" },
-    };
+    return buildDegradedSearchResponse(trimmed, localHits, limit);
   } finally {
     clearTimeout(timer);
   }
@@ -276,7 +269,7 @@ export async function searchPolishFoods(
 
 export async function lookupPolishBarcode(
   barcode: string,
-  options?: { fetchImpl?: FetchLike; now?: number; timeoutMs?: number; skipSqlite?: boolean },
+  options?: { fetchImpl?: typeof fetch; now?: number; timeoutMs?: number; skipSqlite?: boolean },
 ): Promise<BarcodeLookupResponse> {
   const cleanCode = barcode.replace(/\D/g, "");
   if (cleanCode.length < 4) {
@@ -303,7 +296,7 @@ export async function lookupPolishBarcode(
   const controller = new AbortController();
   const timer = setTimeout(() => controller.abort(), timeoutMs);
   try {
-    const fields = "code,product_name,product_name_pl,brands,nutriments,serving_size,serving_quantity";
+    const fields = "code,product_name,product_name_pl,brands,stores,nutriments,serving_size,serving_quantity";
     const res = await fetchImpl(
       `${OFF_PL_BASE}/api/v2/product/${encodeURIComponent(cleanCode)}.json?fields=${fields}`,
       {

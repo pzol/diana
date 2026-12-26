@@ -1,5 +1,5 @@
 import type { ReactNode } from "react";
-import { Pressable, View, type StyleProp, type ViewStyle } from "react-native";
+import { View, type StyleProp, type ViewStyle } from "react-native";
 import { themedStyles } from "./theme";
 import { radius, space } from "./tokens";
 
@@ -23,39 +23,17 @@ const useSt = themedStyles((c) => ({
     backgroundColor: c.primarySoft,
     borderColor: c.primaryTint,
   },
-  pressed: {
-    opacity: 0.88,
-  },
 }));
 
 export function Card({
   children,
   tone = "default",
-  onPress,
-  onLongPress,
-  accessibilityLabel,
   style,
 }: {
   children: ReactNode;
   tone?: CardTone;
-  onPress?: () => void;
-  onLongPress?: () => void;
-  accessibilityLabel?: string;
   style?: StyleProp<ViewStyle>;
 }) {
   const st = useSt();
-  if (onPress || onLongPress) {
-    return (
-      <Pressable
-        accessibilityRole="button"
-        accessibilityLabel={accessibilityLabel}
-        onPress={onPress}
-        onLongPress={onLongPress}
-        style={({ pressed }) => [st.base, st[tone], pressed ? st.pressed : null, style]}
-      >
-        {children}
-      </Pressable>
-    );
-  }
   return <View style={[st.base, st[tone], style]}>{children}</View>;
 }

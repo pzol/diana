@@ -11,16 +11,14 @@ type RawFood = {
   f: number;
   c: number;
   servings?: Array<{ id: string; label: string; grams: number }>;
-  defaultServingId?: string;
-  defaultAmount?: number;
+  defaultServingId: string;
+  defaultAmount: number;
 };
 
 function makeFood(raw: RawFood): FoodItem {
   const baseGram: ServingOption = { id: "g", label: "g", grams: 1 };
   const extraServings: ServingOption[] = raw.servings ?? [];
-  const hasGram = extraServings.some((s) => s.id === "g");
-  const servings = hasGram ? extraServings : [baseGram, ...extraServings];
-  const primaryExtra = extraServings[0];
+  const servings = [baseGram, ...extraServings];
   return {
     id: `pl-${raw.id}`,
     name: raw.name,
@@ -35,8 +33,8 @@ function makeFood(raw: RawFood): FoodItem {
       carbs: raw.c,
     },
     servings,
-    defaultServingId: raw.defaultServingId ?? primaryExtra?.id ?? "g",
-    defaultAmount: raw.defaultAmount ?? (primaryExtra ? 1 : 100),
+    defaultServingId: raw.defaultServingId,
+    defaultAmount: raw.defaultAmount,
   };
 }
 

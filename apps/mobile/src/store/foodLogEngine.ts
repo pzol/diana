@@ -256,47 +256,36 @@ export function logMealBatch(
 
   input.items.forEach((item, index) => {
     const nowIso = new Date(baseMs + index).toISOString();
-    if (item.kind === "food") {
-      const res = logFoodItem(next, {
-        food: item.food,
-        date: input.date,
-        hour: input.hour,
-        servingId: item.servingId,
-        amount: item.amount,
-        nowIso,
-      });
-      const tagged: FoodEntry = {
-        ...res.entry,
-        mealId,
-        ...(mealLabel ? { mealLabel } : {}),
-      };
-      next = {
-        ...res.state,
-        entries: res.state.entries.map((e) => (e.id === res.entry.id ? tagged : e)),
-      };
-      created.push(tagged);
-    } else {
-      const res = logQuickAdd(next, {
-        date: input.date,
-        hour: input.hour,
-        kcal: item.kcal,
-        protein: item.protein,
-        fat: item.fat,
-        carbs: item.carbs,
-        name: item.name,
-        nowIso,
-      });
-      const tagged: FoodEntry = {
-        ...res.entry,
-        mealId,
-        ...(mealLabel ? { mealLabel } : {}),
-      };
-      next = {
-        ...res.state,
-        entries: res.state.entries.map((e) => (e.id === res.entry.id ? tagged : e)),
-      };
-      created.push(tagged);
-    }
+    const res =
+      item.kind === "food"
+        ? logFoodItem(next, {
+            food: item.food,
+            date: input.date,
+            hour: input.hour,
+            servingId: item.servingId,
+            amount: item.amount,
+            nowIso,
+          })
+        : logQuickAdd(next, {
+            date: input.date,
+            hour: input.hour,
+            kcal: item.kcal,
+            protein: item.protein,
+            fat: item.fat,
+            carbs: item.carbs,
+            name: item.name,
+            nowIso,
+          });
+    const tagged: FoodEntry = {
+      ...res.entry,
+      mealId,
+      ...(mealLabel ? { mealLabel } : {}),
+    };
+    next = {
+      ...res.state,
+      entries: res.state.entries.map((e) => (e.id === res.entry.id ? tagged : e)),
+    };
+    created.push(tagged);
   });
 
   return { state: next, entries: created };
@@ -343,32 +332,38 @@ export function updateEntry(
           servingGrams: serving.grams,
           amount,
           totalGrams,
-          kcal: macros.kcal,
-          protein: macros.protein,
-          fat: macros.fat,
-          carbs: macros.carbs,
+          kcal: patch.kcal !== undefined ? roundKcal(patch.kcal) : macros.kcal,
+          protein: patch.protein !== undefined ? roundMacro(patch.protein) : macros.protein,
+          fat: patch.fat !== undefined ? roundMacro(patch.fat) : macros.fat,
+          carbs: patch.carbs !== undefined ? roundMacro(patch.carbs) : macros.carbs,
         };
       }
 
-      if (patch.amount !== undefined && entry.totalGrams > 0 && patch.kcal === undefined) {
-        const servingGrams = patch.servingGrams ?? entry.servingGrams;
-        const amount = Math.max(0.1, patch.amount);
-        const nextTotalGrams = Math.max(0.1, computeTotalGrams(servingGrams, amount));
+      const nextServingId = patch.servingId ?? entry.servingId;
+      const nextServingLabel = patch.servingLabel ?? entry.servingLabel;
+      const nextServingGrams = patch.servingGrams ?? entry.servingGrams;
+      const nextAmount = patch.amount !== undefined ? Math.max(0.1, patch.amount) : entry.amount;
+      const hasPortionChange = patch.amount !== undefined || patch.servingGrams !== undefined;
+      const nextTotalGrams = hasPortionChange
+        ? Math.max(0.1, computeTotalGrams(nextServingGrams, nextAmount))
+        : entry.totalGrams;
+
+      if (hasPortionChange && entry.totalGrams > 0 && patch.kcal === undefined) {
         const ratio = nextTotalGrams / entry.totalGrams;
         return {
           ...entry,
           date: nextDate,
           hour: nextHour,
           name: nextName,
-          servingId: patch.servingId ?? entry.servingId,
-          servingLabel: patch.servingLabel ?? entry.servingLabel,
-          servingGrams,
-          amount,
+          servingId: nextServingId,
+          servingLabel: nextServingLabel,
+          servingGrams: nextServingGrams,
+          amount: nextAmount,
           totalGrams: nextTotalGrams,
           kcal: roundKcal(entry.kcal * ratio),
-          protein: roundMacro(entry.protein * ratio),
-          fat: roundMacro(entry.fat * ratio),
-          carbs: roundMacro(entry.carbs * ratio),
+          protein: patch.protein !== undefined ? roundMacro(patch.protein) : roundMacro(entry.protein * ratio),
+          fat: patch.fat !== undefined ? roundMacro(patch.fat) : roundMacro(entry.fat * ratio),
+          carbs: patch.carbs !== undefined ? roundMacro(patch.carbs) : roundMacro(entry.carbs * ratio),
         };
       }
 
@@ -377,6 +372,11 @@ export function updateEntry(
         date: nextDate,
         hour: nextHour,
         name: nextName,
+        servingId: nextServingId,
+        servingLabel: nextServingLabel,
+        servingGrams: nextServingGrams,
+        amount: nextAmount,
+        totalGrams: nextTotalGrams,
         kcal: patch.kcal !== undefined ? roundKcal(patch.kcal) : entry.kcal,
         protein: patch.protein !== undefined ? roundMacro(patch.protein) : entry.protein,
         fat: patch.fat !== undefined ? roundMacro(patch.fat) : entry.fat,
@@ -455,14 +455,24 @@ export function copyEntriesWithIds(
   const currentHour = options?.currentHour ?? now.getHours();
   const makeId = options?.idFactory ?? (() => generateId("copy"));
 
+  const remappedMealIds = new Map<string, string>();
   const clones: FoodEntry[] = [];
   for (const entry of state.entries) {
     if (!toCopy.has(entry.id)) continue;
     const resolvedHour = targetHour === "keep" ? entry.hour : targetHour;
     const future = isFutureTarget(targetDate, resolvedHour, todayKey, currentHour);
+    let nextMealId: string | undefined;
+    if (entry.mealId) {
+      nextMealId = remappedMealIds.get(entry.mealId);
+      if (!nextMealId) {
+        nextMealId = generateId("meal");
+        remappedMealIds.set(entry.mealId, nextMealId);
+      }
+    }
     clones.push({
       ...entry,
       id: makeId(),
+      ...(nextMealId ? { mealId: nextMealId } : {}),
       date: targetDate,
       hour: resolvedHour,
       status: future ? "planned" : (entry.status ?? "eaten"),
@@ -665,10 +675,11 @@ export function unhideFrequentMeal(state: FoodLogState, signature: string): Food
 export function stagedItemsToSavedMealItems(items: readonly StagedMealItem[]): SavedMealItem[] {
   return items.map((item) => {
     if (item.kind === "quick") {
-      const name = item.name?.trim() || `Quick Add (${item.kcal} kcal)`;
+      const kcal = roundKcal(item.kcal);
+      const name = item.name?.trim() || `Quick Add (${kcal} kcal)`;
       return {
         id: generateId("smi"),
-        foodId: `quick-${name.toLowerCase().replace(/[^a-z0-9ąęćłńóśźż]+/gi, "-")}-${item.kcal}`,
+        foodId: `quick-${name.toLowerCase().replace(/[^a-z0-9ąęćłńóśźż]+/gi, "-")}-${kcal}`,
         name,
         source: "quick-add",
         servingId: "porcja",
@@ -676,7 +687,7 @@ export function stagedItemsToSavedMealItems(items: readonly StagedMealItem[]): S
         servingGrams: 100,
         amount: 1,
         totalGrams: 100,
-        kcal: roundKcal(item.kcal),
+        kcal,
         protein: roundMacro(item.protein),
         fat: roundMacro(item.fat),
         carbs: roundMacro(item.carbs),
@@ -864,6 +875,24 @@ function bundleSignatureForFoodIds(foodIds: readonly string[]): string {
   return Array.from(new Set(foodIds)).sort().join("|");
 }
 
+function toMealItemSnapshot(item: FrequentMealItemSnapshot): FrequentMealItemSnapshot {
+  return {
+    foodId: item.foodId,
+    name: item.name,
+    ...(item.brand ? { brand: item.brand } : {}),
+    source: item.source,
+    servingId: item.servingId,
+    servingLabel: item.servingLabel,
+    servingGrams: item.servingGrams,
+    amount: item.amount,
+    totalGrams: item.totalGrams,
+    kcal: item.kcal,
+    protein: item.protein,
+    fat: item.fat,
+    carbs: item.carbs,
+  };
+}
+
 /**
  * Converts a logged hour's entries into an editable meal bundle draft so the user
  * can save (or update) that meal directly from the Food Log timeline.
@@ -879,21 +908,7 @@ export function buildMealBundleFromEntries(
     (m) => m.sourceSignature === signature || bundleSignatureForFoodIds(m.items.map((i) => i.foodId)) === signature,
   );
   const existingLabel = entries.find((e) => e.mealLabel?.trim())?.mealLabel?.trim();
-  const items: FrequentMealItemSnapshot[] = entries.map((e) => ({
-    foodId: e.foodId,
-    name: e.name,
-    ...(e.brand ? { brand: e.brand } : {}),
-    source: e.source,
-    servingId: e.servingId,
-    servingLabel: e.servingLabel,
-    servingGrams: e.servingGrams,
-    amount: e.amount,
-    totalGrams: e.totalGrams,
-    kcal: e.kcal,
-    protein: e.protein,
-    fat: e.fat,
-    carbs: e.carbs,
-  }));
+  const items: FrequentMealItemSnapshot[] = entries.map(toMealItemSnapshot);
 
   return {
     id: matchingSaved ? `saved-${matchingSaved.id}` : `hour-${date}-${hour}`,
@@ -931,12 +946,10 @@ export function extractFrequentMeals(state: FoodLogState, limit = 6): FrequentMe
     hourSum: number;
     label?: string;
     latestEntries: FoodEntry[];
-    itemCount: number;
   };
 
   const bySignature = new Map<string, Acc>();
   for (const rawList of groups.values()) {
-    if (rawList.length === 0) continue;
     const list = [...rawList].sort((a, b) => a.loggedAt.localeCompare(b.loggedAt));
     const first = list[0]!;
     const signature = bundleSignatureForFoodIds(list.map((e) => e.foodId));
@@ -951,7 +964,6 @@ export function extractFrequentMeals(state: FoodLogState, limit = 6): FrequentMe
         hourSum: first.hour,
         ...(explicitLabel ? { label: explicitLabel } : {}),
         latestEntries: list,
-        itemCount: list.length,
       });
     } else {
       existing.timesLogged += 1;
@@ -974,21 +986,7 @@ export function extractFrequentMeals(state: FoodLogState, limit = 6): FrequentMe
     overriddenSignatures.add(currentSig);
     if (saved.sourceSignature) overriddenSignatures.add(saved.sourceSignature);
 
-    const items: FrequentMealItemSnapshot[] = saved.items.map((item) => ({
-      foodId: item.foodId,
-      name: item.name,
-      ...(item.brand ? { brand: item.brand } : {}),
-      source: item.source,
-      servingId: item.servingId,
-      servingLabel: item.servingLabel,
-      servingGrams: item.servingGrams,
-      amount: item.amount,
-      totalGrams: item.totalGrams,
-      kcal: item.kcal,
-      protein: item.protein,
-      fat: item.fat,
-      carbs: item.carbs,
-    }));
+    const items: FrequentMealItemSnapshot[] = saved.items.map(toMealItemSnapshot);
 
     merged.push({
       id: saved.id,
@@ -1009,21 +1007,7 @@ export function extractFrequentMeals(state: FoodLogState, limit = 6): FrequentMe
     if (acc.timesLogged < 2) continue;
     if (overriddenSignatures.has(acc.signature) || hiddenSignatures.has(acc.signature)) continue;
     const typicalHour = Math.max(0, Math.min(23, Math.round(acc.hourSum / acc.timesLogged))) as Hour;
-    const items: FrequentMealItemSnapshot[] = acc.latestEntries.map((e) => ({
-      foodId: e.foodId,
-      name: e.name,
-      ...(e.brand ? { brand: e.brand } : {}),
-      source: e.source,
-      servingId: e.servingId,
-      servingLabel: e.servingLabel,
-      servingGrams: e.servingGrams,
-      amount: e.amount,
-      totalGrams: e.totalGrams,
-      kcal: e.kcal,
-      protein: e.protein,
-      fat: e.fat,
-      carbs: e.carbs,
-    }));
+    const items: FrequentMealItemSnapshot[] = acc.latestEntries.map(toMealItemSnapshot);
     merged.push({
       id: `bundle-${acc.signature}`,
       signature: acc.signature,
@@ -1373,7 +1357,7 @@ export function importMacroFactorRows(
       ...(mode === "clear-all" ? { hiddenMealSignatures: [] } : {}),
     },
     importedCount: importedEntries.length,
-    importedDays: importedDates.size,
+    importedDays: new Set(importedEntries.map((e) => e.date)).size,
     clearedDays,
   };
 }
@@ -1381,7 +1365,6 @@ export function importMacroFactorRows(
 /** Seeds 7 realistic Polish days around `today` with recurring bundled meals so frequent meals & charts work immediately. */
 export function seedSamplePolishDays(state: FoodLogState, today: DateKey): FoodLogState {
   const byId = new Map(POLISH_FOOD_STAPLES.map((f) => [f.id, f]));
-  const pick = (id: string): FoodItem | undefined => byId.get(id);
 
   const plan: { dayOffset: number; hour: Hour; foodId: string; servingId?: string; amount?: number }[] = [
     // Today (0) — Recurring Breakfast (Skyr + Whey + Banana) + Recurring Lunch (Chicken + Buckwheat + Olive oil) + Dinner
@@ -1453,7 +1436,7 @@ export function seedSamplePolishDays(state: FoodLogState, today: DateKey): FoodL
   let next = state;
   let tick = Date.now() - plan.length * 60_000;
   for (const item of plan) {
-    const food = pick(item.foodId);
+    const food = byId.get(item.foodId);
     if (!food) continue;
     tick += 60_000;
     const res = logFoodItem(next, {

@@ -55,14 +55,14 @@ function clampUnit(value: number): number {
 
 function safeNonNegKcal(value: number): number {
   if (!Number.isFinite(value) || value <= 0) return 0;
-  return Math.max(0, roundKcal(value));
+  return roundKcal(value);
 }
 
 function computePct(consumed: number, target: number): number {
   if (!Number.isFinite(consumed) || !Number.isFinite(target) || target <= 0 || consumed <= 0) {
     return 0;
   }
-  return Math.max(0, Math.round((consumed / target) * 100));
+  return Math.round((consumed / target) * 100);
 }
 
 export function computeWidgetSnapshot(input: {

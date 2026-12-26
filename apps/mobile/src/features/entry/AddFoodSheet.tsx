@@ -185,7 +185,6 @@ const useSt = themedStyles((c) => ({
     gap: space.xs,
     flexWrap: "wrap",
   },
-  // Prominent Bottom Entry Dock + Live Meal Plate
   bottomDock: {
     borderTopWidth: 1,
     borderTopColor: c.borderStrong,
@@ -522,19 +521,16 @@ function AddFoodSheetContent({
     };
   }, []);
 
-  // Portion adjuster sub-view
   const [selectedFood, setSelectedFood] = useState<{ food: FoodItem; servingId: string; amountText: string } | null>(
     null,
   );
 
-  // Quick Add state
   const [quickKcal, setQuickKcal] = useState("");
   const [quickName, setQuickName] = useState("");
   const [quickProtein, setQuickProtein] = useState("");
   const [quickFat, setQuickFat] = useState("");
   const [quickCarbs, setQuickCarbs] = useState("");
 
-  // Custom Food state
   const [customName, setCustomName] = useState("");
   const [customBrand, setCustomBrand] = useState("");
   const [customBarcode, setCustomBarcode] = useState("");
@@ -847,7 +843,6 @@ function AddFoodSheetContent({
     );
   }
 
-  // On-device nutrition label OCR scanner sub-view
   if (labelScannerOpen) {
     return (
       <NutritionLabelScannerSheet
@@ -862,7 +857,6 @@ function AddFoodSheetContent({
     );
   }
 
-  // Portion adjuster sub-view -> adds to the Meal Plate and returns to rapid entry!
   if (selectedFood) {
     const { food, servingId, amountText } = selectedFood;
     const serving = resolveServing(food, servingId);
@@ -1035,7 +1029,6 @@ function AddFoodSheetContent({
         </View>
       ) : null}
 
-      {/* Scrollable food results / forms */}
       {mode === "search" ? (
         <ScrollView
           ref={resultsScrollRef}
@@ -1171,7 +1164,7 @@ function AddFoodSheetContent({
             </>
           ) : null}
 
-          {trimmedQuery.length >= 2 && onlineFoodDbEnabled ? (
+          {trimmedQuery.length >= 2 && canQueryCatalog ? (
             <>
               <View style={st.sectionHeader}>
                 <Text variant="smallStrong" color="textMuted">
@@ -1430,7 +1423,6 @@ function AddFoodSheetContent({
         </ScrollView>
       )}
 
-      {/* PROMINENT BOTTOM ENTRY DOCK + LIVE MEAL PLATE */}
       <View
         style={[
           st.bottomDock,

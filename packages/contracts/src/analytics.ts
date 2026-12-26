@@ -21,6 +21,17 @@ export type DailyTrendSummary = {
   loggedDays: number;
 };
 
+function groupEatenEntriesByDate(entries: readonly FoodEntry[]): Map<DateKey, FoodEntry[]> {
+  const grouped = new Map<DateKey, FoodEntry[]>();
+  for (const entry of entries) {
+    if (entry.status === "planned") continue;
+    const list = grouped.get(entry.date);
+    if (list) list.push(entry);
+    else grouped.set(entry.date, [entry]);
+  }
+  return grouped;
+}
+
 /**
  * Computes daily calorie & macro totals for `windowDays` ending at `endDateKey` (inclusive)
  * alongside a smoothed exponential moving average (default 7-day EMA, alpha = 2 / (span + 1)).
@@ -40,13 +51,7 @@ export function computeDailySeriesWithEma(
   const alpha = 2 / (safeSpan + 1);
   const warmupDays = safeSpan * 3;
 
-  const grouped = new Map<DateKey, FoodEntry[]>();
-  for (const entry of entries) {
-    if (entry.status === "planned") continue;
-    const list = grouped.get(entry.date);
-    if (list) list.push(entry);
-    else grouped.set(entry.date, [entry]);
-  }
+  const grouped = groupEatenEntriesByDate(entries);
 
   const totalSpan = safeWindow + warmupDays;
   let runningEma: number | null = null;
@@ -80,7 +85,6 @@ export function computeDailySeriesWithEma(
 
   const loggedPoints = points.filter((p) => p.hasEntries);
   const loggedDays = loggedPoints.length;
-  const divisor = Math.max(1, loggedDays);
 
   let sumK = 0;
   let sumP = 0;
@@ -97,10 +101,10 @@ export function computeDailySeriesWithEma(
   return {
     points,
     latestEmaKcal: lastPoint?.emaKcal ?? null,
-    avgKcal: loggedDays > 0 ? roundKcal(sumK / divisor) : 0,
-    avgProtein: loggedDays > 0 ? roundMacro(sumP / divisor) : 0,
-    avgFat: loggedDays > 0 ? roundMacro(sumF / divisor) : 0,
-    avgCarbs: loggedDays > 0 ? roundMacro(sumC / divisor) : 0,
+    avgKcal: loggedDays > 0 ? roundKcal(sumK / loggedDays) : 0,
+    avgProtein: loggedDays > 0 ? roundMacro(sumP / loggedDays) : 0,
+    avgFat: loggedDays > 0 ? roundMacro(sumF / loggedDays) : 0,
+    avgCarbs: loggedDays > 0 ? roundMacro(sumC / loggedDays) : 0,
     loggedDays,
   };
 }
@@ -164,14 +168,7 @@ export function computeMacroCompliance(
   windowDays: 7 | 30 = 7,
   dayFlags?: Readonly<Record<string, DayLogFlag>>,
 ): MacroComplianceSummary {
-  const safeWindow = Math.max(1, Math.min(90, Math.floor(windowDays)));
-  const grouped = new Map<DateKey, FoodEntry[]>();
-  for (const entry of entries) {
-    if (entry.status === "planned") continue;
-    const list = grouped.get(entry.date);
-    if (list) list.push(entry);
-    else grouped.set(entry.date, [entry]);
-  }
+  const grouped = groupEatenEntriesByDate(entries);
 
   const kcalDays: MacroComplianceDay[] = [];
   const proteinDays: MacroComplianceDay[] = [];
@@ -189,7 +186,7 @@ export function computeMacroCompliance(
   let hitF = 0;
   let hitC = 0;
 
-  for (let offset = -(safeWindow - 1); offset <= 0; offset += 1) {
+  for (let offset = -(windowDays - 1); offset <= 0; offset += 1) {
     const dateKey = shiftDateKey(endDateKey, offset);
     const flag = dayFlags?.[dateKey];
     const dayEntries = grouped.get(dateKey) ?? [];
@@ -244,7 +241,7 @@ export function computeMacroCompliance(
   const overallCompliancePct = loggedDays > 0 ? Math.round((totalHits / (4 * loggedDays)) * 100) : 0;
 
   return {
-    windowDays: safeWindow,
+    windowDays,
     loggedDays,
     overallCompliancePct,
     kcal,

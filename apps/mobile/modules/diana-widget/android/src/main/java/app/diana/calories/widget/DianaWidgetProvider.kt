@@ -30,7 +30,6 @@ class DianaWidgetProvider : AppWidgetProvider() {
   }
 
   private data class SnapshotData(
-    val dateKey: String,
     val kcal: Int,
     val kcalTarget: Int,
     val kcalProgress: Float,
@@ -43,8 +42,8 @@ class DianaWidgetProvider : AppWidgetProvider() {
   )
 
   companion object {
-    private const val PREFS_NAME = "diana_widget_prefs"
-    private const val KEY_SNAPSHOT_JSON = "snapshot_json"
+    internal const val PREFS_NAME = "diana_widget_prefs"
+    internal const val KEY_SNAPSHOT_JSON = "snapshot_json"
 
     private const val RING_TRACK_COLOR = 0xFF1E293B.toInt()
     private const val RING_ACCENT_COLOR = 0xFF10B981.toInt()
@@ -80,7 +79,6 @@ class DianaWidgetProvider : AppWidgetProvider() {
     private fun loadSnapshot(context: Context): SnapshotData {
       val today = todayDateKey()
       val empty = SnapshotData(
-        dateKey = today,
         kcal = 0,
         kcalTarget = 2000,
         kcalProgress = 0f,
@@ -103,7 +101,6 @@ class DianaWidgetProvider : AppWidgetProvider() {
         } else {
           val progress = obj.optDouble("kcalProgress", 0.0).toFloat()
           SnapshotData(
-            dateKey = dateKey,
             kcal = max(0, obj.optInt("kcal", 0)),
             kcalTarget = kcalTarget,
             kcalProgress = min(1f, max(0f, progress)),

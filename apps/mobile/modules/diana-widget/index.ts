@@ -2,9 +2,6 @@ import { requireOptionalNativeModule } from "expo";
 
 type DianaWidgetNativeModule = {
   syncWidgetSnapshot(json: string): boolean;
-  reloadWidgets(): boolean;
-  isLiveActivitySupported?(): boolean;
-  isLiveActivityActive?(): boolean;
   startLiveActivity?(json: string): Promise<boolean>;
   updateLiveActivity?(json: string): Promise<boolean>;
   endLiveActivity?(): Promise<boolean>;
@@ -16,33 +13,6 @@ export function syncWidgetSnapshot(json: string): boolean {
   if (!nativeModule) return false;
   try {
     return nativeModule.syncWidgetSnapshot(json);
-  } catch {
-    return false;
-  }
-}
-
-export function reloadWidgets(): boolean {
-  if (!nativeModule) return false;
-  try {
-    return nativeModule.reloadWidgets();
-  } catch {
-    return false;
-  }
-}
-
-export function isLiveActivitySupported(): boolean {
-  if (!nativeModule?.isLiveActivitySupported) return false;
-  try {
-    return nativeModule.isLiveActivitySupported();
-  } catch {
-    return false;
-  }
-}
-
-export function isLiveActivityActive(): boolean {
-  if (!nativeModule?.isLiveActivityActive) return false;
-  try {
-    return nativeModule.isLiveActivityActive();
   } catch {
     return false;
   }

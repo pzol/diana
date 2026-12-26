@@ -86,7 +86,7 @@ export function formatAmountLabel(amount: number, servingLabel: string, totalGra
 }
 
 export function clampHour(value: number): Hour {
-  return Math.max(0, Math.min(23, Math.floor(value))) as Hour;
+  return Math.max(0, Math.min(23, Math.floor(value)));
 }
 
 export function toDateKey(date: Date): DateKey {

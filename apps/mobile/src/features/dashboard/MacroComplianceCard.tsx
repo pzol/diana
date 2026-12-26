@@ -127,13 +127,6 @@ function complianceTone(pct: number, loggedDays: number): "success" | "warning" 
   return "danger";
 }
 
-function complianceBarColor(pct: number, loggedDays: number, c: ReturnType<typeof useColors>): string {
-  if (loggedDays === 0) return c.border;
-  if (pct >= 75) return c.success;
-  if (pct >= 50) return c.warning;
-  return c.danger;
-}
-
 function dayPillStyle(
   status: ComplianceStatus,
   accentHex: string,
@@ -188,7 +181,8 @@ function MetricRow({
   const st = useSt();
   const c = useColors();
   const accent = c[colorToken];
-  const barHex = complianceBarColor(metric.compliancePct, loggedDays, c);
+  const tone = complianceTone(metric.compliancePct, loggedDays);
+  const barHex = tone === "neutral" ? c.border : c[tone];
   const avgLabel = unit === "kcal" ? formatKcal(metric.avg) : formatGrams(metric.avg);
   const targetLabel = unit === "kcal" ? formatKcal(metric.target) : formatGrams(metric.target);
 
@@ -202,19 +196,7 @@ function MetricRow({
             {loggedDays > 0 ? `Avg ${avgLabel} / ${targetLabel} ${unit}` : `Target ${targetLabel} ${unit}`}
           </Text>
         </View>
-        <Text
-          variant="smallStrong"
-          color={
-            loggedDays === 0
-              ? "textSubtle"
-              : metric.compliancePct >= 75
-                ? "success"
-                : metric.compliancePct >= 50
-                  ? "warning"
-                  : "danger"
-          }
-          tabular
-        >
+        <Text variant="smallStrong" color={tone === "neutral" ? "textSubtle" : tone} tabular>
           {loggedDays > 0 ? `${metric.compliantDays}/${loggedDays}d · ${metric.compliancePct}%` : "—"}
         </Text>
       </View>

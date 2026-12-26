@@ -369,6 +369,32 @@ export function WeeklyMacrosChart({
   const activePadLeft = mode === "rows" ? ROW_PAD_LEFT + space.sm : STACK_PAD_LEFT;
   const activePadRight = mode === "rows" ? ROW_PAD_RIGHT + space.sm : STACK_PAD_RIGHT;
 
+  const renderDayHitOverlay = (left: number, right: number, keyPrefix: string, labelSuffix?: string) => (
+    <View
+      style={{
+        position: "absolute",
+        top: 0,
+        bottom: 0,
+        left,
+        right,
+        flexDirection: "row",
+      }}
+    >
+      {dayMeta.map((d, idx) => (
+        <Tappable
+          key={`${keyPrefix}-${d.dateKey}`}
+          label={
+            labelSuffix ? `Select ${d.weekdayShort} ${d.dayNum} ${labelSuffix}` : `Select ${d.weekdayShort} ${d.dayNum}`
+          }
+          onPress={() => handleDayPress(idx)}
+          style={{ flex: 1 }}
+        >
+          <View />
+        </Tappable>
+      ))}
+    </View>
+  );
+
   return (
     <Card style={st.card}>
       <View style={st.headerBlock}>
@@ -511,7 +537,9 @@ export function WeeklyMacrosChart({
                     </View>
                     <View style={st.compliancePill}>
                       <Text variant="caption" color="primaryText" tabular>
-                        {row.metric.compliantDays}/{compliance.windowDays}d · {row.metric.compliancePct}%
+                        {compliance.loggedDays > 0
+                          ? `${row.metric.compliantDays}/${compliance.loggedDays}d · ${row.metric.compliancePct}%`
+                          : "—"}
                       </Text>
                     </View>
                   </View>
@@ -612,8 +640,9 @@ export function WeeklyMacrosChart({
                         const isSelected = idx === safeIdx;
                         const status = row.metric.days[idx]?.status ?? "empty";
                         const isOutOfBand = status === "under" || status === "over";
-                        const y = yFor(val);
-                        const h = Math.max(0, baseY - y);
+                        const rawY = yFor(val);
+                        const barH = Math.max(3, baseY - rawY);
+                        const barY = baseY - barH;
 
                         if (val <= 0) {
                           return (
@@ -625,14 +654,14 @@ export function WeeklyMacrosChart({
                           return (
                             <G key={idx}>
                               <Path
-                                d={topRoundedRectPath(x, y, barW, Math.max(3, h), 4)}
+                                d={topRoundedRectPath(x, barY, barW, barH, 4)}
                                 fill={row.color}
                                 fillOpacity={0.22}
                                 stroke={row.color}
                                 strokeOpacity={0.6}
                                 strokeWidth={1}
                               />
-                              <Circle cx={cx} cy={Math.max(4, y - 5)} r={2.2} fill={row.color} fillOpacity={0.85} />
+                              <Circle cx={cx} cy={Math.max(4, barY - 5)} r={2.2} fill={row.color} fillOpacity={0.85} />
                             </G>
                           );
                         }
@@ -640,7 +669,7 @@ export function WeeklyMacrosChart({
                         return (
                           <Path
                             key={idx}
-                            d={topRoundedRectPath(x, y, barW, Math.max(3, h), 4)}
+                            d={topRoundedRectPath(x, barY, barW, barH, 4)}
                             fill={row.color}
                             fillOpacity={isSelected ? 1 : 0.48}
                           />
@@ -648,27 +677,7 @@ export function WeeklyMacrosChart({
                       })}
                     </Svg>
 
-                    <View
-                      style={{
-                        position: "absolute",
-                        top: 0,
-                        bottom: 0,
-                        left: ROW_PAD_LEFT,
-                        right: ROW_PAD_RIGHT,
-                        flexDirection: "row",
-                      }}
-                    >
-                      {dayMeta.map((d, idx) => (
-                        <Tappable
-                          key={`hit-${row.kind}-${d.dateKey}`}
-                          label={`Select ${d.weekdayShort} ${d.dayNum} ${row.label}`}
-                          onPress={() => handleDayPress(idx)}
-                          style={{ flex: 1 }}
-                        >
-                          <View />
-                        </Tappable>
-                      ))}
-                    </View>
+                    {renderDayHitOverlay(ROW_PAD_LEFT, ROW_PAD_RIGHT, `hit-${row.kind}`, row.label)}
                   </View>
                 </View>
               );
@@ -765,7 +774,7 @@ export function WeeklyMacrosChart({
 
                       const hP = split.totalKcal > 0 ? (split.proteinKcal / split.totalKcal) * plotH : 0;
                       const hF = split.totalKcal > 0 ? (split.fatKcal / split.totalKcal) * plotH : 0;
-                      const hC = split.totalKcal > 0 ? Math.max(0, plotH - hP - hF) : 0;
+                      const hC = split.carbsKcal > 0 && split.totalKcal > 0 ? Math.max(0, plotH - hP - hF) : 0;
 
                       const yP = baseY - hP;
                       const yF = yP - hF;
@@ -829,46 +838,29 @@ export function WeeklyMacrosChart({
                               ) : null}
 
                               {/* Inside-bar % labels for the selected day */}
-                              {isSelected ? (
-                                <>
-                                  {hC >= 16 && split.carbsPct > 0 ? (
-                                    <SvgText
-                                      x={cx}
-                                      y={yC + hC / 2 + 3.5}
-                                      fontSize={9.5}
-                                      fontWeight="700"
-                                      fill={c.onPrimary}
-                                      textAnchor="middle"
-                                    >
-                                      {split.carbsPct}%
-                                    </SvgText>
-                                  ) : null}
-                                  {hF >= 16 && split.fatPct > 0 ? (
-                                    <SvgText
-                                      x={cx}
-                                      y={yF + hF / 2 + 3.5}
-                                      fontSize={9.5}
-                                      fontWeight="700"
-                                      fill={c.onPrimary}
-                                      textAnchor="middle"
-                                    >
-                                      {split.fatPct}%
-                                    </SvgText>
-                                  ) : null}
-                                  {hP >= 16 && split.proteinPct > 0 ? (
-                                    <SvgText
-                                      x={cx}
-                                      y={yP + hP / 2 + 3.5}
-                                      fontSize={9.5}
-                                      fontWeight="700"
-                                      fill={c.onPrimary}
-                                      textAnchor="middle"
-                                    >
-                                      {split.proteinPct}%
-                                    </SvgText>
-                                  ) : null}
-                                </>
-                              ) : null}
+                              {isSelected
+                                ? (
+                                    [
+                                      { key: "c", h: hC, y: yC, pct: split.carbsPct },
+                                      { key: "f", h: hF, y: yF, pct: split.fatPct },
+                                      { key: "p", h: hP, y: yP, pct: split.proteinPct },
+                                    ] as const
+                                  ).map((seg) =>
+                                    seg.h >= 16 && seg.pct > 0 ? (
+                                      <SvgText
+                                        key={seg.key}
+                                        x={cx}
+                                        y={seg.y + seg.h / 2 + 3.5}
+                                        fontSize={9.5}
+                                        fontWeight="700"
+                                        fill={c.onPrimary}
+                                        textAnchor="middle"
+                                      >
+                                        {seg.pct}%
+                                      </SvgText>
+                                    ) : null,
+                                  )
+                                : null}
                             </>
                           ) : (
                             <Rect x={x} y={baseY - 2} width={barW} height={2} rx={1} fill={c.borderStrong} />
@@ -878,27 +870,7 @@ export function WeeklyMacrosChart({
                     })}
                   </Svg>
 
-                  <View
-                    style={{
-                      position: "absolute",
-                      top: 0,
-                      bottom: 0,
-                      left: STACK_PAD_LEFT,
-                      right: STACK_PAD_RIGHT,
-                      flexDirection: "row",
-                    }}
-                  >
-                    {dayMeta.map((d, idx) => (
-                      <Tappable
-                        key={`stack-hit-${d.dateKey}`}
-                        label={`Select ${d.weekdayShort} ${d.dayNum}`}
-                        onPress={() => handleDayPress(idx)}
-                        style={{ flex: 1 }}
-                      >
-                        <View />
-                      </Tappable>
-                    ))}
-                  </View>
+                  {renderDayHitOverlay(STACK_PAD_LEFT, STACK_PAD_RIGHT, "stack-hit")}
                 </>
               );
             })()}

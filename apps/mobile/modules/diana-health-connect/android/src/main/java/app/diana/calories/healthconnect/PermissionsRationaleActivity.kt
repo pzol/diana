@@ -38,9 +38,9 @@ class PermissionsRationaleActivity : Activity() {
 
     val body = TextView(this).apply {
       text =
-        "Diana reads your body weight records from Android Health Connect to display your 7-day EMA weight trend and calculate your Dynamic TDEE (estimated daily expenditure).\n\n" +
+        "Diana reads your body weight, body fat percentage, and lean body mass records from Android Health Connect to display your 7-day EMA weight trend, track body composition, and calculate your Dynamic TDEE (estimated daily expenditure).\n\n" +
         "When you log a manual weight inside Diana and grant write access, Diana can also save that weight reading back to Health Connect.\n\n" +
-        "Your weight and nutrition data stay locally on your device. Diana does not sell, share, or upload your Health Connect data to third-party servers. You can revoke permissions at any time in Health Connect settings."
+        "Your weight, body composition, and nutrition data stay locally on your device. Diana does not sell, share, or upload your Health Connect data to third-party servers. You can revoke permissions at any time in Health Connect settings."
       setTextColor(Color.parseColor("#CBD5E1"))
       textSize = 15f
       setLineSpacing(6 * density, 1f)

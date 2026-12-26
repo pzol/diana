@@ -7,7 +7,6 @@ import {
   daysBetweenDateKeys,
   formatKcal,
   GOAL_PRIORITY_META,
-  goalDirectionLabel,
   parseDateKey,
   type DateKey,
 } from "@diana/contracts";
@@ -188,10 +187,12 @@ export function DashboardScreen() {
                       ? "Aggressive Cut"
                       : "Steady Cut"
                     : goalDailyDelta > 50
-                      ? "Lean Bulk"
-                      : goalDirectionLabel(goalPlan)
+                      ? goalWeeklyRateKg > 0.5
+                        ? "Fast Bulk"
+                        : "Lean Bulk"
+                      : "Maintenance"
                 }
-                tone={goalDailyDelta < 0 ? "primary" : goalDailyDelta > 0 ? "success" : "neutral"}
+                tone={goalDailyDelta < -50 ? "primary" : goalDailyDelta > 50 ? "success" : "neutral"}
               />
               <Badge label={GOAL_PRIORITY_META[goalPlan.priority].shortLabel} tone="primary" />
               <Badge

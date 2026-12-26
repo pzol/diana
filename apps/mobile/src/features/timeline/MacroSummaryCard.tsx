@@ -30,12 +30,14 @@ const useSt = themedStyles((c) => ({
     alignItems: "center",
     gap: 6,
   },
-  compactTrack: {
-    height: 4,
+  trackBase: {
     borderRadius: radius.pill,
     backgroundColor: c.surfaceMuted,
     overflow: "hidden",
     position: "relative",
+  },
+  compactTrack: {
+    height: 4,
   },
   topRow: {
     flexDirection: "row",
@@ -55,10 +57,6 @@ const useSt = themedStyles((c) => ({
   },
   track: {
     height: 8,
-    borderRadius: radius.pill,
-    backgroundColor: c.surfaceMuted,
-    overflow: "hidden",
-    position: "relative",
   },
   fill: {
     height: "100%",
@@ -87,10 +85,6 @@ const useSt = themedStyles((c) => ({
   },
   miniTrack: {
     height: 5,
-    borderRadius: radius.pill,
-    backgroundColor: c.surfaceMuted,
-    overflow: "hidden",
-    position: "relative",
   },
 }));
 
@@ -127,7 +121,7 @@ function MacroColumn({
           {formatGrams(value)}/{target}g
         </Text>
       </View>
-      <View style={st.miniTrack}>
+      <View style={[st.trackBase, st.miniTrack]}>
         {plannedValue > 0 ? (
           <View style={[st.plannedFill, { width: `${combinedPct}%`, backgroundColor: c[colorToken] }]} />
         ) : null}
@@ -184,6 +178,20 @@ export function MacroSummaryCard({
         ? "UNDER DYN. TARGET"
         : "NEAR TARGET";
 
+  const calorieBar = (
+    <View style={[st.trackBase, compact ? st.compactTrack : st.track]}>
+      {plannedKcal > 0 ? (
+        <View
+          style={[
+            st.plannedFill,
+            { width: `${combinedPct}%`, backgroundColor: committedHardOver ? c.danger : c.warning },
+          ]}
+        />
+      ) : null}
+      <View style={[st.fill, { width: `${pct}%`, backgroundColor: barColor }]} />
+    </View>
+  );
+
   if (compact) {
     const compactBody = (
       <Card style={st.compactCard}>
@@ -219,17 +227,7 @@ export function MacroSummaryCard({
           </Text>
         </View>
 
-        <View style={st.compactTrack}>
-          {plannedKcal > 0 ? (
-            <View
-              style={[
-                st.plannedFill,
-                { width: `${combinedPct}%`, backgroundColor: committedHardOver ? c.danger : c.warning },
-              ]}
-            />
-          ) : null}
-          <View style={[st.fill, { width: `${pct}%`, backgroundColor: barColor }]} />
-        </View>
+        {calorieBar}
       </Card>
     );
 
@@ -274,17 +272,7 @@ export function MacroSummaryCard({
         </View>
       </View>
 
-      <View style={st.track}>
-        {plannedKcal > 0 ? (
-          <View
-            style={[
-              st.plannedFill,
-              { width: `${combinedPct}%`, backgroundColor: committedHardOver ? c.danger : c.warning },
-            ]}
-          />
-        ) : null}
-        <View style={[st.fill, { width: `${pct}%`, backgroundColor: barColor }]} />
-      </View>
+      {calorieBar}
 
       <View style={st.macroRow}>
         <MacroColumn

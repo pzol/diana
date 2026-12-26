@@ -5,13 +5,6 @@ const KCAL_PER_KG = 7700;
 const MIN_SAFE_KCAL = 1200;
 const MAX_SAFE_KCAL = 5000;
 
-const MAINTENANCE_KCAL_PER_KG: Readonly<Record<ActivityLevel, number>> = {
-  sedentary: 28,
-  light: 31,
-  moderate: 33,
-  active: 36,
-};
-
 export const GOAL_PRIORITY_META: Readonly<
   Record<GoalPriority, { label: string; shortLabel: string; description: string }>
 > = {
@@ -54,7 +47,7 @@ export function daysBetweenDateKeys(fromKey: DateKey, toKey: DateKey): number {
 
 export function estimateMaintenanceKcal(currentWeightKg: number, activityLevel: ActivityLevel): number {
   const clampedKg = Math.max(30, Math.min(300, currentWeightKg));
-  const raw = clampedKg * MAINTENANCE_KCAL_PER_KG[activityLevel];
+  const raw = clampedKg * ACTIVITY_LEVEL_META[activityLevel].kcalPerKg;
   return Math.max(1200, Math.min(5000, Math.round(raw / 10) * 10));
 }
 

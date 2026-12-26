@@ -25,7 +25,6 @@ private struct LiveActivitySnapshotDTO: Decodable {
 }
 
 #if canImport(ActivityKit)
-@available(iOS 16.2, *)
 private func decodeLiveActivityState(from json: String) -> DianaLiveActivityAttributes.ContentState? {
   guard let data = json.data(using: .utf8),
         let dto = try? JSONDecoder().decode(LiveActivitySnapshotDTO.self, from: data)
@@ -51,21 +50,19 @@ private func decodeLiveActivityState(from json: String) -> DianaLiveActivityAttr
 
 private func nextMidnightDate(from now: Date = Date()) -> Date {
   let calendar = Calendar.current
-  return calendar.nextDate(
-    after: now,
-    matching: DateComponents(hour: 0, minute: 0, second: 5),
-    matchingPolicy: .nextTime
-  ) ?? now.addingTimeInterval(3600 * 12)
+  let startOfToday = calendar.startOfDay(for: now)
+  if let startOfTomorrow = calendar.date(byAdding: .day, value: 1, to: startOfToday) {
+    return startOfTomorrow.addingTimeInterval(5)
+  }
+  return now.addingTimeInterval(3600 * 12)
 }
 
-@available(iOS 16.2, *)
 private func activeLiveActivities() -> [Activity<DianaLiveActivityAttributes>] {
   Activity<DianaLiveActivityAttributes>.activities.filter {
     $0.activityState == .active || $0.activityState == .stale
   }
 }
 
-@available(iOS 16.2, *)
 private actor DianaLiveActivityCoordinator {
   static let shared = DianaLiveActivityCoordinator()
 
@@ -135,10 +132,7 @@ public final class DianaWidgetModule: Module {
         return false
       }
       defaults.set(json, forKey: dianaWidgetSnapshotKey)
-      defaults.synchronize()
-      if #available(iOS 14.0, *) {
-        WidgetCenter.shared.reloadAllTimelines()
-      }
+      WidgetCenter.shared.reloadAllTimelines()
       return true
     }
 

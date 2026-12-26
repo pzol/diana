@@ -104,13 +104,14 @@ export function WebCsvDownloadLink({
   const [blobUrl, setBlobUrl] = useState<string | null>(null);
 
   useEffect(() => {
-    if (typeof Blob === "undefined" || typeof URL === "undefined") return;
     const blob = new Blob([csvContent], { type: "text/csv;charset=utf-8" });
     const url = URL.createObjectURL(blob);
     const raf = requestAnimationFrame(() => setBlobUrl(url));
     return () => {
       cancelAnimationFrame(raf);
-      URL.revokeObjectURL(url);
+      setTimeout(() => {
+        URL.revokeObjectURL(url);
+      }, 10_000);
     };
   }, [csvContent]);
 
@@ -123,7 +124,9 @@ export function WebCsvDownloadLink({
           e.preventDefault();
           return;
         }
-        onDownloaded?.();
+        if (onDownloaded) {
+          setTimeout(onDownloaded, 0);
+        }
       }}
       style={{
         display: "flex",

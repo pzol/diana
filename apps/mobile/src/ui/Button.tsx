@@ -4,9 +4,9 @@ import { Text } from "./Text";
 import { themedStyles, useColors } from "./theme";
 import { layout, radius, space, type ColorToken } from "./tokens";
 
-export type ButtonVariant = "primary" | "secondary" | "outline" | "danger" | "ghost";
+type ButtonVariant = "primary" | "secondary" | "outline" | "danger" | "ghost";
 
-export type ButtonProps = {
+type ButtonProps = {
   title: string;
   onPress: () => void;
   variant?: ButtonVariant;

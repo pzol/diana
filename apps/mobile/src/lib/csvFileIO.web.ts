@@ -1,3 +1,5 @@
+const MAX_CSV_BYTES = 15 * 1024 * 1024; // 15 MB safety guard
+
 export type CsvExportResult = {
   ok: boolean;
   cancelled?: boolean;
@@ -176,9 +178,19 @@ export function pickCsvFileText(): Promise<CsvPickResult> {
         finish({ cancelled: true });
         return;
       }
+      if (typeof file.size === "number" && file.size > MAX_CSV_BYTES) {
+        finish({ cancelled: false, error: "Selected file is too large (max 15 MB)." });
+        return;
+      }
       file
         .text()
-        .then((content) => finish({ cancelled: false, fileName: file.name || "import.csv", content }))
+        .then((content) => {
+          if (content.length > MAX_CSV_BYTES) {
+            finish({ cancelled: false, error: "Selected file is too large (max 15 MB)." });
+            return;
+          }
+          finish({ cancelled: false, fileName: file.name || "import.csv", content });
+        })
         .catch((err: unknown) =>
           finish({
             cancelled: false,

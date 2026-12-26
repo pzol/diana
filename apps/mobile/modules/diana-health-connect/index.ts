@@ -63,9 +63,7 @@ export async function getSdkStatus(): Promise<HealthConnectSdkStatus> {
   }
 }
 
-export async function hasWeightPermissions(): Promise<HealthConnectPermissions> {
-  if (!nativeModule) return { ...EMPTY_PERMISSIONS };
-  const raw = await nativeModule.hasWeightPermissions();
+function normalizePermissions(raw: HealthConnectPermissions): HealthConnectPermissions {
   return {
     read: Boolean(raw.read),
     write: Boolean(raw.write),
@@ -74,16 +72,15 @@ export async function hasWeightPermissions(): Promise<HealthConnectPermissions> 
   };
 }
 
+export async function hasWeightPermissions(): Promise<HealthConnectPermissions> {
+  if (!nativeModule) return { ...EMPTY_PERMISSIONS };
+  return normalizePermissions(await nativeModule.hasWeightPermissions());
+}
+
 export async function requestWeightPermissions(): Promise<HealthConnectPermissions> {
   if (!nativeModule) return { ...EMPTY_PERMISSIONS };
   try {
-    const raw = await nativeModule.requestWeightPermissions();
-    return {
-      read: Boolean(raw.read),
-      write: Boolean(raw.write),
-      readBodyFat: Boolean(raw.readBodyFat),
-      readLeanBodyMass: Boolean(raw.readLeanBodyMass),
-    };
+    return normalizePermissions(await nativeModule.requestWeightPermissions());
   } catch {
     return { ...EMPTY_PERMISSIONS };
   }

@@ -128,16 +128,13 @@ export function CalorieEmaChart({
   const step = plotW / Math.max(1, trend.points.length);
   const barWidth = Math.max(4, Math.min(26, step * 0.56));
 
-  const emaPath = useMemo(() => {
-    let d = "";
-    trend.points.forEach((p, idx) => {
-      if (p.emaKcal === null) return;
-      const x = PAD_LEFT + step * idx + step / 2;
-      const y = yFor(p.emaKcal);
-      d += d === "" ? `M ${x.toFixed(1)} ${y.toFixed(1)}` : ` L ${x.toFixed(1)} ${y.toFixed(1)}`;
-    });
-    return d;
-  }, [trend.points, step, maxVal]); // eslint-disable-line react-hooks/exhaustive-deps
+  let emaPath = "";
+  trend.points.forEach((p, idx) => {
+    if (p.emaKcal === null) return;
+    const x = PAD_LEFT + step * idx + step / 2;
+    const y = yFor(p.emaKcal);
+    emaPath += emaPath === "" ? `M ${x.toFixed(1)} ${y.toFixed(1)}` : ` L ${x.toFixed(1)} ${y.toFixed(1)}`;
+  });
 
   const gridTicks = [0, Math.round(maxVal / 2), maxVal];
   const targetY = yFor(targetKcal);
@@ -186,7 +183,7 @@ export function CalorieEmaChart({
             {windowDays}D AVG
           </Text>
           <Text variant="h2" color="primary" tabular>
-            {trend.avgKcal > 0 ? `${formatKcal(trend.avgKcal)}` : "—"}
+            {trend.loggedDays > 0 ? `${formatKcal(trend.avgKcal)}` : "—"}
           </Text>
         </View>
         <View style={st.kpi}>
@@ -207,7 +204,6 @@ export function CalorieEmaChart({
         }}
       >
         <Svg width={chartWidth} height={CHART_HEIGHT}>
-          {/* Horizontal grid lines */}
           {gridTicks.map((tick) => {
             const y = yFor(tick);
             return (
@@ -220,7 +216,6 @@ export function CalorieEmaChart({
             );
           })}
 
-          {/* Dashed target line */}
           <Line
             x1={PAD_LEFT}
             y1={targetY}
@@ -232,7 +227,6 @@ export function CalorieEmaChart({
             opacity={0.75}
           />
 
-          {/* Daily calorie bars */}
           {trend.points.map((pt, idx) => {
             const cx = PAD_LEFT + step * idx + step / 2;
             const x = cx - barWidth / 2;
@@ -284,7 +278,6 @@ export function CalorieEmaChart({
             );
           })}
 
-          {/* 7-day EMA smoothed line */}
           {emaPath ? (
             <Path
               d={emaPath}

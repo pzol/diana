@@ -46,65 +46,19 @@ const useSt = themedStyles((c) => ({
     justifyContent: "center",
     gap: 4,
   },
-  compactRow: {
-    flexDirection: "row",
-    flexWrap: "wrap",
-    gap: space.xs,
-  },
-  compactChip: {
-    flexDirection: "row",
-    alignItems: "center",
-    gap: 6,
-    paddingHorizontal: space.md,
-    paddingVertical: 6,
-    borderRadius: radius.pill,
-    borderWidth: 1,
-    borderColor: c.borderStrong,
-    backgroundColor: c.surface,
-  },
 }));
 
 export function FrequentMealsCard({
   bundles,
-  compact = false,
   onPlanBundle,
   onPlanAll,
 }: {
   bundles: readonly FrequentMealBundle[];
-  compact?: boolean;
   onPlanBundle: (bundle: FrequentMealBundle) => void;
   onPlanAll?: () => void;
 }) {
   const st = useSt();
   if (bundles.length === 0) return null;
-
-  if (compact) {
-    return (
-      <View style={st.wrap}>
-        <Text variant="caption" color="textMuted">
-          QUICK PLAN ANOTHER FREQUENT MEAL
-        </Text>
-        <View style={st.compactRow}>
-          {bundles.slice(0, 4).map((bundle) => (
-            <Tappable
-              key={bundle.id}
-              label={`Plan ${bundle.title} at ${formatHour(bundle.typicalHour)}`}
-              onPress={() => onPlanBundle(bundle)}
-              style={st.compactChip}
-            >
-              <Icon name="plus" size={14} color="primary" />
-              <Text variant="caption" color="textBody">
-                {bundle.title} · {formatHour(bundle.typicalHour)}
-              </Text>
-              <Text variant="caption" color="primary" tabular>
-                {formatKcal(bundle.totals.kcal)}
-              </Text>
-            </Tappable>
-          ))}
-        </View>
-      </View>
-    );
-  }
 
   return (
     <Card style={st.wrap}>

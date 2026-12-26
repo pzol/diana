@@ -2,7 +2,7 @@ import { NextResponse } from "next/server";
 
 const DEFAULT_STRICT_ORIGINS = ["http://localhost:8081", "http://127.0.0.1:8081"];
 
-export const CORS_HEADERS: Record<string, string> = {
+const CORS_HEADERS: Record<string, string> = {
   "Access-Control-Allow-Origin": "*",
   "Access-Control-Allow-Methods": "GET, POST, OPTIONS",
   "Access-Control-Allow-Headers": "Content-Type, Authorization",

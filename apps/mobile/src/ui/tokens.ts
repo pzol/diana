@@ -76,7 +76,6 @@ export function resolveScheme(pref: AppearancePref, systemScheme: "light" | "dar
 }
 
 export const space = {
-  xxs: 2,
   xs: 4,
   sm: 8,
   md: 12,
@@ -87,8 +86,6 @@ export const space = {
 } as const;
 
 export const layout = {
-  gutter: 16,
-  gap: 12,
   touch: 44,
   button: 48,
   maxContent: 640,

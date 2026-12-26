@@ -67,6 +67,12 @@ function barColorFor(adherence: CalorieAdherence, c: ReturnType<typeof useColors
   }
 }
 
+function scrollSelectedDateToCenter(scrollView: ComponentRef<typeof ScrollView> | null, width: number): void {
+  if (width <= 0) return;
+  const x = Math.max(0, DAYS_BEFORE * ITEM_STRIDE + space.lg - width / 2 + ITEM_WIDTH / 2);
+  scrollView?.scrollTo({ x, animated: false });
+}
+
 export function DayScrollbar({
   selectedDate,
   todayDate,
@@ -88,7 +94,6 @@ export function DayScrollbar({
   const containerWidthRef = useRef(360);
   const todayKey = todayDate ?? toDateKey(new Date());
 
-  // Build scrollable window centered around selectedDate (or today if within range)
   const days = useMemo<DateKey[]>(() => {
     const out: DateKey[] = [];
     for (let offset = -DAYS_BEFORE; offset <= DAYS_AFTER; offset += 1) {
@@ -98,9 +103,7 @@ export function DayScrollbar({
   }, [selectedDate]);
 
   useEffect(() => {
-    const selectedIdx = DAYS_BEFORE;
-    const x = Math.max(0, selectedIdx * ITEM_STRIDE + space.lg - containerWidthRef.current / 2 + ITEM_WIDTH / 2);
-    scrollRef.current?.scrollTo({ x, animated: false });
+    scrollSelectedDateToCenter(scrollRef.current, containerWidthRef.current);
   }, [selectedDate]);
 
   return (
@@ -110,8 +113,7 @@ export function DayScrollbar({
         const width = e.nativeEvent.layout.width;
         if (width > 0) {
           containerWidthRef.current = width;
-          const x = Math.max(0, DAYS_BEFORE * ITEM_STRIDE + space.lg - width / 2 + ITEM_WIDTH / 2);
-          scrollRef.current?.scrollTo({ x, animated: false });
+          scrollSelectedDateToCenter(scrollRef.current, width);
         }
       }}
     >
@@ -121,11 +123,7 @@ export function DayScrollbar({
         showsHorizontalScrollIndicator={false}
         contentContainerStyle={st.content}
         onContentSizeChange={() => {
-          const width = containerWidthRef.current;
-          if (width > 0) {
-            const x = Math.max(0, DAYS_BEFORE * ITEM_STRIDE + space.lg - width / 2 + ITEM_WIDTH / 2);
-            scrollRef.current?.scrollTo({ x, animated: false });
-          }
+          scrollSelectedDateToCenter(scrollRef.current, containerWidthRef.current);
         }}
       >
         {days.map((dateKey) => {
