@@ -22,7 +22,7 @@ describe("Polish food catalog & search", () => {
     assert.equal(normalizePolish("Łosoś wędzony"), "losos wedzony");
   });
 
-  test("matches Polish staples without diacritics", () => {
+  test("matches Polish staples without diacritics and via English aliases", () => {
     const twarog = searchFoodsLocally(POLISH_FOOD_STAPLES, "twarog");
     assert.ok(twarog.length >= 3);
     assert.ok(twarog[0]?.name.toLowerCase().includes("twaróg"));
@@ -32,9 +32,7 @@ describe("Polish food catalog & search", () => {
 
     const losos = searchFoodsLocally(POLISH_FOOD_STAPLES, "losos");
     assert.ok(losos.length >= 2);
-  });
 
-  test("matches English aliases as well", () => {
     const chicken = searchFoodsLocally(POLISH_FOOD_STAPLES, "chicken");
     assert.ok(chicken.some((item) => item.id === "pl-piers-z-kurczaka"));
   });

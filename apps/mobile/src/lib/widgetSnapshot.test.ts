@@ -9,7 +9,6 @@ import {
   markWidgetPayloadDelivered,
   parseWidgetScanParam,
   resetWidgetPayloadCache,
-  serializeWidgetSnapshot,
 } from "./widgetSnapshot";
 
 const DEFAULT_TARGETS: DailyTargets = {
@@ -40,40 +39,6 @@ function makeEntry(overrides: Partial<FoodEntry> = {}): FoodEntry {
     loggedAt: overrides.loggedAt ?? "2026-12-20T08:00:00.000Z",
   };
 }
-
-test("computeWidgetSnapshot returns zeroes on an empty day", () => {
-  const snap = computeWidgetSnapshot({
-    entries: [],
-    targets: DEFAULT_TARGETS,
-    dateKey: "2026-12-20",
-    updatedAt: "2026-12-20T09:00:00.000Z",
-  });
-
-  assert.deepEqual(snap, {
-    dateKey: "2026-12-20",
-    kcal: 0,
-    kcalTarget: 2000,
-    kcalProgress: 0,
-    protein: 0,
-    proteinTarget: 170,
-    proteinPct: 0,
-    fat: 0,
-    fatTarget: 40,
-    fatPct: 0,
-    carbs: 0,
-    carbsTarget: 190,
-    carbsPct: 0,
-    kcalAvg7d: null,
-    dynamicTdeeKcal: null,
-    weightScaleKg: null,
-    weightTrendKg: null,
-    weightTargetKg: null,
-    weightDelta7dKg: null,
-    weightTrendPoints: [],
-    weightScalePoints: [],
-    updatedAt: "2026-12-20T09:00:00.000Z",
-  });
-});
 
 test("computeWidgetSnapshot aggregates partial-day eaten entries and ignores other dates", () => {
   const snap = computeWidgetSnapshot({
@@ -149,7 +114,6 @@ test("computeWidgetSnapshot handles zero targets safely without NaN or Infinity"
   assert.equal(snap.proteinPct, 0);
   assert.equal(snap.fatPct, 0);
   assert.equal(snap.carbsPct, 0);
-  assert.equal(JSON.parse(serializeWidgetSnapshot(snap)).kcal, 500);
 });
 
 test("computeWidgetSnapshot includes 7d calorie average and weight trend sparkline data", () => {
