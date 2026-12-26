@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { AppState, Platform, Switch, View } from "react-native";
+import { useIsFocused } from "expo-router";
 import type { WeightEntry } from "@diana/contracts";
 import {
   getHealthConnectStatus,
@@ -88,6 +89,7 @@ export function HealthConnectCard({
   const isAndroid = Platform.OS === "android";
   const isIos = Platform.OS === "ios";
   const isNativeHealthSupported = isAndroid || isIos;
+  const isFocused = useIsFocused();
   const platformLabel = isIos ? "Apple Health" : "Health Connect";
 
   const [status, setStatus] = useState<HealthConnectStatusSnapshot | null>(null);
@@ -109,20 +111,23 @@ export function HealthConnectCard({
 
   useEffect(() => {
     mountedRef.current = true;
-    if (!isNativeHealthSupported) {
-      return () => {
-        mountedRef.current = false;
-      };
-    }
+    return () => {
+      mountedRef.current = false;
+    };
+  }, []);
+
+  // Native status IPC only while the More tab is focused: refresh when focus is gained, and on app
+  // resume only if still focused, so a hidden (kept-mounted) tab doesn't query on every foreground.
+  useEffect(() => {
+    if (!isNativeHealthSupported || !isFocused) return;
     void refreshStatus();
     const sub = AppState.addEventListener("change", (nextState) => {
       if (nextState === "active") void refreshStatus();
     });
     return () => {
-      mountedRef.current = false;
       sub.remove();
     };
-  }, [isNativeHealthSupported, refreshStatus]);
+  }, [isFocused, isNativeHealthSupported, refreshStatus]);
 
   const handleConnect = async () => {
     if (busy) return;
