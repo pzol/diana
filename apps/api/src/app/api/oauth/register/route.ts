@@ -1,8 +1,11 @@
 import { NextResponse } from "next/server";
+import { PayloadTooLargeError, readBoundedText } from "@/lib/bodyLimit";
 import { OAuthError, registerOAuthClient, type RegisterClientInput } from "@/lib/mcpOAuth";
 import { withOtelRoute } from "@/lib/otel";
 import { checkRateLimit, rateLimitedResponse } from "@/lib/rateLimit";
 import { getDefaultSyncDb } from "@/lib/syncDb";
+
+const OAUTH_MAX_BODY_BYTES = 16 * 1024;
 
 const OAUTH_CORS: Record<string, string> = {
   "Access-Control-Allow-Origin": "*",
@@ -21,9 +24,25 @@ export async function POST(request: Request): Promise<NextResponse> {
       return rateLimitedResponse(rl.retryAfterSec, request);
     }
 
+    let rawText: string;
+    try {
+      rawText = await readBoundedText(request, OAUTH_MAX_BODY_BYTES);
+    } catch (err) {
+      if (err instanceof PayloadTooLargeError) {
+        return NextResponse.json(
+          { error: "invalid_client_metadata", error_description: "Request body too large" },
+          { status: 413, headers: OAUTH_CORS },
+        );
+      }
+      return NextResponse.json(
+        { error: "invalid_client_metadata", error_description: "Unable to read request body" },
+        { status: 400, headers: OAUTH_CORS },
+      );
+    }
+
     let body: unknown;
     try {
-      body = await request.json();
+      body = JSON.parse(rawText);
     } catch {
       return NextResponse.json(
         { error: "invalid_client_metadata", error_description: "Invalid JSON body" },

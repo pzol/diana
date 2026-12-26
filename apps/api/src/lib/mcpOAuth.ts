@@ -1,14 +1,16 @@
 import crypto from "node:crypto";
 import type { Client } from "@libsql/client";
-import { ensureAuthSchema, hashSessionToken, SESSION_TOKEN_PREFIX } from "./authDb";
+import { ensureAuthSchema, hashSessionToken } from "./authDb";
 import { verifyGoogleIdToken, type VerifiedGoogleIdentity } from "./googleAuth";
 
 export const MCP_OAUTH_SCOPE = "diana:mcp";
 export const OAUTH_BIND_COOKIE_NAME = "diana_oauth_bind";
+export const MCP_ACCESS_TOKEN_PREFIX = "diana_mcp_";
 const AUTH_REQUEST_TTL_MS = 10 * 60 * 1000;
 const AUTH_CODE_TTL_MS = 5 * 60 * 1000;
-const ACCESS_TOKEN_TTL_SECONDS = 90 * 24 * 60 * 60;
-const REFRESH_TOKEN_TTL_MS = 180 * 24 * 60 * 60 * 1000;
+const ACCESS_TOKEN_TTL_SECONDS = 24 * 60 * 60;
+const REFRESH_TOKEN_TTL_MS = 90 * 24 * 60 * 60 * 1000;
+const MAX_OAUTH_CLIENTS = 200;
 const GOOGLE_TOKEN_ENDPOINT = "https://oauth2.googleapis.com/token";
 const GOOGLE_AUTH_ENDPOINT = "https://accounts.google.com/o/oauth2/v2/auth";
 const GOOGLE_TOKEN_TIMEOUT_MS = 10_000;
@@ -64,6 +66,17 @@ const OAUTH_SCHEMA_STATEMENTS = [
     expires_at TEXT NOT NULL,
     created_at TEXT NOT NULL
   )`,
+  `CREATE TABLE IF NOT EXISTS oauth_access_tokens (
+    token_hash TEXT PRIMARY KEY,
+    client_id TEXT NOT NULL,
+    owner_id TEXT NOT NULL,
+    google_sub TEXT NOT NULL,
+    scope TEXT NOT NULL,
+    expires_at TEXT NOT NULL,
+    created_at TEXT NOT NULL,
+    last_used_at TEXT NOT NULL
+  )`,
+  `CREATE INDEX IF NOT EXISTS idx_oauth_access_owner_client ON oauth_access_tokens (owner_id, client_id)`,
   `CREATE TABLE IF NOT EXISTS oauth_refresh_tokens (
     token_hash TEXT PRIMARY KEY,
     client_id TEXT NOT NULL,
@@ -152,6 +165,7 @@ export function buildAuthorizationServerMetadata(origin: string) {
     issuer: origin,
     authorization_endpoint: `${origin}/api/oauth/authorize`,
     token_endpoint: `${origin}/api/oauth/token`,
+    revocation_endpoint: `${origin}/api/oauth/revoke`,
     registration_endpoint: `${origin}/api/oauth/register`,
     response_types_supported: ["code"],
     response_modes_supported: ["query"],
@@ -301,12 +315,53 @@ export async function registerOAuthClient(
   const clientSecretHash = clientSecret ? hashSessionToken(clientSecret) : null;
   const nowIso = now.toISOString();
 
-  await client.execute({
-    sql: `INSERT INTO oauth_clients (
-            client_id, client_secret_hash, client_name, redirect_uris_json, token_endpoint_auth_method, created_at
-          ) VALUES (?, ?, ?, ?, ?, ?)`,
-    args: [clientId, clientSecretHash, clientName, JSON.stringify(redirectUris), authMethod, nowIso],
-  });
+  // Transactionally bound total registered clients, pruning oldest unused clients
+  // that have no active tokens or in-flight authorization flows.
+  const tx = await client.transaction("write");
+  try {
+    const countRes = await tx.execute({ sql: `SELECT COUNT(*) AS cnt FROM oauth_clients`, args: [] });
+    const totalClients = Number(countRes.rows[0]?.cnt ?? 0);
+    if (totalClients >= MAX_OAUTH_CLIENTS) {
+      const excess = totalClients - MAX_OAUTH_CLIENTS + 1;
+      await tx.execute({
+        sql: `DELETE FROM oauth_clients
+              WHERE client_id IN (
+                SELECT c.client_id FROM oauth_clients c
+                LEFT JOIN oauth_refresh_tokens r ON r.client_id = c.client_id AND r.expires_at > ?
+                LEFT JOIN oauth_access_tokens a ON a.client_id = c.client_id AND a.expires_at > ?
+                LEFT JOIN oauth_auth_requests q ON q.client_id = c.client_id AND q.expires_at > ?
+                LEFT JOIN oauth_auth_codes k ON k.client_id = c.client_id AND k.expires_at > ?
+                WHERE r.client_id IS NULL
+                  AND a.client_id IS NULL
+                  AND q.client_id IS NULL
+                  AND k.client_id IS NULL
+                ORDER BY c.created_at ASC
+                LIMIT ?
+              )`,
+        args: [nowIso, nowIso, nowIso, nowIso, excess],
+      });
+      const recheck = await tx.execute({ sql: `SELECT COUNT(*) AS cnt FROM oauth_clients`, args: [] });
+      if (Number(recheck.rows[0]?.cnt ?? 0) >= MAX_OAUTH_CLIENTS) {
+        await tx.rollback();
+        throw new OAuthError("invalid_client_metadata", "Maximum number of registered OAuth clients reached", 429);
+      }
+    }
+
+    await tx.execute({
+      sql: `INSERT INTO oauth_clients (
+              client_id, client_secret_hash, client_name, redirect_uris_json, token_endpoint_auth_method, created_at
+            ) VALUES (?, ?, ?, ?, ?, ?)`,
+      args: [clientId, clientSecretHash, clientName, JSON.stringify(redirectUris), authMethod, nowIso],
+    });
+    await tx.commit();
+  } catch (err) {
+    if (!(err instanceof OAuthError)) {
+      await tx.rollback();
+    }
+    throw err;
+  } finally {
+    tx.close();
+  }
 
   return {
     client_id: clientId,
@@ -840,9 +895,9 @@ export async function exchangeOAuthToken(client: Client, params: TokenRequestPar
     }
 
     const codeHash = hashSessionToken(rawCode);
-    const sessionToken = `${SESSION_TOKEN_PREFIX}${crypto.randomBytes(32).toString("hex")}`;
-    const sessionHash = hashSessionToken(sessionToken);
-    const sessionExpiresAt = new Date(now.getTime() + ACCESS_TOKEN_TTL_SECONDS * 1000).toISOString();
+    const accessToken = `${MCP_ACCESS_TOKEN_PREFIX}${crypto.randomBytes(32).toString("hex")}`;
+    const accessHash = hashSessionToken(accessToken);
+    const accessExpiresAt = new Date(now.getTime() + ACCESS_TOKEN_TTL_SECONDS * 1000).toISOString();
     const refreshToken = `${REFRESH_TOKEN_PREFIX}${crypto.randomBytes(32).toString("hex")}`;
     const refreshHash = hashSessionToken(refreshToken);
     const refreshExpiresAt = new Date(now.getTime() + REFRESH_TOKEN_TTL_MS).toISOString();
@@ -889,11 +944,12 @@ export async function exchangeOAuthToken(client: Client, params: TokenRequestPar
         throw new OAuthError("invalid_grant", "Invalid PKCE code_verifier", 400);
       }
 
+      await tx.execute({ sql: `DELETE FROM oauth_access_tokens WHERE expires_at <= ?`, args: [nowIso] });
       await tx.execute({
-        sql: `INSERT INTO auth_sessions (
-                token_hash, owner_id, google_sub, device_id, expires_at, created_at, last_used_at
-              ) VALUES (?, ?, ?, ?, ?, ?, ?)`,
-        args: [sessionHash, ownerId, googleSub, `mcp-oauth:${storedClient.clientId}`, sessionExpiresAt, nowIso, nowIso],
+        sql: `INSERT INTO oauth_access_tokens (
+                token_hash, client_id, owner_id, google_sub, scope, expires_at, created_at, last_used_at
+              ) VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
+        args: [accessHash, storedClient.clientId, ownerId, googleSub, scope, accessExpiresAt, nowIso, nowIso],
       });
       await tx.execute({
         sql: `INSERT INTO oauth_refresh_tokens (
@@ -904,7 +960,7 @@ export async function exchangeOAuthToken(client: Client, params: TokenRequestPar
       await tx.commit();
 
       return {
-        access_token: sessionToken,
+        access_token: accessToken,
         token_type: "Bearer",
         expires_in: ACCESS_TOKEN_TTL_SECONDS,
         refresh_token: refreshToken,
@@ -927,9 +983,9 @@ export async function exchangeOAuthToken(client: Client, params: TokenRequestPar
     }
 
     const refreshHash = hashSessionToken(rawRefresh);
-    const sessionToken = `${SESSION_TOKEN_PREFIX}${crypto.randomBytes(32).toString("hex")}`;
-    const sessionHash = hashSessionToken(sessionToken);
-    const sessionExpiresAt = new Date(now.getTime() + ACCESS_TOKEN_TTL_SECONDS * 1000).toISOString();
+    const accessToken = `${MCP_ACCESS_TOKEN_PREFIX}${crypto.randomBytes(32).toString("hex")}`;
+    const accessHash = hashSessionToken(accessToken);
+    const accessExpiresAt = new Date(now.getTime() + ACCESS_TOKEN_TTL_SECONDS * 1000).toISOString();
     const nextRefreshToken = `${REFRESH_TOKEN_PREFIX}${crypto.randomBytes(32).toString("hex")}`;
     const nextRefreshHash = hashSessionToken(nextRefreshToken);
     const nextRefreshExpiresAt = new Date(now.getTime() + REFRESH_TOKEN_TTL_MS).toISOString();
@@ -967,11 +1023,16 @@ export async function exchangeOAuthToken(client: Client, params: TokenRequestPar
         throw new OAuthError("invalid_grant", "refresh_token has expired", 400);
       }
 
+      // Revoke prior MCP access tokens for this (client, owner) pair on rotation.
       await tx.execute({
-        sql: `INSERT INTO auth_sessions (
-                token_hash, owner_id, google_sub, device_id, expires_at, created_at, last_used_at
-              ) VALUES (?, ?, ?, ?, ?, ?, ?)`,
-        args: [sessionHash, ownerId, googleSub, `mcp-oauth:${storedClient.clientId}`, sessionExpiresAt, nowIso, nowIso],
+        sql: `DELETE FROM oauth_access_tokens WHERE client_id = ? AND owner_id = ?`,
+        args: [storedClient.clientId, ownerId],
+      });
+      await tx.execute({
+        sql: `INSERT INTO oauth_access_tokens (
+                token_hash, client_id, owner_id, google_sub, scope, expires_at, created_at, last_used_at
+              ) VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
+        args: [accessHash, storedClient.clientId, ownerId, googleSub, scope, accessExpiresAt, nowIso, nowIso],
       });
       await tx.execute({
         sql: `INSERT INTO oauth_refresh_tokens (
@@ -982,7 +1043,7 @@ export async function exchangeOAuthToken(client: Client, params: TokenRequestPar
       await tx.commit();
 
       return {
-        access_token: sessionToken,
+        access_token: accessToken,
         token_type: "Bearer",
         expires_in: ACCESS_TOKEN_TTL_SECONDS,
         refresh_token: nextRefreshToken,
@@ -999,4 +1060,81 @@ export async function exchangeOAuthToken(client: Client, params: TokenRequestPar
   }
 
   throw new OAuthError("unsupported_grant_type", `Unsupported grant_type: ${params.grantType}`, 400);
+}
+
+export async function getMcpAccessTokenSession(
+  client: Client,
+  rawToken: string,
+  now: Date = new Date(),
+): Promise<{ ownerId: string; googleSub: string; clientId: string; scope: string } | null> {
+  await ensureMcpOAuthSchema(client);
+  if (!rawToken.startsWith(MCP_ACCESS_TOKEN_PREFIX)) {
+    return null;
+  }
+  const tokenHash = hashSessionToken(rawToken);
+  const res = await client.execute({
+    sql: `SELECT client_id, owner_id, google_sub, scope, expires_at
+          FROM oauth_access_tokens
+          WHERE token_hash = ?
+          LIMIT 1`,
+    args: [tokenHash],
+  });
+  const row = res.rows[0];
+  if (!row) return null;
+  const expiresMs = Date.parse(String(row.expires_at));
+  if (Number.isNaN(expiresMs) || expiresMs <= now.getTime()) {
+    await client.execute({ sql: `DELETE FROM oauth_access_tokens WHERE token_hash = ?`, args: [tokenHash] });
+    return null;
+  }
+  await client.execute({
+    sql: `UPDATE oauth_access_tokens SET last_used_at = ? WHERE token_hash = ?`,
+    args: [now.toISOString(), tokenHash],
+  });
+  return {
+    clientId: String(row.client_id),
+    ownerId: String(row.owner_id),
+    googleSub: String(row.google_sub),
+    scope: String(row.scope),
+  };
+}
+
+export async function revokeOAuthToken(client: Client, rawToken: string): Promise<boolean> {
+  await ensureMcpOAuthSchema(client);
+  const trimmed = rawToken.trim();
+  if (!trimmed) return false;
+  const tokenHash = hashSessionToken(trimmed);
+  if (trimmed.startsWith(MCP_ACCESS_TOKEN_PREFIX)) {
+    const res = await client.execute({
+      sql: `DELETE FROM oauth_access_tokens WHERE token_hash = ?`,
+      args: [tokenHash],
+    });
+    return res.rowsAffected > 0;
+  }
+  if (trimmed.startsWith(REFRESH_TOKEN_PREFIX)) {
+    const tx = await client.transaction("write");
+    try {
+      const found = await tx.execute({
+        sql: `SELECT client_id, owner_id FROM oauth_refresh_tokens WHERE token_hash = ? LIMIT 1`,
+        args: [tokenHash],
+      });
+      const row = found.rows[0];
+      if (!row) {
+        await tx.rollback();
+        return false;
+      }
+      await tx.execute({ sql: `DELETE FROM oauth_refresh_tokens WHERE token_hash = ?`, args: [tokenHash] });
+      await tx.execute({
+        sql: `DELETE FROM oauth_access_tokens WHERE client_id = ? AND owner_id = ?`,
+        args: [String(row.client_id), String(row.owner_id)],
+      });
+      await tx.commit();
+      return true;
+    } catch (err) {
+      await tx.rollback();
+      throw err;
+    } finally {
+      tx.close();
+    }
+  }
+  return false;
 }

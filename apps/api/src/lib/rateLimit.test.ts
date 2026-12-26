@@ -12,9 +12,13 @@ describe("rateLimit", () => {
     delete process.env.DIANA_DISABLE_RATE_LIMIT;
   });
 
-  it("extracts client IP from x-forwarded-for or x-real-ip", () => {
+  it("extracts rightmost proxy-appended IP from x-forwarded-for and ignores spoofed cf-connecting-ip by default", () => {
     const req1 = new Request("http://localhost:8000/api/health", {
-      headers: { "x-forwarded-for": "203.0.113.5, 100.93.140.117" },
+      headers: {
+        "cf-connecting-ip": "9.9.9.9",
+        "x-forwarded-for": "1.2.3.4, 203.0.113.5",
+        "x-real-ip": "198.51.100.9",
+      },
     });
     expect(extractClientIp(req1)).toBe("203.0.113.5");
 

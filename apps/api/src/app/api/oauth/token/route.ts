@@ -1,8 +1,11 @@
 import { NextResponse } from "next/server";
+import { PayloadTooLargeError, readBoundedText } from "@/lib/bodyLimit";
 import { exchangeOAuthToken, OAuthError, type TokenRequestParams } from "@/lib/mcpOAuth";
 import { withOtelRoute } from "@/lib/otel";
 import { checkRateLimit, rateLimitedResponse } from "@/lib/rateLimit";
 import { getDefaultSyncDb } from "@/lib/syncDb";
+
+const OAUTH_MAX_BODY_BYTES = 16 * 1024;
 
 const OAUTH_TOKEN_HEADERS: Record<string, string> = {
   "Access-Control-Allow-Origin": "*",
@@ -17,9 +20,18 @@ export function OPTIONS(): NextResponse {
 }
 
 async function parseTokenBody(request: Request): Promise<Record<string, string>> {
+  let text: string;
+  try {
+    text = await readBoundedText(request, OAUTH_MAX_BODY_BYTES);
+  } catch (err) {
+    if (err instanceof PayloadTooLargeError) {
+      throw new OAuthError("invalid_request", "Request body too large", 413);
+    }
+    throw new OAuthError("invalid_request", "Unable to read request body", 400);
+  }
   const contentType = (request.headers.get("content-type") ?? "").toLowerCase();
   if (contentType.includes("application/json")) {
-    const raw: unknown = await request.json();
+    const raw: unknown = JSON.parse(text);
     if (!raw || typeof raw !== "object" || Array.isArray(raw)) {
       throw new OAuthError("invalid_request", "Invalid JSON token request", 400);
     }
@@ -30,7 +42,6 @@ async function parseTokenBody(request: Request): Promise<Record<string, string>>
     return out;
   }
 
-  const text = await request.text();
   const params = new URLSearchParams(text);
   const out: Record<string, string> = {};
   for (const [k, v] of params.entries()) {

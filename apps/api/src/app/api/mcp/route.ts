@@ -1,11 +1,19 @@
 import { NextResponse } from "next/server";
-import { authorizeSyncRequest } from "@/lib/authDb";
+import { authorizeSyncRequest, extractBearerToken } from "@/lib/authDb";
+import { PayloadTooLargeError, readBoundedText } from "@/lib/bodyLimit";
 import { corsHeadersForRequest } from "@/lib/cors";
-import { buildWwwAuthenticateHeader, resolvePublicOrigin } from "@/lib/mcpOAuth";
-import { handleMcpRpc, type JsonRpcRequest } from "@/lib/mcpServer";
+import {
+  buildWwwAuthenticateHeader,
+  getMcpAccessTokenSession,
+  MCP_ACCESS_TOKEN_PREFIX,
+  resolvePublicOrigin,
+} from "@/lib/mcpOAuth";
+import { handleMcpRpc, type JsonRpcRequest, type McpAuthContext } from "@/lib/mcpServer";
 import { withOtelRoute } from "@/lib/otel";
 import { checkRateLimit, rateLimitedResponse } from "@/lib/rateLimit";
 import { getDefaultSyncDb } from "@/lib/syncDb";
+
+const MCP_MAX_BODY_BYTES = 64 * 1024;
 
 function mcpCorsHeaders(request?: Request): Record<string, string> {
   return {
@@ -40,13 +48,11 @@ export async function POST(request: Request): Promise<NextResponse> {
 
     const headers = mcpCorsHeaders(request);
     const { client, driver } = getDefaultSyncDb();
-    const auth = await authorizeSyncRequest(client, request);
-    if (!auth.ok || auth.mode === "anonymous") {
-      const origin = resolvePublicOrigin(request);
-      const status = !auth.ok ? auth.status : 401;
-      const errorMsg = !auth.ok ? auth.error : "Authentication required for MCP";
-      return NextResponse.json(
-        { error: errorMsg },
+    const origin = resolvePublicOrigin(request);
+
+    const unauthorized = (message: string, status: 401 | 403 = 401) =>
+      NextResponse.json(
+        { error: message },
         {
           status,
           headers: {
@@ -55,11 +61,48 @@ export async function POST(request: Request): Promise<NextResponse> {
           },
         },
       );
+
+    let mcpAuth: McpAuthContext;
+    const bearer = extractBearerToken(request);
+    if (bearer && bearer.startsWith(MCP_ACCESS_TOKEN_PREFIX)) {
+      const mcpSession = await getMcpAccessTokenSession(client, bearer);
+      if (!mcpSession) {
+        return unauthorized("Invalid or expired MCP access token", 401);
+      }
+      mcpAuth = { mode: "session", ownerId: mcpSession.ownerId };
+    } else {
+      const auth = await authorizeSyncRequest(client, request);
+      if (!auth.ok || auth.mode === "anonymous") {
+        return unauthorized(!auth.ok ? auth.error : "Authentication required for MCP", !auth.ok ? auth.status : 401);
+      }
+      if (auth.mode === "admin" && process.env.DIANA_MCP_ALLOW_ADMIN_TOKEN === "false") {
+        return unauthorized("Admin token access is disabled for MCP; sign in with Google OAuth", 401);
+      }
+      mcpAuth = {
+        mode: auth.mode,
+        ...(auth.ownerId ? { ownerId: auth.ownerId } : {}),
+      };
+    }
+
+    let rawBody: string;
+    try {
+      rawBody = await readBoundedText(request, MCP_MAX_BODY_BYTES);
+    } catch (err) {
+      if (err instanceof PayloadTooLargeError) {
+        return NextResponse.json(
+          { jsonrpc: "2.0", id: null, error: { code: -32600, message: "Request body too large" } },
+          { status: 413, headers },
+        );
+      }
+      return NextResponse.json(
+        { jsonrpc: "2.0", id: null, error: { code: -32700, message: "Parse error: unable to read body" } },
+        { status: 400, headers },
+      );
     }
 
     let body: unknown;
     try {
-      body = await request.json();
+      body = JSON.parse(rawBody);
     } catch {
       return NextResponse.json(
         { jsonrpc: "2.0", id: null, error: { code: -32700, message: "Parse error: invalid JSON" } },
@@ -84,13 +127,11 @@ export async function POST(request: Request): Promise<NextResponse> {
     const toolName = rpc.method === "tools/call" && typeof rpc.params?.name === "string" ? rpc.params.name : undefined;
     addAttrs({
       "mcp.method": rpc.method,
+      "auth.mode": mcpAuth.mode,
       ...(toolName ? { "mcp.tool": toolName } : {}),
     });
 
-    const response = await handleMcpRpc(client, driver, rpc, new Date(), {
-      mode: auth.mode,
-      ...(auth.ownerId ? { ownerId: auth.ownerId } : {}),
-    });
+    const response = await handleMcpRpc(client, driver, rpc, new Date(), mcpAuth);
 
     if (response === null) {
       return new NextResponse(null, { status: 202, headers });

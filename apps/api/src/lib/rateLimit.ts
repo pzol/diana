@@ -28,15 +28,23 @@ export function resetRateLimiterForTests(): void {
 }
 
 export function extractClientIp(request: Request): string {
+  if (process.env.DIANA_TRUST_CF_HEADER === "true") {
+    const cfIp = request.headers.get("cf-connecting-ip")?.trim();
+    if (cfIp) return cfIp;
+  }
   const xff = request.headers.get("x-forwarded-for");
   if (xff) {
-    const first = xff.split(",")[0]?.trim();
-    if (first) return first;
+    // Use the rightmost entry appended by the trusted immediate proxy (e.g. Tailscale Funnel)
+    // so clients cannot spoof arbitrary leftmost X-Forwarded-For or CF-Connecting-IP headers.
+    const parts = xff
+      .split(",")
+      .map((p) => p.trim())
+      .filter((p) => p.length > 0);
+    const last = parts[parts.length - 1];
+    if (last) return last;
   }
   const realIp = request.headers.get("x-real-ip")?.trim();
   if (realIp) return realIp;
-  const cfIp = request.headers.get("cf-connecting-ip")?.trim();
-  if (cfIp) return cfIp;
   return "local";
 }
 

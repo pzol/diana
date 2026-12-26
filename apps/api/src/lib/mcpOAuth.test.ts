@@ -7,7 +7,9 @@ import { GET as getProtectedResourceMeta } from "@/app/.well-known/oauth-protect
 import { POST as postMcp } from "@/app/api/mcp/route";
 import { GET as getAuthorize, POST as postAuthorize } from "@/app/api/oauth/authorize/route";
 import { POST as postRegister } from "@/app/api/oauth/register/route";
+import { POST as postRevoke } from "@/app/api/oauth/revoke/route";
 import { POST as postToken } from "@/app/api/oauth/token/route";
+import { GET as getSyncStatus } from "@/app/api/sync/status/route";
 import { bindGoogleAccountAndCreateSession } from "./authDb";
 import { resetGoogleJwksCacheForTests, setGoogleTokenVerifierForTests } from "./googleAuth";
 import {
@@ -107,6 +109,7 @@ describe("MCP Google OAuth 2.1 + PKCE", () => {
     const asJson = (await asRes.json()) as Record<string, unknown>;
     expect(asJson.authorization_endpoint).toBe("https://mini2.tail5a0500.ts.net:10000/api/oauth/authorize");
     expect(asJson.token_endpoint).toBe("https://mini2.tail5a0500.ts.net:10000/api/oauth/token");
+    expect(asJson.revocation_endpoint).toBe("https://mini2.tail5a0500.ts.net:10000/api/oauth/revoke");
     expect(asJson.registration_endpoint).toBe("https://mini2.tail5a0500.ts.net:10000/api/oauth/register");
 
     const mcpRes = await postMcp(
@@ -336,9 +339,33 @@ describe("MCP Google OAuth 2.1 + PKCE", () => {
     expect(tokenRes.status).toBe(200);
     const tokens = (await tokenRes.json()) as {
       access_token: string;
+      expires_in: number;
       refresh_token: string;
     };
-    expect(tokens.access_token).toMatch(/^diana_sess_/);
+    expect(tokens.access_token).toMatch(/^diana_mcp_/);
+    expect(tokens.expires_in).toBe(24 * 60 * 60);
+
+    // MCP-scoped access token must be rejected on /api/sync/*
+    const syncWithMcpToken = await getSyncStatus(
+      new Request("https://mini2.tail5a0500.ts.net:10000/api/sync/status", {
+        headers: { Authorization: `Bearer ${tokens.access_token}` },
+      }),
+    );
+    expect(syncWithMcpToken.status).toBe(401);
+
+    // Oversized POST /api/mcp body (>64 KiB) returns 413
+    const hugeBody = JSON.stringify({ jsonrpc: "2.0", id: 1, method: "ping", params: { pad: "x".repeat(70_000) } });
+    const tooLargeRes = await postMcp(
+      new Request("https://mini2.tail5a0500.ts.net:10000/api/mcp", {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+          Authorization: `Bearer ${tokens.access_token}`,
+        },
+        body: hugeBody,
+      }),
+    );
+    expect(tooLargeRes.status).toBe(413);
 
     // 8. Replaying code fails
     await expect(
@@ -395,13 +422,28 @@ describe("MCP Google OAuth 2.1 + PKCE", () => {
       expect(res.result.content[0]?.text).toMatch(/Forbidden/i);
     }
 
-    // 10. Refresh token rotation invalidates old token
+    // 10. Refresh token rotation invalidates BOTH old refresh token and old access token
     const refreshed = await exchangeOAuthToken(db, {
       grantType: "refresh_token",
       clientId: clientMeta.client_id,
       refreshToken: tokens.refresh_token,
     });
+    expect(refreshed.access_token).toMatch(/^diana_mcp_/);
     expect(refreshed.refresh_token).not.toBe(tokens.refresh_token);
+
+    // Old access token is immediately rejected after rotation
+    const staleAccessRes = await postMcp(
+      new Request("https://mini2.tail5a0500.ts.net:10000/api/mcp", {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+          Authorization: `Bearer ${tokens.access_token}`,
+        },
+        body: JSON.stringify({ jsonrpc: "2.0", id: 1, method: "ping" }),
+      }),
+    );
+    expect(staleAccessRes.status).toBe(401);
+
     await expect(
       exchangeOAuthToken(db, {
         grantType: "refresh_token",
@@ -409,6 +451,27 @@ describe("MCP Google OAuth 2.1 + PKCE", () => {
         refreshToken: tokens.refresh_token,
       }),
     ).rejects.toThrow(/Invalid or revoked/i);
+
+    // 11. RFC 7009 revocation via POST /api/oauth/revoke revokes refresh + active access token
+    const revokeRes = await postRevoke(
+      new Request("https://mini2.tail5a0500.ts.net:10000/api/oauth/revoke", {
+        method: "POST",
+        headers: { "Content-Type": "application/x-www-form-urlencoded" },
+        body: new URLSearchParams({ token: refreshed.refresh_token }).toString(),
+      }),
+    );
+    expect(revokeRes.status).toBe(200);
+    const revokedAccessRes = await postMcp(
+      new Request("https://mini2.tail5a0500.ts.net:10000/api/mcp", {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+          Authorization: `Bearer ${refreshed.access_token}`,
+        },
+        body: JSON.stringify({ jsonrpc: "2.0", id: 1, method: "ping" }),
+      }),
+    );
+    expect(revokedAccessRes.status).toBe(401);
   });
 
   it("rejects wrong PKCE code_verifier and unbound Google accounts", async () => {
@@ -518,5 +581,55 @@ describe("MCP Google OAuth 2.1 + PKCE", () => {
         codeVerifier: "wrong-verifier-that-is-at-least-43-characters-long-12345",
       }),
     ).rejects.toThrow(OAuthError);
+  });
+
+  it("enforces 413 body caps on OAuth routes, RFC 7009 empty/unknown revoke, and DIANA_MCP_ALLOW_ADMIN_TOKEN=false", async () => {
+    const bigPayload = "x".repeat(20_000);
+    const reg413 = await postRegister(
+      new Request("https://mini2.tail5a0500.ts.net:10000/api/oauth/register", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ client_name: bigPayload, redirect_uris: ["https://claude.ai/cb"] }),
+      }),
+    );
+    expect(reg413.status).toBe(413);
+
+    const rev413 = await postRevoke(
+      new Request("https://mini2.tail5a0500.ts.net:10000/api/oauth/revoke", {
+        method: "POST",
+        headers: { "Content-Type": "application/x-www-form-urlencoded" },
+        body: `token=${bigPayload}`,
+      }),
+    );
+    expect(rev413.status).toBe(413);
+
+    // Unknown token still returns 200 per RFC 7009 §2.2
+    const revUnknown = await postRevoke(
+      new Request("https://mini2.tail5a0500.ts.net:10000/api/oauth/revoke", {
+        method: "POST",
+        headers: { "Content-Type": "application/x-www-form-urlencoded" },
+        body: "token=diana_mcp_nonexistent",
+      }),
+    );
+    expect(revUnknown.status).toBe(200);
+
+    // Admin token can be disabled for MCP via DIANA_MCP_ALLOW_ADMIN_TOKEN=false
+    process.env.DIANA_SYNC_TOKEN = "super-secret-admin";
+    process.env.DIANA_MCP_ALLOW_ADMIN_TOKEN = "false";
+    try {
+      const adminDenied = await postMcp(
+        new Request("https://mini2.tail5a0500.ts.net:10000/api/mcp", {
+          method: "POST",
+          headers: {
+            "Content-Type": "application/json",
+            Authorization: "Bearer super-secret-admin",
+          },
+          body: JSON.stringify({ jsonrpc: "2.0", id: 1, method: "ping" }),
+        }),
+      );
+      expect(adminDenied.status).toBe(401);
+    } finally {
+      delete process.env.DIANA_MCP_ALLOW_ADMIN_TOKEN;
+    }
   });
 });

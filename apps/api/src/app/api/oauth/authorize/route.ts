@@ -1,4 +1,5 @@
 import { NextResponse } from "next/server";
+import { PayloadTooLargeError, readBoundedText } from "@/lib/bodyLimit";
 import {
   buildOAuthBindCookie,
   completeConsentAndBuildGoogleUrl,
@@ -134,7 +135,21 @@ export async function POST(request: Request): Promise<NextResponse> {
       return rateLimitedResponse(rl.retryAfterSec, request);
     }
 
-    const text = await request.text();
+    let text: string;
+    try {
+      text = await readBoundedText(request, 16 * 1024);
+    } catch (err) {
+      if (err instanceof PayloadTooLargeError) {
+        return NextResponse.json(
+          { error: "invalid_request", error_description: "Request body too large" },
+          { status: 413, headers: { "Cache-Control": "no-store" } },
+        );
+      }
+      return NextResponse.json(
+        { error: "invalid_request", error_description: "Unable to read request body" },
+        { status: 400, headers: { "Cache-Control": "no-store" } },
+      );
+    }
     const form = new URLSearchParams(text);
     const stateId = form.get("state_id")?.trim() ?? "";
     const decision = form.get("decision")?.trim() ?? "";
