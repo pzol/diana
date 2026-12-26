@@ -2,6 +2,7 @@
 
 ## Build 35 — unpushed
 
+- Added an **All / None** toggle button to the Food Log selection bar to quickly select or clear all entries on the current day.
 - Food search in **Add Food to Meal** and **Edit Saved Meal** now searches historic foods from your full food log (including imported history and older items past the 100-item recents list), preserving their last used portion and serving options.
 - Added an interactive progress overlay (spinner, progress bar, processed entry count, and sheet dismissal lock) when confirming a CSV import in More & Settings, backed by chunked async row processing so large MacroFactor imports stay responsive.
 - Consolidated shared Open Food Facts food mapping, barcode lookup, calendar-date/7-day reference helpers, mobile meal-form/undo/formatter utilities, and native iOS/Android widget plumbing, eliminating duplicated logic and dead code across mobile, API, contracts, and widgets.

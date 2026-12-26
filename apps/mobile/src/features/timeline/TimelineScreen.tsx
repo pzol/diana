@@ -31,7 +31,20 @@ import {
   type RepeatDayOption,
 } from "@/store/foodLogEngine";
 import { foodLogActions, getFoodLogStateSnapshot, useFoodLog } from "@/store/foodLogStore";
-import { Badge, Button, Heading, Icon, IconButton, Screen, Tappable, Text, themedStyles, radius, space } from "@/ui";
+import {
+  Badge,
+  Button,
+  Heading,
+  Icon,
+  IconButton,
+  Screen,
+  Tappable,
+  Text,
+  layout,
+  themedStyles,
+  radius,
+  space,
+} from "@/ui";
 import { CopyMoveSheet, type CopyMoveMode } from "./CopyMoveSheet";
 import { DayScrollbar } from "./DayScrollbar";
 import { EntryEditSheet } from "./EntryEditSheet";
@@ -39,6 +52,7 @@ import { FrequentMealsCard } from "./FrequentMealsCard";
 import { MacroGapSheet } from "./MacroGapSheet";
 import { MacroSummaryCard } from "./MacroSummaryCard";
 import { RepeatDayCard } from "./RepeatDayCard";
+import { areAllDayEntriesSelected, getSelectedDayIds, toggleSelectAllDayEntries } from "./selectionHelpers";
 import { SwipeToDeleteRow } from "./SwipeToDeleteRow";
 
 type UndoBanner = { kind: "delete"; entry: FoodEntry } | { kind: "copy-day"; label: string; createdIds: string[] };
@@ -251,9 +265,29 @@ const useSt = themedStyles((c) => ({
     borderRadius: radius.lg,
     padding: space.sm,
     flexDirection: "row",
+    flexWrap: "wrap",
     alignItems: "center",
     justifyContent: "space-between",
     gap: space.xs,
+  },
+  selectionLeft: {
+    flexDirection: "row",
+    alignItems: "center",
+    gap: space.sm,
+    flexShrink: 1,
+  },
+  selectAllBtn: {
+    minWidth: layout.touch,
+    paddingHorizontal: space.sm,
+  },
+  selectionCount: {
+    flexShrink: 1,
+  },
+  selectionActions: {
+    flexDirection: "row",
+    alignItems: "center",
+    gap: space.xs,
+    marginLeft: "auto",
   },
   expandRow: {
     alignItems: "center",
@@ -362,6 +396,17 @@ export function TimelineScreen() {
     return Array.from(set).sort((a, b) => a - b);
   }, [state.showAllHours, state.timelineStartHour, state.timelineEndHour, showEarlyHours, byHour]);
 
+  const dayEntryIds = useMemo(() => {
+    const ids: string[] = [];
+    for (const entries of byHour.values()) {
+      for (const entry of entries) ids.push(entry.id);
+    }
+    return ids;
+  }, [byHour]);
+
+  const selectedDayIds = useMemo(() => getSelectedDayIds(dayEntryIds, selectedIds), [dayEntryIds, selectedIds]);
+  const allSelected = useMemo(() => areAllDayEntriesSelected(dayEntryIds, selectedIds), [dayEntryIds, selectedIds]);
+
   const hasEntriesToday = byHour.size > 0;
   const activeDayFlag: DayLogFlag | null = state.dayFlags[selectedDate] ?? null;
 
@@ -376,6 +421,10 @@ export function TimelineScreen() {
       else next.add(id);
       return next;
     });
+  };
+
+  const toggleSelectAll = () => {
+    setSelectedIds((prev) => toggleSelectAllDayEntries(dayEntryIds, prev));
   };
 
   const exitSelection = () => {
@@ -812,23 +861,34 @@ export function TimelineScreen() {
 
       {selectionMode ? (
         <View style={st.selectionBar}>
-          <Text variant="smallStrong" color="primary" style={{ paddingLeft: space.xs }} tabular>
-            {selectedIds.size} selected
-          </Text>
-          <View style={{ flexDirection: "row", gap: space.xs }}>
+          <View style={st.selectionLeft}>
+            <Button
+              title={allSelected ? "None" : "All"}
+              accessibilityLabel={allSelected ? "Select none" : "Select all"}
+              size="sm"
+              variant="outline"
+              disabled={dayEntryIds.length === 0}
+              onPress={toggleSelectAll}
+              style={st.selectAllBtn}
+            />
+            <Text variant="smallStrong" color="primary" numberOfLines={1} style={st.selectionCount} tabular>
+              {selectedDayIds.length} selected
+            </Text>
+          </View>
+          <View style={st.selectionActions}>
             <Button
               title="Move"
               icon="move"
               size="sm"
               variant="secondary"
-              disabled={selectedIds.size === 0}
+              disabled={selectedDayIds.length === 0}
               onPress={() =>
                 setCopyMoveReq({
                   kind: "entries",
                   mode: "move",
-                  entryIds: Array.from(selectedIds),
+                  entryIds: selectedDayIds,
                   defaultHour: currentHour,
-                  label: `${selectedIds.size} selected`,
+                  label: `${selectedDayIds.length} selected`,
                 })
               }
             />
@@ -837,14 +897,14 @@ export function TimelineScreen() {
               icon="copy"
               size="sm"
               variant="secondary"
-              disabled={selectedIds.size === 0}
+              disabled={selectedDayIds.length === 0}
               onPress={() =>
                 setCopyMoveReq({
                   kind: "entries",
                   mode: "copy",
-                  entryIds: Array.from(selectedIds),
+                  entryIds: selectedDayIds,
                   defaultHour: currentHour,
-                  label: `${selectedIds.size} selected`,
+                  label: `${selectedDayIds.length} selected`,
                 })
               }
             />
@@ -852,9 +912,9 @@ export function TimelineScreen() {
               icon="trash"
               label="Delete selected"
               color="danger"
-              disabled={selectedIds.size === 0}
+              disabled={selectedDayIds.length === 0}
               onPress={() => {
-                foodLogActions.deleteEntries(Array.from(selectedIds));
+                foodLogActions.deleteEntries(selectedDayIds);
                 exitSelection();
               }}
             />
