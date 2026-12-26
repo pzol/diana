@@ -1,17 +1,12 @@
 import { useMemo, useState } from "react";
 import { Platform, View } from "react-native";
 import Svg, { Circle, Line, Path, Text as SvgText } from "react-native-svg";
-import {
-  daysBetweenDateKeys,
-  parseDateKey,
-  type BodyFatEntry,
-  type LeanBodyMassEntry,
-  type WeightEntry,
-} from "@diana/contracts";
+import { daysBetweenDateKeys, type BodyFatEntry, type LeanBodyMassEntry, type WeightEntry } from "@diana/contracts";
 import { computeBodyFatTrend } from "@/lib/bodyCompositionSync";
 import { computeWeightTrend } from "@/lib/weightSync";
 import { Badge, Button, Card, Heading, Tappable, Text, themedStyles, useColors, radius, space } from "@/ui";
 import { BodyFatTrendSheet } from "./BodyFatTrendSheet";
+import { formatShortDate, formatSignedKg } from "./formatters";
 
 const CHART_HEIGHT = 128;
 const PAD_TOP = 14;
@@ -85,13 +80,6 @@ const useSt = themedStyles((c) => ({
   },
 }));
 
-function formatShortDate(dateKey: string): string {
-  return parseDateKey(dateKey).toLocaleDateString("en-GB", {
-    day: "numeric",
-    month: "short",
-  });
-}
-
 export function WeightTrendCard({
   weightEntries,
   bodyFatEntries = [],
@@ -121,7 +109,7 @@ export function WeightTrendCard({
   }
 
   const safeDelta = trend.delta7dKg !== null && Math.abs(trend.delta7dKg) < 0.05 ? 0 : trend.delta7dKg;
-  const deltaText = safeDelta === null ? "—" : `${safeDelta > 0 ? "+" : ""}${safeDelta.toFixed(1)} kg`;
+  const deltaText = formatSignedKg(trend.delta7dKg);
   const deltaColor = safeDelta === null || safeDelta === 0 ? "textMuted" : safeDelta < 0 ? "primary" : "warning";
 
   const bfSafeDelta = bfTrend.delta7dPct !== null && Math.abs(bfTrend.delta7dPct) < 0.05 ? 0 : bfTrend.delta7dPct;

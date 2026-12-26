@@ -1,9 +1,8 @@
 import {
-  DateKeySchema,
   daysBetweenDateKeys,
-  parseDateKey,
+  findSevenDayReferencePoint,
+  isValidCalendarDateKey,
   shiftDateKey,
-  toDateKey,
   type DateKey,
   type WeightEntry,
   type WeightSource,
@@ -58,11 +57,6 @@ export type WeightTrendSummary = {
 
 export function roundWeightKg(kg: number): number {
   return Math.round(kg * 100) / 100;
-}
-
-function isValidCalendarDateKey(date: string): date is DateKey {
-  if (!DateKeySchema.safeParse(date).success) return false;
-  return toDateKey(parseDateKey(date as DateKey)) === date;
 }
 
 function isValidWeightEntry(entry: WeightEntry): boolean {
@@ -232,25 +226,8 @@ export function computeWeightTrend(entries: readonly WeightEntry[], emaSpan = 7)
 
   const latestEntry = normalized[normalized.length - 1]!;
   const latestPoint = points[points.length - 1]!;
-
-  let delta7dKg: number | null = null;
-  if (points.length >= 2) {
-    let bestRef: WeightTrendPoint | undefined;
-    let bestDistance = Number.POSITIVE_INFINITY;
-    for (let i = 0; i < points.length - 1; i += 1) {
-      const pt = points[i]!;
-      const daysAgo = daysBetweenDateKeys(pt.date, latestPoint.date);
-      if (daysAgo < 3 || daysAgo > 10) continue;
-      const distFrom7 = Math.abs(daysAgo - 7);
-      if (distFrom7 < bestDistance || (distFrom7 === bestDistance && bestRef && pt.date > bestRef.date)) {
-        bestDistance = distFrom7;
-        bestRef = pt;
-      }
-    }
-    if (bestRef) {
-      delta7dKg = roundWeightKg(latestPoint.trendWeightKg - bestRef.trendWeightKg);
-    }
-  }
+  const ref7d = findSevenDayReferencePoint(points, latestPoint.date);
+  const delta7dKg = ref7d ? roundWeightKg(latestPoint.trendWeightKg - ref7d.trendWeightKg) : null;
 
   return {
     points,

@@ -1,13 +1,6 @@
-import {
-  clampHour,
-  computeTotalGrams,
-  parseDateKey,
-  roundKcal,
-  roundMacro,
-  shiftDateKey,
-  toDateKey,
-} from "./nutrition";
-import { DateKeySchema, type DateKey, type FoodEntry, type Hour } from "./schemas";
+import { clampHour, computeTotalGrams, roundKcal, roundMacro, shiftDateKey } from "./nutrition";
+import type { DateKey, FoodEntry, Hour } from "./schemas";
+import { isValidCalendarDateKey } from "./tdee";
 
 export type CsvExportRange = "7d" | "30d" | "all";
 
@@ -52,11 +45,6 @@ export type MacroFactorCsvParseResult = {
 
 function escapeCsvCell(value: string): string {
   return `"${value.replace(/"/g, '""')}"`;
-}
-
-function isValidCalendarDateKey(raw: string): raw is DateKey {
-  if (!DateKeySchema.safeParse(raw).success) return false;
-  return toDateKey(parseDateKey(raw as DateKey)) === raw;
 }
 
 /**

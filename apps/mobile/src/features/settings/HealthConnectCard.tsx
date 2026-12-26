@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { AppState, Platform, Switch, View } from "react-native";
 import type { WeightEntry } from "@diana/contracts";
+import { formatSignedKg } from "@/features/dashboard/formatters";
 import {
   getHealthConnectStatus,
   logManualWeightAndSync,
@@ -63,13 +64,6 @@ function formatSyncedAt(iso?: string): string {
     hour: "2-digit",
     minute: "2-digit",
   });
-}
-
-function formatDeltaKg(delta: number | null): string {
-  if (delta === null) return "—";
-  const safe = Math.abs(delta) < 0.05 ? 0 : delta;
-  const sign = safe > 0 ? "+" : "";
-  return `${sign}${safe.toFixed(1)} kg`;
 }
 
 export function HealthConnectCard({
@@ -316,7 +310,7 @@ export function HealthConnectCard({
               {trend.latestTrendKg.toFixed(1)} kg
             </Text>
             <Text variant="caption" color="textSubtle" tabular>
-              7d: {formatDeltaKg(trend.delta7dKg)}
+              7d: {formatSignedKg(trend.delta7dKg)}
             </Text>
           </View>
         </View>

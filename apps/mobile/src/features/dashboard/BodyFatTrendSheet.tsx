@@ -1,9 +1,10 @@
 import { useMemo, useState } from "react";
 import { View } from "react-native";
 import Svg, { Circle, Line, Path, Text as SvgText } from "react-native-svg";
-import { daysBetweenDateKeys, parseDateKey, type BodyFatEntry, type LeanBodyMassEntry } from "@diana/contracts";
+import { daysBetweenDateKeys, type BodyFatEntry, type LeanBodyMassEntry } from "@diana/contracts";
 import { computeBodyFatTrend, computeLeanBodyMassTrend } from "@/lib/bodyCompositionSync";
 import { Button, Sheet, Tappable, Text, themedStyles, useColors, radius, space } from "@/ui";
+import { formatShortDate, formatSignedKg } from "./formatters";
 
 type RangeDays = 30 | 90 | 0;
 
@@ -95,17 +96,6 @@ const useSt = themedStyles((c) => ({
   },
 }));
 
-function formatShortDate(dateKey: string): string {
-  try {
-    return parseDateKey(dateKey).toLocaleDateString("en-GB", {
-      day: "numeric",
-      month: "short",
-    });
-  } catch {
-    return dateKey;
-  }
-}
-
 export function BodyFatTrendSheet({
   visible,
   onClose,
@@ -191,7 +181,7 @@ export function BodyFatTrendSheet({
   })();
 
   const lbmDelta = lbmTrend.delta7dKg !== null && Math.abs(lbmTrend.delta7dKg) < 0.05 ? 0 : lbmTrend.delta7dKg;
-  const lbmDeltaText = lbmDelta === null ? "Need ~7d span" : `${lbmDelta > 0 ? "+" : ""}${lbmDelta.toFixed(1)} kg (7d)`;
+  const lbmDeltaText = lbmDelta === null ? "Need ~7d span" : `${formatSignedKg(lbmDelta)} (7d)`;
 
   return (
     <Sheet

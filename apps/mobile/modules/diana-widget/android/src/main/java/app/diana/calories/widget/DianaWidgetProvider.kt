@@ -151,7 +151,7 @@ class DianaWidgetProvider : AppWidgetProvider() {
       return bitmap
     }
 
-    private fun buildDeepLinkIntent(context: Context, uriString: String, requestCode: Int): PendingIntent {
+    internal fun buildDeepLinkIntent(context: Context, uriString: String, requestCode: Int): PendingIntent {
       val intent = Intent(Intent.ACTION_VIEW, Uri.parse(uriString)).apply {
         setPackage(context.packageName)
         addFlags(

@@ -533,15 +533,6 @@ export function copyDayWithIds(
   return copyEntriesWithIds(state, ids, targetDate, "keep", options);
 }
 
-export function copyDay(
-  state: FoodLogState,
-  sourceDate: DateKey,
-  targetDate: DateKey,
-  options?: CopyOptions,
-): FoodLogState {
-  return copyDayWithIds(state, sourceDate, targetDate, options).state;
-}
-
 const WEEKDAY_NAMES = ["Sunday", "Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday"] as const;
 
 export type RepeatDayOption = {
@@ -864,7 +855,7 @@ export type FrequentMealBundle = {
   items: FrequentMealItemSnapshot[];
 };
 
-function defaultMealTitleForHour(hour: Hour): string {
+export function defaultMealTitleForHour(hour: Hour): string {
   if (hour >= 5 && hour <= 11) return "Breakfast";
   if (hour >= 12 && hour <= 15) return "Lunch";
   if (hour >= 16 && hour <= 18) return "Snack";

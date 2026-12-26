@@ -8,43 +8,27 @@ import ActivityKit
 private let dianaWidgetAppGroupId = "group.app.diana.calories"
 private let dianaWidgetSnapshotKey = "diana_widget_snapshot_json"
 
-private struct LiveActivitySnapshotDTO: Decodable {
-  let dateKey: String
-  let kcal: Int
-  let kcalTarget: Int
-  let kcalProgress: Double
-  let protein: Int
-  let proteinTarget: Int
-  let proteinPct: Int
-  let fat: Int
-  let fatTarget: Int
-  let fatPct: Int
-  let carbs: Int
-  let carbsTarget: Int
-  let carbsPct: Int
-}
-
 #if canImport(ActivityKit)
 private func decodeLiveActivityState(from json: String) -> DianaLiveActivityAttributes.ContentState? {
   guard let data = json.data(using: .utf8),
-        let dto = try? JSONDecoder().decode(LiveActivitySnapshotDTO.self, from: data)
+        let decoded = try? JSONDecoder().decode(DianaLiveActivityAttributes.ContentState.self, from: data)
   else {
     return nil
   }
   return DianaLiveActivityAttributes.ContentState(
-    dateKey: dto.dateKey,
-    kcal: max(0, dto.kcal),
-    kcalTarget: max(0, dto.kcalTarget),
-    kcalProgress: min(1.0, max(0.0, dto.kcalProgress)),
-    protein: max(0, dto.protein),
-    proteinTarget: max(0, dto.proteinTarget),
-    proteinPct: max(0, dto.proteinPct),
-    fat: max(0, dto.fat),
-    fatTarget: max(0, dto.fatTarget),
-    fatPct: max(0, dto.fatPct),
-    carbs: max(0, dto.carbs),
-    carbsTarget: max(0, dto.carbsTarget),
-    carbsPct: max(0, dto.carbsPct)
+    dateKey: decoded.dateKey,
+    kcal: max(0, decoded.kcal),
+    kcalTarget: max(0, decoded.kcalTarget),
+    kcalProgress: min(1.0, max(0.0, decoded.kcalProgress)),
+    protein: max(0, decoded.protein),
+    proteinTarget: max(0, decoded.proteinTarget),
+    proteinPct: max(0, decoded.proteinPct),
+    fat: max(0, decoded.fat),
+    fatTarget: max(0, decoded.fatTarget),
+    fatPct: max(0, decoded.fatPct),
+    carbs: max(0, decoded.carbs),
+    carbsTarget: max(0, decoded.carbsTarget),
+    carbsPct: max(0, decoded.carbsPct)
   )
 }
 
@@ -137,55 +121,48 @@ public final class DianaWidgetModule: Module {
     }
 
     Function("reloadWidgets") { () -> Bool in
-      if #available(iOS 14.0, *) {
-        WidgetCenter.shared.reloadAllTimelines()
-      }
+      WidgetCenter.shared.reloadAllTimelines()
       return true
     }
 
     Function("isLiveActivitySupported") { () -> Bool in
       #if canImport(ActivityKit)
-      if #available(iOS 16.2, *) {
-        return ActivityAuthorizationInfo().areActivitiesEnabled
-      }
-      #endif
+      return ActivityAuthorizationInfo().areActivitiesEnabled
+      #else
       return false
+      #endif
     }
 
     Function("isLiveActivityActive") { () -> Bool in
       #if canImport(ActivityKit)
-      if #available(iOS 16.2, *) {
-        return !activeLiveActivities().isEmpty
-      }
-      #endif
+      return !activeLiveActivities().isEmpty
+      #else
       return false
+      #endif
     }
 
     AsyncFunction("startLiveActivity") { (json: String) async -> Bool in
       #if canImport(ActivityKit)
-      if #available(iOS 16.2, *) {
-        return await DianaLiveActivityCoordinator.shared.start(json: json)
-      }
-      #endif
+      return await DianaLiveActivityCoordinator.shared.start(json: json)
+      #else
       return false
+      #endif
     }
 
     AsyncFunction("updateLiveActivity") { (json: String) async -> Bool in
       #if canImport(ActivityKit)
-      if #available(iOS 16.2, *) {
-        return await DianaLiveActivityCoordinator.shared.update(json: json)
-      }
-      #endif
+      return await DianaLiveActivityCoordinator.shared.update(json: json)
+      #else
       return false
+      #endif
     }
 
     AsyncFunction("endLiveActivity") { () async -> Bool in
       #if canImport(ActivityKit)
-      if #available(iOS 16.2, *) {
-        return await DianaLiveActivityCoordinator.shared.endAll()
-      }
-      #endif
+      return await DianaLiveActivityCoordinator.shared.endAll()
+      #else
       return false
+      #endif
     }
   }
 }

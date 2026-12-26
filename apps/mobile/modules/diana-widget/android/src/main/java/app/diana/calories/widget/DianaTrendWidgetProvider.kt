@@ -1,11 +1,9 @@
 package app.diana.calories.widget
 
-import android.app.PendingIntent
 import android.appwidget.AppWidgetManager
 import android.appwidget.AppWidgetProvider
 import android.content.ComponentName
 import android.content.Context
-import android.content.Intent
 import android.graphics.Bitmap
 import android.graphics.Canvas
 import android.graphics.Color
@@ -14,7 +12,6 @@ import android.graphics.LinearGradient
 import android.graphics.Paint
 import android.graphics.Path
 import android.graphics.Shader
-import android.net.Uri
 import android.widget.RemoteViews
 import org.json.JSONArray
 import org.json.JSONObject
@@ -274,23 +271,6 @@ class DianaTrendWidgetProvider : AppWidgetProvider() {
       return bitmap
     }
 
-    private fun buildDashboardIntent(context: Context): PendingIntent {
-      val intent = Intent(Intent.ACTION_VIEW, Uri.parse("diana://")).apply {
-        setPackage(context.packageName)
-        addFlags(
-          Intent.FLAG_ACTIVITY_NEW_TASK or
-            Intent.FLAG_ACTIVITY_CLEAR_TOP or
-            Intent.FLAG_ACTIVITY_SINGLE_TOP,
-        )
-      }
-      return PendingIntent.getActivity(
-        context,
-        REQ_DASHBOARD,
-        intent,
-        PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
-      )
-    }
-
     private fun updateWidget(context: Context, appWidgetManager: AppWidgetManager, appWidgetId: Int) {
       try {
         val data = loadSnapshot(context)
@@ -342,7 +322,10 @@ class DianaTrendWidgetProvider : AppWidgetProvider() {
           renderSparklineBitmap(context, data.trendPoints, data.scalePoints, data.weightTargetKg),
         )
 
-        views.setOnClickPendingIntent(R.id.trend_widget_root, buildDashboardIntent(context))
+        views.setOnClickPendingIntent(
+          R.id.trend_widget_root,
+          DianaWidgetProvider.buildDeepLinkIntent(context, "diana://", REQ_DASHBOARD),
+        )
         appWidgetManager.updateAppWidget(appWidgetId, views)
       } catch (_: Throwable) {
         // Never crash the widget provider on malformed preferences or launcher quirks.

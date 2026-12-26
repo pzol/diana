@@ -3,19 +3,19 @@ import { Platform } from "react-native";
 import {
   BarcodeLookupResponseSchema,
   FoodSearchResponseSchema,
+  OFF_SEARCH_FIELDS,
   POLISH_FOOD_STAPLES,
   buildOffBroadTokenQuery,
   buildOffSearchQuery,
-  extractOffBrandOrStore,
+  getOffFallbackBroadTokens,
+  mapOffProductToFoodItem,
   matchesOffProductQuery,
   rankOffHitsPolishFirst,
-  roundKcal,
-  roundMacro,
   searchFoodsLocally,
   splitOffSearchTokens,
   type FoodItem,
+  type OffProduct,
   type RemoteSourceStatus,
-  type ServingOption,
 } from "@diana/contracts";
 import { findCustomFoodByBarcode } from "./customBarcodeMatch";
 import { getLocalSqliteFoodStats, lookupLocalSqliteBarcode, searchLocalSqliteFoods } from "./localSqliteFoods";
@@ -41,87 +41,6 @@ function shouldSkipLocalBff(apiBase: string): boolean {
   const loc = (globalThis as { location?: { protocol?: string } }).location;
   // Static HTTPS hosts (e.g. GitHub Pages) cannot call http://localhost BFF due to mixed-content blocking.
   return loc?.protocol === "https:" && /^http:\/\/(localhost|127\.0\.0\.1)(:|\/|$)/i.test(apiBase);
-}
-
-type OffProduct = {
-  code?: unknown;
-  product_name_pl?: unknown;
-  product_name?: unknown;
-  brands?: unknown;
-  stores?: unknown;
-  countries?: unknown;
-  lang?: unknown;
-  serving_size?: unknown;
-  serving_quantity?: unknown;
-  nutriments?: Record<string, unknown>;
-};
-
-const OFF_SEARCH_FIELDS =
-  "code,product_name,product_name_pl,brands,stores,countries,lang,nutriments,serving_size,serving_quantity";
-
-function toNum(value: unknown): number | null {
-  if (typeof value === "number" && Number.isFinite(value) && value >= 0) return value;
-  if (typeof value === "string" && value.trim()) {
-    const n = Number(value.replace(",", "."));
-    if (Number.isFinite(n) && n >= 0) return n;
-  }
-  return null;
-}
-
-function parseServingQuantity(product: OffProduct): number | null {
-  const direct = toNum(product.serving_quantity);
-  if (direct && direct >= 5 && direct <= 1500) return Math.round(direct);
-  if (typeof product.serving_size === "string") {
-    const match = /(\d+(?:[.,]\d+)?)\s*(?:g|ml)\b/i.exec(product.serving_size);
-    if (match?.[1]) {
-      const parsed = Number(match[1].replace(",", "."));
-      if (Number.isFinite(parsed) && parsed >= 5 && parsed <= 1500) return Math.round(parsed);
-    }
-  }
-  return null;
-}
-
-function mapOffProduct(product: OffProduct): FoodItem | null {
-  const name =
-    (typeof product.product_name_pl === "string" && product.product_name_pl.trim()) ||
-    (typeof product.product_name === "string" && product.product_name.trim()) ||
-    "";
-  if (!name) return null;
-
-  const nut = product.nutriments ?? {};
-  const kcalDirect = toNum(nut["energy-kcal_100g"]) ?? toNum(nut["energy-kcal"]);
-  const kj = toNum(nut["energy-kj_100g"]) ?? toNum(nut["energy_100g"]);
-  const kcal = kcalDirect ?? (kj !== null ? kj / 4.184 : null);
-  if (kcal === null || kcal > 1000) return null;
-
-  const protein = toNum(nut["proteins_100g"]) ?? 0;
-  const fat = toNum(nut["fat_100g"]) ?? 0;
-  const carbs = toNum(nut["carbohydrates_100g"]) ?? 0;
-  const code = typeof product.code === "string" && product.code.trim() ? product.code.trim() : undefined;
-  const brand = extractOffBrandOrStore(product.brands, product.stores, name);
-
-  const servings: ServingOption[] = [{ id: "g", label: "g", grams: 1 }];
-  const servingQty = parseServingQuantity(product);
-  if (servingQty) {
-    servings.push({ id: "porcja", label: `porcja (${servingQty} g)`, grams: servingQty });
-  }
-
-  return {
-    id: code ? `off-${code}` : `off-${name.toLowerCase().replace(/[^a-z0-9]+/g, "-")}`,
-    name,
-    ...(brand ? { brand } : {}),
-    ...(code ? { barcode: code } : {}),
-    source: "openfoodfacts-pl",
-    per100g: {
-      kcal: roundKcal(kcal),
-      protein: roundMacro(protein),
-      fat: roundMacro(fat),
-      carbs: roundMacro(carbs),
-    },
-    servings,
-    defaultServingId: servings.length > 1 ? "porcja" : "g",
-    defaultAmount: servings.length > 1 ? 1 : 100,
-  };
 }
 
 function offRequestHeaders(): Record<string, string> {
@@ -218,11 +137,8 @@ export async function searchRemotePolishFoods(
 
     // For multi-word queries where a brand/store uses Polish diacritics omitted by the user
     // (e.g. "twarog piatnica" or "skyr piatnica"), broaden on primary tokens & filter diacritic-insensitively.
-    if (tokens.length >= 2 && collected.length < 5) {
-      const first = tokens[0];
-      const last = tokens[tokens.length - 1];
-      const candidateTokens = first && last && first !== last ? [first, last] : first ? [first] : [];
-      for (const tok of candidateTokens) {
+    if (collected.length < 5) {
+      for (const tok of getOffFallbackBroadTokens(tokens)) {
         const broadQuery = buildOffBroadTokenQuery(tok);
         if (!broadQuery) continue;
         try {
@@ -241,7 +157,7 @@ export async function searchRemotePolishFoods(
 
     const ranked = rankOffHitsPolishFirst(collected);
     const items = ranked
-      .map(mapOffProduct)
+      .map(mapOffProductToFoodItem)
       .filter((x): x is FoodItem => x !== null)
       .slice(0, limit);
     return { items, status: "ok" };
@@ -303,7 +219,7 @@ export async function lookupBarcodePolish(
       return { item: null, status: "degraded" };
     }
     const payload = (await res.json()) as { status?: number; product?: OffProduct };
-    const item = payload.status === 1 && payload.product ? mapOffProduct(payload.product) : null;
+    const item = payload.status === 1 && payload.product ? mapOffProductToFoodItem(payload.product) : null;
     return { item, status: "ok" };
   } catch {
     return { item: null, status: "degraded" };

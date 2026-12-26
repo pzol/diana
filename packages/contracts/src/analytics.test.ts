@@ -4,26 +4,10 @@ import * as fc from "fast-check";
 import { computeDailySeriesWithEma, computeMacroCompliance } from "./analytics";
 import { shiftDateKey } from "./nutrition";
 import type { FoodEntry } from "./schemas";
+import { makeFoodEntry } from "./testFixtures";
 
 function makeEntry(date: string, kcal: number, protein = 100, fat = 60, carbs = 200): FoodEntry {
-  return {
-    id: `e-${date}-${kcal}`,
-    date,
-    hour: 12,
-    foodId: "quick",
-    name: "Meal",
-    source: "quick-add",
-    servingId: "porcja",
-    servingLabel: "porcja",
-    servingGrams: 100,
-    amount: 1,
-    totalGrams: 100,
-    kcal,
-    protein,
-    fat,
-    carbs,
-    loggedAt: `${date}T12:00:00.000Z`,
-  };
+  return makeFoodEntry({ date, kcal, protein, fat, carbs });
 }
 
 describe("7d EMA and daily macro series", () => {

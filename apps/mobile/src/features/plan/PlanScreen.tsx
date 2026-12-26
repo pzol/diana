@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef, useState } from "react";
+import { useMemo, useState } from "react";
 import { ScrollView, View } from "react-native";
 import { router } from "expo-router";
 import {
@@ -10,6 +10,7 @@ import {
   type DateKey,
   type SavedMeal,
 } from "@diana/contracts";
+import { useTimedUndo } from "@/features/shared/useTimedUndo";
 import { SwipeToDeleteRow } from "@/features/timeline/SwipeToDeleteRow";
 import { dayMacros, dayPlannedMacros, extractFrequentMeals, type FrequentMealBundle } from "@/store/foodLogEngine";
 import { foodLogActions, useFoodLog } from "@/store/foodLogStore";
@@ -168,22 +169,7 @@ export function PlanScreen() {
   const frequentMeals = useMemo(() => extractFrequentMeals(state, 15), [state]);
   const [notice, setNotice] = useState<{ text: string; openDate: DateKey } | null>(null);
   const [editDraft, setEditDraft] = useState<EditMealDraft | null>(null);
-  const [undoAction, setUndoAction] = useState<UndoMealAction | null>(null);
-  const undoTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
-
-  useEffect(() => {
-    return () => {
-      if (undoTimerRef.current) clearTimeout(undoTimerRef.current);
-    };
-  }, []);
-
-  const scheduleUndo = (action: UndoMealAction) => {
-    setUndoAction(action);
-    if (undoTimerRef.current) clearTimeout(undoTimerRef.current);
-    undoTimerRef.current = setTimeout(() => {
-      setUndoAction(null);
-    }, 4500);
-  };
+  const { undoItem: undoAction, scheduleUndo, clearUndo } = useTimedUndo<UndoMealAction>();
 
   const handleRemoveOrHideBundle = (bundle: FrequentMealBundle) => {
     if (bundle.saved && bundle.savedMealId) {
@@ -463,16 +449,12 @@ export function PlanScreen() {
             variant="secondary"
             size="sm"
             onPress={() => {
-              if (undoTimerRef.current) {
-                clearTimeout(undoTimerRef.current);
-                undoTimerRef.current = null;
-              }
               if (undoAction.kind === "saved") {
                 foodLogActions.saveMeal(undoAction.meal);
               } else {
                 foodLogActions.unhideFrequentMeal(undoAction.signature);
               }
-              setUndoAction(null);
+              clearUndo();
             }}
           />
         </View>

@@ -78,10 +78,9 @@ export function DashboardScreen() {
         weightEntries: state.weightEntries,
         todayKey,
         goalPlan: state.goalPlan,
-        targets: state.targets,
         dayFlags: state.dayFlags,
       }),
-    [state.entries, state.weightEntries, todayKey, state.goalPlan, state.targets, state.dayFlags],
+    [state.entries, state.weightEntries, todayKey, state.goalPlan, state.dayFlags],
   );
   const dynamicTargetKcal = dynamicTdee.status === "ready" ? dynamicTdee.suggestedTargetKcal : null;
 
@@ -154,7 +153,6 @@ export function DashboardScreen() {
           weightEntries={state.weightEntries}
           todayKey={todayKey}
           goalPlan={goalPlan}
-          targets={state.targets}
           dayFlags={state.dayFlags}
           onPressSyncWeight={() => router.navigate("/more")}
         />

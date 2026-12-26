@@ -115,15 +115,7 @@ type WebBarcodeWindow = {
  * Web camera scanner using getUserMedia + browser BarcodeDetector when available,
  * with clean fallback messaging if unsupported or camera permission is denied.
  */
-function WebCameraScanner({
-  open,
-  scanning,
-  onScanned,
-}: {
-  open: boolean;
-  scanning: boolean;
-  onScanned: (code: string) => void;
-}) {
+function WebCameraScanner({ scanning, onScanned }: { scanning: boolean; onScanned: (code: string) => void }) {
   const st = useSt();
   const [status, setStatus] = useState<"starting" | "scanning" | "unsupported" | "error">("starting");
   const [errorText, setErrorText] = useState<string | null>(null);
@@ -140,7 +132,6 @@ function WebCameraScanner({
   }, [scanning]);
 
   useEffect(() => {
-    if (!open || Platform.OS !== "web") return;
     let cancelled = false;
     let stream: MediaStream | null = null;
     let timer: ReturnType<typeof setInterval> | null = null;
@@ -230,7 +221,7 @@ function WebCameraScanner({
         videoEl.remove();
       }
     };
-  }, [open]);
+  }, []);
 
   return (
     <View style={st.cameraBox}>
@@ -404,7 +395,7 @@ function BarcodeScannerSheetContent({
         ) : null}
 
         {Platform.OS === "web" ? (
-          <WebCameraScanner open={visible} scanning={scannerActive} onScanned={(code) => void performLookup(code)} />
+          <WebCameraScanner scanning={scannerActive} onScanned={(code) => void performLookup(code)} />
         ) : !permission ? (
           <View style={st.cameraBox}>
             <ActivityIndicator color={c.primary} />

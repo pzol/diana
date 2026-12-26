@@ -1,25 +1,25 @@
 import {
+  OFF_SEARCH_FIELDS,
   POLISH_FOOD_STAPLES,
   buildOffBroadTokenQuery,
   buildOffSearchQuery,
-  extractOffBrandOrStore,
+  getOffFallbackBroadTokens,
+  mapOffProductToFoodItem,
   matchesOffProductQuery,
   rankOffHitsPolishFirst,
-  roundKcal,
-  roundMacro,
   searchFoodsLocally,
   splitOffSearchTokens,
   type BarcodeLookupResponse,
   type FoodItem,
   type FoodSearchResponse,
-  type ServingOption,
+  type OffProduct,
 } from "@diana/contracts";
 import { lookupSqliteBarcode, searchSqliteFoods } from "./sqliteFoods";
 
+export { mapOffProductToFoodItem };
+
 const OFF_PL_BASE = "https://pl.openfoodfacts.org";
 const OFF_SEARCH_BASE = "https://search.openfoodfacts.org/search";
-const OFF_SEARCH_FIELDS =
-  "code,product_name,product_name_pl,brands,stores,countries,lang,nutriments,serving_size,serving_quantity";
 const USER_AGENT = "DianaCalorieTracker/1.0 (Polish food search BFF)";
 const DEFAULT_TIMEOUT_MS = 4000;
 const SEARCH_CACHE_TTL_MS = 5 * 60 * 1000;
@@ -52,94 +52,6 @@ function setCached<T>(map: Map<string, CacheEntry<T>>, key: string, value: T, tt
 export function clearFoodCaches(): void {
   searchCache.clear();
   barcodeCache.clear();
-}
-
-type OffNutriments = {
-  "energy-kcal_100g"?: unknown;
-  "energy-kcal"?: unknown;
-  "energy-kj_100g"?: unknown;
-  "energy_100g"?: unknown;
-  "proteins_100g"?: unknown;
-  "fat_100g"?: unknown;
-  "carbohydrates_100g"?: unknown;
-};
-
-type OffProduct = {
-  code?: unknown;
-  product_name_pl?: unknown;
-  product_name?: unknown;
-  brands?: unknown;
-  stores?: unknown;
-  countries?: unknown;
-  lang?: unknown;
-  serving_size?: unknown;
-  serving_quantity?: unknown;
-  nutriments?: OffNutriments;
-};
-
-function toNumber(value: unknown): number | null {
-  if (typeof value === "number" && Number.isFinite(value) && value >= 0) return value;
-  if (typeof value === "string" && value.trim().length > 0) {
-    const parsed = Number(value.replace(",", "."));
-    if (Number.isFinite(parsed) && parsed >= 0) return parsed;
-  }
-  return null;
-}
-
-function parseServingQuantity(product: OffProduct): number | null {
-  const direct = toNumber(product.serving_quantity);
-  if (direct && direct >= 5 && direct <= 1500) return Math.round(direct);
-  if (typeof product.serving_size === "string") {
-    const match = /(\d+(?:[.,]\d+)?)\s*(?:g|ml)\b/i.exec(product.serving_size);
-    if (match?.[1]) {
-      const parsed = Number(match[1].replace(",", "."));
-      if (Number.isFinite(parsed) && parsed >= 5 && parsed <= 1500) return Math.round(parsed);
-    }
-  }
-  return null;
-}
-
-export function mapOffProductToFoodItem(product: OffProduct): FoodItem | null {
-  const rawName =
-    (typeof product.product_name_pl === "string" && product.product_name_pl.trim()) ||
-    (typeof product.product_name === "string" && product.product_name.trim()) ||
-    "";
-  if (!rawName) return null;
-
-  const nutriments = product.nutriments ?? {};
-  const kcalDirect = toNumber(nutriments["energy-kcal_100g"]) ?? toNumber(nutriments["energy-kcal"]);
-  const kj = toNumber(nutriments["energy-kj_100g"]) ?? toNumber(nutriments["energy_100g"]);
-  const kcal = kcalDirect ?? (kj !== null ? kj / 4.184 : null);
-  if (kcal === null || kcal > 1000) return null;
-
-  const protein = toNumber(nutriments["proteins_100g"]) ?? 0;
-  const fat = toNumber(nutriments["fat_100g"]) ?? 0;
-  const carbs = toNumber(nutriments["carbohydrates_100g"]) ?? 0;
-  const code = typeof product.code === "string" && product.code.trim() ? product.code.trim() : undefined;
-  const brand = extractOffBrandOrStore(product.brands, product.stores, rawName);
-
-  const servings: ServingOption[] = [{ id: "g", label: "g", grams: 1 }];
-  const servingQty = parseServingQuantity(product);
-  if (servingQty) {
-    servings.push({ id: "porcja", label: `porcja (${servingQty} g)`, grams: servingQty });
-  }
-
-  return {
-    id: code ? `off-${code}` : `off-${rawName.toLowerCase().replace(/[^a-z0-9]+/g, "-")}`,
-    name: rawName,
-    ...(brand ? { brand } : {}),
-    ...(code ? { barcode: code } : {}),
-    source: "openfoodfacts-pl",
-    per100g: {
-      kcal: roundKcal(kcal),
-      protein: roundMacro(protein),
-      fat: roundMacro(fat),
-      carbs: roundMacro(carbs),
-    },
-    servings,
-    defaultServingId: servingQty ? "porcja" : "g",
-    defaultAmount: servingQty ? 1 : 100,
-  };
 }
 
 function buildOkSearchResponse(
@@ -232,10 +144,8 @@ export async function searchPolishFoods(
     }
 
     const collected: OffProduct[] = [...primaryHits];
-    if (tokens.length >= 2 && collected.length < 5) {
-      const candidateTokens =
-        tokens[0] !== tokens[tokens.length - 1] ? [tokens[0]!, tokens[tokens.length - 1]!] : [tokens[0]!];
-      for (const tok of candidateTokens) {
+    if (collected.length < 5) {
+      for (const tok of getOffFallbackBroadTokens(tokens)) {
         const broadQuery = buildOffBroadTokenQuery(tok);
         if (!broadQuery) continue;
         try {

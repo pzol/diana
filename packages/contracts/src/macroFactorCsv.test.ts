@@ -3,6 +3,7 @@ import { describe, test } from "node:test";
 import fc from "fast-check";
 import { exportEntriesToMacroFactorCsv, parseMacroFactorCsv } from "./macroFactorCsv";
 import type { FoodEntry, Hour } from "./schemas";
+import { makeFoodEntry } from "./testFixtures";
 
 const SAMPLE_MACROFACTOR_CSV = `"Date","Time","Food Name","Serving Size","Serving Qty","Serving Weight (g)","Calories (kcal)","Fat (g)","Carbs (g)","Protein (g)","Alcohol (g)","Zinc (mg)"
 "2026-11-21","08:20","Skyr to Go Vanille","flasche","1.0","330.0","248","1","32","24",,
@@ -10,28 +11,6 @@ const SAMPLE_MACROFACTOR_CSV = `"Date","Time","Food Name","Serving Size","Servin
 "2026-11-23","11:00","Apple, Fresh, With Skin","small - 2 3/4"" diameter","1.5","149.0","116","0","31","1",,"0.1"
 "2026-12-14","17:30","Protein+ Twarożek","g","200.0","1.0","190","6","4","30",,
 `;
-
-function makeEntry(overrides: Partial<FoodEntry> = {}): FoodEntry {
-  return {
-    id: overrides.id ?? "e-1",
-    date: overrides.date ?? "2026-12-20",
-    hour: overrides.hour ?? 8,
-    foodId: overrides.foodId ?? "skyr",
-    name: overrides.name ?? "Skyr naturalny",
-    source: overrides.source ?? "polish-staples",
-    servingId: overrides.servingId ?? "g",
-    servingLabel: overrides.servingLabel ?? "g",
-    servingGrams: overrides.servingGrams ?? 1,
-    amount: overrides.amount ?? 200,
-    totalGrams: overrides.totalGrams ?? 200,
-    kcal: overrides.kcal ?? 128,
-    protein: overrides.protein ?? 24,
-    fat: overrides.fat ?? 0,
-    carbs: overrides.carbs ?? 8,
-    status: overrides.status ?? "eaten",
-    loggedAt: overrides.loggedAt ?? "2026-12-20T08:15:00.000Z",
-  };
-}
 
 describe("MacroFactor CSV import & export", () => {
   test("parses MacroFactor CSV with quoted commas, escaped quotes, Polish UTF-8, and extra columns", () => {
@@ -66,11 +45,11 @@ describe("MacroFactor CSV import & export", () => {
 
   test("exports 7d, 30d, and all-time ranges excluding planned entries", () => {
     const entries: FoodEntry[] = [
-      makeEntry({ id: "old", date: "2026-10-01", kcal: 300 }),
-      makeEntry({ id: "d20", date: "2026-12-01", kcal: 400 }),
-      makeEntry({ id: "d3", date: "2026-12-18", kcal: 500 }),
-      makeEntry({ id: "today", date: "2026-12-20", kcal: 600 }),
-      makeEntry({ id: "planned", date: "2026-12-20", kcal: 900, status: "planned" }),
+      makeFoodEntry({ id: "old", date: "2026-10-01", kcal: 300 }),
+      makeFoodEntry({ id: "d20", date: "2026-12-01", kcal: 400 }),
+      makeFoodEntry({ id: "d3", date: "2026-12-18", kcal: 500 }),
+      makeFoodEntry({ id: "today", date: "2026-12-20", kcal: 600 }),
+      makeFoodEntry({ id: "planned", date: "2026-12-20", kcal: 900, status: "planned" }),
     ];
 
     const exp7 = exportEntriesToMacroFactorCsv(entries, "7d", "2026-12-20");
@@ -155,7 +134,7 @@ describe("MacroFactor CSV import & export", () => {
         ),
         (items) => {
           const entries = items.map((item, idx) =>
-            makeEntry({
+            makeFoodEntry({
               id: `p-${idx}`,
               date: "2026-12-20",
               hour: item.hour as Hour,

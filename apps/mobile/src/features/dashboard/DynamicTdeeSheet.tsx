@@ -5,8 +5,6 @@ import {
   computeDynamicTdeeHistory,
   daysBetweenDateKeys,
   formatKcal,
-  parseDateKey,
-  type DailyTargets,
   type DateKey,
   type DayLogFlag,
   type DynamicTdeeEstimate,
@@ -15,6 +13,7 @@ import {
   type WeightEntry,
 } from "@diana/contracts";
 import { Sheet, Tappable, Text, themedStyles, useColors, radius, space } from "@/ui";
+import { formatShortDate } from "./formatters";
 
 type RangeDays = 30 | 90 | 0;
 
@@ -126,17 +125,6 @@ const useSt = themedStyles((c) => ({
   },
 }));
 
-function formatShortDate(dateKey: string): string {
-  try {
-    return parseDateKey(dateKey).toLocaleDateString("en-GB", {
-      day: "numeric",
-      month: "short",
-    });
-  } catch {
-    return dateKey;
-  }
-}
-
 export function DynamicTdeeSheet({
   visible,
   onClose,
@@ -145,7 +133,6 @@ export function DynamicTdeeSheet({
   weightEntries,
   todayKey,
   goalPlan,
-  targets,
   dayFlags,
 }: {
   visible: boolean;
@@ -155,7 +142,6 @@ export function DynamicTdeeSheet({
   weightEntries: readonly WeightEntry[];
   todayKey: DateKey;
   goalPlan?: GoalPlan;
-  targets?: DailyTargets;
   dayFlags?: Readonly<Record<string, DayLogFlag>>;
 }) {
   const st = useSt();
@@ -171,7 +157,6 @@ export function DynamicTdeeSheet({
             weightEntries,
             todayKey,
             goalPlan,
-            targets,
             dayFlags,
             maxDays: 180,
           })
@@ -184,7 +169,7 @@ export function DynamicTdeeSheet({
             maxTdeeKcal: null,
             avgTdeeKcal: null,
           },
-    [visible, entries, weightEntries, todayKey, goalPlan, targets, dayFlags],
+    [visible, entries, weightEntries, todayKey, goalPlan, dayFlags],
   );
 
   const chartPoints = useMemo(() => {

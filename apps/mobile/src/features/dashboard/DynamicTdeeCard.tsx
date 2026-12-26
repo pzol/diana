@@ -2,7 +2,6 @@ import { useState } from "react";
 import { View } from "react-native";
 import {
   formatKcal,
-  type DailyTargets,
   type DateKey,
   type DayLogFlag,
   type DynamicTdeeEstimate,
@@ -12,6 +11,7 @@ import {
 } from "@diana/contracts";
 import { Badge, Button, Card, Heading, Text, themedStyles, radius, space } from "@/ui";
 import { DynamicTdeeSheet } from "./DynamicTdeeSheet";
+import { formatSignedKg } from "./formatters";
 
 const useSt = themedStyles((c) => ({
   card: {
@@ -62,20 +62,12 @@ function confidenceBadge(confidence: "high" | "medium" | "low") {
   }
 }
 
-function formatSignedKg(val: number, decimals: 1 | 2): string {
-  const threshold = decimals === 1 ? 0.05 : 0.005;
-  const safe = Math.abs(val) < threshold ? 0 : val;
-  const sign = safe > 0 ? "+" : "";
-  return `${sign}${safe.toFixed(decimals)} kg`;
-}
-
 export function DynamicTdeeCard({
   tdee,
   entries,
   weightEntries,
   todayKey,
   goalPlan,
-  targets,
   dayFlags,
   onPressSyncWeight,
 }: {
@@ -84,7 +76,6 @@ export function DynamicTdeeCard({
   weightEntries: readonly WeightEntry[];
   todayKey: DateKey;
   goalPlan?: GoalPlan;
-  targets?: DailyTargets;
   dayFlags?: Readonly<Record<string, DayLogFlag>>;
   onPressSyncWeight: () => void;
 }) {
@@ -250,7 +241,6 @@ export function DynamicTdeeCard({
         weightEntries={weightEntries}
         todayKey={todayKey}
         goalPlan={goalPlan}
-        targets={targets}
         dayFlags={dayFlags}
       />
     </Card>

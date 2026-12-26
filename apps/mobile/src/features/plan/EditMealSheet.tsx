@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef, useState, type ComponentRef } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import { ActivityIndicator, Keyboard, Platform, ScrollView, View } from "react-native";
 import {
   computeEntryNutrition,
@@ -14,12 +14,17 @@ import {
   scoreFoodMatch,
   sumMacros,
   type FoodItem,
-  type FoodSource,
   type Hour,
   type RecentFood,
   type SavedMeal,
   type SavedMealItem,
 } from "@diana/contracts";
+import {
+  buildServingOptions,
+  DAYTIME_HOURS,
+  sourceBadgeLabel,
+  useAutoCenterHourStrip,
+} from "@/features/shared/mealFormHelpers";
 import { lookupBarcodePolish, searchLocalPolishCatalog, searchRemotePolishFoods } from "@/lib/foodSearch";
 import { BarcodeScannerSheet } from "@/features/entry/BarcodeScannerSheet";
 import { generateId, type FrequentMealBundle } from "@/store/foodLogEngine";
@@ -38,8 +43,6 @@ import {
   radius,
   space,
 } from "@/ui";
-
-const MEAL_HOURS: readonly Hour[] = Array.from({ length: 18 }, (_, i) => (i + 6) as Hour);
 
 const useSt = themedStyles((c) => ({
   content: {
@@ -104,19 +107,6 @@ type EditMealSheetProps = {
   onDelete?: (mealId: string) => void;
 };
 
-function sourceBadge(source: FoodSource): { label: string; tone: "primary" | "carbs" | "warning" | "neutral" } {
-  switch (source) {
-    case "polish-staples":
-      return { label: "PL", tone: "primary" };
-    case "openfoodfacts-pl":
-      return { label: "OFF PL", tone: "carbs" };
-    case "custom":
-      return { label: "Custom", tone: "warning" };
-    case "quick-add":
-      return { label: "Quick", tone: "neutral" };
-  }
-}
-
 export function EditMealSheet(props: EditMealSheetProps) {
   if (!props.draft) return null;
   const key = props.draft.kind === "new" ? "new-meal" : `edit-${props.draft.bundle.id}`;
@@ -162,26 +152,13 @@ function EditMealSheetContent({
   const [title, setTitle] = useState(initialBundle?.title ?? "");
   const initialHour: Hour = initialBundle?.typicalHour ?? 8;
   const [hour, setHour] = useState<Hour>(initialHour);
-  const hourScrollRef = useRef<ComponentRef<typeof ScrollView>>(null);
-  const hourStripWidthRef = useRef(0);
-  const hourContentWidthRef = useRef(0);
-  const activeHourLayoutRef = useRef<{ x: number; width: number } | null>(null);
-  const didScrollToHourRef = useRef(false);
+  const [scannerOpen, setScannerOpen] = useState(false);
 
-  const visibleHours = initialHour < 6 ? [initialHour, ...MEAL_HOURS] : MEAL_HOURS;
-
-  const tryScrollToActiveHour = () => {
-    if (didScrollToHourRef.current) return;
-    const layout = activeHourLayoutRef.current;
-    const viewportW = hourStripWidthRef.current;
-    const contentW = hourContentWidthRef.current;
-    if (!layout || viewportW <= 0 || contentW < layout.x + layout.width) return;
-    didScrollToHourRef.current = true;
-    const targetX = Math.max(0, layout.x - viewportW / 2 + layout.width / 2);
-    requestAnimationFrame(() => {
-      hourScrollRef.current?.scrollTo({ x: targetX, animated: false });
-    });
-  };
+  const visibleHours = initialHour < 6 ? [initialHour, ...DAYTIME_HOURS] : DAYTIME_HOURS;
+  const { setScrollView, onStripLayout, onContentSizeChange, getChipOnLayout } = useAutoCenterHourStrip(
+    hour,
+    !scannerOpen,
+  );
   const [items, setItems] = useState<SavedMealItem[]>(() =>
     initialBundle
       ? initialBundle.items.map((item) => ({
@@ -209,7 +186,6 @@ function EditMealSheetContent({
   }>({ forQuery: "", items: [] });
   const [barcodeLoading, setBarcodeLoading] = useState(false);
   const [barcodeError, setBarcodeError] = useState<string | null>(null);
-  const [scannerOpen, setScannerOpen] = useState(false);
   const searchSeqRef = useRef(0);
 
   const trimmedQuery = searchQuery.trim();
@@ -314,23 +290,7 @@ function EditMealSheetContent({
     setItems((prev) =>
       prev.map((item) => {
         if (item.id !== itemId || item.source === "quick-add") return item;
-        const matchedFood =
-          customFoods.find((f) => f.id === item.foodId) ??
-          recents.find((r) => r.food.id === item.foodId)?.food ??
-          POLISH_FOOD_STAPLES.find((f) => f.id === item.foodId);
-
-        const options: { id: string; label: string; grams: number }[] = [];
-        const seen = new Set<string>();
-        const pushOpt = (opt: { id: string; label: string; grams: number }) => {
-          if (seen.has(opt.id)) return;
-          seen.add(opt.id);
-          options.push(opt);
-        };
-        if (matchedFood) {
-          for (const s of matchedFood.servings) pushOpt(s);
-        }
-        pushOpt({ id: "g", label: "g", grams: 1 });
-        pushOpt({ id: item.servingId, label: item.servingLabel, grams: item.servingGrams });
+        const options = buildServingOptions(item, recents, customFoods);
         if (options.length <= 1) return item;
 
         const currentIdx = options.findIndex((o) => o.id === item.servingId);
@@ -390,14 +350,8 @@ function EditMealSheetContent({
       <BarcodeScannerSheet
         visible
         customFoods={customFoods}
-        onClose={() => {
-          didScrollToHourRef.current = false;
-          setScannerOpen(false);
-        }}
-        onFoodFound={(food) => {
-          didScrollToHourRef.current = false;
-          addFood(food);
-        }}
+        onClose={() => setScannerOpen(false)}
+        onFoodFound={(food) => addFood(food)}
       />
     );
   }
@@ -454,36 +408,17 @@ function EditMealSheetContent({
               DEFAULT HOUR
             </Text>
             <ScrollView
-              ref={hourScrollRef}
+              ref={setScrollView}
               horizontal
               showsHorizontalScrollIndicator={false}
               contentContainerStyle={st.hourStrip}
-              onLayout={(e) => {
-                hourStripWidthRef.current = e.nativeEvent.layout.width;
-                tryScrollToActiveHour();
-              }}
-              onContentSizeChange={(w) => {
-                hourContentWidthRef.current = w;
-                tryScrollToActiveHour();
-              }}
+              onLayout={onStripLayout}
+              onContentSizeChange={onContentSizeChange}
             >
               {visibleHours.map((h) => {
                 const active = hour === h;
                 return (
-                  <View
-                    key={h}
-                    onLayout={
-                      active
-                        ? (e) => {
-                            activeHourLayoutRef.current = {
-                              x: e.nativeEvent.layout.x,
-                              width: e.nativeEvent.layout.width,
-                            };
-                            tryScrollToActiveHour();
-                          }
-                        : undefined
-                    }
-                  >
+                  <View key={h} onLayout={getChipOnLayout(h)}>
                     <Tappable
                       label={`Set meal hour to ${formatHour(h)}`}
                       selected={active}
@@ -626,7 +561,7 @@ function EditMealSheetContent({
               const serving = resolveServing(food, food.defaultServingId);
               const grams = computeTotalGrams(serving.grams, food.defaultAmount);
               const kcal = computeEntryNutrition(food.per100g, grams).kcal;
-              const badge = isRecent ? { label: "Recent", tone: "success" as const } : sourceBadge(food.source);
+              const badge = isRecent ? { label: "Recent", tone: "success" as const } : sourceBadgeLabel(food.source);
               return (
                 <View key={food.id} style={st.searchHitRow}>
                   <View style={{ flex: 1, gap: 2 }}>

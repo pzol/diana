@@ -3,28 +3,16 @@ import { describe, test } from "node:test";
 import { computeGoalPlan } from "./goalPlanner";
 import { shiftDateKey } from "./nutrition";
 import type { DateKey, FoodEntry, WeightEntry } from "./schemas";
-import { computeDynamicTdee, computeDynamicTdeeHistory } from "./tdee";
+import {
+  computeDynamicTdee,
+  computeDynamicTdeeHistory,
+  findSevenDayReferencePoint,
+  isValidCalendarDateKey,
+} from "./tdee";
+import { makeFoodEntry } from "./testFixtures";
 
 function makeEntry(date: DateKey, kcal: number, status: "eaten" | "planned" = "eaten"): FoodEntry {
-  return {
-    id: `e-${date}-${kcal}`,
-    date,
-    hour: 12,
-    status,
-    foodId: "f-1",
-    name: "Meal",
-    source: "custom",
-    servingId: "g",
-    servingLabel: "g",
-    servingGrams: 1,
-    amount: 100,
-    totalGrams: 100,
-    kcal,
-    protein: 100,
-    fat: 50,
-    carbs: 150,
-    loggedAt: `${date}T12:00:00.000Z`,
-  };
+  return makeFoodEntry({ date, kcal, status });
 }
 
 function makeWeight(date: DateKey, weightKg: number): WeightEntry {
@@ -146,16 +134,15 @@ describe("computeDynamicTdee", () => {
     assert.equal(res.deltaVsFormulaKcal, 2500 - goalPlan.estimatedMaintenanceKcal);
     assert.ok(res.suggestedTargetKcal !== null && res.suggestedTargetKcal < 2500);
 
-    // Updating targets to suggestedTargetKcal must NOT shift suggestedTargetKcal (no feedback loop).
-    const resAfterTargetUpdate = computeDynamicTdee({
+    // Suggested target depends only on real TDEE + goal weight/date trajectory (no static-target feedback loop).
+    const resWithDifferentFormula = computeDynamicTdee({
       entries,
       weightEntries: weights,
       todayKey: "2026-12-15",
-      goalPlan,
-      targets: { kcal: res.suggestedTargetKcal!, protein: 180, fat: 60, carbs: 200 },
+      goalPlan: { ...goalPlan, estimatedMaintenanceKcal: goalPlan.estimatedMaintenanceKcal - 300 },
     });
-    assert.equal(resAfterTargetUpdate.status, "ready");
-    assert.equal(resAfterTargetUpdate.suggestedTargetKcal, res.suggestedTargetKcal);
+    assert.equal(resWithDifferentFormula.status, "ready");
+    assert.equal(resWithDifferentFormula.suggestedTargetKcal, res.suggestedTargetKcal);
   });
 
   test("returns insufficient-data when weight span < 7 days or fewer than 4 logged food days", () => {
@@ -238,5 +225,24 @@ describe("computeDynamicTdee", () => {
     assert.equal(withFlags.excludedPartialDays, 1);
     assert.equal(withFlags.fastingDays, 1);
     assert.equal(withFlags.avgIntakeKcal, Math.round((12 * 2400) / 13));
+  });
+
+  test("isValidCalendarDateKey validates real calendar dates including leap years", () => {
+    assert.equal(isValidCalendarDateKey("2024-02-29"), true);
+    assert.equal(isValidCalendarDateKey("2026-02-29"), false);
+    assert.equal(isValidCalendarDateKey("2026-02-31"), false);
+    assert.equal(isValidCalendarDateKey("not-a-date"), false);
+  });
+
+  test("findSevenDayReferencePoint respects [3, 10] bounds and prefers the more recent date on ties", () => {
+    const pts = [
+      { date: "2026-12-01" as DateKey, v: 1 }, // 14d ago (too old)
+      { date: "2026-12-06" as DateKey, v: 2 }, // 9d ago (dist 2)
+      { date: "2026-12-10" as DateKey, v: 3 }, // 5d ago (dist 2 — tie, more recent wins)
+      { date: "2026-12-13" as DateKey, v: 4 }, // 2d ago (too recent)
+      { date: "2026-12-15" as DateKey, v: 5 }, // latestDate (0d ago)
+    ];
+    assert.equal(findSevenDayReferencePoint(pts, "2026-12-15")?.date, "2026-12-10");
+    assert.equal(findSevenDayReferencePoint([{ date: "2026-12-15" as DateKey }], "2026-12-15"), null);
   });
 });

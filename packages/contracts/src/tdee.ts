@@ -2,7 +2,6 @@ import { daysBetweenDateKeys } from "./goalPlanner";
 import { parseDateKey, roundKcal, shiftDateKey, toDateKey } from "./nutrition";
 import {
   DateKeySchema,
-  type DailyTargets,
   type DateKey,
   type DayLogFlag,
   type FoodEntry,
@@ -68,9 +67,31 @@ function round2(n: number): number {
   return Math.round(n * 100) / 100;
 }
 
-function isValidCalendarDateKey(date: string): date is DateKey {
+export function isValidCalendarDateKey(date: string): date is DateKey {
   if (!DateKeySchema.safeParse(date).success) return false;
   return toDateKey(parseDateKey(date as DateKey)) === date;
+}
+
+/**
+ * Finds the point closest to `latestDate - 7 days` within `[latestDate - 10d, latestDate - 3d]`.
+ * On equidistant ties, prefers the more recent date.
+ */
+export function findSevenDayReferencePoint<T extends { date: DateKey }>(
+  points: readonly T[],
+  latestDate: DateKey,
+): T | null {
+  let bestRef: T | null = null;
+  let bestDist = Number.POSITIVE_INFINITY;
+  for (const pt of points) {
+    const daysAgo = daysBetweenDateKeys(pt.date, latestDate);
+    if (daysAgo < 3 || daysAgo > 10) continue;
+    const dist = Math.abs(daysAgo - 7);
+    if (dist < bestDist || (dist === bestDist && bestRef !== null && pt.date > bestRef.date)) {
+      bestDist = dist;
+      bestRef = pt;
+    }
+  }
+  return bestRef;
 }
 
 function recordedAtEpoch(iso: string): number {
@@ -196,7 +217,6 @@ export function computeDynamicTdee(input: {
   weightEntries: readonly WeightEntry[];
   todayKey: DateKey;
   goalPlan?: GoalPlan;
-  targets?: DailyTargets;
   dayFlags?: Readonly<Record<string, DayLogFlag>>;
 }): DynamicTdeeEstimate {
   const { entries, weightEntries, todayKey, goalPlan, dayFlags } = input;
@@ -406,12 +426,11 @@ export function computeDynamicTdeeHistory(input: {
   weightEntries: readonly WeightEntry[];
   todayKey: DateKey;
   goalPlan?: GoalPlan;
-  targets?: DailyTargets;
   dayFlags?: Readonly<Record<string, DayLogFlag>>;
   maxDays?: number;
   emaSpan?: number;
 }): DynamicTdeeHistory {
-  const { entries, weightEntries, todayKey, goalPlan, targets, dayFlags } = input;
+  const { entries, weightEntries, todayKey, goalPlan, dayFlags } = input;
   const maxDays = Math.max(7, Math.min(365, Math.floor(input.maxDays ?? 180)));
   const emaSpan = Math.max(2, Math.floor(input.emaSpan ?? 7));
 
@@ -434,7 +453,7 @@ export function computeDynamicTdeeHistory(input: {
 
   for (let offset = 0; offset <= totalDays; offset += 1) {
     const date = shiftDateKey(startDate, offset);
-    const est = computeDynamicTdee({ entries, weightEntries, todayKey: date, goalPlan, targets, dayFlags });
+    const est = computeDynamicTdee({ entries, weightEntries, todayKey: date, goalPlan, dayFlags });
     if (est.status !== "ready") continue;
 
     // Emit a data point on dates where a weigh-in or logged food day updated the window,
@@ -482,24 +501,8 @@ export function computeDynamicTdeeHistory(input: {
   }
 
   const latest = points[points.length - 1]!;
-  let delta7dKcal: number | null = null;
-  if (points.length >= 2) {
-    let bestRef: DynamicTdeeHistoryPoint | undefined;
-    let bestDist = Number.POSITIVE_INFINITY;
-    for (let i = 0; i < points.length - 1; i += 1) {
-      const pt = points[i]!;
-      const daysAgo = daysBetweenDateKeys(pt.date, latest.date);
-      if (daysAgo < 3 || daysAgo > 10) continue;
-      const dist = Math.abs(daysAgo - 7);
-      if (dist < bestDist || (dist === bestDist && bestRef && pt.date > bestRef.date)) {
-        bestDist = dist;
-        bestRef = pt;
-      }
-    }
-    if (bestRef) {
-      delta7dKcal = Math.round(latest.trendTdeeKcal - bestRef.trendTdeeKcal);
-    }
-  }
+  const ref7d = findSevenDayReferencePoint(points, latest.date);
+  const delta7dKcal = ref7d ? Math.round(latest.trendTdeeKcal - ref7d.trendTdeeKcal) : null;
 
   return {
     points,

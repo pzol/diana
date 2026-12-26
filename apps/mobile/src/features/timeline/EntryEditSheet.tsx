@@ -1,4 +1,4 @@
-import { useMemo, useRef, useState, type ComponentRef } from "react";
+import { useMemo, useState } from "react";
 import { ScrollView, View } from "react-native";
 import {
   computeTotalGrams,
@@ -6,7 +6,6 @@ import {
   formatGrams,
   formatHour,
   formatKcal,
-  POLISH_FOOD_STAPLES,
   roundKcal,
   roundMacro,
   type FoodEntry,
@@ -15,8 +14,14 @@ import {
   type RecentFood,
   type ServingOption,
 } from "@diana/contracts";
+import {
+  buildServingOptions,
+  DAYTIME_HOURS,
+  formatServingChipLabel,
+  isGramServing,
+  useAutoCenterHourStrip,
+} from "@/features/shared/mealFormHelpers";
 import { Badge, Button, Card, Sheet, Tappable, Text, TextField, themedStyles, radius, space } from "@/ui";
-import { DAYTIME_HOURS } from "./CopyMoveSheet";
 
 const useSt = themedStyles((c) => ({
   content: {
@@ -61,10 +66,6 @@ const useSt = themedStyles((c) => ({
   },
 }));
 
-function isGramServing(opt: Pick<ServingOption, "id" | "grams">): boolean {
-  return opt.id === "g" && Math.abs(opt.grams - 1) < 0.01;
-}
-
 type EntryEditProps = {
   entry: FoodEntry;
   recents?: readonly RecentFood[];
@@ -90,32 +91,6 @@ type EntryEditProps = {
   onDelete: (entryId: string) => void;
 };
 
-function buildServingOptions(
-  entry: FoodEntry,
-  recents: readonly RecentFood[],
-  customFoods: readonly FoodItem[],
-): ServingOption[] {
-  const matchedFood =
-    customFoods.find((f) => f.id === entry.foodId) ??
-    recents.find((r) => r.food.id === entry.foodId)?.food ??
-    POLISH_FOOD_STAPLES.find((f) => f.id === entry.foodId);
-
-  const options: ServingOption[] = [];
-  const seen = new Set<string>();
-  const add = (opt: ServingOption) => {
-    if (seen.has(opt.id)) return;
-    seen.add(opt.id);
-    options.push(opt);
-  };
-
-  add({ id: entry.servingId, label: entry.servingLabel, grams: entry.servingGrams });
-  if (matchedFood) {
-    for (const s of matchedFood.servings) add(s);
-  }
-  add({ id: "g", label: "g", grams: 1 });
-  return options;
-}
-
 export function EntryEditSheet(props: Omit<EntryEditProps, "entry"> & { entry: FoodEntry | null }) {
   if (!props.entry) return null;
   return <EntryEditSheetContent key={props.entry.id} {...props} entry={props.entry} />;
@@ -136,26 +111,9 @@ function EntryEditSheetContent({
   const [selectedServingId, setSelectedServingId] = useState(entry.servingId);
   const [amountText, setAmountText] = useState(String(entry.amount));
   const [hour, setHour] = useState<Hour>(entry.hour);
-  const hourScrollRef = useRef<ComponentRef<typeof ScrollView>>(null);
-  const hourStripWidthRef = useRef(0);
-  const hourContentWidthRef = useRef(0);
-  const activeHourLayoutRef = useRef<{ x: number; width: number } | null>(null);
-  const didScrollToHourRef = useRef(false);
 
   const visibleHours = entry.hour < 6 ? [entry.hour, ...DAYTIME_HOURS] : DAYTIME_HOURS;
-
-  const tryScrollToActiveHour = () => {
-    if (didScrollToHourRef.current) return;
-    const layout = activeHourLayoutRef.current;
-    const viewportW = hourStripWidthRef.current;
-    const contentW = hourContentWidthRef.current;
-    if (!layout || viewportW <= 0 || contentW < layout.x + layout.width) return;
-    didScrollToHourRef.current = true;
-    const targetX = Math.max(0, layout.x - viewportW / 2 + layout.width / 2);
-    requestAnimationFrame(() => {
-      hourScrollRef.current?.scrollTo({ x: targetX, animated: false });
-    });
-  };
+  const { setScrollView, onStripLayout, onContentSizeChange, getChipOnLayout } = useAutoCenterHourStrip(hour, true);
   const [name, setName] = useState(entry.name);
   const [kcalText, setKcalText] = useState(String(entry.kcal));
   const [proteinText, setProteinText] = useState(String(entry.protein));
@@ -280,13 +238,7 @@ function EntryEditSheetContent({
                 <View style={st.presetRow}>
                   {servingOptions.map((opt) => {
                     const active = opt.id === activeServing.id;
-                    const optIsGram = isGramServing(opt);
-                    const gramsPattern = new RegExp(`(^|\\D)${opt.grams}(?:[.,]0+)?\\s*g\\b`, "i");
-                    const chipLabel = optIsGram
-                      ? "g (grams)"
-                      : gramsPattern.test(opt.label)
-                        ? opt.label
-                        : `${opt.label} (${opt.grams} g)`;
+                    const chipLabel = formatServingChipLabel(opt);
                     return (
                       <Tappable
                         key={opt.id}
@@ -337,36 +289,17 @@ function EntryEditSheetContent({
             TIMELINE HOUR
           </Text>
           <ScrollView
-            ref={hourScrollRef}
+            ref={setScrollView}
             horizontal
             showsHorizontalScrollIndicator={false}
             contentContainerStyle={st.hourScroll}
-            onLayout={(e) => {
-              hourStripWidthRef.current = e.nativeEvent.layout.width;
-              tryScrollToActiveHour();
-            }}
-            onContentSizeChange={(w) => {
-              hourContentWidthRef.current = w;
-              tryScrollToActiveHour();
-            }}
+            onLayout={onStripLayout}
+            onContentSizeChange={onContentSizeChange}
           >
             {visibleHours.map((h) => {
               const active = hour === h;
               return (
-                <View
-                  key={h}
-                  onLayout={
-                    active
-                      ? (e) => {
-                          activeHourLayoutRef.current = {
-                            x: e.nativeEvent.layout.x,
-                            width: e.nativeEvent.layout.width,
-                          };
-                          tryScrollToActiveHour();
-                        }
-                      : undefined
-                  }
-                >
+                <View key={h} onLayout={getChipOnLayout(h)}>
                   <Tappable
                     label={`Move to ${formatHour(h)}`}
                     selected={active}

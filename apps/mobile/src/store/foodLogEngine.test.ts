@@ -7,7 +7,6 @@ import {
   buildMealBundleFromEntries,
   confirmEntriesEaten,
   confirmHourEaten,
-  copyDay,
   copyDayWithIds,
   copyEntries,
   copyEntriesWithIds,
@@ -145,7 +144,7 @@ describe("foodLogEngine", () => {
     assert.equal(entriesByHour(state, "2026-12-21").get(11)?.length, 1);
 
     // Copy whole day 2026-12-20 to future day 2026-12-22 -> all copied entries marked planned
-    state = copyDay(state, "2026-12-20", "2026-12-22", { todayKey: "2026-12-20", currentHour: 14 });
+    state = copyDayWithIds(state, "2026-12-20", "2026-12-22", { todayKey: "2026-12-20", currentHour: 14 }).state;
     assert.equal(dayMacros(state, "2026-12-22").kcal, 0);
     assert.equal(
       dayPlannedMacros(state, "2026-12-22").kcal,

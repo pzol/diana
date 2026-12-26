@@ -1,7 +1,14 @@
 import { existsSync } from "node:fs";
 import path from "node:path";
 import { DatabaseSync, type StatementSync } from "node:sqlite";
-import { normalizePolish, roundKcal, roundMacro, type FoodItem, type ServingOption } from "@diana/contracts";
+import {
+  getBarcodeLookupCandidates,
+  normalizePolish,
+  roundKcal,
+  roundMacro,
+  type FoodItem,
+  type ServingOption,
+} from "@diana/contracts";
 
 type SqliteFoodRow = {
   code: string;
@@ -203,16 +210,8 @@ export function lookupSqliteBarcode(
   const entry = getDb(dbPath);
   if (!entry) return { item: null, available: false };
 
-  const clean = barcode.replace(/\D/g, "");
-  if (clean.length < 4) return { item: null, available: true };
-
-  // Match both 12-digit UPC-A and 0-prefixed 13-digit EAN-13 variants stored in Open Food Facts.
-  const candidates = [clean];
-  if (clean.length === 12) {
-    candidates.push(`0${clean}`);
-  } else if (clean.length === 13 && clean.startsWith("0")) {
-    candidates.push(clean.slice(1));
-  }
+  const candidates = getBarcodeLookupCandidates(barcode);
+  if (candidates.length === 0) return { item: null, available: true };
 
   try {
     for (const candidate of candidates) {

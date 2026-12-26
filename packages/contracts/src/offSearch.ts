@@ -1,4 +1,32 @@
+import { roundKcal, roundMacro } from "./nutrition";
 import { normalizePolish } from "./polishText";
+import type { FoodItem, ServingOption } from "./schemas";
+
+export const OFF_SEARCH_FIELDS =
+  "code,product_name,product_name_pl,brands,stores,countries,lang,nutriments,serving_size,serving_quantity";
+
+export type OffNutriments = {
+  "energy-kcal_100g"?: unknown;
+  "energy-kcal"?: unknown;
+  "energy-kj_100g"?: unknown;
+  "energy_100g"?: unknown;
+  "proteins_100g"?: unknown;
+  "fat_100g"?: unknown;
+  "carbohydrates_100g"?: unknown;
+};
+
+export type OffProduct = {
+  code?: unknown;
+  product_name_pl?: unknown;
+  product_name?: unknown;
+  brands?: unknown;
+  stores?: unknown;
+  countries?: unknown;
+  lang?: unknown;
+  serving_size?: unknown;
+  serving_quantity?: unknown;
+  nutriments?: OffNutriments;
+};
 
 export type OffSearchHitLike = {
   code?: unknown;
@@ -179,4 +207,99 @@ export function rankOffHitsPolishFirst<T extends OffSearchHitLike>(hits: Readonl
     unique.push(hit);
   }
   return unique.sort((a, b) => Number(isPolishOffHit(b)) - Number(isPolishOffHit(a)));
+}
+
+/**
+ * Returns the deduplicated boundary tokens (first and last) used to broaden
+ * multi-word Open Food Facts queries when the strict AND query returns too few hits.
+ */
+export function getOffFallbackBroadTokens(tokens: readonly string[]): string[] {
+  if (tokens.length < 2) return [];
+  const first = tokens[0];
+  const last = tokens[tokens.length - 1];
+  if (!first) return [];
+  return last && last !== first ? [first, last] : [first];
+}
+
+/**
+ * Expands a numeric barcode into lookup candidates covering both 12-digit UPC-A
+ * and 0-prefixed 13-digit EAN-13 variants stored in Open Food Facts.
+ * Returns an empty array when fewer than 4 digits remain.
+ */
+export function getBarcodeLookupCandidates(code: string): string[] {
+  const clean = code.replace(/\D/g, "");
+  if (clean.length < 4) return [];
+  const candidates = [clean];
+  if (clean.length === 12) {
+    candidates.push(`0${clean}`);
+  } else if (clean.length === 13 && clean.startsWith("0")) {
+    candidates.push(clean.slice(1));
+  }
+  return candidates;
+}
+
+function toNonNegativeNumber(value: unknown): number | null {
+  if (typeof value === "number" && Number.isFinite(value) && value >= 0) return value;
+  if (typeof value === "string" && value.trim().length > 0) {
+    const parsed = Number(value.replace(",", "."));
+    if (Number.isFinite(parsed) && parsed >= 0) return parsed;
+  }
+  return null;
+}
+
+function parseOffServingQuantity(product: OffProduct): number | null {
+  const direct = toNonNegativeNumber(product.serving_quantity);
+  if (direct && direct >= 5 && direct <= 1500) return Math.round(direct);
+  if (typeof product.serving_size === "string") {
+    const match = /(\d+(?:[.,]\d+)?)\s*(?:g|ml)\b/i.exec(product.serving_size);
+    if (match?.[1]) {
+      const parsed = Number(match[1].replace(",", "."));
+      if (Number.isFinite(parsed) && parsed >= 5 && parsed <= 1500) return Math.round(parsed);
+    }
+  }
+  return null;
+}
+
+export function mapOffProductToFoodItem(product: OffProduct): FoodItem | null {
+  const rawName =
+    (typeof product.product_name_pl === "string" && product.product_name_pl.trim()) ||
+    (typeof product.product_name === "string" && product.product_name.trim()) ||
+    "";
+  if (!rawName) return null;
+
+  const nutriments = product.nutriments ?? {};
+  const kcalDirect =
+    toNonNegativeNumber(nutriments["energy-kcal_100g"]) ?? toNonNegativeNumber(nutriments["energy-kcal"]);
+  const kj = toNonNegativeNumber(nutriments["energy-kj_100g"]) ?? toNonNegativeNumber(nutriments["energy_100g"]);
+  const kcal = kcalDirect ?? (kj !== null ? kj / 4.184 : null);
+  if (kcal === null || kcal > 1000) return null;
+
+  const protein = toNonNegativeNumber(nutriments["proteins_100g"]) ?? 0;
+  const fat = toNonNegativeNumber(nutriments["fat_100g"]) ?? 0;
+  const carbs = toNonNegativeNumber(nutriments["carbohydrates_100g"]) ?? 0;
+  const code = typeof product.code === "string" && product.code.trim() ? product.code.trim() : undefined;
+  const brand = extractOffBrandOrStore(product.brands, product.stores, rawName);
+
+  const servings: ServingOption[] = [{ id: "g", label: "g", grams: 1 }];
+  const servingQty = parseOffServingQuantity(product);
+  if (servingQty) {
+    servings.push({ id: "porcja", label: `porcja (${servingQty} g)`, grams: servingQty });
+  }
+
+  return {
+    id: code ? `off-${code}` : `off-${rawName.toLowerCase().replace(/[^a-z0-9]+/g, "-")}`,
+    name: rawName,
+    ...(brand ? { brand } : {}),
+    ...(code ? { barcode: code } : {}),
+    source: "openfoodfacts-pl",
+    per100g: {
+      kcal: roundKcal(kcal),
+      protein: roundMacro(protein),
+      fat: roundMacro(fat),
+      carbs: roundMacro(carbs),
+    },
+    servings,
+    defaultServingId: servingQty ? "porcja" : "g",
+    defaultAmount: servingQty ? 1 : 100,
+  };
 }

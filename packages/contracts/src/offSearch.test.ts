@@ -4,6 +4,9 @@ import {
   buildOffBroadTokenQuery,
   buildOffSearchQuery,
   extractOffBrandOrStore,
+  getBarcodeLookupCandidates,
+  getOffFallbackBroadTokens,
+  mapOffProductToFoodItem,
   matchesOffProductQuery,
   rankOffHitsPolishFirst,
 } from "./offSearch";
@@ -64,5 +67,45 @@ describe("Open Food Facts multi-word + manufacturer/store search helpers", () =>
   it("builds fuzzy broad query for longer tokens", () => {
     assert.equal(buildOffBroadTokenQuery("twarog"), "(twarog OR twarog~1)");
     assert.equal(buildOffBroadTokenQuery("skyr"), "skyr");
+  });
+
+  it("expands 12-digit UPC-A and 0-prefixed 13-digit EAN-13 barcode lookup candidates", () => {
+    assert.deepEqual(getBarcodeLookupCandidates("012345678905"), ["012345678905", "0012345678905"]);
+    assert.deepEqual(getBarcodeLookupCandidates("0012345678905"), ["0012345678905", "012345678905"]);
+    assert.deepEqual(getBarcodeLookupCandidates("5900531105036"), ["5900531105036"]);
+  });
+
+  it("selects deduplicated boundary tokens for multi-word OFF fallback broadening", () => {
+    assert.deepEqual(getOffFallbackBroadTokens(["twarog", "poltlusty", "piatnica"]), ["twarog", "piatnica"]);
+    assert.deepEqual(getOffFallbackBroadTokens(["skyr", "skyr"]), ["skyr"]);
+    assert.deepEqual(getOffFallbackBroadTokens(["onlyone"]), []);
+  });
+
+  it("maps OFF products including serving_size fallback and rejects invalid kcal", () => {
+    const mapped = mapOffProductToFoodItem({
+      code: "5900531105036",
+      product_name_pl: "Twaróg półtłusty",
+      brands: "Piątnica",
+      serving_size: "1 opakowanie (250 g)",
+      nutriments: {
+        "energy-kcal_100g": 133,
+        proteins_100g: 18.7,
+        fat_100g: 4,
+        carbohydrates_100g: 3.7,
+      },
+    });
+    assert.ok(mapped);
+    assert.equal(mapped.name, "Twaróg półtłusty");
+    assert.equal(mapped.defaultServingId, "porcja");
+    assert.equal(mapped.servings.find((s) => s.id === "porcja")?.grams, 250);
+
+    assert.equal(
+      mapOffProductToFoodItem({
+        code: "123",
+        product_name: "Bad Energy",
+        nutriments: { "energy-kcal_100g": 1500 },
+      }),
+      null,
+    );
   });
 });

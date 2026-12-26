@@ -1,5 +1,12 @@
 import { importDatabaseFromAssetAsync, openDatabaseAsync, type SQLiteDatabase } from "expo-sqlite";
-import { normalizePolish, roundKcal, roundMacro, type FoodItem, type ServingOption } from "@diana/contracts";
+import {
+  getBarcodeLookupCandidates,
+  normalizePolish,
+  roundKcal,
+  roundMacro,
+  type FoodItem,
+  type ServingOption,
+} from "@diana/contracts";
 import bundledFoodsDbAsset from "../../assets/data/foods-pl.db";
 
 // Bump filename suffix whenever the bundled Polish SQLite catalog is rebuilt so upgrading
@@ -168,17 +175,12 @@ export async function searchLocalSqliteFoods(query: string, limit = 20): Promise
 }
 
 export async function lookupLocalSqliteBarcode(barcode: string): Promise<FoodItem | null> {
-  const clean = barcode.replace(/\D/g, "");
-  if (clean.length < 4) return null;
+  const codeList = getBarcodeLookupCandidates(barcode);
+  if (codeList.length === 0) return null;
 
   const db = await getNativeDb(false);
   if (!db) return null;
 
-  // Match both 12-digit UPC-A and 0-prefixed 13-digit EAN-13 variants stored in Open Food Facts.
-  const candidates = new Set<string>([clean]);
-  if (clean.length === 12) candidates.add(`0${clean}`);
-  if (clean.length === 13 && clean.startsWith("0")) candidates.add(clean.slice(1));
-  const codeList = Array.from(candidates);
   const placeholders = codeList.map(() => "?").join(", ");
 
   try {

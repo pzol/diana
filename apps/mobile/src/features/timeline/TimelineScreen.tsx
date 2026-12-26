@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef, useState, type ComponentRef } from "react";
+import { useMemo, useRef, useState, type ComponentRef } from "react";
 import { ScrollView, View, type NativeScrollEvent, type NativeSyntheticEvent } from "react-native";
 import { router } from "expo-router";
 import {
@@ -16,6 +16,7 @@ import {
   type Hour,
 } from "@diana/contracts";
 import { EditMealSheet, type EditMealDraft } from "@/features/plan/EditMealSheet";
+import { useTimedUndo } from "@/features/shared/useTimedUndo";
 import { openAddFoodModal } from "@/store/addFoodModalStore";
 import {
   buildMealBundleFromEntries,
@@ -302,8 +303,7 @@ export function TimelineScreen() {
   const [macroGapOpen, setMacroGapOpen] = useState(false);
   const [showEarlyHours, setShowEarlyHours] = useState(false);
   const [showFloatingSummary, setShowFloatingSummary] = useState(false);
-  const [undoBanner, setUndoBanner] = useState<UndoBanner | null>(null);
-  const undoTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const { undoItem: undoBanner, scheduleUndo: showUndoBanner, clearUndo } = useTimedUndo<UndoBanner>();
   const timelineScrollRef = useRef<ComponentRef<typeof ScrollView>>(null);
   const summaryHeightRef = useRef(120);
 
@@ -322,20 +322,6 @@ export function TimelineScreen() {
     setShowFloatingSummary(false);
     timelineScrollRef.current?.scrollTo({ y: 0, animated: false });
     foodLogActions.setSelectedDate(date);
-  };
-
-  useEffect(() => {
-    return () => {
-      if (undoTimerRef.current) clearTimeout(undoTimerRef.current);
-    };
-  }, []);
-
-  const showUndoBanner = (banner: UndoBanner) => {
-    setUndoBanner(banner);
-    if (undoTimerRef.current) clearTimeout(undoTimerRef.current);
-    undoTimerRef.current = setTimeout(() => {
-      setUndoBanner(null);
-    }, 4500);
   };
 
   const deleteWithUndo = (entry: FoodEntry) => {
@@ -889,7 +875,7 @@ export function TimelineScreen() {
               } else {
                 foodLogActions.deleteEntries(undoBanner.createdIds);
               }
-              setUndoBanner(null);
+              clearUndo();
             }}
           />
         </View>

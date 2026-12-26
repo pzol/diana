@@ -10,7 +10,6 @@ import {
   formatHour,
   formatKcal,
   getMonthGrid,
-  getWeekStrip,
   kcalFromMacros,
   shiftDateKey,
   sumMacros,
@@ -62,12 +61,7 @@ describe("nutrition arithmetic", () => {
     );
   });
 
-  test("Monday-first week strip and month grid invariants", () => {
-    // 2026-12-20 is Sunday -> week strip is Mon 2026-12-14 .. Sun 2026-12-20
-    const week = getWeekStrip("2026-12-20");
-    assert.equal(week.length, 7);
-    assert.equal(week[0], "2026-12-14");
-    assert.equal(week[6], "2026-12-20");
+  test("Monday-first month grid and shiftDateKey invariants", () => {
     assert.equal(shiftDateKey("2026-12-20", 1), "2026-12-21");
 
     const dec2026 = getMonthGrid(2026, 11);

@@ -5,7 +5,7 @@ import * as SplashScreen from "expo-splash-screen";
 import { StatusBar } from "expo-status-bar";
 import * as SystemUI from "expo-system-ui";
 import { GestureHandlerRootView } from "react-native-gesture-handler";
-import { AddFoodHost } from "@/features/entry/AddFoodHost";
+import { AddFoodSheet } from "@/features/entry/AddFoodSheet";
 import { WhatsNewModal } from "@/features/whatsNew/WhatsNewModal";
 import { hydrateAuthSession } from "@/lib/auth/authStore";
 import { maybeAutoSyncHealthConnectWeights } from "@/lib/healthConnectSync";
@@ -66,7 +66,7 @@ function AppStack() {
           <Stack.Screen name="add-food" options={{ animation: "none" }} />
         </Stack>
       </NavigationTheme>
-      <AddFoodHost />
+      <AddFoodSheet />
       <WhatsNewModal />
     </>
   );

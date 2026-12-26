@@ -13,23 +13,17 @@ private struct WidgetSnapshotPayload: Decodable {
   let kcalTarget: Int
   let kcalProgress: Double
   let protein: Int
-  let proteinTarget: Int
   let proteinPct: Int
   let fat: Int
-  let fatTarget: Int
   let fatPct: Int
   let carbs: Int
-  let carbsTarget: Int
   let carbsPct: Int
-  let kcalAvg7d: Int?
-  let dynamicTdeeKcal: Int?
   let weightScaleKg: Double?
   let weightTrendKg: Double?
   let weightTargetKg: Double?
   let weightDelta7dKg: Double?
   let weightTrendPoints: [Double]?
   let weightScalePoints: [Double]?
-  let updatedAt: String
 }
 
 private struct DianaWidgetEntry: TimelineEntry {
@@ -43,8 +37,6 @@ private struct DianaWidgetEntry: TimelineEntry {
   let fatPct: Int
   let carbs: Int
   let carbsPct: Int
-  let kcalAvg7d: Int?
-  let dynamicTdeeKcal: Int?
   let weightScaleKg: Double?
   let weightTrendKg: Double?
   let weightTargetKg: Double?
@@ -63,8 +55,6 @@ private struct DianaWidgetEntry: TimelineEntry {
     fatPct: 49,
     carbs: 137,
     carbsPct: 72,
-    kcalAvg7d: 1910,
-    dynamicTdeeKcal: 2420,
     weightScaleKg: 81.2,
     weightTrendKg: 81.4,
     weightTargetKg: 78.0,
@@ -76,8 +66,6 @@ private struct DianaWidgetEntry: TimelineEntry {
   static func empty(
     date: Date = Date(),
     kcalTarget: Int = 2000,
-    kcalAvg7d: Int? = nil,
-    dynamicTdeeKcal: Int? = nil,
     weightScaleKg: Double? = nil,
     weightTrendKg: Double? = nil,
     weightTargetKg: Double? = nil,
@@ -96,8 +84,6 @@ private struct DianaWidgetEntry: TimelineEntry {
       fatPct: 0,
       carbs: 0,
       carbsPct: 0,
-      kcalAvg7d: kcalAvg7d,
-      dynamicTdeeKcal: dynamicTdeeKcal,
       weightScaleKg: weightScaleKg,
       weightTrendKg: weightTrendKg,
       weightTargetKg: weightTargetKg,
@@ -132,8 +118,6 @@ private func loadCurrentEntry(now: Date = Date()) -> DianaWidgetEntry {
     return .empty(
       date: now,
       kcalTarget: max(0, payload.kcalTarget),
-      kcalAvg7d: payload.kcalAvg7d,
-      dynamicTdeeKcal: payload.dynamicTdeeKcal,
       weightScaleKg: payload.weightScaleKg,
       weightTrendKg: payload.weightTrendKg,
       weightTargetKg: payload.weightTargetKg,
@@ -154,8 +138,6 @@ private func loadCurrentEntry(now: Date = Date()) -> DianaWidgetEntry {
     fatPct: max(0, payload.fatPct),
     carbs: max(0, payload.carbs),
     carbsPct: max(0, payload.carbsPct),
-    kcalAvg7d: payload.kcalAvg7d,
-    dynamicTdeeKcal: payload.dynamicTdeeKcal,
     weightScaleKg: payload.weightScaleKg,
     weightTrendKg: payload.weightTrendKg,
     weightTargetKg: payload.weightTargetKg,
@@ -251,6 +233,23 @@ private struct DianaWidgetView: View {
   private let scanUrl = URL(string: "diana://add-food?scan=1")!
   private let searchUrl = URL(string: "diana://add-food")!
 
+  private func secondaryActionTile(destination: URL, systemName: String) -> some View {
+    Link(destination: destination) {
+      Image(systemName: systemName)
+        .font(.system(size: 15, weight: .semibold))
+        .foregroundColor(Color(hex: 0xF8FAFC))
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
+        .background(
+          RoundedRectangle(cornerRadius: 12, style: .continuous)
+            .fill(tileBg)
+            .overlay(
+              RoundedRectangle(cornerRadius: 12, style: .continuous)
+                .stroke(tileBorder, lineWidth: 1)
+            )
+        )
+    }
+  }
+
   var body: some View {
     HStack(spacing: 12) {
       Link(destination: foodLogUrl) {
@@ -313,20 +312,7 @@ private struct DianaWidgetView: View {
       }
 
       VStack(spacing: 6) {
-        Link(destination: foodLogUrl) {
-          Image(systemName: "fork.knife")
-            .font(.system(size: 15, weight: .semibold))
-            .foregroundColor(Color(hex: 0xF8FAFC))
-            .frame(maxWidth: .infinity, maxHeight: .infinity)
-            .background(
-              RoundedRectangle(cornerRadius: 12, style: .continuous)
-                .fill(tileBg)
-                .overlay(
-                  RoundedRectangle(cornerRadius: 12, style: .continuous)
-                    .stroke(tileBorder, lineWidth: 1)
-                )
-            )
-        }
+        secondaryActionTile(destination: foodLogUrl, systemName: "fork.knife")
 
         Link(destination: scanUrl) {
           Image(systemName: "barcode.viewfinder")
@@ -339,20 +325,7 @@ private struct DianaWidgetView: View {
             )
         }
 
-        Link(destination: searchUrl) {
-          Image(systemName: "magnifyingglass")
-            .font(.system(size: 15, weight: .semibold))
-            .foregroundColor(Color(hex: 0xF8FAFC))
-            .frame(maxWidth: .infinity, maxHeight: .infinity)
-            .background(
-              RoundedRectangle(cornerRadius: 12, style: .continuous)
-                .fill(tileBg)
-                .overlay(
-                  RoundedRectangle(cornerRadius: 12, style: .continuous)
-                    .stroke(tileBorder, lineWidth: 1)
-                )
-            )
-        }
+        secondaryActionTile(destination: searchUrl, systemName: "magnifyingglass")
       }
       .frame(width: 44)
       .frame(maxHeight: .infinity)

@@ -500,14 +500,12 @@ async function executeTool(
         weightEntries: data.weightEntries,
         todayKey: date,
         goalPlan: data.goalPlan,
-        targets: data.targets,
       });
       const history = computeDynamicTdeeHistory({
         entries: data.entries,
         weightEntries: data.weightEntries,
         todayKey: date,
         goalPlan: data.goalPlan,
-        targets: data.targets,
         maxDays: 90,
       });
       return { ownerId, date, estimate, history };

@@ -17,25 +17,25 @@ import {
   sumMacros,
   type DateKey,
   type FoodItem,
-  type FoodSource,
   type Hour,
   type Macros,
   type NutritionLabelConfidence,
   type ParsedNutritionLabel,
-  type RecentFood,
   type RemoteSourceStatus,
-  type SavedMeal,
 } from "@diana/contracts";
+import { DAYTIME_HOURS, formatServingChipLabel, sourceBadgeLabel } from "@/features/shared/mealFormHelpers";
 import { lookupBarcodePolish, searchLocalPolishCatalog, searchRemotePolishFoods } from "@/lib/foodSearch";
+import { closeAddFoodModal, useAddFoodModal } from "@/store/addFoodModalStore";
 import {
+  defaultMealTitleForHour,
   extractSimilarTimeMealBundles,
   generateId,
   stagedItemsToSavedMealItems,
-  type FoodLogState,
   type FrequentMealBundle,
   type FrequentMealItemSnapshot,
   type StagedMealItem,
 } from "@/store/foodLogEngine";
+import { foodLogActions, useFoodLog } from "@/store/foodLogStore";
 import {
   Badge,
   Button,
@@ -57,8 +57,6 @@ import { NutritionLabelScannerSheet } from "./NutritionLabelScannerSheet";
 import { isNutritionOcrSupported } from "../../../modules/diana-ocr";
 
 type EntryMode = "search" | "quick" | "custom";
-
-const DAYTIME_HOURS: readonly Hour[] = Array.from({ length: 18 }, (_, i) => (i + 6) as Hour);
 
 const useSt = themedStyles((c) => ({
   topBar: {
@@ -287,19 +285,6 @@ const useSt = themedStyles((c) => ({
   },
 }));
 
-function sourceBadgeLabel(source: FoodSource): { label: string; tone: "primary" | "neutral" | "carbs" | "warning" } {
-  switch (source) {
-    case "polish-staples":
-      return { label: "PL", tone: "primary" };
-    case "openfoodfacts-pl":
-      return { label: "OFF PL", tone: "carbs" };
-    case "custom":
-      return { label: "Custom", tone: "warning" };
-    case "quick-add":
-      return { label: "Quick", tone: "neutral" };
-  }
-}
-
 function stagedItemMacros(item: StagedMealItem): Macros {
   if (item.kind === "quick") {
     return { kcal: item.kcal, protein: item.protein, fat: item.fat, carbs: item.carbs };
@@ -439,41 +424,28 @@ function snapshotToStagedItem(
   };
 }
 
-type AddFoodSheetProps = {
-  visible: boolean;
+type AddFoodSheetContentProps = {
   date: DateKey;
   initialHour: Hour;
   initialOpenScanner?: boolean;
-  requestId?: number;
-  logState: FoodLogState;
-  recents: readonly RecentFood[];
-  customFoods: readonly FoodItem[];
-  onlineFoodDbEnabled: boolean;
-  onClose: () => void;
-  onLogMeal: (input: { date: DateKey; hour: Hour; items: readonly StagedMealItem[]; mealLabel?: string }) => void;
-  onSaveMeal: (meal: SavedMeal) => void;
-  onSaveCustomFood: (food: FoodItem) => void;
 };
 
-export function AddFoodSheet(props: AddFoodSheetProps) {
-  if (!props.visible) return null;
-  return <AddFoodSheetContent key={`${props.date}-${props.initialHour}-${props.requestId ?? 0}`} {...props} />;
+export function AddFoodSheet() {
+  const modal = useAddFoodModal();
+  if (!modal.visible) return null;
+  return (
+    <AddFoodSheetContent
+      key={`${modal.date}-${modal.hour}-${modal.requestId}`}
+      date={modal.date}
+      initialHour={modal.hour}
+      initialOpenScanner={modal.initialOpenScanner}
+    />
+  );
 }
 
-function AddFoodSheetContent({
-  visible,
-  date,
-  initialHour,
-  initialOpenScanner,
-  logState,
-  recents,
-  customFoods,
-  onlineFoodDbEnabled,
-  onClose,
-  onLogMeal,
-  onSaveMeal,
-  onSaveCustomFood,
-}: AddFoodSheetProps) {
+function AddFoodSheetContent({ date, initialHour, initialOpenScanner }: AddFoodSheetContentProps) {
+  const { state: logState } = useFoodLog();
+  const { recents, customFoods, onlineFoodDbEnabled } = logState;
   const st = useSt();
   const c = useColors();
   const insets = useSafeAreaInsets();
@@ -549,7 +521,7 @@ function AddFoodSheetContent({
   const searchSeqRef = useRef(0);
   const trimmedQuery = query.trim();
   const canQueryCatalog = Platform.OS !== "web" || onlineFoodDbEnabled;
-  const shouldFetchRemote = visible && mode === "search" && canQueryCatalog && trimmedQuery.length >= 2;
+  const shouldFetchRemote = mode === "search" && canQueryCatalog && trimmedQuery.length >= 2;
 
   const scrollResultsToTop = useCallback(() => {
     const node = resultsScrollRef.current;
@@ -561,25 +533,24 @@ function AddFoodSheetContent({
     }
   }, []);
 
-  useEffect(() => {
-    if (mode !== "search") return;
+  const scheduleScrollResultsToTop = useCallback(() => {
     scrollResultsToTop();
     const raf =
       typeof requestAnimationFrame === "function" ? requestAnimationFrame(() => scrollResultsToTop()) : undefined;
     return () => {
       if (raf !== undefined && typeof cancelAnimationFrame === "function") cancelAnimationFrame(raf);
     };
-  }, [trimmedQuery, mode, remoteState.forQuery, scrollResultsToTop]);
+  }, [scrollResultsToTop]);
+
+  useEffect(() => {
+    if (mode !== "search") return;
+    return scheduleScrollResultsToTop();
+  }, [trimmedQuery, mode, remoteState.forQuery, scheduleScrollResultsToTop]);
 
   useEffect(() => {
     if (!searchFocused || mode !== "search") return;
-    scrollResultsToTop();
-    const raf =
-      typeof requestAnimationFrame === "function" ? requestAnimationFrame(() => scrollResultsToTop()) : undefined;
-    return () => {
-      if (raf !== undefined && typeof cancelAnimationFrame === "function") cancelAnimationFrame(raf);
-    };
-  }, [searchFocused, mode, scrollResultsToTop]);
+    return scheduleScrollResultsToTop();
+  }, [searchFocused, mode, scheduleScrollResultsToTop]);
 
   useEffect(() => {
     if (!shouldFetchRemote) return;
@@ -692,13 +663,13 @@ function AddFoodSheetContent({
 
   const handleLogWholeMeal = () => {
     if (plate.length === 0) return;
-    onLogMeal({
+    foodLogActions.logMealBatch({
       date,
       hour: targetHour,
       items: plate,
       mealLabel: mealLabel.trim() || undefined,
     });
-    onClose();
+    closeAddFoodModal();
   };
 
   const handleBarcodeLookup = async () => {
@@ -813,7 +784,7 @@ function AddFoodSheetContent({
       defaultAmount: 1,
     };
 
-    onSaveCustomFood(food);
+    foodLogActions.saveCustomFood(food);
     stageFoodItem(food, "custom-serving", 1);
     setCustomName("");
     setCustomBrand("");
@@ -830,7 +801,7 @@ function AddFoodSheetContent({
   if (scannerOpen) {
     return (
       <BarcodeScannerSheet
-        visible={visible}
+        visible
         customFoods={customFoods}
         onClose={() => setScannerOpen(false)}
         onFoodFound={(food) => stageFoodItem(food)}
@@ -846,7 +817,7 @@ function AddFoodSheetContent({
   if (labelScannerOpen) {
     return (
       <NutritionLabelScannerSheet
-        visible={visible}
+        visible
         barcode={labelScannerBarcode}
         onClose={() => {
           setLabelScannerOpen(false);
@@ -867,9 +838,9 @@ function AddFoodSheetContent({
 
     return (
       <Sheet
-        visible={visible}
+        visible
         variant="full"
-        onClose={onClose}
+        onClose={closeAddFoodModal}
         title={food.name}
         subtitle={`${date} · ${formatHour(targetHour)}`}
         headerRight={<Button title="Back" variant="ghost" size="sm" onPress={() => setSelectedFood(null)} />}
@@ -928,11 +899,7 @@ function AddFoodSheetContent({
                     style={[st.presetChip, active ? st.presetChipActive : null]}
                   >
                     <Text variant="smallStrong" color={active ? "primary" : "textBody"}>
-                      {opt.id === "g" && Math.abs(opt.grams - 1) < 0.01
-                        ? "grams (g)"
-                        : new RegExp(`(^|\\D)${opt.grams}(?:[.,]0+)?\\s*g\\b`, "i").test(opt.label)
-                          ? opt.label
-                          : `${opt.label} (${opt.grams}g)`}
+                      {formatServingChipLabel(opt)}
                     </Text>
                   </Tappable>
                 );
@@ -983,9 +950,9 @@ function AddFoodSheetContent({
 
   return (
     <Sheet
-      visible={visible}
+      visible
       variant="full"
-      onClose={onClose}
+      onClose={closeAddFoodModal}
       title="Add Food to Meal"
       subtitle={`${date} · ${formatHour(targetHour)}`}
       headerRight={
@@ -1534,17 +1501,9 @@ function AddFoodSheetContent({
                 variant="outline"
                 size="md"
                 onPress={() => {
-                  const defaultTitle =
-                    targetHour >= 5 && targetHour <= 11
-                      ? "Breakfast"
-                      : targetHour >= 12 && targetHour <= 15
-                        ? "Lunch"
-                        : targetHour >= 16 && targetHour <= 18
-                          ? "Snack"
-                          : "Dinner";
-                  onSaveMeal({
+                  foodLogActions.saveMeal({
                     id: generateId("saved-meal"),
-                    title: mealLabel.trim() || defaultTitle,
+                    title: mealLabel.trim() || defaultMealTitleForHour(targetHour),
                     typicalHour: targetHour,
                     items: stagedItemsToSavedMealItems(plate),
                     updatedAt: new Date().toISOString(),

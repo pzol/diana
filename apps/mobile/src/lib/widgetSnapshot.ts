@@ -108,7 +108,7 @@ export function computeWidgetSnapshot(input: {
 
   const tdee =
     weightEntries.length >= 2
-      ? computeDynamicTdee({ entries, weightEntries, todayKey: dateKey, goalPlan, targets, dayFlags })
+      ? computeDynamicTdee({ entries, weightEntries, todayKey: dateKey, goalPlan, dayFlags })
       : null;
   const dynamicTdeeKcal = tdee && tdee.status === "ready" ? tdee.estimatedTdeeKcal : null;
 

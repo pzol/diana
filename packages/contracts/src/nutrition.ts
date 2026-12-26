@@ -110,22 +110,6 @@ export function shiftDateKey(key: DateKey, deltaDays: number): DateKey {
   return toDateKey(d);
 }
 
-/** Returns Monday..Sunday DateKeys for the week containing `dateKey`. */
-export function getWeekStrip(dateKey: DateKey): DateKey[] {
-  const d = parseDateKey(dateKey);
-  const weekday = d.getDay(); // 0=Sun..6=Sat
-  const offsetToMonday = weekday === 0 ? -6 : 1 - weekday;
-  const monday = new Date(d);
-  monday.setDate(d.getDate() + offsetToMonday);
-  const out: DateKey[] = [];
-  for (let i = 0; i < 7; i += 1) {
-    const day = new Date(monday);
-    day.setDate(monday.getDate() + i);
-    out.push(toDateKey(day));
-  }
-  return out;
-}
-
 export type CalendarDayCell = {
   dateKey: DateKey;
   dayOfMonth: number;
