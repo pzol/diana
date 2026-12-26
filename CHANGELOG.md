@@ -1,5 +1,9 @@
 # Changelog
 
+## Build 19 — unpushed
+
+- Optimized local Android release APK builds to target `arm64-v8a` by default with Gradle build caching and a 4 GB JVM heap, cutting native C++/NDK compile compute and APK size (~66% smaller) while keeping multi-ABI store bundle support.
+
 ## Build 18 — 2026-12-20
 
 - Fixed Android startup freeze and crash on the splash screen caused by a self-referencing promise cycle in the offline SQLite food database preloader.

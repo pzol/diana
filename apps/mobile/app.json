@@ -46,7 +46,8 @@
       "expo-sqlite",
       "expo-sharing",
       "./plugins/withDianaWidget",
-      "./plugins/withHealthConnect"
+      "./plugins/withHealthConnect",
+      "./plugins/withAndroidBuildPerf"
     ],
     "experiments": {
       "typedRoutes": true,
