@@ -11,7 +11,7 @@
   "scripts": {
     "typecheck": "tsc --noEmit",
     "test": "tsx --test \"src/**/*.test.ts\"",
-    "lint": "eslint ."
+    "lint": "eslint . --cache --cache-location ../../node_modules/.cache/eslint-contracts"
   },
   "dependencies": {
     "zod": "^4.6.7"

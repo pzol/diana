@@ -16,6 +16,7 @@
     "isolatedModules": true,
     "jsx": "react-jsx",
     "incremental": true,
+    "tsBuildInfoFile": "../../node_modules/.cache/tsc/api.tsbuildinfo",
     "plugins": [
       {
         "name": "next"
