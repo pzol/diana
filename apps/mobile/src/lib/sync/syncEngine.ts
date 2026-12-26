@@ -2,7 +2,6 @@ import {
   SYNC_SCHEMA_VERSION,
   SyncPullResponseSchema,
   SyncPushResponseSchema,
-  SyncStatusResponseSchema,
   type SyncPlatform,
   type SyncPushRequest,
   type SyncPushResponse,
@@ -98,6 +97,7 @@ export class SyncEngine {
   private backfilled = false;
   private lastServerSeq = 0;
   private lastPullCompletedAt: number | null = null;
+  private pullNeedsRetry = false;
   private ownerEpoch = 0;
   private initPromise: Promise<void> | null = null;
   private initialized = false;
@@ -183,6 +183,7 @@ export class SyncEngine {
     }
     this.pullInflightPromise = null;
     this.lastPullCompletedAt = null;
+    this.pullNeedsRetry = false;
 
     const normalizedToken = sessionToken.trim();
     this.authToken = normalizedToken.length > 0 ? normalizedToken : null;
@@ -593,8 +594,8 @@ export class SyncEngine {
   }
 
   /**
-   * Checks the server on app activation; if the server has a newer `serverSeq` for this owner,
-   * pulls all delta pages since `lastServerSeq` and passes them + current `pendingKeys` to `applyRecords`.
+   * Pulls delta pages on app activation from `lastServerSeq` and passes the records and
+   * current `pendingKeys` to `applyRecords`.
    * Skipped within `pullCooldownMs` of the last completed check unless `force` is set. Failed or
    * partial pulls do not start the cooldown, so the next activation retries them.
    */
@@ -609,7 +610,7 @@ export class SyncEngine {
     if (this.pullInflightPromise) {
       return this.pullInflightPromise;
     }
-    if (!opts.force && this.isPullCoolingDown()) {
+    if (!opts.force && !this.pullNeedsRetry && this.isPullCoolingDown()) {
       return { pulled: 0, serverSeq: this.lastServerSeq };
     }
 
@@ -622,30 +623,10 @@ export class SyncEngine {
         ...(token ? { Authorization: `Bearer ${token}` } : {}),
       };
 
-      const statusController = new AbortController();
+      this.pullNeedsRetry = true;
       this.pulling = true;
       this.emitStatus();
       try {
-        const statusUrl = `${baseUrl}/api/sync/status?ownerId=${encodeURIComponent(pullOwnerId)}`;
-        const statusRes = await this.fetchWithTimeout(statusUrl, { method: "GET", headers }, statusController);
-        if (pullEpoch !== this.ownerEpoch) return { pulled: 0, serverSeq: this.lastServerSeq };
-        this.lastStatus = statusRes.status;
-        if (!statusRes.ok) {
-          this.lastError = `Pull status HTTP ${statusRes.status}`;
-          return { pulled: 0, serverSeq: this.lastServerSeq };
-        }
-        const parsedStatus = SyncStatusResponseSchema.safeParse(await statusRes.json().catch(() => null));
-        if (!parsedStatus.success || pullEpoch !== this.ownerEpoch) {
-          return { pulled: 0, serverSeq: this.lastServerSeq };
-        }
-        this.lastError = null;
-        if (parsedStatus.data.serverSeq <= this.lastServerSeq) {
-          this.lastPulledCount = 0;
-          this.lastPullCompletedAt = this.now();
-          this.lastSyncAt = new Date(this.now()).toISOString();
-          return { pulled: 0, serverSeq: this.lastServerSeq };
-        }
-
         let cursor = this.lastServerSeq;
         let hasMore = true;
         const collected: SyncServerRecord[] = [];
@@ -657,10 +638,20 @@ export class SyncEngine {
           const pullController = new AbortController();
           const pullUrl = `${baseUrl}/api/sync/pull?ownerId=${encodeURIComponent(pullOwnerId)}&sinceSeq=${cursor}&limit=500`;
           const pullRes = await this.fetchWithTimeout(pullUrl, { method: "GET", headers }, pullController);
-          if (!pullRes.ok || pullEpoch !== this.ownerEpoch) break;
+          if (pullEpoch !== this.ownerEpoch) return { pulled: 0, serverSeq: this.lastServerSeq };
+          if (!pullRes.ok) {
+            this.lastStatus = pullRes.status;
+            this.lastError = `Pull HTTP ${pullRes.status}`;
+            return { pulled: 0, serverSeq: this.lastServerSeq };
+          }
 
           const parsedPull = SyncPullResponseSchema.safeParse(await pullRes.json().catch(() => null));
-          if (!parsedPull.success || pullEpoch !== this.ownerEpoch) break;
+          if (pullEpoch !== this.ownerEpoch) return { pulled: 0, serverSeq: this.lastServerSeq };
+          if (!parsedPull.success) {
+            this.lastStatus = pullRes.status;
+            this.lastError = "Invalid pull response";
+            return { pulled: 0, serverSeq: this.lastServerSeq };
+          }
 
           collected.push(...parsedPull.data.records);
           if (parsedPull.data.serverSeq > cursor) {
@@ -681,8 +672,12 @@ export class SyncEngine {
           this.lastServerSeq = cursor;
           await this.opts.storage.setItem(this.lastServerSeqKeyFor(pullOwnerId), String(cursor)).catch(() => {});
         }
-        if (!hasMore && pullEpoch === this.ownerEpoch) {
+        if (pullEpoch !== this.ownerEpoch) return { pulled: 0, serverSeq: this.lastServerSeq };
+        if (!hasMore) {
+          this.lastStatus = 200;
+          this.lastError = null;
           this.lastPullCompletedAt = this.now();
+          this.pullNeedsRetry = false;
         }
         this.lastPulledCount = appliedCount;
         this.lastSyncAt = new Date(this.now()).toISOString();
