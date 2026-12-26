@@ -3,6 +3,13 @@ name: Deploy Diana Web PWA to GitHub Pages
 on:
   push:
     branches: [main]
+    paths:
+      - "apps/mobile/**"
+      - "packages/contracts/**"
+      - "package.json"
+      - "package-lock.json"
+      - "build.json"
+      - ".github/workflows/deploy-pages.yml"
   workflow_dispatch:
 
 permissions:

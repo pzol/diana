@@ -60,6 +60,26 @@ Match the test scope to the stage:
 
 Report the verdict rather than pasting logs.
 
+# Compute & Build Hygiene
+
+Agent sessions are frequently bottlenecked by local CPU/RAM contention during native builds and
+repeated full-monorepo checks. Follow these guardrails:
+
+- **Never run Android Gradle and iOS `pod install` / `xcodebuild` concurrently on the same host.**
+  Run native builds sequentially so CocoaPods / Expo module scanning does not time out under CPU
+  contention and Gradle/Xcode do not thrash RAM.
+- **Target a single ABI (`arm64-v8a`) for local/Taildrop Android APKs.** Pass
+  `-PreactNativeArchitectures=arm64-v8a --build-cache` (or `npm run build:android:apk --workspace @diana/mobile`)
+  instead of compiling all four ABIs (`armeabi-v7a,arm64-v8a,x86,x86_64`). Use multi-ABI only for
+  Play Store AAB releases.
+- **Skip `expo prebuild` on JS/TS-only edits.** Only run `expo prebuild` when native dependencies,
+  config plugins, or native `app.json` fields change; unnecessary prebuilds invalidate native caches.
+- **Keep checks and reviews proportional.** During iteration, run single-file tests and
+  `--workspace @diana/<pkg>` checks instead of the full monorepo suite. Avoid fanning out 4+ parallel
+  `xhigh` subagents when one focused review pass suffices.
+- **Keep build artifacts out of the repo root.** Write temporary APKs/IPAs to `/tmp` rather than
+  the repository root so large binaries do not bloat file watchers, git status, or search indexes.
+
 # Specs and ADRs
 
 - **Delivery briefs** live in `spec/NNNN-*.md` (`01xx-mobile-*` for mobile, `02xx-api-*` for API).

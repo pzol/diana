@@ -46,9 +46,11 @@
   "scripts": {
     "start": "expo start",
     "android": "expo run:android",
+    "build:android:apk": "cd android && ./gradlew assembleRelease -PreactNativeArchitectures=arm64-v8a --build-cache",
+    "build:android:aab": "cd android && ./gradlew bundleRelease -PreactNativeArchitectures=armeabi-v7a,arm64-v8a --build-cache",
     "ios": "expo run:ios",
     "web": "expo start --web",
-    "lint": "eslint .",
+    "lint": "eslint . --cache --cache-location ../../node_modules/.cache/eslint-mobile",
     "typecheck": "tsc --noEmit",
     "test": "tsx --test \"src/**/*.test.ts\""
   },
