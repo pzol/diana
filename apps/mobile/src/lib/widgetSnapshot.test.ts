@@ -2,7 +2,15 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import * as fc from "fast-check";
 import type { DailyTargets, FoodEntry } from "@diana/contracts";
-import { computeWidgetSnapshot, parseWidgetScanParam, serializeWidgetSnapshot } from "./widgetSnapshot";
+import {
+  buildWidgetPayload,
+  computeWidgetSnapshot,
+  isWidgetPayloadDelivered,
+  markWidgetPayloadDelivered,
+  parseWidgetScanParam,
+  resetWidgetPayloadCache,
+  serializeWidgetSnapshot,
+} from "./widgetSnapshot";
 
 const DEFAULT_TARGETS: DailyTargets = {
   kcal: 2000,
@@ -243,4 +251,25 @@ test("property: computeWidgetSnapshot always yields [0,1] progress and non-negat
       }
     }),
   );
+});
+
+test("widget payload cache ignores updatedAt, separates channels and can be reset", () => {
+  resetWidgetPayloadCache();
+  const input = {
+    entries: [],
+    targets: { kcal: 2000, protein: 150, fat: 70, carbs: 200 },
+    dateKey: "2026-07-26",
+  } satisfies Parameters<typeof computeWidgetSnapshot>[0];
+  const first = buildWidgetPayload(computeWidgetSnapshot({ ...input, updatedAt: "2026-07-26T08:00:00.000Z" }));
+  const later = buildWidgetPayload(computeWidgetSnapshot({ ...input, updatedAt: "2026-07-26T09:00:00.000Z" }));
+  const nextDay = buildWidgetPayload(computeWidgetSnapshot({ ...input, dateKey: "2026-07-27" }));
+  assert.notEqual(first.json, later.json);
+
+  markWidgetPayloadDelivered("widget", first);
+  assert.equal(isWidgetPayloadDelivered("widget", later), true);
+  assert.equal(isWidgetPayloadDelivered("widget", nextDay), false);
+  assert.equal(isWidgetPayloadDelivered("liveActivity", later), false);
+
+  resetWidgetPayloadCache();
+  assert.equal(isWidgetPayloadDelivered("widget", later), false);
 });

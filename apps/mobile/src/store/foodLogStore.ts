@@ -31,7 +31,14 @@ import { z } from "zod";
 import { enqueueStateDiff } from "@/lib/sync/syncClient";
 import { applyServerSyncRecords } from "@/lib/sync/syncPull";
 import type { WeightReplaceWindow } from "@/lib/weightSync";
-import { computeWidgetSnapshot, serializeWidgetSnapshot } from "@/lib/widgetSnapshot";
+import {
+  buildWidgetPayload,
+  computeWidgetSnapshot,
+  isWidgetPayloadDelivered,
+  markWidgetPayloadDelivered,
+  resetWidgetPayloadCache,
+  type WidgetPayload,
+} from "@/lib/widgetSnapshot";
 import { endLiveActivity, startLiveActivity, syncWidgetSnapshot, updateLiveActivity } from "../../modules/diana-widget";
 import { resolveActivationDates } from "./activeDate";
 import {
@@ -173,7 +180,7 @@ function persist(nextState: FoodLogState) {
   });
 }
 
-function buildSerializedWidgetSnapshot(state: FoodLogState): string {
+function buildCurrentWidgetPayload(state: FoodLogState): WidgetPayload {
   const widgetSnap = computeWidgetSnapshot({
     entries: state.entries,
     targets: state.targets,
@@ -182,21 +189,26 @@ function buildSerializedWidgetSnapshot(state: FoodLogState): string {
     goalPlan: state.goalPlan,
     dayFlags: state.dayFlags,
   });
-  return serializeWidgetSnapshot(widgetSnap);
+  return buildWidgetPayload(widgetSnap);
 }
 
 function syncWidget(state: FoodLogState) {
-  const serialized = buildSerializedWidgetSnapshot(state);
-  syncWidgetSnapshot(serialized);
+  const payload = buildCurrentWidgetPayload(state);
+  if (!isWidgetPayloadDelivered("widget", payload) && syncWidgetSnapshot(payload.json)) {
+    markWidgetPayloadDelivered("widget", payload);
+  }
   if (state.liveActivityEnabled) {
     const epoch = liveActivityEpoch;
     liveActivityChain = liveActivityChain
       .then(async () => {
         if (epoch !== liveActivityEpoch || !snapshot.state.liveActivityEnabled) return;
-        const updated = await updateLiveActivity(serialized);
-        if (!updated && epoch === liveActivityEpoch && snapshot.state.liveActivityEnabled) {
-          await startLiveActivity(serialized);
+        // Checked here, not when queued: earlier links in the chain may deliver or invalidate this payload.
+        if (isWidgetPayloadDelivered("liveActivity", payload)) return;
+        let delivered = await updateLiveActivity(payload.json);
+        if (!delivered && epoch === liveActivityEpoch && snapshot.state.liveActivityEnabled) {
+          delivered = await startLiveActivity(payload.json);
         }
+        if (delivered) markWidgetPayloadDelivered("liveActivity", payload);
       })
       .catch(() => {
         // Non-fatal Live Activity sync error.
@@ -206,19 +218,38 @@ function syncWidget(state: FoodLogState) {
 
 export function syncFoodLogWidget(): void {
   if (snapshot.loading) return;
+  // The OS or the user may have dismissed the Live Activity while we were away, so always re-deliver it.
+  resetWidgetPayloadCache("liveActivity");
   syncWidget(snapshot.state);
 }
 
+function hasWidgetRelevantChange(prev: FoodLogState, next: FoodLogState): boolean {
+  return (
+    prev.entries !== next.entries ||
+    prev.targets !== next.targets ||
+    prev.weightEntries !== next.weightEntries ||
+    prev.goalPlan !== next.goalPlan ||
+    prev.dayFlags !== next.dayFlags ||
+    prev.liveActivityEnabled !== next.liveActivityEnabled
+  );
+}
+
 function commit(updater: (prev: FoodLogState) => FoodLogState) {
-  if (snapshot.loading) {
-    didMutateBeforeHydration = true;
-  }
   const prevState = snapshot.state;
   const nextState = updater(prevState);
+  // Must precede the hydration flag: a no-op before hydration must not make us discard the stored log.
+  if (nextState === prevState) return;
+  const wasLoading = snapshot.loading;
+  if (wasLoading) {
+    didMutateBeforeHydration = true;
+  }
   snapshot = { ...snapshot, loading: false, state: nextState };
   emit();
   persist(nextState);
-  syncWidget(nextState);
+  // A commit that beats hydration replaces the hydration-time widget sync, so it always syncs.
+  if (wasLoading || hasWidgetRelevantChange(prevState, nextState)) {
+    syncWidget(nextState);
+  }
   enqueueStateDiff(prevState, nextState);
 }
 
@@ -485,12 +516,13 @@ export const foodLogActions = {
     liveActivityEpoch += 1;
     const epoch = liveActivityEpoch;
     if (enabled) {
-      const serialized = buildSerializedWidgetSnapshot(snapshot.state);
+      const payload = buildCurrentWidgetPayload(snapshot.state);
       let started = false;
       liveActivityChain = liveActivityChain
         .then(async () => {
           if (epoch !== liveActivityEpoch) return;
-          started = await startLiveActivity(serialized);
+          started = await startLiveActivity(payload.json);
+          if (started) markWidgetPayloadDelivered("liveActivity", payload);
         })
         .catch(() => {
           started = false;
@@ -504,6 +536,7 @@ export const foodLogActions = {
     commit((prev) => engineSetLiveActivityEnabled(prev, false));
     liveActivityChain = liveActivityChain
       .then(async () => {
+        resetWidgetPayloadCache("liveActivity");
         await endLiveActivity();
       })
       .catch(() => {
