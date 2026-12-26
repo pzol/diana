@@ -8,6 +8,8 @@
   "scripts": {
     "api": "npm run dev --workspace @diana/api",
     "mobile": "npm run start --workspace @diana/mobile",
+    "android:apk": "node scripts/build-android.mjs",
+    "android:apk:universal": "node scripts/build-android.mjs --universal",
     "typecheck": "npm run typecheck --workspaces --if-present",
     "lint": "npm run lint --workspaces --if-present",
     "test": "npm run test --workspaces --if-present",

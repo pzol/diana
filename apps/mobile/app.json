@@ -48,7 +48,8 @@
       "expo-web-browser",
       "./plugins/withDianaWidget",
       "./plugins/withHealthConnect",
-      "./plugins/withTailscaleCleartext"
+      "./plugins/withTailscaleCleartext",
+      "./plugins/withFastAndroidBuild"
     ],
     "experiments": {
       "typedRoutes": true,
