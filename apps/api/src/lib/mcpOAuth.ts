@@ -74,6 +74,11 @@ const OAUTH_SCHEMA_STATEMENTS = [
     created_at TEXT NOT NULL
   )`,
   `CREATE INDEX IF NOT EXISTS idx_oauth_refresh_owner ON oauth_refresh_tokens (owner_id)`,
+  // Back the `DELETE ... WHERE expires_at <= ?` cleanups that run on every authorize/token request.
+  `CREATE INDEX IF NOT EXISTS idx_oauth_auth_requests_expires ON oauth_auth_requests (expires_at)`,
+  `CREATE INDEX IF NOT EXISTS idx_oauth_auth_codes_expires ON oauth_auth_codes (expires_at)`,
+  // Must stay last: its result tells ensureMcpOAuthSchema whether the legacy migration is needed.
+  `SELECT 1 AS present FROM pragma_table_info('oauth_auth_requests') WHERE name = 'browser_token_hash'`,
 ] as const;
 
 const initializedOAuthClients = new WeakMap<Client, Promise<void>>();
@@ -83,15 +88,24 @@ export async function ensureMcpOAuthSchema(client: Client): Promise<void> {
   let initPromise = initializedOAuthClients.get(client);
   if (!initPromise) {
     initPromise = (async () => {
-      await client.batch(
+      const results = await client.batch(
         OAUTH_SCHEMA_STATEMENTS.map((sql) => ({ sql, args: [] })),
         "write",
       );
-      // Migrate older oauth_auth_requests tables if browser_token_hash was missing.
-      try {
-        await client.execute(`ALTER TABLE oauth_auth_requests ADD COLUMN browser_token_hash TEXT NOT NULL DEFAULT ''`);
-      } catch {
-        // Column already exists.
+      // Migrate older oauth_auth_requests tables only when browser_token_hash is actually missing, so
+      // cold starts don't pay for an ALTER TABLE that fails on every up-to-date database.
+      const columnCheck = results[results.length - 1];
+      if (!columnCheck || columnCheck.rows.length === 0) {
+        try {
+          await client.execute(
+            `ALTER TABLE oauth_auth_requests ADD COLUMN browser_token_hash TEXT NOT NULL DEFAULT ''`,
+          );
+        } catch (error) {
+          // A concurrent cold start may have added the column between our check and the ALTER.
+          if (!/duplicate column/i.test(String(error))) {
+            throw error;
+          }
+        }
       }
     })();
     initializedOAuthClients.set(client, initPromise);

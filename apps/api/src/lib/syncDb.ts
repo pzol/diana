@@ -85,6 +85,8 @@ const SCHEMA_STATEMENTS = [
 ] as const;
 
 const initializedClients = new WeakMap<Client, Promise<void>>();
+const clientDrivers = new WeakMap<Client, SyncDbDriver>();
+const localPragmaClients = new WeakMap<Client, Promise<void>>();
 let cachedDefaultSyncDb: DefaultSyncDb | null = null;
 
 export function detectSyncDbDriver(url: string): SyncDbDriver {
@@ -126,15 +128,55 @@ export function resolveSyncDbConfig(): SyncDbConfig {
   return authToken ? { url, authToken, driver } : { url, driver };
 }
 
+/** Records which backend a client talks to, so schema init can skip local-only SQLite PRAGMAs on Turso. */
+export function markSyncDbClientDriver(client: Client, driver: SyncDbDriver): void {
+  clientDrivers.set(client, driver);
+}
+
+/** Driver recorded for a client created by `createSyncDbClient` / `getDefaultSyncDb`, if known. */
+export function getSyncDbClientDriver(client: Client): SyncDbDriver | undefined {
+  return clientDrivers.get(client);
+}
+
+/**
+ * Applies local SQLite connection PRAGMAs (`busy_timeout`, WAL) at most once per client. Skipped for
+ * clients known to target Turso, where they are pointless remote round trips. Never rejects.
+ */
+export function ensureLocalSqlitePragmas(client: Client): Promise<void> {
+  if (clientDrivers.get(client) === "turso") {
+    return Promise.resolve();
+  }
+  let pragmaPromise = localPragmaClients.get(client);
+  if (!pragmaPromise) {
+    pragmaPromise = (async () => {
+      try {
+        await client.execute("PRAGMA busy_timeout = 5000");
+        await client.execute("PRAGMA journal_mode = WAL");
+      } catch {
+        // Remote libSQL HTTP endpoints of unknown driver may ignore or reject local SQLite pragmas.
+      }
+    })();
+    localPragmaClients.set(client, pragmaPromise);
+  }
+  return pragmaPromise;
+}
+
 export function createSyncDbClient(url?: string, authToken?: string): Client {
   if (url !== undefined) {
-    if (detectSyncDbDriver(url) === "sqlite") {
+    const driver = detectSyncDbDriver(url);
+    if (driver === "sqlite") {
       ensureLocalSqliteDir(url);
     }
-    return createClient(authToken ? { url, authToken } : { url });
+    const client = createClient(authToken ? { url, authToken } : { url });
+    markSyncDbClientDriver(client, driver);
+    return client;
   }
   const config = resolveSyncDbConfig();
-  return createClient(config.authToken ? { url: config.url, authToken: config.authToken } : { url: config.url });
+  const client = createClient(
+    config.authToken ? { url: config.url, authToken: config.authToken } : { url: config.url },
+  );
+  markSyncDbClientDriver(client, config.driver);
+  return client;
 }
 
 export function getDefaultSyncDb(): DefaultSyncDb {
@@ -145,6 +187,7 @@ export function getDefaultSyncDb(): DefaultSyncDb {
   const client = createClient(
     config.authToken ? { url: config.url, authToken: config.authToken } : { url: config.url },
   );
+  markSyncDbClientDriver(client, config.driver);
   cachedDefaultSyncDb = {
     client,
     driver: config.driver,
@@ -164,12 +207,7 @@ export async function ensureSyncSchema(client: Client): Promise<void> {
   let initPromise = initializedClients.get(client);
   if (!initPromise) {
     initPromise = (async () => {
-      try {
-        await client.execute("PRAGMA busy_timeout = 5000");
-        await client.execute("PRAGMA journal_mode = WAL");
-      } catch {
-        // Remote Turso / libSQL HTTP endpoints ignore or reject local SQLite pragmas.
-      }
+      await ensureLocalSqlitePragmas(client);
       await client.batch(
         SCHEMA_STATEMENTS.map((sql) => ({ sql, args: [] })),
         "write",
