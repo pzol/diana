@@ -14,6 +14,8 @@
     "lint": "npm run lint --workspaces --if-present",
     "lint:nocache": "npm run lint:nocache --workspaces --if-present",
     "test": "npm run test --workspaces --if-present",
+    "check": "node scripts/check.mjs",
+    "check:changed": "node scripts/check.mjs --changed",
     "format": "prettier --write --cache --cache-location .cache/prettier \"**/*.{ts,tsx,js,mjs,cjs}\"",
     "format:check": "prettier --check --cache --cache-location .cache/prettier \"**/*.{ts,tsx,js,mjs,cjs}\"",
     "format:changed": "node scripts/format-changed.mjs",
