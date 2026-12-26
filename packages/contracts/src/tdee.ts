@@ -183,27 +183,18 @@ function computeGoalDesiredPace(
 }
 
 /**
- * Estimates real Total Daily Energy Expenditure (Dynamic TDEE) from actual logged calorie intake
- * and unbiased linear weight-change slope over the observation window:
- *
- *   TDEE = avgDailyIntake - (slopeKgPerDay * 7700)
- *
- * Uses eaten calories in `[windowStartDate, windowEndDate)` (excluding partial/unlogged days < 400 kcal)
- * so morning-to-morning weight change aligns with the intervening full days of eating.
+ * Estimates Dynamic TDEE as of `todayKey` from prepared inputs. `trendSeries` must hold no points
+ * after `todayKey`; `dailyKcal` may, since only days up to `todayKey` are read.
  */
-export function computeDynamicTdee(input: {
-  entries: readonly FoodEntry[];
-  weightEntries: readonly WeightEntry[];
+function computeDynamicTdeeFromPrepared(input: {
+  dailyKcal: ReadonlyMap<DateKey, number>;
+  trendSeries: readonly TrendPoint[];
   todayKey: DateKey;
   goalPlan?: GoalPlan;
-  targets?: DailyTargets;
   dayFlags?: Readonly<Record<string, DayLogFlag>>;
 }): DynamicTdeeEstimate {
-  const { entries, weightEntries, todayKey, goalPlan, dayFlags } = input;
+  const { dailyKcal, trendSeries, todayKey, goalPlan, dayFlags } = input;
   const formulaBaselineKcal = goalPlan ? goalPlan.estimatedMaintenanceKcal : null;
-
-  const dailyKcal = buildDailyEatenKcal(entries);
-  const trendSeries = buildWeightTrendSeries(weightEntries, todayKey);
 
   // Count recent tracked food days (last 30 calendar days including today) for calibration progress.
   // - "partial" days are always excluded (even if >= 400 kcal) so incomplete logs never skew TDEE.
@@ -366,6 +357,33 @@ export function computeDynamicTdee(input: {
   };
 }
 
+/**
+ * Estimates real Total Daily Energy Expenditure (Dynamic TDEE) from actual logged calorie intake
+ * and unbiased linear weight-change slope over the observation window:
+ *
+ *   TDEE = avgDailyIntake - (slopeKgPerDay * 7700)
+ *
+ * Uses eaten calories in `[windowStartDate, windowEndDate)` (excluding partial/unlogged days < 400 kcal)
+ * so morning-to-morning weight change aligns with the intervening full days of eating.
+ */
+export function computeDynamicTdee(input: {
+  entries: readonly FoodEntry[];
+  weightEntries: readonly WeightEntry[];
+  todayKey: DateKey;
+  goalPlan?: GoalPlan;
+  targets?: DailyTargets;
+  dayFlags?: Readonly<Record<string, DayLogFlag>>;
+}): DynamicTdeeEstimate {
+  const { entries, weightEntries, todayKey, goalPlan, dayFlags } = input;
+  return computeDynamicTdeeFromPrepared({
+    dailyKcal: buildDailyEatenKcal(entries),
+    trendSeries: buildWeightTrendSeries(weightEntries, todayKey),
+    todayKey,
+    goalPlan,
+    dayFlags,
+  });
+}
+
 export type DynamicTdeeHistoryPoint = {
   date: DateKey;
   estimatedTdeeKcal: number;
@@ -399,12 +417,12 @@ export function computeDynamicTdeeHistory(input: {
   maxDays?: number;
   emaSpan?: number;
 }): DynamicTdeeHistory {
-  const { entries, weightEntries, todayKey, goalPlan, targets, dayFlags } = input;
+  const { entries, weightEntries, todayKey, goalPlan, dayFlags } = input;
   const maxDays = Math.max(7, Math.min(365, Math.floor(input.maxDays ?? 180)));
   const emaSpan = Math.max(2, Math.floor(input.emaSpan ?? 7));
 
-  const trendSeries = buildWeightTrendSeries(weightEntries, todayKey);
-  if (trendSeries.length < 2) {
+  const fullTrendSeries = buildWeightTrendSeries(weightEntries, todayKey);
+  if (fullTrendSeries.length < 2) {
     return {
       points: [],
       latestTdeeKcal: null,
@@ -416,7 +434,7 @@ export function computeDynamicTdeeHistory(input: {
     };
   }
 
-  const earliestPossible = shiftDateKey(trendSeries[0]!.date, MIN_SPAN_DAYS);
+  const earliestPossible = shiftDateKey(fullTrendSeries[0]!.date, MIN_SPAN_DAYS);
   const windowFloor = shiftDateKey(todayKey, -(maxDays - 1));
   const startDate = earliestPossible > windowFloor ? earliestPossible : windowFloor;
 
@@ -435,10 +453,20 @@ export function computeDynamicTdeeHistory(input: {
   const totalDays = daysBetweenDateKeys(startDate, todayKey);
   const rawPoints: Omit<DynamicTdeeHistoryPoint, "trendTdeeKcal">[] = [];
   let lastWindowSignature = "";
+  const dailyKcal = buildDailyEatenKcal(entries);
+  let trendEnd = 0;
 
   for (let offset = 0; offset <= totalDays; offset += 1) {
     const date = shiftDateKey(startDate, offset);
-    const est = computeDynamicTdee({ entries, weightEntries, todayKey: date, goalPlan, targets, dayFlags });
+    // The trend EMA only looks backwards, so the series as of `date` is a prefix of the full series.
+    while (trendEnd < fullTrendSeries.length && fullTrendSeries[trendEnd]!.date <= date) trendEnd += 1;
+    const est = computeDynamicTdeeFromPrepared({
+      dailyKcal,
+      trendSeries: fullTrendSeries.slice(0, trendEnd),
+      todayKey: date,
+      goalPlan,
+      dayFlags,
+    });
     if (est.status !== "ready") continue;
 
     // Emit a data point on dates where a weigh-in or logged food day updated the window,
