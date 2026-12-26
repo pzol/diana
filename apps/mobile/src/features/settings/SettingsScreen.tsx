@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useRef, useState } from "react";
-import { PermissionsAndroid, Platform, ScrollView, Switch, TextInput, View } from "react-native";
+import { ActivityIndicator, PermissionsAndroid, Platform, ScrollView, Switch, TextInput, View } from "react-native";
 import Constants from "expo-constants";
 import {
   ACTIVITY_LEVEL_META,
@@ -28,7 +28,7 @@ import {
 import { copyTextToClipboard, exportCsvFile, pickCsvFileText, shareCsvFileWeb } from "@/lib/csvFileIO";
 import { getPolishFoodDatabaseStats, resolveApiBaseUrl, type FoodDatabaseStatus } from "@/lib/foodSearch";
 import { computeWeightTrend } from "@/lib/weightSync";
-import type { CsvImportClearMode } from "@/store/foodLogEngine";
+import type { CsvImportClearMode, CsvImportProgress } from "@/store/foodLogEngine";
 import { foodLogActions, useFoodLog } from "@/store/foodLogStore";
 import { CsvFileImportButton, WebCsvDownloadLink } from "./CsvActionButtons";
 import { HealthConnectCard } from "./HealthConnectCard";
@@ -178,6 +178,43 @@ const useSt = themedStyles((c) => ({
     color: c.text,
     fontSize: 13,
     textAlignVertical: "top",
+  },
+  importSheetBody: {
+    position: "relative",
+  },
+  importOverlay: {
+    position: "absolute",
+    top: 0,
+    right: 0,
+    bottom: 0,
+    left: 0,
+    backgroundColor: c.overlay,
+    alignItems: "center",
+    justifyContent: "center",
+    padding: space.xl,
+  },
+  importOverlayCard: {
+    width: "100%",
+    maxWidth: 320,
+    backgroundColor: c.surface,
+    borderRadius: radius.lg,
+    borderWidth: 1,
+    borderColor: c.border,
+    padding: space.xl,
+    alignItems: "center",
+    gap: space.md,
+  },
+  importProgressTrack: {
+    width: "100%",
+    height: 8,
+    borderRadius: radius.pill,
+    backgroundColor: c.surfaceMuted,
+    overflow: "hidden",
+  },
+  importProgressFill: {
+    height: "100%",
+    borderRadius: radius.pill,
+    backgroundColor: c.primary,
   },
 }));
 
@@ -605,6 +642,18 @@ function ImportExportCsvCard({ entries }: { entries: readonly FoodEntry[] }) {
     overlappingDays: number;
     existingDays: number;
   } | null>(null);
+  const [importState, setImportState] = useState<{
+    mode: CsvImportClearMode;
+    progress: CsvImportProgress;
+  } | null>(null);
+  const importingRef = useRef(false);
+  const mountedRef = useRef(true);
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+    };
+  }, []);
   const [pasteOpen, setPasteOpen] = useState(false);
   const [pasteText, setPasteText] = useState("");
   const [webExport, setWebExport] = useState<{
@@ -691,20 +740,44 @@ function ImportExportCsvCard({ entries }: { entries: readonly FoodEntry[] }) {
     }
   };
 
-  const handleConfirmImport = (mode: CsvImportClearMode) => {
-    if (!pendingImport) return;
-    const summary = foodLogActions.importCsvRows(pendingImport.parsed.rows, mode);
-    setPendingImport(null);
-    const clearedSuffix =
-      summary.clearedDays > 0
-        ? ` (cleared ${summary.clearedDays} existing ${summary.clearedDays === 1 ? "day" : "days"})`
-        : " (kept existing logs)";
-    setNotice({
-      tone: "success",
-      text: `Imported ${formatKcal(summary.importedCount)} entries across ${summary.importedDays} ${
-        summary.importedDays === 1 ? "day" : "days"
-      }${clearedSuffix}.`,
+  const handleConfirmImport = async (mode: CsvImportClearMode) => {
+    if (!pendingImport || importingRef.current) return;
+    importingRef.current = true;
+    const total = pendingImport.parsed.rows.length;
+    setImportState({
+      mode,
+      progress: { phase: "preparing", processed: 0, total, fraction: 0 },
     });
+    try {
+      const summary = await foodLogActions.importCsvRowsAsync(pendingImport.parsed.rows, mode, (progress) => {
+        if (mountedRef.current) {
+          setImportState({ mode, progress });
+        }
+      });
+      if (!mountedRef.current) return;
+      setImportState(null);
+      setPendingImport(null);
+      const clearedSuffix =
+        summary.clearedDays > 0
+          ? ` (cleared ${summary.clearedDays} existing ${summary.clearedDays === 1 ? "day" : "days"})`
+          : " (kept existing logs)";
+      setNotice({
+        tone: "success",
+        text: `Imported ${formatKcal(summary.importedCount)} entries across ${summary.importedDays} ${
+          summary.importedDays === 1 ? "day" : "days"
+        }${clearedSuffix}.`,
+      });
+    } catch (err: unknown) {
+      if (!mountedRef.current) return;
+      setImportState(null);
+      setPendingImport(null);
+      setNotice({
+        tone: "error",
+        text: err instanceof Error ? err.message : "Could not import CSV entries.",
+      });
+    } finally {
+      importingRef.current = false;
+    }
   };
 
   const handleParsePastedCsv = () => {
@@ -813,6 +886,7 @@ function ImportExportCsvCard({ entries }: { entries: readonly FoodEntry[] }) {
             <CsvFileImportButton
               title="Import CSV File"
               disabled={busy}
+              loading={busy}
               style={{ flex: 1 }}
               onPressNative={() => void handlePickImportNative()}
               onWebFileLoaded={(fileName, content) => openParsedImport(fileName, content)}
@@ -949,83 +1023,137 @@ function ImportExportCsvCard({ entries }: { entries: readonly FoodEntry[] }) {
         visible={pendingImport !== null}
         title="Import CSV"
         subtitle={pendingImport?.fileName}
-        onClose={() => setPendingImport(null)}
+        dismissible={importState === null}
+        onClose={() => {
+          if (!importState) setPendingImport(null);
+        }}
       >
         {pendingImport ? (
-          <ScrollView contentContainerStyle={{ padding: space.lg, gap: space.md }}>
-            <View style={st.dbStatsBox}>
-              <Text variant="bodyStrong" tabular>
-                {formatKcal(pendingImport.parsed.rows.length)} entries across {pendingImport.parsed.dates.length}{" "}
-                {pendingImport.parsed.dates.length === 1 ? "day" : "days"}
-              </Text>
-              {pendingImport.parsed.minDate && pendingImport.parsed.maxDate ? (
-                <Text variant="small" color="textMuted" tabular>
-                  Date range: {pendingImport.parsed.minDate} → {pendingImport.parsed.maxDate}
+          <View style={st.importSheetBody}>
+            <ScrollView contentContainerStyle={{ padding: space.lg, gap: space.md }}>
+              <View style={st.dbStatsBox}>
+                <Text variant="bodyStrong" tabular>
+                  {formatKcal(pendingImport.parsed.rows.length)} entries across {pendingImport.parsed.dates.length}{" "}
+                  {pendingImport.parsed.dates.length === 1 ? "day" : "days"}
                 </Text>
-              ) : null}
-              {pendingImport.parsed.skippedRows > 0 ? (
-                <Text variant="caption" color="warning">
-                  {pendingImport.parsed.skippedRows} malformed {pendingImport.parsed.skippedRows === 1 ? "row" : "rows"}{" "}
-                  skipped.
-                </Text>
-              ) : null}
-              {pendingImport.overlappingDays > 0 ? (
-                <Text variant="small" color="warning">
-                  {pendingImport.overlappingDays} of those {pendingImport.overlappingDays === 1 ? "day" : "days"}{" "}
-                  already have logged entries in Diana.
-                </Text>
-              ) : pendingImport.existingDays > 0 ? (
-                <Text variant="small" color="textMuted">
-                  You currently have {pendingImport.existingDays} other logged{" "}
-                  {pendingImport.existingDays === 1 ? "day" : "days"} outside this CSV range.
-                </Text>
-              ) : (
-                <Text variant="small" color="textMuted">
-                  Your food log is currently empty.
-                </Text>
-              )}
-            </View>
+                {pendingImport.parsed.minDate && pendingImport.parsed.maxDate ? (
+                  <Text variant="small" color="textMuted" tabular>
+                    Date range: {pendingImport.parsed.minDate} → {pendingImport.parsed.maxDate}
+                  </Text>
+                ) : null}
+                {pendingImport.parsed.skippedRows > 0 ? (
+                  <Text variant="caption" color="warning">
+                    {pendingImport.parsed.skippedRows} malformed{" "}
+                    {pendingImport.parsed.skippedRows === 1 ? "row" : "rows"} skipped.
+                  </Text>
+                ) : null}
+                {pendingImport.overlappingDays > 0 ? (
+                  <Text variant="small" color="warning">
+                    {pendingImport.overlappingDays} of those {pendingImport.overlappingDays === 1 ? "day" : "days"}{" "}
+                    already have logged entries in Diana.
+                  </Text>
+                ) : pendingImport.existingDays > 0 ? (
+                  <Text variant="small" color="textMuted">
+                    You currently have {pendingImport.existingDays} other logged{" "}
+                    {pendingImport.existingDays === 1 ? "day" : "days"} outside this CSV range.
+                  </Text>
+                ) : (
+                  <Text variant="small" color="textMuted">
+                    Your food log is currently empty.
+                  </Text>
+                )}
+              </View>
 
-            <View style={{ gap: space.xs }}>
-              <Text variant="bodyStrong">Clear days before import?</Text>
-              <Text variant="small" color="textMuted">
-                Choose whether to replace existing entries on imported days, merge alongside them, or clear your entire
-                log first.
-              </Text>
-            </View>
+              <View style={{ gap: space.xs }}>
+                <Text variant="bodyStrong">Clear days before import?</Text>
+                <Text variant="small" color="textMuted">
+                  Choose whether to replace existing entries on imported days, merge alongside them, or clear your
+                  entire log first.
+                </Text>
+              </View>
 
-            <View style={{ gap: space.sm }}>
-              <Button
-                title={
-                  pendingImport.overlappingDays > 0
-                    ? `Clear ${pendingImport.overlappingDays} overlapping ${
-                        pendingImport.overlappingDays === 1 ? "day" : "days"
-                      } & import`
-                    : "Replace imported days & import"
-                }
-                icon="check"
-                fullWidth
-                onPress={() => handleConfirmImport("clear-imported-days")}
-              />
-              <Button
-                title="Keep existing days & merge"
-                variant="secondary"
-                fullWidth
-                onPress={() => handleConfirmImport("merge")}
-              />
-              {pendingImport.existingDays > 0 ? (
+              <View style={{ gap: space.sm }}>
                 <Button
-                  title={`Clear all ${pendingImport.existingDays} existing ${
-                    pendingImport.existingDays === 1 ? "day" : "days"
-                  } & import`}
-                  variant="danger"
+                  title={
+                    pendingImport.overlappingDays > 0
+                      ? `Clear ${pendingImport.overlappingDays} overlapping ${
+                          pendingImport.overlappingDays === 1 ? "day" : "days"
+                        } & import`
+                      : "Replace imported days & import"
+                  }
+                  icon="check"
                   fullWidth
-                  onPress={() => handleConfirmImport("clear-all")}
+                  disabled={importState !== null}
+                  loading={importState?.mode === "clear-imported-days"}
+                  onPress={() => void handleConfirmImport("clear-imported-days")}
                 />
-              ) : null}
-              <Button title="Cancel" variant="ghost" fullWidth onPress={() => setPendingImport(null)} />
-            </View>
-          </ScrollView>
+                <Button
+                  title="Keep existing days & merge"
+                  variant="secondary"
+                  fullWidth
+                  disabled={importState !== null}
+                  loading={importState?.mode === "merge"}
+                  onPress={() => void handleConfirmImport("merge")}
+                />
+                {pendingImport.existingDays > 0 ? (
+                  <Button
+                    title={`Clear all ${pendingImport.existingDays} existing ${
+                      pendingImport.existingDays === 1 ? "day" : "days"
+                    } & import`}
+                    variant="danger"
+                    fullWidth
+                    disabled={importState !== null}
+                    loading={importState?.mode === "clear-all"}
+                    onPress={() => void handleConfirmImport("clear-all")}
+                  />
+                ) : null}
+                <Button
+                  title="Cancel"
+                  variant="ghost"
+                  fullWidth
+                  disabled={importState !== null}
+                  onPress={() => setPendingImport(null)}
+                />
+              </View>
+            </ScrollView>
+
+            {importState ? (
+              <View
+                testID="diana-csv-import-overlay"
+                accessible
+                accessibilityLiveRegion="polite"
+                style={st.importOverlay}
+              >
+                <View style={st.importOverlayCard}>
+                  <ActivityIndicator size="large" color={c.primary} />
+                  <Text variant="bodyStrong">
+                    {importState.progress.phase === "preparing"
+                      ? "Preparing import…"
+                      : importState.progress.phase === "saving"
+                        ? "Saving food log…"
+                        : "Importing entries…"}
+                  </Text>
+                  <View style={st.importProgressTrack}>
+                    <View
+                      style={[
+                        st.importProgressFill,
+                        {
+                          width: `${Math.max(4, Math.min(100, Math.round(importState.progress.fraction * 100)))}%`,
+                        },
+                      ]}
+                    />
+                  </View>
+                  <Text variant="small" color="textMuted" tabular>
+                    {formatKcal(importState.progress.processed)} / {formatKcal(importState.progress.total)} entries ·{" "}
+                    {Math.min(100, Math.round(importState.progress.fraction * 100))}%
+                  </Text>
+                  <Text variant="caption" color="textSubtle">
+                    Keep Diana open until import finishes.
+                  </Text>
+                </View>
+              </View>
+            ) : null}
+          </View>
         ) : null}
       </Sheet>
     </>

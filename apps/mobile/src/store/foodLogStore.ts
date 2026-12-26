@@ -38,6 +38,7 @@ import { resolveActivationDates } from "./activeDate";
 import { createFoodLogRuntime } from "./foodLogRuntime";
 import {
   applyGoalPlan as engineApplyGoalPlan,
+  applyPreparedMacroFactorImport as engineApplyPreparedMacroFactorImport,
   confirmEntriesEaten as engineConfirmEntriesEaten,
   confirmHourEaten as engineConfirmHourEaten,
   copyDayWithIds as engineCopyDayWithIds,
@@ -48,6 +49,7 @@ import {
   deleteSavedMeal as engineDeleteSavedMeal,
   hideFrequentMeal as engineHideFrequentMeal,
   importMacroFactorRows as engineImportMacroFactorRows,
+  prepareMacroFactorImportAsync as enginePrepareMacroFactorImportAsync,
   unhideFrequentMeal as engineUnhideFrequentMeal,
   logFoodItem as engineLogFoodItem,
   logManualWeight as engineLogManualWeight,
@@ -71,6 +73,7 @@ import {
   updateTargets as engineUpdateTargets,
   updateTimelinePrefs as engineUpdateTimelinePrefs,
   type CsvImportClearMode,
+  type CsvImportProgress,
   type CsvImportResult,
   type FoodLogState,
   type FrequentMealBundle,
@@ -384,6 +387,26 @@ export const foodLogActions = {
     let summary: Omit<CsvImportResult, "state"> = { importedCount: 0, importedDays: 0, clearedDays: 0 };
     commit((prev) => {
       const res = engineImportMacroFactorRows(prev, rows, mode);
+      summary = {
+        importedCount: res.importedCount,
+        importedDays: res.importedDays,
+        clearedDays: res.clearedDays,
+      };
+      return res.state;
+    });
+    return summary;
+  },
+  async importCsvRowsAsync(
+    rows: readonly ParsedMacroFactorRow[],
+    mode: CsvImportClearMode,
+    onProgress?: (progress: CsvImportProgress) => void,
+  ): Promise<Omit<CsvImportResult, "state">> {
+    const prepared = await enginePrepareMacroFactorImportAsync(snapshot.state.entries, rows, mode, {
+      onProgress,
+    });
+    let summary: Omit<CsvImportResult, "state"> = { importedCount: 0, importedDays: 0, clearedDays: 0 };
+    commit((prev) => {
+      const res = engineApplyPreparedMacroFactorImport(prev, prepared);
       summary = {
         importedCount: res.importedCount,
         importedDays: res.importedDays,

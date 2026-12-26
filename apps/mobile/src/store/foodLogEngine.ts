@@ -1214,6 +1214,264 @@ function makeImportedServingId(label: string, grams: number): string {
   return slug ? `srv-${slug}` : "serving";
 }
 
+export type CsvImportProgress = {
+  phase: "preparing" | "importing" | "saving";
+  processed: number;
+  total: number;
+  fraction: number;
+};
+
+export type PreparedMacroFactorImport = {
+  mode: CsvImportClearMode;
+  importedDates: ReadonlySet<DateKey>;
+  importedEntries: readonly FoodEntry[];
+  importedRecents: readonly RecentFood[];
+};
+
+function upsertRecentIntoMap(
+  recentMap: Map<string, RecentFood>,
+  food: FoodItem,
+  servingId: string,
+  amount: number,
+  nowIso: string,
+): void {
+  const existing = recentMap.get(food.id);
+  const keepExistingDetails = existing ? existing.lastUsedAt.localeCompare(nowIso) > 0 : false;
+  const nextItem: RecentFood =
+    keepExistingDetails && existing
+      ? {
+          ...existing,
+          useCount: existing.useCount + 1,
+        }
+      : {
+          food,
+          lastServingId: servingId,
+          lastAmount: amount,
+          lastUsedAt: nowIso,
+          useCount: (existing?.useCount ?? 0) + 1,
+        };
+  recentMap.set(food.id, nextItem);
+}
+
+function buildExistingMergeCounts(entries: readonly FoodEntry[]): Map<string, number> {
+  const counts = new Map<string, number>();
+  for (const entry of entries) {
+    const sig = `${entry.date}|${entry.hour}|${entry.foodId}|${Math.round(entry.totalGrams * 10)}|${Math.round(entry.kcal)}`;
+    counts.set(sig, (counts.get(sig) ?? 0) + 1);
+  }
+  return counts;
+}
+
+function buildImportedRow(
+  row: ParsedMacroFactorRow,
+  index: number,
+  existingCounts: Map<string, number> | null,
+): { entry: FoodEntry; food: FoodItem; servingId: string; amount: number; loggedAt: string } | null {
+  const foodId = makeImportedFoodId(row.name);
+  if (existingCounts) {
+    const sig = `${row.date}|${row.hour}|${foodId}|${Math.round(row.totalGrams * 10)}|${Math.round(row.kcal)}`;
+    const remaining = existingCounts.get(sig) ?? 0;
+    if (remaining > 0) {
+      existingCounts.set(sig, remaining - 1);
+      return null;
+    }
+  }
+
+  const servingId = makeImportedServingId(row.servingLabel, row.servingGrams);
+  const factor = row.totalGrams > 0 ? 100 / row.totalGrams : 1;
+  const per100g: Macros = {
+    kcal: Math.min(10_000, roundKcal(Math.max(0, Number.isFinite(row.kcal * factor) ? row.kcal * factor : 0))),
+    protein: Math.min(1000, roundMacro(Math.max(0, Number.isFinite(row.protein * factor) ? row.protein * factor : 0))),
+    fat: Math.min(1000, roundMacro(Math.max(0, Number.isFinite(row.fat * factor) ? row.fat * factor : 0))),
+    carbs: Math.min(1000, roundMacro(Math.max(0, Number.isFinite(row.carbs * factor) ? row.carbs * factor : 0))),
+  };
+  const servings: ServingOption[] = [{ id: servingId, label: row.servingLabel, grams: row.servingGrams }];
+  if (servingId !== "g") {
+    servings.push({ id: "g", label: "g", grams: 1 });
+  }
+
+  const food: FoodItem = {
+    id: foodId,
+    name: row.name,
+    source: "custom",
+    per100g,
+    servings,
+    defaultServingId: servingId,
+    defaultAmount: row.amount,
+  };
+
+  const [yStr, mStr, dStr] = row.date.split("-");
+  const [hhStr, mmStr] = row.time.split(":");
+  const localDate = new Date(
+    Number(yStr),
+    Number(mStr) - 1,
+    Number(dStr),
+    Number(hhStr) || row.hour,
+    Number(mmStr) || 0,
+    0,
+    index % 1000,
+  );
+  const loggedAt = Number.isNaN(localDate.getTime())
+    ? `${row.date}T${row.time}:00.${String(index % 1000).padStart(3, "0")}Z`
+    : localDate.toISOString();
+
+  const entry: FoodEntry = {
+    id: generateId("imp"),
+    date: row.date,
+    hour: row.hour,
+    status: "eaten",
+    foodId,
+    name: row.name,
+    source: "custom",
+    servingId,
+    servingLabel: row.servingLabel,
+    servingGrams: row.servingGrams,
+    amount: row.amount,
+    totalGrams: row.totalGrams,
+    kcal: row.kcal,
+    protein: row.protein,
+    fat: row.fat,
+    carbs: row.carbs,
+    loggedAt,
+  };
+
+  return { entry, food, servingId, amount: row.amount, loggedAt };
+}
+
+/**
+ * Applies a prepared MacroFactor CSV import onto the current food log state.
+ */
+export function applyPreparedMacroFactorImport(
+  state: FoodLogState,
+  prepared: PreparedMacroFactorImport,
+): CsvImportResult {
+  const { mode, importedDates, importedEntries, importedRecents } = prepared;
+  if (importedDates.size === 0 && importedEntries.length === 0) {
+    return { state, importedCount: 0, importedDays: 0, clearedDays: 0 };
+  }
+
+  let baseEntries: FoodEntry[];
+  let clearedDays = 0;
+  const recentMap = new Map<string, RecentFood>();
+
+  if (mode === "clear-all") {
+    clearedDays = new Set(state.entries.map((e) => e.date)).size;
+    baseEntries = [];
+  } else if (mode === "clear-imported-days") {
+    const overlappingDates = new Set<DateKey>();
+    baseEntries = [];
+    for (const entry of state.entries) {
+      if (importedDates.has(entry.date)) {
+        overlappingDates.add(entry.date);
+      } else {
+        baseEntries.push(entry);
+      }
+    }
+    clearedDays = overlappingDates.size;
+    for (const r of state.recents) recentMap.set(r.food.id, r);
+  } else {
+    baseEntries = [...state.entries];
+    for (const r of state.recents) recentMap.set(r.food.id, r);
+  }
+
+  for (const incoming of importedRecents) {
+    const existing = recentMap.get(incoming.food.id);
+    if (!existing) {
+      recentMap.set(incoming.food.id, incoming);
+    } else {
+      const keepExistingDetails = existing.lastUsedAt.localeCompare(incoming.lastUsedAt) > 0;
+      recentMap.set(
+        incoming.food.id,
+        keepExistingDetails
+          ? { ...existing, useCount: existing.useCount + incoming.useCount }
+          : { ...incoming, useCount: existing.useCount + incoming.useCount },
+      );
+    }
+  }
+
+  const nextRecents = [...recentMap.values()]
+    .sort((a, b) => b.lastUsedAt.localeCompare(a.lastUsedAt))
+    .slice(0, MAX_RECENTS);
+
+  return {
+    state: {
+      ...state,
+      entries: [...baseEntries, ...importedEntries],
+      recents: nextRecents,
+      ...(mode === "clear-all" ? { hiddenMealSignatures: [] } : {}),
+    },
+    importedCount: importedEntries.length,
+    importedDays: new Set(importedEntries.map((e) => e.date)).size,
+    clearedDays,
+  };
+}
+
+/**
+ * Prepares parsed MacroFactor CSV rows asynchronously in chunks, yielding control to the UI
+ * between chunks so large imports (10k+ rows) can display smooth progress without freezing.
+ */
+export async function prepareMacroFactorImportAsync(
+  existingEntries: readonly FoodEntry[],
+  rows: readonly ParsedMacroFactorRow[],
+  mode: CsvImportClearMode,
+  options?: {
+    chunkSize?: number;
+    onProgress?: (progress: CsvImportProgress) => void;
+    yieldToUi?: () => Promise<void>;
+  },
+): Promise<PreparedMacroFactorImport> {
+  const total = rows.length;
+  const yieldToUi = options?.yieldToUi ?? (() => new Promise<void>((resolve) => setTimeout(resolve, 0)));
+  const chunkSize = Math.max(50, options?.chunkSize ?? 500);
+  const emit = options?.onProgress;
+
+  if (total === 0) {
+    return {
+      mode,
+      importedDates: new Set<DateKey>(),
+      importedEntries: [],
+      importedRecents: [],
+    };
+  }
+
+  emit?.({ phase: "preparing", processed: 0, total, fraction: 0.02 });
+  await yieldToUi();
+
+  const importedDates = new Set<DateKey>(rows.map((r) => r.date));
+  const sortedRows = [...rows].sort((a, b) => a.date.localeCompare(b.date) || a.time.localeCompare(b.time));
+  const existingCounts = mode === "merge" ? buildExistingMergeCounts(existingEntries) : null;
+
+  const importedEntries: FoodEntry[] = [];
+  const importedRecentMap = new Map<string, RecentFood>();
+
+  for (let start = 0; start < sortedRows.length; start += chunkSize) {
+    const end = Math.min(sortedRows.length, start + chunkSize);
+    for (let i = start; i < end; i += 1) {
+      const built = buildImportedRow(sortedRows[i]!, i, existingCounts);
+      if (!built) continue;
+      importedEntries.push(built.entry);
+      upsertRecentIntoMap(importedRecentMap, built.food, built.servingId, built.amount, built.loggedAt);
+    }
+    emit?.({
+      phase: "importing",
+      processed: end,
+      total,
+      fraction: 0.05 + (end / total) * 0.85,
+    });
+    await yieldToUi();
+  }
+
+  emit?.({ phase: "saving", processed: total, total, fraction: 0.94 });
+  await yieldToUi();
+
+  return {
+    mode,
+    importedDates,
+    importedEntries,
+    importedRecents: [...importedRecentMap.values()],
+  };
+}
+
 /**
  * Imports parsed MacroFactor CSV rows into the food log.
  * Supports clearing only overlapping dates ("clear-imported-days"), merging alongside existing entries ("merge"),
@@ -1229,128 +1487,24 @@ export function importMacroFactorRows(
   }
 
   const importedDates = new Set<DateKey>(rows.map((r) => r.date));
-  let baseEntries: FoodEntry[];
-  let recents: RecentFood[];
-  let clearedDays = 0;
-
-  if (mode === "clear-all") {
-    clearedDays = new Set(state.entries.map((e) => e.date)).size;
-    baseEntries = [];
-    recents = [];
-  } else if (mode === "clear-imported-days") {
-    const overlappingDates = new Set<DateKey>();
-    baseEntries = [];
-    for (const entry of state.entries) {
-      if (importedDates.has(entry.date)) {
-        overlappingDates.add(entry.date);
-      } else {
-        baseEntries.push(entry);
-      }
-    }
-    clearedDays = overlappingDates.size;
-    recents = [...state.recents];
-  } else {
-    baseEntries = [...state.entries];
-    recents = [...state.recents];
-  }
-
   const sortedRows = [...rows].sort((a, b) => a.date.localeCompare(b.date) || a.time.localeCompare(b.time));
-  const existingCounts = new Map<string, number>();
-  if (mode === "merge") {
-    for (const entry of baseEntries) {
-      const sig = `${entry.date}|${entry.hour}|${entry.foodId}|${Math.round(entry.totalGrams * 10)}|${Math.round(entry.kcal)}`;
-      existingCounts.set(sig, (existingCounts.get(sig) ?? 0) + 1);
-    }
-  }
-
+  const existingCounts = mode === "merge" ? buildExistingMergeCounts(state.entries) : null;
   const importedEntries: FoodEntry[] = [];
+  const importedRecentMap = new Map<string, RecentFood>();
+
   for (let i = 0; i < sortedRows.length; i += 1) {
-    const row = sortedRows[i]!;
-    const foodId = makeImportedFoodId(row.name);
-    if (mode === "merge") {
-      const sig = `${row.date}|${row.hour}|${foodId}|${Math.round(row.totalGrams * 10)}|${Math.round(row.kcal)}`;
-      const remaining = existingCounts.get(sig) ?? 0;
-      if (remaining > 0) {
-        existingCounts.set(sig, remaining - 1);
-        continue;
-      }
-    }
-
-    const servingId = makeImportedServingId(row.servingLabel, row.servingGrams);
-    const factor = row.totalGrams > 0 ? 100 / row.totalGrams : 1;
-    const per100g: Macros = {
-      kcal: Math.min(10_000, roundKcal(Math.max(0, Number.isFinite(row.kcal * factor) ? row.kcal * factor : 0))),
-      protein: Math.min(
-        1000,
-        roundMacro(Math.max(0, Number.isFinite(row.protein * factor) ? row.protein * factor : 0)),
-      ),
-      fat: Math.min(1000, roundMacro(Math.max(0, Number.isFinite(row.fat * factor) ? row.fat * factor : 0))),
-      carbs: Math.min(1000, roundMacro(Math.max(0, Number.isFinite(row.carbs * factor) ? row.carbs * factor : 0))),
-    };
-    const servings: ServingOption[] = [{ id: servingId, label: row.servingLabel, grams: row.servingGrams }];
-    if (servingId !== "g") {
-      servings.push({ id: "g", label: "g", grams: 1 });
-    }
-
-    const food: FoodItem = {
-      id: foodId,
-      name: row.name,
-      source: "custom",
-      per100g,
-      servings,
-      defaultServingId: servingId,
-      defaultAmount: row.amount,
-    };
-
-    const [yStr, mStr, dStr] = row.date.split("-");
-    const [hhStr, mmStr] = row.time.split(":");
-    const localDate = new Date(
-      Number(yStr),
-      Number(mStr) - 1,
-      Number(dStr),
-      Number(hhStr) || row.hour,
-      Number(mmStr) || 0,
-      0,
-      i % 1000,
-    );
-    const loggedAt = Number.isNaN(localDate.getTime())
-      ? `${row.date}T${row.time}:00.${String(i % 1000).padStart(3, "0")}Z`
-      : localDate.toISOString();
-
-    importedEntries.push({
-      id: generateId("imp"),
-      date: row.date,
-      hour: row.hour,
-      status: "eaten",
-      foodId,
-      name: row.name,
-      source: "custom",
-      servingId,
-      servingLabel: row.servingLabel,
-      servingGrams: row.servingGrams,
-      amount: row.amount,
-      totalGrams: row.totalGrams,
-      kcal: row.kcal,
-      protein: row.protein,
-      fat: row.fat,
-      carbs: row.carbs,
-      loggedAt,
-    });
-
-    recents = upsertRecent(recents, food, servingId, row.amount, loggedAt);
+    const built = buildImportedRow(sortedRows[i]!, i, existingCounts);
+    if (!built) continue;
+    importedEntries.push(built.entry);
+    upsertRecentIntoMap(importedRecentMap, built.food, built.servingId, built.amount, built.loggedAt);
   }
 
-  return {
-    state: {
-      ...state,
-      entries: [...baseEntries, ...importedEntries],
-      recents,
-      ...(mode === "clear-all" ? { hiddenMealSignatures: [] } : {}),
-    },
-    importedCount: importedEntries.length,
-    importedDays: new Set(importedEntries.map((e) => e.date)).size,
-    clearedDays,
-  };
+  return applyPreparedMacroFactorImport(state, {
+    mode,
+    importedDates,
+    importedEntries,
+    importedRecents: [...importedRecentMap.values()],
+  });
 }
 
 /** Seeds 7 realistic Polish days around `today` with recurring bundled meals so frequent meals & charts work immediately. */

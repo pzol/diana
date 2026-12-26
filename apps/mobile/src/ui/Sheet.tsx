@@ -164,6 +164,7 @@ export function Sheet({
   title,
   subtitle,
   variant = "bottom",
+  dismissible = true,
   headerRight,
   footer,
   children,
@@ -173,6 +174,7 @@ export function Sheet({
   title: string;
   subtitle?: string;
   variant?: "bottom" | "full";
+  dismissible?: boolean;
   headerRight?: ReactNode;
   footer?: ReactNode;
   children: ReactNode;
@@ -183,6 +185,10 @@ export function Sheet({
   const iosKeyboardHeight = useIosKeyboardHeight(visible && variant === "full");
 
   if (!visible) return null;
+
+  const handleClose = () => {
+    if (dismissible) onClose();
+  };
 
   const header = (
     <View style={st.header}>
@@ -197,7 +203,7 @@ export function Sheet({
         ) : null}
       </View>
       {headerRight}
-      <IconButton icon="close" label="Close" onPress={onClose} />
+      <IconButton icon="close" label="Close" disabled={!dismissible} onPress={handleClose} />
     </View>
   );
 
@@ -231,7 +237,7 @@ export function Sheet({
         presentationStyle={isIos ? "fullScreen" : "pageSheet"}
         statusBarTranslucent
         navigationBarTranslucent
-        onRequestClose={onClose}
+        onRequestClose={handleClose}
       >
         <View style={[st.fullRoot, isIos && iosKeyboardHeight > 0 ? { paddingBottom: iosKeyboardHeight } : null]}>
           {isIos ? (
@@ -267,14 +273,15 @@ export function Sheet({
       animationType="fade"
       statusBarTranslucent
       navigationBarTranslucent
-      onRequestClose={onClose}
+      onRequestClose={handleClose}
     >
       <KeyboardAvoidingView testID="diana-sheet-backdrop" style={st.backdrop} behavior="padding">
         <Pressable
           accessibilityRole="button"
           accessibilityLabel="Dismiss sheet"
+          disabled={!dismissible}
           style={st.dismissArea}
-          onPress={onClose}
+          onPress={handleClose}
         />
         <View
           testID={footer ? "diana-bottom-sheet-footered" : "diana-bottom-sheet"}

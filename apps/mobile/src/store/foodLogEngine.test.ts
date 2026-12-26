@@ -4,6 +4,7 @@ import * as fc from "fast-check";
 import { parseMacroFactorCsv, POLISH_FOOD_STAPLES, type Hour } from "@diana/contracts";
 import {
   applyGoalPlan,
+  applyPreparedMacroFactorImport,
   buildMealBundleFromEntries,
   confirmEntriesEaten,
   confirmHourEaten,
@@ -33,6 +34,7 @@ import {
   planMealBundle,
   planMealBundleForDates,
   planRoutineForDates,
+  prepareMacroFactorImportAsync,
   restoreEntries,
   saveMeal,
   setDayFlag,
@@ -585,6 +587,76 @@ describe("foodLogEngine", () => {
     const partialMerge = importMacroFactorRows(first.state, parseMacroFactorCsv(partialCsv).rows, "merge");
     assert.equal(partialMerge.importedCount, 1);
     assert.equal(partialMerge.importedDays, 1);
+  });
+
+  test("prepareMacroFactorImportAsync yields chunked progress and matches synchronous import across modes", async () => {
+    const seeded = seedSamplePolishDays(createInitialFoodLogState(), "2026-12-20");
+    const header =
+      '"Date","Time","Food Name","Serving Size","Serving Qty","Serving Weight (g)","Calories (kcal)","Fat (g)","Carbs (g)","Protein (g)"';
+    const lines = [header];
+    for (let i = 0; i < 160; i += 1) {
+      const day = String((i % 20) + 1).padStart(2, "0");
+      lines.push(`"2026-12-${day}","08:08","Food ${i % 25}","g","100.0","1.0","200","5","20","18"`);
+    }
+    const parsed = parseMacroFactorCsv(lines.join("\n"));
+    assert.equal(parsed.rows.length, 160);
+
+    for (const mode of ["clear-imported-days", "merge", "clear-all"] as const) {
+      const progressEvents: { phase: string; processed: number; total: number; fraction: number }[] = [];
+      let yieldCount = 0;
+      const prepared = await prepareMacroFactorImportAsync(seeded.entries, parsed.rows, mode, {
+        chunkSize: 50,
+        onProgress: (p) => progressEvents.push(p),
+        yieldToUi: async () => {
+          yieldCount += 1;
+        },
+      });
+      const asyncRes = applyPreparedMacroFactorImport(seeded, prepared);
+      const syncRes = importMacroFactorRows(seeded, parsed.rows, mode);
+
+      assert.equal(asyncRes.importedCount, syncRes.importedCount);
+      assert.equal(asyncRes.importedDays, syncRes.importedDays);
+      assert.equal(asyncRes.clearedDays, syncRes.clearedDays);
+      assert.equal(asyncRes.state.entries.length, syncRes.state.entries.length);
+      assert.deepEqual(
+        asyncRes.state.recents.map((r) => ({ id: r.food.id, useCount: r.useCount, lastUsedAt: r.lastUsedAt })),
+        syncRes.state.recents.map((r) => ({ id: r.food.id, useCount: r.useCount, lastUsedAt: r.lastUsedAt })),
+      );
+
+      assert.equal(progressEvents[0]?.phase, "preparing");
+      assert.equal(progressEvents.at(-1)?.phase, "saving");
+      assert.equal(progressEvents.at(-1)?.processed, 160);
+      assert.ok(yieldCount >= 5, `expected multiple UI yields, got ${yieldCount}`);
+      for (let i = 1; i < progressEvents.length; i += 1) {
+        assert.ok(progressEvents[i]!.fraction >= progressEvents[i - 1]!.fraction);
+        assert.ok(progressEvents[i]!.fraction >= 0 && progressEvents[i]!.fraction <= 1);
+      }
+    }
+
+    // Exercise async merge deduplication + recents merging with pre-existing imported rows
+    const firstImport = importMacroFactorRows(seeded, parsed.rows.slice(0, 60), "clear-all").state;
+    const preparedMerge = await prepareMacroFactorImportAsync(firstImport.entries, parsed.rows, "merge", {
+      chunkSize: 50,
+      yieldToUi: async () => {},
+    });
+    const asyncMerge = applyPreparedMacroFactorImport(firstImport, preparedMerge);
+    const syncMerge = importMacroFactorRows(firstImport, parsed.rows, "merge");
+    assert.equal(asyncMerge.importedCount, 100);
+    assert.equal(asyncMerge.importedCount, syncMerge.importedCount);
+    assert.deepEqual(
+      asyncMerge.state.recents.map((r) => ({ id: r.food.id, useCount: r.useCount, lastUsedAt: r.lastUsedAt })),
+      syncMerge.state.recents.map((r) => ({ id: r.food.id, useCount: r.useCount, lastUsedAt: r.lastUsedAt })),
+    );
+
+    // Exercise empty rows input
+    const emptyPrepared = await prepareMacroFactorImportAsync(seeded.entries, [], "clear-imported-days", {
+      yieldToUi: async () => {},
+    });
+    const emptyRes = applyPreparedMacroFactorImport(seeded, emptyPrepared);
+    assert.equal(emptyRes.state, seeded);
+    assert.equal(emptyRes.importedCount, 0);
+    assert.equal(emptyRes.importedDays, 0);
+    assert.equal(emptyRes.clearedDays, 0);
   });
 
   test("stagedItemsToSavedMealItems uses rounded kcal in quick-add foodId and default name matching logQuickAdd", () => {
