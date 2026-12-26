@@ -10,6 +10,7 @@
     "mobile": "npm run start --workspace @diana/mobile",
     "typecheck": "npm run typecheck --workspaces --if-present",
     "lint": "npm run lint --workspaces --if-present",
+    "lint:nocache": "npm run lint:nocache --workspaces --if-present",
     "test": "npm run test --workspaces --if-present",
     "format": "prettier --write \"**/*.{ts,tsx,js,mjs,cjs}\"",
     "format:check": "prettier --check \"**/*.{ts,tsx,js,mjs,cjs}\"",
