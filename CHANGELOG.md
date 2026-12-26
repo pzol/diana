@@ -1,5 +1,9 @@
 # Changelog
 
+## Build 19 — unpushed
+
+- Added agent compute and build hygiene guardrails to `AGENTS.md` to prevent parallel Android/iOS build contention, 4-ABI local APK compiles, unnecessary `expo prebuild` runs, and repo-root APK clutter.
+
 ## Build 18 — 2026-12-20
 
 - Fixed Android startup freeze and crash on the splash screen caused by a self-referencing promise cycle in the offline SQLite food database preloader.
