@@ -8,7 +8,8 @@
     "start": "next start",
     "typecheck": "tsc --noEmit",
     "test": "vitest run",
-    "lint": "eslint .",
+    "lint": "eslint . --cache --cache-location ../../.cache/eslint/api",
+    "lint:nocache": "eslint .",
     "db:import-off": "uv run --with duckdb python3 scripts/import-off-sqlite.py"
   },
   "dependencies": {

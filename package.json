@@ -12,6 +12,7 @@
     "android:apk:universal": "node scripts/build-android.mjs --universal",
     "typecheck": "npm run typecheck --workspaces --if-present",
     "lint": "npm run lint --workspaces --if-present",
+    "lint:nocache": "npm run lint:nocache --workspaces --if-present",
     "test": "npm run test --workspaces --if-present",
     "format": "prettier --write --cache --cache-location .cache/prettier \"**/*.{ts,tsx,js,mjs,cjs}\"",
     "format:check": "prettier --check --cache --cache-location .cache/prettier \"**/*.{ts,tsx,js,mjs,cjs}\"",

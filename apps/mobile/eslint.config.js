@@ -5,7 +5,25 @@ const expoConfig = require("eslint-config-expo/flat");
 module.exports = defineConfig([
   expoConfig,
   {
-    ignores: ["dist/*", "android/**", "ios/**", "public/**"],
+    ignores: [
+      "dist/**",
+      "android/**",
+      "ios/**",
+      "public/**",
+      ".expo/**",
+      "web-build/**",
+      "_expo/**",
+      "modules/*/android/build/**",
+      "modules/*/ios/build/**",
+    ],
+  },
+  {
+    // Avoid recursive fs.readdirSync() up to `/` via eslint-module-utils/resolve.js,
+    // which crashes with EPERM inside sandboxed macOS agent runs and adds I/O overhead.
+    // TypeScript enforces path casing natively.
+    rules: {
+      "import/no-unresolved": ["error", { caseSensitive: false }],
+    },
   },
   {
     files: ["**/*.{ts,tsx}"],
