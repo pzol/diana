@@ -222,13 +222,17 @@ function EditMealSheetContent({
     if (!shouldFetchRemote) return;
     const seq = ++searchSeqRef.current;
     const activeQuery = trimmedQuery;
+    const controller = new AbortController();
     const timer = setTimeout(() => {
-      void searchRemotePolishFoods(activeQuery, { enabled: true, limit: 12 }).then((res) => {
-        if (searchSeqRef.current !== seq) return;
+      void searchRemotePolishFoods(activeQuery, { enabled: true, limit: 12, signal: controller.signal }).then((res) => {
+        if (controller.signal.aborted || searchSeqRef.current !== seq) return;
         setRemoteState({ forQuery: activeQuery, items: res.items, status: res.status });
       });
     }, 220);
-    return () => clearTimeout(timer);
+    return () => {
+      clearTimeout(timer);
+      controller.abort();
+    };
   }, [shouldFetchRemote, trimmedQuery]);
 
   const remoteLoading = shouldFetchRemote && remoteState.forQuery !== trimmedQuery;
