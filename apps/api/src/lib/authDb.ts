@@ -171,7 +171,23 @@ export async function bindGoogleAccountAndCreateSession(
   }
 }
 
-export async function getAuthSessionByToken(client: Client, rawToken: string, now?: Date): Promise<AuthUser | null> {
+/**
+ * Minimum age of `auth_sessions.last_used_at` before a successful lookup refreshes it. Keeps read-only
+ * authenticated requests from turning into a DB write on every call.
+ */
+export const SESSION_LAST_USED_THROTTLE_MS = 5 * 60_000;
+
+export interface GetAuthSessionOptions {
+  /** Override the `last_used_at` refresh window (defaults to {@link SESSION_LAST_USED_THROTTLE_MS}). */
+  lastUsedThrottleMs?: number;
+}
+
+export async function getAuthSessionByToken(
+  client: Client,
+  rawToken: string,
+  now?: Date,
+  opts?: GetAuthSessionOptions,
+): Promise<AuthUser | null> {
   await ensureAuthSchema(client);
 
   if (!rawToken.startsWith(SESSION_TOKEN_PREFIX)) {
@@ -180,7 +196,7 @@ export async function getAuthSessionByToken(client: Client, rawToken: string, no
 
   const tokenHash = hashSessionToken(rawToken);
   const result = await client.execute({
-    sql: `SELECT s.owner_id, s.google_sub, s.expires_at,
+    sql: `SELECT s.owner_id, s.google_sub, s.expires_at, s.last_used_at,
                  a.email, a.name, a.picture, a.created_at AS bound_at
           FROM auth_sessions s
           INNER JOIN owner_accounts a ON a.google_sub = s.google_sub
@@ -200,10 +216,14 @@ export async function getAuthSessionByToken(client: Client, rawToken: string, no
     return null;
   }
 
-  await client.execute({
-    sql: `UPDATE auth_sessions SET last_used_at = ? WHERE token_hash = ?`,
-    args: [nowDate.toISOString(), tokenHash],
-  });
+  const throttleMs = opts?.lastUsedThrottleMs ?? SESSION_LAST_USED_THROTTLE_MS;
+  const lastUsedMs = row.last_used_at == null ? Number.NaN : Date.parse(String(row.last_used_at));
+  if (Number.isNaN(lastUsedMs) || nowDate.getTime() - lastUsedMs >= throttleMs) {
+    await client.execute({
+      sql: `UPDATE auth_sessions SET last_used_at = ? WHERE token_hash = ?`,
+      args: [nowDate.toISOString(), tokenHash],
+    });
+  }
 
   const name = row.name == null ? undefined : String(row.name);
   const picture = row.picture == null ? undefined : String(row.picture);

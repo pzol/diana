@@ -9,6 +9,7 @@ import {
   hashSessionToken,
   isOwnerBound,
   revokeAuthSession,
+  SESSION_LAST_USED_THROTTLE_MS,
   SESSION_TOKEN_PREFIX,
 } from "./authDb";
 import {
@@ -374,6 +375,122 @@ describe("authDb", () => {
     const afterExpiry = new Date(Date.parse(first.expiresAt) + 1000);
     const expiredUser = await getAuthSessionByToken(client, first.sessionToken, afterExpiry);
     expect(expiredUser).toBeNull();
+  });
+
+  describe("last_used_at throttling", () => {
+    const t0Ms = Date.parse("2026-12-25T10:00:00.000Z");
+
+    function countUpdates(target: Client): { updates: () => number } {
+      const realExecute = target.execute.bind(target) as (stmt: unknown) => ReturnType<Client["execute"]>;
+      let updates = 0;
+      vi.spyOn(target, "execute").mockImplementation(((stmt: string | { sql: string }) => {
+        const sql = typeof stmt === "string" ? stmt : stmt.sql;
+        if (/^\s*UPDATE\s+auth_sessions\s+SET\s+last_used_at/i.test(sql)) updates += 1;
+        return realExecute(stmt);
+      }) as Client["execute"]);
+      return { updates: () => updates };
+    }
+
+    async function readLastUsedAt(token: string): Promise<string> {
+      const result = await client.execute({
+        sql: `SELECT last_used_at FROM auth_sessions WHERE token_hash = ?`,
+        args: [hashSessionToken(token)],
+      });
+      return String(result.rows[0]?.last_used_at);
+    }
+
+    afterEach(() => {
+      vi.restoreAllMocks();
+    });
+
+    it("does not write last_used_at for repeated lookups within the 5-minute window", async () => {
+      expect(SESSION_LAST_USED_THROTTLE_MS).toBe(5 * 60_000);
+      const session = await bindGoogleAccountAndCreateSession(
+        client,
+        { sub: "sub-alice", email: "alice@example.com" },
+        { currentOwnerId: "owner-alice", now: new Date(t0Ms) },
+      );
+      const counter = countUpdates(client);
+
+      for (let i = 0; i < 20; i++) {
+        const user = await getAuthSessionByToken(client, session.sessionToken, new Date(t0Ms + i * 3000));
+        expect(user?.ownerId).toBe("owner-alice");
+      }
+      const justInside = await getAuthSessionByToken(
+        client,
+        session.sessionToken,
+        new Date(t0Ms + SESSION_LAST_USED_THROTTLE_MS - 1),
+      );
+      expect(justInside?.ownerId).toBe("owner-alice");
+
+      expect(counter.updates()).toBe(0);
+      expect(await readLastUsedAt(session.sessionToken)).toBe(new Date(t0Ms).toISOString());
+    });
+
+    it("refreshes last_used_at once the window has elapsed, then throttles again from the new value", async () => {
+      const session = await bindGoogleAccountAndCreateSession(
+        client,
+        { sub: "sub-alice", email: "alice@example.com" },
+        { currentOwnerId: "owner-alice", now: new Date(t0Ms) },
+      );
+      const counter = countUpdates(client);
+
+      const t1 = new Date(t0Ms + SESSION_LAST_USED_THROTTLE_MS);
+      expect((await getAuthSessionByToken(client, session.sessionToken, t1))?.ownerId).toBe("owner-alice");
+      expect(counter.updates()).toBe(1);
+      expect(await readLastUsedAt(session.sessionToken)).toBe(t1.toISOString());
+
+      await getAuthSessionByToken(client, session.sessionToken, new Date(t1.getTime() + 60_000));
+      expect(counter.updates()).toBe(1);
+
+      const t2 = new Date(t1.getTime() + SESSION_LAST_USED_THROTTLE_MS + 1);
+      await getAuthSessionByToken(client, session.sessionToken, t2);
+      expect(counter.updates()).toBe(2);
+      expect(await readLastUsedAt(session.sessionToken)).toBe(t2.toISOString());
+    });
+
+    it("honours a custom lastUsedThrottleMs and refreshes an invalid last_used_at", async () => {
+      const session = await bindGoogleAccountAndCreateSession(
+        client,
+        { sub: "sub-alice", email: "alice@example.com" },
+        { currentOwnerId: "owner-alice", now: new Date(t0Ms) },
+      );
+      const counter = countUpdates(client);
+
+      await getAuthSessionByToken(client, session.sessionToken, new Date(t0Ms + 1000), { lastUsedThrottleMs: 0 });
+      expect(counter.updates()).toBe(1);
+
+      await client.execute({
+        sql: `UPDATE auth_sessions SET last_used_at = 'not-a-date' WHERE token_hash = ?`,
+        args: [hashSessionToken(session.sessionToken)],
+      });
+      const tInvalid = new Date(t0Ms + 2000);
+      expect((await getAuthSessionByToken(client, session.sessionToken, tInvalid))?.ownerId).toBe("owner-alice");
+      // 1 (throttle 0) + 1 (the corrupting UPDATE above) + 1 (refresh of the invalid value)
+      expect(counter.updates()).toBe(3);
+      expect(await readLastUsedAt(session.sessionToken)).toBe(tInvalid.toISOString());
+    });
+
+    it("still rejects expired and revoked sessions without writing last_used_at", async () => {
+      const session = await bindGoogleAccountAndCreateSession(
+        client,
+        { sub: "sub-alice", email: "alice@example.com" },
+        { currentOwnerId: "owner-alice", now: new Date(t0Ms) },
+      );
+      const counter = countUpdates(client);
+
+      const expiresMs = Date.parse(session.expiresAt);
+      expect(await getAuthSessionByToken(client, session.sessionToken, new Date(expiresMs))).toBeNull();
+      expect(await getAuthSessionByToken(client, session.sessionToken, new Date(expiresMs + 1000))).toBeNull();
+      expect(counter.updates()).toBe(0);
+
+      expect(await revokeAuthSession(client, session.sessionToken)).toBe(true);
+      expect(await getAuthSessionByToken(client, session.sessionToken, new Date(t0Ms + 1000))).toBeNull();
+      expect(
+        await getAuthSessionByToken(client, session.sessionToken, new Date(t0Ms + SESSION_LAST_USED_THROTTLE_MS * 2)),
+      ).toBeNull();
+      expect(counter.updates()).toBe(0);
+    });
   });
 
   it("enforces per-owner authorization, admin token, bound-owner anonymous rejection, and logout revocation", async () => {
