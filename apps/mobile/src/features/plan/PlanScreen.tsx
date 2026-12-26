@@ -11,7 +11,7 @@ import {
   type SavedMeal,
 } from "@diana/contracts";
 import { SwipeToDeleteRow } from "@/features/timeline/SwipeToDeleteRow";
-import { dayMacros, dayPlannedMacros, extractFrequentMeals, type FrequentMealBundle } from "@/store/foodLogEngine";
+import { extractFrequentMeals, weekStripDayKcalMap, type FrequentMealBundle } from "@/store/foodLogEngine";
 import { foodLogActions, useFoodLog } from "@/store/foodLogStore";
 import {
   Badge,
@@ -158,6 +158,7 @@ type UndoMealAction =
 export function PlanScreen() {
   const st = useSt();
   const { state, todayDate: todayKey } = useFoodLog();
+  const { entries, savedMeals, hiddenMealSignatures } = state;
   const tomorrowKey = shiftDateKey(todayKey, 1);
 
   const weekDates = useMemo<DateKey[]>(
@@ -165,7 +166,11 @@ export function PlanScreen() {
     [todayKey],
   );
 
-  const frequentMeals = useMemo(() => extractFrequentMeals(state, 15), [state]);
+  const weekKcal = useMemo(() => weekStripDayKcalMap(entries, weekDates), [entries, weekDates]);
+  const frequentMeals = useMemo(
+    () => extractFrequentMeals({ entries, savedMeals, hiddenMealSignatures }, 15),
+    [entries, savedMeals, hiddenMealSignatures],
+  );
   const [notice, setNotice] = useState<{ text: string; openDate: DateKey } | null>(null);
   const [editDraft, setEditDraft] = useState<EditMealDraft | null>(null);
   const [undoAction, setUndoAction] = useState<UndoMealAction | null>(null);
@@ -305,8 +310,10 @@ export function PlanScreen() {
           {/* 7-day upcoming status strip */}
           <View style={st.weekStrip}>
             {weekDates.map((dateKey, idx) => {
-              const eaten = dayMacros(state, dateKey).kcal;
-              const planned = dayPlannedMacros(state, dateKey).kcal;
+              const { eatenKcal: eaten, plannedKcal: planned } = weekKcal.get(dateKey) ?? {
+                eatenKcal: 0,
+                plannedKcal: 0,
+              };
               const d = parseDateKey(dateKey);
               const label = idx === 0 ? "Tod" : d.toLocaleDateString("en-GB", { weekday: "short" }).slice(0, 3);
               return (

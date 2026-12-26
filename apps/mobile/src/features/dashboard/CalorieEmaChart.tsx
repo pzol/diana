@@ -6,6 +6,7 @@ import {
   computeDailySeriesWithEma,
   formatKcal,
   parseDateKey,
+  type DailyTrendSummary,
   type DateKey,
   type DayLogFlag,
   type FoodEntry,
@@ -94,12 +95,15 @@ export function CalorieEmaChart({
   endDateKey,
   targetKcal,
   dayFlags,
+  weekTrend,
   onSelectDate,
 }: {
   entries: readonly FoodEntry[];
   endDateKey: DateKey;
   targetKcal: number;
   dayFlags?: Readonly<Record<string, DayLogFlag>>;
+  /** Already-computed 7-day series for the same entries, end date and flags; reused by the 7D window. */
+  weekTrend?: DailyTrendSummary;
   onSelectDate?: (date: DateKey) => void;
 }) {
   const st = useSt();
@@ -108,8 +112,11 @@ export function CalorieEmaChart({
   const [chartWidth, setChartWidth] = useState(320);
 
   const trend = useMemo(
-    () => computeDailySeriesWithEma(entries, endDateKey, windowDays, 7, dayFlags),
-    [entries, endDateKey, windowDays, dayFlags],
+    () =>
+      windowDays === 7 && weekTrend
+        ? weekTrend
+        : computeDailySeriesWithEma(entries, endDateKey, windowDays, 7, dayFlags),
+    [entries, endDateKey, windowDays, dayFlags, weekTrend],
   );
 
   const plotW = Math.max(120, chartWidth - PAD_LEFT - PAD_RIGHT);
