@@ -1,7 +1,7 @@
 import crypto from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
-import { createClient, type Client, type InValue, type Row } from "@libsql/client";
+import { createClient, type Client, type InStatement, type InValue, type Row } from "@libsql/client";
 import {
   SyncEntityTypeSchema,
   SyncOperationSchema,
@@ -39,6 +39,18 @@ export interface PullSyncOptions {
 const DEFAULT_PULL_LIMIT = 500;
 const MAX_PULL_LIMIT = 1000;
 const META_LAST_SERVER_SEQ_KEY = "last_server_seq";
+const PREFETCH_KEY_CHUNK_SIZE = 200;
+
+interface ExistingSyncRow {
+  clientUpdatedAt: string;
+  op: string;
+  dateKey: string | null;
+  payloadJson: string | null;
+}
+
+function syncRecordKey(entityType: string, recordId: string): string {
+  return `${entityType}\0${recordId}`;
+}
 
 const SCHEMA_STATEMENTS = [
   `CREATE TABLE IF NOT EXISTS sync_records (
@@ -245,18 +257,53 @@ export async function applySyncPush(client: Client, req: SyncPushRequest): Promi
     let ignoredStale = 0;
     const ackedMutationIds: string[] = [];
 
+    const existingRows = new Map<string, ExistingSyncRow>();
+
+    if (req.records.length > 0) {
+      const uniqueKeys: Array<{ entityType: string; recordId: string }> = [];
+      const seenKeys = new Set<string>();
+      for (const record of req.records) {
+        const key = syncRecordKey(record.entityType, record.recordId);
+        if (!seenKeys.has(key)) {
+          seenKeys.add(key);
+          uniqueKeys.push({ entityType: record.entityType, recordId: record.recordId });
+        }
+      }
+
+      for (let offset = 0; offset < uniqueKeys.length; offset += PREFETCH_KEY_CHUNK_SIZE) {
+        const chunk = uniqueKeys.slice(offset, offset + PREFETCH_KEY_CHUNK_SIZE);
+        const valueTuples = chunk.map(() => "(?, ?)").join(", ");
+        const args: InValue[] = [req.ownerId];
+        for (const item of chunk) {
+          args.push(item.entityType, item.recordId);
+        }
+        const existingResult = await tx.execute({
+          sql: `SELECT entity_type, record_id, client_updated_at, op, date_key, payload_json
+                FROM sync_records
+                WHERE owner_id = ? AND (entity_type, record_id) IN (VALUES ${valueTuples})`,
+          args,
+        });
+        for (const row of existingResult.rows) {
+          existingRows.set(syncRecordKey(String(row.entity_type), String(row.record_id)), {
+            clientUpdatedAt: String(row.client_updated_at),
+            op: String(row.op),
+            dateKey: row.date_key == null ? null : String(row.date_key),
+            payloadJson: row.payload_json == null ? null : String(row.payload_json),
+          });
+        }
+      }
+    }
+
+    const writeStatements: InStatement[] = [];
+
     for (const record of req.records) {
-      const existingResult = await tx.execute({
-        sql: `SELECT client_updated_at, op, date_key, payload_json FROM sync_records
-              WHERE owner_id = ? AND entity_type = ? AND record_id = ?`,
-        args: [req.ownerId, record.entityType, record.recordId],
-      });
-      const existingRow = existingResult.rows[0];
+      const key = syncRecordKey(record.entityType, record.recordId);
+      const existingRow = existingRows.get(key);
       const payloadJson = record.op === "delete" ? null : JSON.stringify(record.payload ?? {});
       const dateKey = record.dateKey ?? null;
 
       if (existingRow) {
-        const cmp = compareTimestamps(String(existingRow.client_updated_at), record.updatedAt);
+        const cmp = compareTimestamps(existingRow.clientUpdatedAt, record.updatedAt);
         if (cmp > 0) {
           ignoredStale += 1;
           ackedMutationIds.push(record.mutationId);
@@ -264,9 +311,9 @@ export async function applySyncPush(client: Client, req: SyncPushRequest): Promi
         }
         if (
           cmp === 0 &&
-          String(existingRow.op) === record.op &&
-          (existingRow.date_key == null ? null : String(existingRow.date_key)) === dateKey &&
-          (existingRow.payload_json == null ? null : String(existingRow.payload_json)) === payloadJson
+          existingRow.op === record.op &&
+          existingRow.dateKey === dateKey &&
+          existingRow.payloadJson === payloadJson
         ) {
           // Exact duplicate retry: acknowledge idempotently without bumping server_seq.
           ackedMutationIds.push(record.mutationId);
@@ -276,7 +323,7 @@ export async function applySyncPush(client: Client, req: SyncPushRequest): Promi
 
       serverSeq += 1;
 
-      await tx.execute({
+      writeStatements.push({
         sql: `INSERT INTO sync_records (
                 owner_id, entity_type, record_id, op, date_key, payload_json,
                 client_updated_at, server_seq, device_id, updated_at
@@ -303,19 +350,26 @@ export async function applySyncPush(client: Client, req: SyncPushRequest): Promi
         ],
       });
 
+      existingRows.set(key, {
+        clientUpdatedAt: record.updatedAt,
+        op: record.op,
+        dateKey,
+        payloadJson,
+      });
+
       applied += 1;
       ackedMutationIds.push(record.mutationId);
     }
 
     if (applied > 0) {
-      await tx.execute({
+      writeStatements.push({
         sql: `INSERT INTO sync_meta (key, value) VALUES (?, ?)
               ON CONFLICT (key) DO UPDATE SET value = excluded.value`,
         args: [META_LAST_SERVER_SEQ_KEY, String(serverSeq)],
       });
     }
 
-    await tx.execute({
+    writeStatements.push({
       sql: `INSERT INTO sync_devices (
               owner_id, device_id, platform, app_version, build_number, last_sync_at, last_server_seq
             ) VALUES (?, ?, ?, ?, ?, ?, ?)
@@ -327,6 +381,8 @@ export async function applySyncPush(client: Client, req: SyncPushRequest): Promi
               last_server_seq = excluded.last_server_seq`,
       args: [req.ownerId, req.deviceId, req.platform, req.appVersion ?? null, req.build ?? null, serverTime, serverSeq],
     });
+
+    await tx.batch(writeStatements);
 
     await tx.commit();
 
