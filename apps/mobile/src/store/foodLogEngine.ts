@@ -82,6 +82,25 @@ export function generateId(prefix = "entry"): string {
   return `${prefix}-${Date.now().toString(36)}-${seq.toString(36)}-${Math.random().toString(36).slice(2, 6)}`;
 }
 
+function bumpRecent(
+  existing: RecentFood | undefined,
+  food: FoodItem,
+  servingId: string,
+  amount: number,
+  nowIso: string,
+): RecentFood {
+  if (existing && existing.lastUsedAt.localeCompare(nowIso) > 0) {
+    return { ...existing, useCount: existing.useCount + 1 };
+  }
+  return {
+    food,
+    lastServingId: servingId,
+    lastAmount: amount,
+    lastUsedAt: nowIso,
+    useCount: (existing?.useCount ?? 0) + 1,
+  };
+}
+
 function upsertRecent(
   recents: readonly RecentFood[],
   food: FoodItem,
@@ -90,36 +109,69 @@ function upsertRecent(
   nowIso: string,
 ): RecentFood[] {
   const existing = recents.find((r) => r.food.id === food.id);
-  const keepExistingDetails = existing ? existing.lastUsedAt.localeCompare(nowIso) > 0 : false;
-  const nextItem: RecentFood =
-    keepExistingDetails && existing
-      ? {
-          ...existing,
-          useCount: existing.useCount + 1,
-        }
-      : {
-          food,
-          lastServingId: servingId,
-          lastAmount: amount,
-          lastUsedAt: nowIso,
-          useCount: (existing?.useCount ?? 0) + 1,
-        };
+  const nextItem = bumpRecent(existing, food, servingId, amount, nowIso);
   const rest = recents.filter((r) => r.food.id !== food.id);
   return [nextItem, ...rest].sort((a, b) => b.lastUsedAt.localeCompare(a.lastUsedAt)).slice(0, MAX_RECENTS);
 }
 
-export function logFoodItem(
-  state: FoodLogState,
-  input: {
-    food: FoodItem;
-    date: DateKey;
-    hour: Hour;
-    servingId?: string;
-    amount?: number;
-    id?: string;
-    nowIso?: string;
-  },
-): { state: FoodLogState; entry: FoodEntry } {
+/**
+ * Batch equivalent of repeated `upsertRecent` calls that sorts only once, in `finish()`.
+ * The map runs from least to most recently touched, so ties on `lastUsedAt` resolve as they do in
+ * `upsertRecent`. Overflow is evicted as it happens: a food that drops out and is used again must
+ * restart its `useCount`.
+ */
+function createRecentsBatch(recents: readonly RecentFood[]) {
+  const byFoodId = new Map<string, RecentFood>();
+  for (let i = recents.length - 1; i >= 0; i -= 1) {
+    const recent = recents[i]!;
+    byFoodId.set(recent.food.id, recent);
+  }
+  let touched = false;
+
+  const evictOldest = () => {
+    let oldestId: string | undefined;
+    let oldestAt = "";
+    for (const [id, recent] of byFoodId) {
+      // ISO timestamps order correctly with plain comparison, which is much cheaper than localeCompare.
+      if (oldestId === undefined || recent.lastUsedAt < oldestAt) {
+        oldestId = id;
+        oldestAt = recent.lastUsedAt;
+      }
+    }
+    if (oldestId !== undefined) byFoodId.delete(oldestId);
+  };
+
+  return {
+    use(food: FoodItem, servingId: string, amount: number, nowIso: string): void {
+      const next = bumpRecent(byFoodId.get(food.id), food, servingId, amount, nowIso);
+      byFoodId.delete(food.id);
+      byFoodId.set(food.id, next);
+      touched = true;
+      while (byFoodId.size > MAX_RECENTS) evictOldest();
+    },
+    finish(): RecentFood[] {
+      if (!touched) return [...recents];
+      return Array.from(byFoodId.values())
+        .reverse()
+        .sort((a, b) => b.lastUsedAt.localeCompare(a.lastUsedAt));
+    },
+  };
+}
+
+type RecentUse = { food: FoodItem; servingId: string; amount: number; nowIso: string };
+type BuiltEntry = { entry: FoodEntry; recent: RecentUse };
+
+type LogFoodItemInput = {
+  food: FoodItem;
+  date: DateKey;
+  hour: Hour;
+  servingId?: string;
+  amount?: number;
+  id?: string;
+  nowIso?: string;
+};
+
+function buildFoodEntry(input: LogFoodItemInput): BuiltEntry {
   const serving = resolveServing(input.food, input.servingId);
   const amount = Math.max(0.1, input.amount ?? input.food.defaultAmount);
   const totalGrams = Math.max(0.1, computeTotalGrams(serving.grams, amount));
@@ -146,30 +198,34 @@ export function logFoodItem(
     loggedAt: nowIso,
   };
 
+  return { entry, recent: { food: input.food, servingId: serving.id, amount, nowIso } };
+}
+
+export function logFoodItem(state: FoodLogState, input: LogFoodItemInput): { state: FoodLogState; entry: FoodEntry } {
+  const { entry, recent } = buildFoodEntry(input);
   return {
     entry,
     state: {
       ...state,
       entries: [...state.entries, entry],
-      recents: upsertRecent(state.recents, input.food, serving.id, amount, nowIso),
+      recents: upsertRecent(state.recents, recent.food, recent.servingId, recent.amount, recent.nowIso),
     },
   };
 }
 
-export function logQuickAdd(
-  state: FoodLogState,
-  input: {
-    date: DateKey;
-    hour: Hour;
-    kcal: number;
-    protein?: number;
-    fat?: number;
-    carbs?: number;
-    name?: string;
-    id?: string;
-    nowIso?: string;
-  },
-): { state: FoodLogState; entry: FoodEntry } {
+type LogQuickAddInput = {
+  date: DateKey;
+  hour: Hour;
+  kcal: number;
+  protein?: number;
+  fat?: number;
+  carbs?: number;
+  name?: string;
+  id?: string;
+  nowIso?: string;
+};
+
+function buildQuickAddEntry(input: LogQuickAddInput): BuiltEntry {
   const nowIso = input.nowIso ?? new Date().toISOString();
   const kcal = roundKcal(input.kcal);
   const protein = roundMacro(input.protein ?? 0);
@@ -207,12 +263,17 @@ export function logQuickAdd(
     loggedAt: nowIso,
   };
 
+  return { entry, recent: { food: syntheticFood, servingId: "porcja", amount: 1, nowIso } };
+}
+
+export function logQuickAdd(state: FoodLogState, input: LogQuickAddInput): { state: FoodLogState; entry: FoodEntry } {
+  const { entry, recent } = buildQuickAddEntry(input);
   return {
     entry,
     state: {
       ...state,
       entries: [...state.entries, entry],
-      recents: upsertRecent(state.recents, syntheticFood, "porcja", 1, nowIso),
+      recents: upsertRecent(state.recents, recent.food, recent.servingId, recent.amount, recent.nowIso),
     },
   };
 }
@@ -251,55 +312,28 @@ export function logMealBatch(
   const mealLabel = input.mealLabel?.trim() || undefined;
   const baseMs = input.nowIso ? Date.parse(input.nowIso) : Date.now();
 
-  let next = state;
-  const created: FoodEntry[] = [];
-
-  input.items.forEach((item, index) => {
-    const nowIso = new Date(baseMs + index).toISOString();
-    if (item.kind === "food") {
-      const res = logFoodItem(next, {
-        food: item.food,
-        date: input.date,
-        hour: input.hour,
-        servingId: item.servingId,
-        amount: item.amount,
-        nowIso,
-      });
-      const tagged: FoodEntry = {
-        ...res.entry,
-        mealId,
-        ...(mealLabel ? { mealLabel } : {}),
-      };
-      next = {
-        ...res.state,
-        entries: res.state.entries.map((e) => (e.id === res.entry.id ? tagged : e)),
-      };
-      created.push(tagged);
-    } else {
-      const res = logQuickAdd(next, {
-        date: input.date,
-        hour: input.hour,
-        kcal: item.kcal,
-        protein: item.protein,
-        fat: item.fat,
-        carbs: item.carbs,
-        name: item.name,
-        nowIso,
-      });
-      const tagged: FoodEntry = {
-        ...res.entry,
-        mealId,
-        ...(mealLabel ? { mealLabel } : {}),
-      };
-      next = {
-        ...res.state,
-        entries: res.state.entries.map((e) => (e.id === res.entry.id ? tagged : e)),
-      };
-      created.push(tagged);
-    }
+  const recents = createRecentsBatch(state.recents);
+  const created = input.items.map((item, index): FoodEntry => {
+    const slot = { date: input.date, hour: input.hour, nowIso: new Date(baseMs + index).toISOString() };
+    const { entry, recent } =
+      item.kind === "food"
+        ? buildFoodEntry({ ...slot, food: item.food, servingId: item.servingId, amount: item.amount })
+        : buildQuickAddEntry({
+            ...slot,
+            kcal: item.kcal,
+            protein: item.protein,
+            fat: item.fat,
+            carbs: item.carbs,
+            name: item.name,
+          });
+    recents.use(recent.food, recent.servingId, recent.amount, recent.nowIso);
+    return { ...entry, mealId, ...(mealLabel ? { mealLabel } : {}) };
   });
 
-  return { state: next, entries: created };
+  return {
+    state: { ...state, entries: [...state.entries, ...created], recents: recents.finish() },
+    entries: created,
+  };
 }
 
 export function updateEntry(
@@ -1255,13 +1289,11 @@ export function importMacroFactorRows(
 
   const importedDates = new Set<DateKey>(rows.map((r) => r.date));
   let baseEntries: FoodEntry[];
-  let recents: RecentFood[];
   let clearedDays = 0;
 
   if (mode === "clear-all") {
     clearedDays = new Set(state.entries.map((e) => e.date)).size;
     baseEntries = [];
-    recents = [];
   } else if (mode === "clear-imported-days") {
     const overlappingDates = new Set<DateKey>();
     baseEntries = [];
@@ -1273,10 +1305,8 @@ export function importMacroFactorRows(
       }
     }
     clearedDays = overlappingDates.size;
-    recents = [...state.recents];
   } else {
     baseEntries = [...state.entries];
-    recents = [...state.recents];
   }
 
   const sortedRows = [...rows].sort((a, b) => a.date.localeCompare(b.date) || a.time.localeCompare(b.time));
@@ -1288,6 +1318,7 @@ export function importMacroFactorRows(
     }
   }
 
+  const recents = createRecentsBatch(mode === "clear-all" ? [] : state.recents);
   const importedEntries: FoodEntry[] = [];
   for (let i = 0; i < sortedRows.length; i += 1) {
     const row = sortedRows[i]!;
@@ -1362,14 +1393,14 @@ export function importMacroFactorRows(
       loggedAt,
     });
 
-    recents = upsertRecent(recents, food, servingId, row.amount, loggedAt);
+    recents.use(food, servingId, row.amount, loggedAt);
   }
 
   return {
     state: {
       ...state,
       entries: [...baseEntries, ...importedEntries],
-      recents,
+      recents: recents.finish(),
       ...(mode === "clear-all" ? { hiddenMealSignatures: [] } : {}),
     },
     importedCount: importedEntries.length,

@@ -305,6 +305,103 @@ describe("SyncOutboxQueue", () => {
     assert.equal(storage.data.size, 0);
   });
 
+  describe("hydrate rewrites", () => {
+    const envelope = (id: number, mutationId = `m-${id}`) =>
+      makeEnvelope({ entityType: "food_entry", recordId: `e-${id}`, mutationId, payload: { id: `e-${id}` } });
+
+    async function seededStorage(total: number) {
+      const storage = createMemoryStorage();
+      const queue = new SyncOutboxQueue(storage);
+      await queue.hydrate();
+      queue.enqueueMany(Array.from({ length: total }, (_, i) => envelope(i + 1)));
+      await queue.flushPersistence();
+      let writes = 0;
+      const counting: KeyValueStorage = {
+        getItem: storage.getItem,
+        setItem: (key, value) => {
+          writes += 1;
+          return storage.setItem(key, value);
+        },
+        removeItem: (key) => {
+          writes += 1;
+          return storage.removeItem(key);
+        },
+      };
+      const chunkKeys = () =>
+        (JSON.parse(storage.data.get("diana.sync.q.index") ?? "[]") as number[]).map((id) => `diana.sync.q.c.${id}`);
+      return { storage, counting, chunkKeys, writes: () => writes };
+    }
+
+    async function storedRecordIds(storage: KeyValueStorage): Promise<string[]> {
+      const queue = new SyncOutboxQueue(storage);
+      await queue.hydrate();
+      return queue.all().map((r) => r.recordId);
+    }
+
+    const ids = (from: number, to: number) => Array.from({ length: to - from + 1 }, (_, i) => `e-${from + i}`);
+
+    it("does no writes for a valid queue, and later edits still persist correctly", async () => {
+      const { storage, counting, writes } = await seededStorage(50);
+      const queue = new SyncOutboxQueue(counting);
+      await queue.hydrate();
+      assert.equal(queue.size, 50);
+      assert.equal(writes(), 0);
+
+      queue.enqueueMany([envelope(51), envelope(25, "m-25b")]);
+      await queue.flushPersistence();
+      assert.deepEqual(await storedRecordIds(storage), ids(1, 51));
+    });
+
+    it("rewrites when items were enqueued before or during hydration", async () => {
+      for (const during of [false, true]) {
+        const { storage, counting, writes } = await seededStorage(50);
+        const queue = new SyncOutboxQueue(counting);
+        if (!during) queue.enqueue(envelope(51));
+        const hydration = queue.hydrate();
+        if (during) {
+          await Promise.resolve();
+          queue.enqueue(envelope(51));
+        }
+        await hydration;
+        assert.ok(writes() > 0);
+        assert.deepEqual(await storedRecordIds(storage), ids(1, 51));
+      }
+    });
+
+    it("rewrites when a stored chunk is missing, corrupt, invalid, short or duplicated", async () => {
+      const chunk = (from: number, count: number) => Array.from({ length: count }, (_, i) => envelope(from + i));
+      const cases: { name: string; body: string | null; expected: string[] }[] = [
+        { name: "missing", body: null, expected: ids(21, 50) },
+        { name: "unparseable", body: "{oops", expected: ids(21, 50) },
+        { name: "not an array", body: "{}", expected: ids(21, 50) },
+        {
+          name: "invalid item",
+          body: JSON.stringify([...chunk(1, 19), { bad: true }]),
+          expected: [...ids(1, 19), ...ids(21, 50)],
+        },
+        { name: "short", body: JSON.stringify(chunk(1, 5)), expected: [...ids(1, 5), ...ids(21, 50)] },
+        {
+          name: "duplicate record",
+          body: JSON.stringify([...chunk(1, 19), envelope(1, "m-1b")]),
+          expected: [...ids(1, 19), ...ids(21, 50)],
+        },
+      ];
+      for (const { name, body, expected } of cases) {
+        const { storage, counting, chunkKeys, writes } = await seededStorage(50);
+        const firstChunk = chunkKeys()[0]!;
+        if (body === null) storage.data.delete(firstChunk);
+        else storage.data.set(firstChunk, body);
+
+        const queue = new SyncOutboxQueue(counting);
+        await queue.hydrate();
+        assert.ok(writes() > 0, name);
+        queue.enqueue(envelope(60));
+        await queue.flushPersistence();
+        assert.deepEqual(await storedRecordIds(storage), [...expected, "e-60"], name);
+      }
+    });
+  });
+
   it("coalesces rapid edits by (entityType, recordId) and preserves newer in-flight edits on removeAcked", async () => {
     const storage = createMemoryStorage();
     const queue = new SyncOutboxQueue(storage);

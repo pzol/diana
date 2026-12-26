@@ -1,7 +1,14 @@
 import assert from "node:assert/strict";
 import { describe, test } from "node:test";
 import * as fc from "fast-check";
-import { parseMacroFactorCsv, POLISH_FOOD_STAPLES, type Hour } from "@diana/contracts";
+import {
+  parseMacroFactorCsv,
+  POLISH_FOOD_STAPLES,
+  type FoodItem,
+  type Hour,
+  type ParsedMacroFactorRow,
+  type RecentFood,
+} from "@diana/contracts";
 import {
   applyGoalPlan,
   buildMealBundleFromEntries,
@@ -27,6 +34,7 @@ import {
   logFoodItem,
   logMealBatch,
   logQuickAdd,
+  MAX_RECENTS,
   monthSummary,
   moveEntries,
   moveHour,
@@ -40,6 +48,7 @@ import {
   unhideFrequentMeal,
   updateEntry,
   updateTargets,
+  type StagedMealItem,
 } from "./foodLogEngine";
 
 describe("foodLogEngine", () => {
@@ -515,5 +524,154 @@ describe("foodLogEngine", () => {
         },
       ),
     );
+  });
+});
+
+describe("batch recents parity", () => {
+  const makeFood = (i: number): FoodItem => ({
+    id: `food-${i}`,
+    name: `Food ${i}`,
+    source: "custom",
+    per100g: { kcal: 100 + i, protein: 5, fat: 3, carbs: 10 },
+    servings: [{ id: "g", label: "g", grams: 1 }],
+    defaultServingId: "g",
+    defaultAmount: 100,
+  });
+  const makeRecent = (food: FoodItem, lastUsedAt: string): RecentFood => ({
+    food,
+    lastServingId: "g",
+    lastAmount: 50,
+    lastUsedAt,
+    useCount: 3,
+  });
+
+  /** One-at-a-time reference: re-sorts and truncates after every single use. */
+  function referenceUpsert(recents: RecentFood[], next: Omit<RecentFood, "useCount">): RecentFood[] {
+    const existing = recents.find((r) => r.food.id === next.food.id);
+    const useCount = (existing?.useCount ?? 0) + 1;
+    const item = existing && existing.lastUsedAt > next.lastUsedAt ? { ...existing, useCount } : { ...next, useCount };
+    return [item, ...recents.filter((r) => r.food.id !== next.food.id)]
+      .sort((a, b) => b.lastUsedAt.localeCompare(a.lastUsedAt))
+      .slice(0, MAX_RECENTS);
+  }
+
+  test("logMealBatch matches logging each item on its own, plus meal tags", () => {
+    const nowIso = "2026-12-20T12:00:00.000Z";
+    const baseMs = Date.parse(nowIso);
+    const initial = {
+      ...logFoodItem(createInitialFoodLogState(), { food: makeFood(500), date: "2026-12-19", hour: 9 }).state,
+      // Full list with timestamp ties; food-0 was last used after this batch, so its details must win.
+      recents: Array.from({ length: MAX_RECENTS }, (_, i) =>
+        makeRecent(makeFood(i), i === 0 ? "2026-12-21T00:00:00.000Z" : "2026-12-19T08:00:00.000Z"),
+      ),
+    };
+    const foodItem = (i: number, amount: number): StagedMealItem => ({
+      kind: "food",
+      key: `${i}-${amount}`,
+      food: makeFood(i),
+      servingId: "g",
+      amount,
+    });
+    const items: StagedMealItem[] = [
+      foodItem(0, 10),
+      foodItem(200, 20),
+      { kind: "quick", key: "q", kcal: 120, protein: 0, fat: 13, carbs: 0, name: "Oliwa" },
+      foodItem(200, 30),
+      foodItem(42, 40),
+      foodItem(99, 50),
+    ];
+
+    let expected = initial;
+    items.forEach((item, index) => {
+      const slot = { date: "2026-12-20", hour: 12 as Hour, nowIso: new Date(baseMs + index).toISOString() };
+      expected =
+        item.kind === "food"
+          ? logFoodItem(expected, { ...slot, food: item.food, servingId: item.servingId, amount: item.amount }).state
+          : logQuickAdd(expected, { ...slot, ...item }).state;
+    });
+
+    const { state, entries } = logMealBatch(initial, {
+      date: "2026-12-20",
+      hour: 12,
+      items,
+      mealId: "meal-1",
+      mealLabel: " Obiad ",
+      nowIso,
+    });
+
+    assert.deepEqual(state.recents, expected.recents);
+    assert.equal(state.entries[0], initial.entries[0]);
+    assert.deepEqual(state.entries.slice(1), entries);
+    assert.deepEqual(
+      entries.map((e) => ({ ...e, id: "" })),
+      expected.entries.slice(1).map((e) => ({ ...e, id: "", mealId: "meal-1", mealLabel: "Obiad" })),
+    );
+    assert.equal(new Set(entries.map((e) => e.id)).size, items.length);
+    assert.equal(initial.entries.length, 1);
+
+    const unlabelled = logMealBatch(initial, { date: "2026-12-20", hour: 12, items, mealLabel: "  " });
+    assert.ok(unlabelled.entries.every((e) => e.mealId === unlabelled.entries[0]?.mealId && !("mealLabel" in e)));
+  });
+
+  test("importMacroFactorRows matches one-at-a-time recents, including evicted foods that come back", () => {
+    const row = (i: number, foodIdx: number): ParsedMacroFactorRow => ({
+      date: `2026-11-${String(1 + Math.floor(i / 20)).padStart(2, "0")}`,
+      time: `${String(7 + Math.floor((i % 20) / 2)).padStart(2, "0")}:15`,
+      hour: (7 + Math.floor((i % 20) / 2)) as Hour,
+      name: `Imported ${foodIdx}`,
+      servingLabel: "g",
+      amount: 100 + (i % 7),
+      servingGrams: 1,
+      totalGrams: 100 + (i % 7),
+      kcal: 200,
+      protein: 10,
+      fat: 5,
+      carbs: 20,
+    });
+    const property = fc.property(
+      fc.array(fc.nat({ max: 130 }), { minLength: 150, maxLength: 400 }),
+      fc.constantFrom("merge" as const, "clear-imported-days" as const, "clear-all" as const),
+      (foodIdxs, mode) => {
+        const initial = {
+          ...createInitialFoodLogState(),
+          recents: [
+            makeRecent({ ...makeFood(1), id: "mf-imported-1" }, "2026-12-01T08:00:00.000Z"),
+            makeRecent(makeFood(2), "2026-11-03T08:00:00.000Z"),
+            makeRecent(makeFood(3), "2026-11-03T08:00:00.000Z"),
+          ],
+        };
+        const { state } = importMacroFactorRows(
+          initial,
+          foodIdxs.map((foodIdx, i) => row(i, foodIdx)),
+          mode,
+        );
+
+        let expected: RecentFood[] = mode === "clear-all" ? [] : initial.recents;
+        for (const entry of state.entries) {
+          expected = referenceUpsert(expected, {
+            food: {
+              id: entry.foodId,
+              name: entry.name,
+              source: "custom",
+              per100g: {
+                kcal: Math.round((entry.kcal * 100) / entry.totalGrams),
+                protein: Math.round((entry.protein * 1000) / entry.totalGrams) / 10,
+                fat: Math.round((entry.fat * 1000) / entry.totalGrams) / 10,
+                carbs: Math.round((entry.carbs * 1000) / entry.totalGrams) / 10,
+              },
+              servings: [{ id: "g", label: "g", grams: 1 }],
+              defaultServingId: "g",
+              defaultAmount: entry.amount,
+            },
+            lastServingId: "g",
+            lastAmount: entry.amount,
+            lastUsedAt: entry.loggedAt,
+          });
+        }
+        assert.equal(state.entries.length, foodIdxs.length);
+        assert.deepEqual(state.recents, expected);
+      },
+    );
+    fc.assert(property, { numRuns: 40 });
   });
 });

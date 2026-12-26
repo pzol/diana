@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { AppState, Platform, Switch, View } from "react-native";
+import { useIsFocused } from "expo-router";
 import type { WeightEntry } from "@diana/contracts";
 import {
   getHealthConnectStatus,
@@ -95,6 +96,7 @@ export function HealthConnectCard({
   const [feedback, setFeedback] = useState<string | null>(null);
   const [manualWeightText, setManualWeightText] = useState("");
 
+  const isFocused = useIsFocused();
   const mountedRef = useRef(true);
   const statusSeqRef = useRef(0);
   const trend = useMemo(() => computeWeightTrend(weightEntries), [weightEntries]);
@@ -109,20 +111,20 @@ export function HealthConnectCard({
 
   useEffect(() => {
     mountedRef.current = true;
-    if (!isNativeHealthSupported) {
-      return () => {
-        mountedRef.current = false;
-      };
-    }
+    return () => {
+      mountedRef.current = false;
+    };
+  }, []);
+
+  // Tabs stay mounted while hidden: only query the native module while this one is on screen.
+  useEffect(() => {
+    if (!isNativeHealthSupported || !isFocused) return;
     void refreshStatus();
     const sub = AppState.addEventListener("change", (nextState) => {
       if (nextState === "active") void refreshStatus();
     });
-    return () => {
-      mountedRef.current = false;
-      sub.remove();
-    };
-  }, [isNativeHealthSupported, refreshStatus]);
+    return () => sub.remove();
+  }, [isNativeHealthSupported, isFocused, refreshStatus]);
 
   const handleConnect = async () => {
     if (busy) return;

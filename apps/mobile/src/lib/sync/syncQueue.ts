@@ -155,10 +155,17 @@ export class SyncOutboxQueue {
         }
 
         const loaded: SyncRecordEnvelope[] = [];
-        for (const id of validIds) {
+        // Tail persists map item positions onto `chunkIds`, so the stored chunks can only be kept as they
+        // are when every chunk is intact and every chunk but the last is full.
+        let storedLayoutIntact = true;
+        for (const [chunkIdx, id] of validIds.entries()) {
+          const loadedBefore = loaded.length;
           const raw = await this.storage.getItem(chunkKey(id)).catch(() => null);
           if (gen !== this.generation) return;
-          if (!raw) continue;
+          if (!raw) {
+            storedLayoutIntact = false;
+            continue;
+          }
           try {
             const parsed = JSON.parse(raw) as unknown;
             if (Array.isArray(parsed)) {
@@ -166,11 +173,18 @@ export class SyncOutboxQueue {
                 const validated = SyncRecordEnvelopeSchema.safeParse(item);
                 if (validated.success) {
                   loaded.push(validated.data);
+                } else {
+                  storedLayoutIntact = false;
                 }
               }
             }
           } catch {
-            // Ignore corrupted chunk.
+            // Ignore corrupted chunk; its zero loaded items mark the layout as broken below.
+          }
+          const chunkItems = loaded.length - loadedBefore;
+          const isLastChunk = chunkIdx === validIds.length - 1;
+          if (isLastChunk ? chunkItems < 1 || chunkItems > CHUNK_SIZE : chunkItems !== CHUNK_SIZE) {
+            storedLayoutIntact = false;
           }
         }
 
@@ -194,12 +208,17 @@ export class SyncOutboxQueue {
         };
 
         for (const rec of loaded) applyItem(rec);
+        if (merged.length !== loaded.length) storedLayoutIntact = false;
+        // Checked after the reads, so items enqueued while they were in flight count too.
+        const hadInMemoryItems = this.items.length > 0;
         for (const rec of this.items) applyItem(rec);
 
         this.items = merged;
         this.indexByKey = mergedIndex;
         this.hydrated = true;
-        await this.persistFullNow(gen);
+        if (hadInMemoryItems || !storedLayoutIntact) {
+          await this.persistFullNow(gen);
+        }
       } catch {
         this.hydrated = true;
       }
