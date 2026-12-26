@@ -798,4 +798,181 @@ describe("Diana MCP server", () => {
       }
     });
   });
+
+  describe("compact output, owner filtering and food log limits", () => {
+    type PushRecord = Parameters<typeof applySyncPush>[1]["records"][number];
+    type CallResult<T> = { isError: boolean; content: Array<{ type: string; text: string }>; structuredContent: T };
+
+    const makeFood = (id: string, date: string, hour: number): FoodEntry => ({
+      id,
+      date,
+      hour: hour as FoodEntry["hour"],
+      foodId: "staple",
+      name: "Twaróg",
+      source: "polish-staples",
+      servingId: "g100",
+      servingLabel: "100 g",
+      servingGrams: 100,
+      amount: 1,
+      totalGrams: 100,
+      kcal: 160,
+      protein: 18,
+      fat: 5,
+      carbs: 4,
+      status: "eaten",
+      loggedAt: `${date}T${String(hour).padStart(2, "0")}:00:00.000Z`,
+    });
+
+    const seedFood = async (ownerId: string, entries: FoodEntry[]) => {
+      const records: PushRecord[] = entries.map((e) => ({
+        mutationId: `mut-${ownerId}-${e.id}`,
+        ownerId,
+        entityType: "food_entry",
+        recordId: e.id,
+        op: "upsert",
+        updatedAt: "2026-12-25T08:00:00.000Z",
+        dateKey: e.date,
+        payload: e as unknown as Record<string, unknown>,
+      }));
+      for (let i = 0; i < records.length; i += 100) {
+        await applySyncPush(client, {
+          schemaVersion: SYNC_SCHEMA_VERSION,
+          ownerId,
+          deviceId: "test-device",
+          platform: "ios",
+          records: records.slice(i, i + 100),
+        });
+      }
+    };
+
+    // 7 days x 24 hours = 168 entries, all inside the default 7-day window.
+    const weekOfFood = (): FoodEntry[] =>
+      Array.from({ length: 7 * 24 }, (_, i) =>
+        makeFood(`f-${i}`, shiftDateKey("2026-12-25", -Math.floor(i / 24)), i % 24),
+      );
+
+    const callTool = async <T>(
+      name: string,
+      args: Record<string, unknown>,
+      ownerId: string,
+    ): Promise<CallResult<T>> => {
+      const res = await handleMcpRpc(
+        client,
+        "sqlite",
+        { jsonrpc: "2.0", id: 1, method: "tools/call", params: { name, arguments: args } },
+        fixedNow,
+        { mode: "session", ownerId },
+      );
+      const result = res?.result as CallResult<T>;
+      expect(result.isError).toBe(false);
+      return result;
+    };
+
+    it("filters session-mode list_owners in SQL on the owner index", async () => {
+      for (let o = 0; o < 5; o += 1) {
+        await seedFood(
+          `owner-${o}`,
+          Array.from({ length: 20 }, (_, i) => makeFood(`f-${i}`, shiftDateKey("2026-12-25", -i), 12)),
+        );
+      }
+
+      const executed: InStatement[] = [];
+      const recordingClient = new Proxy(client, {
+        get(target, prop, receiver) {
+          if (prop === "execute") {
+            return (stmt: InStatement) => {
+              executed.push(stmt);
+              return target.execute(stmt);
+            };
+          }
+          const value = Reflect.get(target, prop, receiver);
+          return typeof value === "function" ? value.bind(target) : value;
+        },
+      });
+
+      const res = await handleMcpRpc(
+        recordingClient,
+        "sqlite",
+        { jsonrpc: "2.0", id: 1, method: "tools/call", params: { name: "list_owners", arguments: {} } },
+        fixedNow,
+        { mode: "session", ownerId: "owner-3" },
+      );
+      const owners = (res?.result as CallResult<{ owners: Array<{ ownerId: string; recordCount: number }> }>)
+        .structuredContent.owners;
+      expect(owners).toEqual([expect.objectContaining({ ownerId: "owner-3", recordCount: 20 })]);
+
+      const ownerQuery = executed.find(
+        (stmt): stmt is Exclude<InStatement, string> =>
+          typeof stmt !== "string" && stmt.sql.includes("GROUP BY owner_id"),
+      );
+      expect(ownerQuery).toBeDefined();
+      expect(ownerQuery!.sql).toContain("WHERE owner_id = ?");
+      expect(ownerQuery!.args).toEqual(["owner-3"]);
+
+      const plan = await client.execute({ ...ownerQuery!, sql: `EXPLAIN QUERY PLAN ${ownerQuery!.sql}` });
+      const detail = plan.rows.map((row) => String(row.detail)).join("\n");
+      expect(detail).toMatch(/SEARCH sync_records USING (COVERING )?INDEX \S+ \(owner_id=\?\)/);
+      expect(detail).not.toMatch(/SCAN sync_records/);
+    });
+
+    it("returns compact JSON text that parses identically to structuredContent", async () => {
+      await seedFood("owner-a", weekOfFood().slice(0, 10));
+      for (const name of ["get_food_log", "get_day_summary", "get_dynamic_tdee", "list_owners"]) {
+        const result = await callTool<unknown>(name, {}, "owner-a");
+        const text = result.content[0]!.text;
+        expect(text).not.toContain("\n");
+        expect(text).not.toMatch(/[{[,]\s{2}/);
+        expect(text).toBe(JSON.stringify(result.structuredContent));
+        expect(JSON.parse(text)).toEqual(result.structuredContent);
+      }
+    });
+
+    type FoodLog = { count: number; totalCount: number; truncated: boolean; entries: FoodEntry[] };
+
+    it("caps get_food_log at limit, keeping the most recent entries and flagging truncation", async () => {
+      const all = weekOfFood();
+      await seedFood("owner-b", all);
+      const chronological = [...all].sort((a, b) => a.date.localeCompare(b.date) || a.hour - b.hour);
+
+      const limited = (await callTool<FoodLog>("get_food_log", { limit: 50 }, "owner-b")).structuredContent;
+      expect(limited.truncated).toBe(true);
+      expect(limited.totalCount).toBe(168);
+      expect(limited.count).toBe(50);
+      expect(limited.entries.map((e) => e.id)).toEqual(chronological.slice(-50).map((e) => e.id));
+
+      const full = (await callTool<FoodLog>("get_food_log", {}, "owner-b")).structuredContent;
+      expect(full.truncated).toBe(false);
+      expect(full.totalCount).toBe(168);
+      expect(full.count).toBe(168);
+      expect(full.entries).toHaveLength(168);
+
+      const exact = (await callTool<FoodLog>("get_food_log", { limit: 168 }, "owner-b")).structuredContent;
+      expect(exact.truncated).toBe(false);
+      expect(exact.count).toBe(168);
+    });
+
+    it("clamps get_food_log limit into 1..500 and defaults to 200", async () => {
+      const many = Array.from({ length: 600 }, (_, i) =>
+        makeFood(`m-${i}`, shiftDateKey("2026-12-25", -Math.floor(i / 100)), i % 24),
+      );
+      await seedFood("owner-c", many);
+
+      const cases: Array<[unknown, number]> = [
+        [undefined, 200],
+        [10_000, 500],
+        [0, 1],
+        [-5, 200],
+        [12.9, 12],
+        ["abc", 200],
+      ];
+      for (const [limit, expected] of cases) {
+        const args = limit === undefined ? {} : { limit };
+        const log = (await callTool<FoodLog>("get_food_log", args, "owner-c")).structuredContent;
+        expect(log.count).toBe(expected);
+        expect(log.entries).toHaveLength(expected);
+        expect(log.totalCount).toBe(600);
+        expect(log.truncated).toBe(true);
+      }
+    });
+  });
 });
