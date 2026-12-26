@@ -563,9 +563,9 @@ async function executeTool(
       const days = Math.max(1, Math.min(365, Math.floor(asNonNegNumber(args.days, 30)) || 30));
       const cutoff = shiftDateKey(todayKey, -(days - 1));
       const data = await loadTargetedOwnerData(client, ownerId, [
-        { entityType: "weight_entry" },
-        { entityType: "body_fat_entry" },
-        { entityType: "lean_body_mass_entry" },
+        { entityType: "weight_entry", dateFrom: cutoff },
+        { entityType: "body_fat_entry", dateFrom: cutoff },
+        { entityType: "lean_body_mass_entry", dateFrom: cutoff },
       ]);
       const weights = data.weightEntries.filter((w) => w.date >= cutoff);
       const bodyFat = data.bodyFatEntries.filter((b) => b.date >= cutoff);

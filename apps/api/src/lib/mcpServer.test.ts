@@ -236,7 +236,7 @@ describe("Diana MCP server", () => {
     const auth = { mode: "session" as const, ownerId };
 
     // Build a realistic multi-month dataset (200 days: 600 food entries, 100 weight entries,
-    // body fat, lean mass, settings, preferences with dayFlags, plus tombstones and a NULL date_key row).
+    // body fat, lean mass, settings, preferences with dayFlags, plus tombstones and NULL date_key rows).
     const allFoodEntries: FoodEntry[] = [];
     const allWeightEntries: WeightEntry[] = [];
     const allBodyFatEntries: BodyFatEntry[] = [];
@@ -336,14 +336,14 @@ describe("Diana MCP server", () => {
         recordId: id,
         op: "upsert",
         updatedAt: nowIso,
-        dateKey: date,
+        ...(dayOffset === 0 ? {} : { dateKey: date }),
         payload: entry as unknown as Record<string, unknown>,
       });
     }
 
-    // Body fat and lean body mass entries
+    // Keep legacy readings with missing date keys both inside and outside the 30-day window.
     for (let i = 0; i < 10; i += 1) {
-      const date = shiftDateKey(todayKey, -i * 5);
+      const date = shiftDateKey(todayKey, i === 6 ? -29 : -i * 5);
       const bf: BodyFatEntry = {
         id: `bf-${i}`,
         date,
@@ -368,7 +368,7 @@ describe("Diana MCP server", () => {
           recordId: bf.id,
           op: "upsert",
           updatedAt: nowIso,
-          dateKey: date,
+          ...(i === 0 || i === 9 ? {} : { dateKey: date }),
           payload: bf as unknown as Record<string, unknown>,
         },
         {
@@ -378,7 +378,7 @@ describe("Diana MCP server", () => {
           recordId: lbm.id,
           op: "upsert",
           updatedAt: nowIso,
-          dateKey: date,
+          ...(i === 0 ? {} : { dateKey: date }),
           payload: lbm as unknown as Record<string, unknown>,
         },
       );
@@ -494,14 +494,14 @@ describe("Diana MCP server", () => {
     });
     await ensureSyncSchema(meteredClient);
 
-    const callTool = async <T>(name: string, args: Record<string, unknown>) => {
+    const callTool = async <T>(name: string, args: Record<string, unknown>, now = fixedNow) => {
       metrics.roundTrips = 0;
       metrics.rowsRead = 0;
       const res = await handleMcpRpc(
         meteredClient,
         "sqlite",
         { jsonrpc: "2.0", id: 1, method: "tools/call", params: { name, arguments: args } },
-        fixedNow,
+        now,
         auth,
       );
       const result = res?.result as { isError: boolean; structuredContent: T };
@@ -565,9 +565,8 @@ describe("Diana MCP server", () => {
     expect(comp7Res.rowsRead).toBeLessThan(40); // ~10 days * 3 meals + 1 daily_targets
     expect(comp7Res.data.compliance).toEqual(computeMacroCompliance(allFoodEntries, targets, todayKey, 7));
 
-    // 5. get_weight_and_body_composition (30d): 1 round-trip, skips all 600 food entries
-    const cutoff30 = shiftDateKey(todayKey, -29);
-    const bodyRes = await callTool<{
+    // 5. get_weight_and_body_composition: 1 round-trip for every window, with legacy dates filtered from the payloads
+    type BodyComposition = {
       ownerId: string;
       days: number;
       latestWeight: WeightEntry | null;
@@ -576,12 +575,47 @@ describe("Diana MCP server", () => {
       weightEntries: WeightEntry[];
       bodyFatEntries: BodyFatEntry[];
       leanBodyMassEntries: LeanBodyMassEntry[];
-    }>("get_weight_and_body_composition", { days: 30 });
-    expect(bodyRes.roundTrips).toBe(1);
-    expect(bodyRes.rowsRead).toBe(allWeightEntries.length + allBodyFatEntries.length + allLeanMassEntries.length);
-    expect(bodyRes.data.weightEntries).toEqual(allWeightEntries.filter((w) => w.date >= cutoff30));
-    expect(bodyRes.data.bodyFatEntries).toEqual(allBodyFatEntries.filter((b) => b.date >= cutoff30));
-    expect(bodyRes.data.leanBodyMassEntries).toEqual(allLeanMassEntries.filter((m) => m.date >= cutoff30));
+    };
+    for (const [days, rowsRead] of [
+      [365, 120],
+      [30, 30],
+      [7, 9],
+    ] as const) {
+      const cutoff = shiftDateKey(todayKey, -(days - 1));
+      const weightEntries = allWeightEntries.filter((w) => w.date >= cutoff);
+      const bodyFatEntries = allBodyFatEntries.filter((b) => b.date >= cutoff);
+      const leanBodyMassEntries = allLeanMassEntries.filter((m) => m.date >= cutoff);
+      const bodyRes = await callTool<BodyComposition>("get_weight_and_body_composition", { days });
+      expect(bodyRes.roundTrips).toBe(1);
+      expect(bodyRes.rowsRead).toBe(rowsRead);
+      expect(bodyRes.data).toEqual({
+        ownerId,
+        days,
+        latestWeight: weightEntries.at(-1),
+        latestBodyFat: bodyFatEntries.at(-1),
+        latestLeanBodyMass: leanBodyMassEntries.at(-1),
+        weightEntries,
+        bodyFatEntries,
+        leanBodyMassEntries,
+      });
+    }
+
+    const emptyBodyRes = await callTool<BodyComposition>(
+      "get_weight_and_body_composition",
+      { days: 30 },
+      new Date("2027-02-01T10:30:00.000Z"),
+    );
+    expect(emptyBodyRes.rowsRead).toBe(4); // Only the four legacy rows reach the payload date filter.
+    expect(emptyBodyRes.data).toEqual({
+      ownerId,
+      days: 30,
+      latestWeight: null,
+      latestBodyFat: null,
+      latestLeanBodyMass: null,
+      weightEntries: [],
+      bodyFatEntries: [],
+      leanBodyMassEntries: [],
+    });
 
     // 6. get_dynamic_tdee: 1 round-trip, exact EMA warmup & history parity with full-dataset computation
     const tdeeRes = await callTool<{
@@ -777,7 +811,6 @@ describe("Diana MCP server", () => {
         },
       });
       await ensureSyncSchema(recordingClient);
-      statements.length = 0;
 
       for (const name of [
         "get_goal_plan",
@@ -787,14 +820,23 @@ describe("Diana MCP server", () => {
         "get_macro_compliance",
         "get_dynamic_tdee",
       ]) {
+        statements.length = 0;
         await callTool(name, {}, recordingClient);
-      }
 
-      expect(statements.length).toBeGreaterThan(0);
-      for (const stmt of statements) {
-        if (typeof stmt === "string") throw new Error("Expected a parameterized statement");
-        const plan = await client.execute({ ...stmt, sql: `EXPLAIN QUERY PLAN ${stmt.sql}` });
-        expect(plan.rows.map((row) => String(row.detail)).join("\n")).toContain("idx_sync_records_owner_type_date");
+        expect(statements.length).toBeGreaterThan(0);
+        for (const stmt of statements) {
+          if (typeof stmt === "string") throw new Error("Expected a parameterized statement");
+          const plan = await client.execute({ ...stmt, sql: `EXPLAIN QUERY PLAN ${stmt.sql}` });
+          expect(plan.rows.map((row) => String(row.detail)).join("\n")).toContain("idx_sync_records_owner_type_date");
+        }
+
+        if (name === "get_weight_and_body_composition") {
+          expect(statements).toMatchObject(
+            ["weight_entry", "body_fat_entry", "lean_body_mass_entry"].map((type) => ({
+              args: [ownerId, type, shiftDateKey(date, -29)],
+            })),
+          );
+        }
       }
     });
   });
