@@ -3,6 +3,8 @@ import { jsonWithCors, optionsCors } from "@/lib/cors";
 import { searchPolishFoods } from "@/lib/openFoodFacts";
 import { checkRateLimit, rateLimitedResponse } from "@/lib/rateLimit";
 
+const OK_CACHE_CONTROL = "public, max-age=300, s-maxage=300, stale-while-revalidate=600";
+
 export function OPTIONS(request?: Request) {
   return optionsCors(request);
 }
@@ -20,5 +22,7 @@ export async function GET(request: Request) {
 
   const result = await searchPolishFoods(query, { limit });
   const validated = FoodSearchResponseSchema.parse(result);
-  return jsonWithCors(validated, 200, request);
+  const response = jsonWithCors(validated, 200, request);
+  response.headers.set("Cache-Control", validated.sources.remoteStatus === "ok" ? OK_CACHE_CONTROL : "no-store");
+  return response;
 }

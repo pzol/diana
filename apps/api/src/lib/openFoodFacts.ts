@@ -31,6 +31,31 @@ type CacheEntry<T> = { value: T; expiresAt: number };
 const searchCache = new Map<string, CacheEntry<FoodItem[]>>();
 const barcodeCache = new Map<string, CacheEntry<FoodItem | null>>();
 
+type InflightEntry<T> = { promise: Promise<T>; fetchImpl: FetchLike; timeoutMs: number };
+
+// A null search result means the upstream request failed (degraded).
+const inflightSearches = new Map<string, InflightEntry<FoodItem[] | null>>();
+const inflightBarcodes = new Map<string, InflightEntry<BarcodeLookupResponse>>();
+
+/** Joins an identical upstream request that is already running, or starts and registers a new one. */
+function coalesce<T>(
+  map: Map<string, InflightEntry<T>>,
+  key: string,
+  fetchImpl: FetchLike,
+  timeoutMs: number,
+  run: () => Promise<T>,
+): Promise<T> {
+  const existing = map.get(key);
+  if (existing && existing.fetchImpl === fetchImpl && existing.timeoutMs === timeoutMs) return existing.promise;
+
+  const promise = run().finally(() => {
+    // A cache clear or a caller with other options may have replaced this entry.
+    if (map.get(key)?.promise === promise) map.delete(key);
+  });
+  map.set(key, { promise, fetchImpl, timeoutMs });
+  return promise;
+}
+
 function getCached<T>(map: Map<string, CacheEntry<T>>, key: string, now: number): T | undefined {
   const hit = map.get(key);
   if (!hit) return undefined;
@@ -52,6 +77,8 @@ function setCached<T>(map: Map<string, CacheEntry<T>>, key: string, value: T, tt
 export function clearFoodCaches(): void {
   searchCache.clear();
   barcodeCache.clear();
+  inflightSearches.clear();
+  inflightBarcodes.clear();
 }
 
 type OffNutriments = {
@@ -196,6 +223,40 @@ export async function searchPolishFoods(
     };
   }
 
+  const fetchRemote = () => fetchRemoteFoods(trimmed, { limit, fetchImpl, timeoutMs, now });
+  // Like the cache, the key ignores `limit`; each caller merges and truncates its own response below.
+  // An injected clock bypasses sharing, because the first caller's `now` would decide the cache expiry.
+  const remoteItems =
+    options?.now === undefined
+      ? await coalesce(inflightSearches, cacheKey, fetchImpl, timeoutMs, fetchRemote)
+      : await fetchRemote();
+  if (remoteItems === null) {
+    return {
+      query: trimmed,
+      items: localHits.slice(0, limit),
+      sources: { localCount: localHits.length, remoteCount: 0, remoteStatus: "degraded" },
+    };
+  }
+
+  const merged = mergeUniqueFoods(localHits, remoteItems, limit);
+  return {
+    query: trimmed,
+    items: merged,
+    sources: {
+      localCount: localHits.length,
+      remoteCount: Math.max(0, merged.length - localHits.length),
+      remoteStatus: "ok",
+    },
+  };
+}
+
+type RemoteRequest = { fetchImpl: FetchLike; timeoutMs: number; now: number };
+
+/** Fetches and caches Search-a-licious hits; returns null when the upstream request fails. */
+async function fetchRemoteFoods(
+  trimmed: string,
+  { limit, fetchImpl, timeoutMs, now }: RemoteRequest & { limit: number },
+): Promise<FoodItem[] | null> {
   const controller = new AbortController();
   const timer = setTimeout(() => controller.abort(), timeoutMs);
   const fetchOffHits = async (luceneQuery: string, pageSize: number): Promise<OffProduct[] | null> => {
@@ -218,11 +279,7 @@ export async function searchPolishFoods(
     const luceneQuery = buildOffSearchQuery(trimmed);
     const primaryHits = luceneQuery ? await fetchOffHits(luceneQuery, Math.min(25, Math.max(limit, 20))) : [];
     if (primaryHits === null) {
-      return {
-        query: trimmed,
-        items: localHits.slice(0, limit),
-        sources: { localCount: localHits.length, remoteCount: 0, remoteStatus: "degraded" },
-      };
+      return null;
     }
 
     const collected: OffProduct[] = [...primaryHits];
@@ -251,24 +308,10 @@ export async function searchPolishFoods(
     const remoteItems = rankOffHitsPolishFirst(collected)
       .map(mapOffProductToFoodItem)
       .filter((item): item is FoodItem => item !== null);
-    setCached(searchCache, cacheKey, remoteItems, SEARCH_CACHE_TTL_MS, now);
-
-    const merged = mergeUniqueFoods(localHits, remoteItems, limit);
-    return {
-      query: trimmed,
-      items: merged,
-      sources: {
-        localCount: localHits.length,
-        remoteCount: Math.max(0, merged.length - localHits.length),
-        remoteStatus: "ok",
-      },
-    };
+    setCached(searchCache, trimmed.toLowerCase(), remoteItems, SEARCH_CACHE_TTL_MS, now);
+    return remoteItems;
   } catch {
-    return {
-      query: trimmed,
-      items: localHits.slice(0, limit),
-      sources: { localCount: localHits.length, remoteCount: 0, remoteStatus: "degraded" },
-    };
+    return null;
   } finally {
     clearTimeout(timer);
   }
@@ -300,6 +343,16 @@ export async function lookupPolishBarcode(
     return { barcode: cleanCode, item: cached, remoteStatus: "ok" };
   }
 
+  const fetchRemote = () => fetchRemoteBarcode(cleanCode, { fetchImpl, timeoutMs, now });
+  return options?.now === undefined
+    ? coalesce(inflightBarcodes, cleanCode, fetchImpl, timeoutMs, fetchRemote)
+    : fetchRemote();
+}
+
+async function fetchRemoteBarcode(
+  cleanCode: string,
+  { fetchImpl, timeoutMs, now }: RemoteRequest,
+): Promise<BarcodeLookupResponse> {
   const controller = new AbortController();
   const timer = setTimeout(() => controller.abort(), timeoutMs);
   try {
