@@ -98,6 +98,25 @@ describe("7d and 30d macro compliance", () => {
     assert.equal(c30.kcal.days.length, 30);
   });
 
+  test("dayFlags excludes partial days from EMA & compliance and includes fasting days in EMA only", () => {
+    const entries = [
+      makeEntry("2026-12-18", 2000, 150, 65, 200),
+      makeEntry("2026-12-19", 600, 30, 15, 80), // partial day
+      // 2026-12-20 has 0 entries and is flagged fasting
+    ];
+    const flags = { "2026-12-19": "partial" as const, "2026-12-20": "fasting" as const };
+
+    const ema = computeDailySeriesWithEma(entries, "2026-12-20", 7, 7, flags);
+    // 2026-12-18 (2000) + 2026-12-20 fasting (0) -> 2 loggedDays, avgKcal = 1000; partial 600 kcal excluded!
+    assert.equal(ema.loggedDays, 2);
+    assert.equal(ema.avgKcal, 1000);
+
+    const comp = computeMacroCompliance(entries, targets, "2026-12-20", 7, flags);
+    // Both partial and fasting days are excluded from target compliance -> only 2026-12-18 counts.
+    assert.equal(comp.loggedDays, 1);
+    assert.equal(comp.overallCompliancePct, 100);
+  });
+
   test("property: compliance percentages are always integers within [0, 100]", () => {
     fc.assert(
       fc.property(

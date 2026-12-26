@@ -1,5 +1,8 @@
 import SwiftUI
 import WidgetKit
+#if canImport(ActivityKit)
+import ActivityKit
+#endif
 
 private let dianaAppGroupId = "group.app.diana.calories"
 private let dianaSnapshotKey = "diana_widget_snapshot_json"
@@ -562,10 +565,237 @@ struct DianaTrendWidget: Widget {
   }
 }
 
+#if canImport(ActivityKit)
+@available(iOSApplicationExtension 16.2, *)
+private struct LiveActivityMacroPill: View {
+  let label: String
+  let grams: Int
+  let target: Int
+  let pct: Int
+  let accent: Color
+
+  var body: some View {
+    VStack(alignment: .leading, spacing: 3) {
+      HStack(spacing: 4) {
+        Text(label)
+          .font(.system(size: 11, weight: .bold))
+          .foregroundColor(accent)
+        Spacer(minLength: 2)
+        Text(target > 0 ? "\(grams)/\(target)g" : "\(grams)g")
+          .font(.system(size: 11, weight: .semibold))
+          .foregroundColor(Color(hex: 0xF8FAFC))
+          .monospacedDigit()
+          .lineLimit(1)
+          .minimumScaleFactor(0.8)
+      }
+      GeometryReader { geo in
+        ZStack(alignment: .leading) {
+          Capsule().fill(Color(hex: 0x1E293B))
+          Capsule()
+            .fill(accent)
+            .frame(width: max(0, geo.size.width * CGFloat(min(100, max(0, pct))) / 100.0))
+        }
+      }
+      .frame(height: 5)
+    }
+  }
+}
+
+@available(iOSApplicationExtension 16.2, *)
+private struct DianaLiveActivityLockScreenView: View {
+  let state: DianaLiveActivityAttributes.ContentState
+  let isStale: Bool
+
+  private let emerald = Color(hex: 0x10B981)
+  private let amber = Color(hex: 0xF59E0B)
+  private let rose = Color(hex: 0xF43F5E)
+  private let sky = Color(hex: 0x38BDF8)
+  private let muted = Color(hex: 0x94A3B8)
+
+  private var remaining: Int {
+    state.kcalTarget - state.kcal
+  }
+
+  private var barColor: Color {
+    if isStale { return muted }
+    if state.kcalTarget <= 0 { return emerald }
+    return remaining >= 0 ? emerald : amber
+  }
+
+  private var statusLabel: String {
+    if isStale {
+      return "Yesterday · open Diana"
+    }
+    if state.kcalTarget <= 0 {
+      return "No target"
+    }
+    if remaining >= 0 {
+      return "\(remaining) kcal left"
+    }
+    return "\(abs(remaining)) over"
+  }
+
+  var body: some View {
+    VStack(alignment: .leading, spacing: 10) {
+      HStack(alignment: .firstTextBaseline, spacing: 8) {
+        HStack(spacing: 6) {
+          Circle()
+            .fill(barColor)
+            .frame(width: 8, height: 8)
+          Text("\(state.kcal)")
+            .font(.system(size: 20, weight: .heavy))
+            .foregroundColor(Color(hex: 0xF8FAFC))
+            .monospacedDigit()
+          Text(state.kcalTarget > 0 ? "/ \(state.kcalTarget) kcal" : "kcal")
+            .font(.system(size: 12, weight: .semibold))
+            .foregroundColor(muted)
+            .monospacedDigit()
+        }
+
+        Spacer(minLength: 6)
+
+        Text(statusLabel)
+          .font(.system(size: 11, weight: .bold))
+          .foregroundColor(barColor)
+          .monospacedDigit()
+          .lineLimit(1)
+          .minimumScaleFactor(0.85)
+          .padding(.horizontal, 8)
+          .padding(.vertical, 3)
+          .background(barColor.opacity(0.16))
+          .clipShape(Capsule())
+      }
+
+      GeometryReader { geo in
+        ZStack(alignment: .leading) {
+          Capsule().fill(Color(hex: 0x1E293B))
+          Capsule()
+            .fill(barColor)
+            .frame(width: max(0, geo.size.width * CGFloat(min(1.0, max(0.0, state.kcalProgress)))))
+        }
+      }
+      .frame(height: 6)
+
+      HStack(spacing: 10) {
+        LiveActivityMacroPill(
+          label: "P",
+          grams: state.protein,
+          target: state.proteinTarget,
+          pct: state.proteinPct,
+          accent: rose
+        )
+        LiveActivityMacroPill(
+          label: "F",
+          grams: state.fat,
+          target: state.fatTarget,
+          pct: state.fatPct,
+          accent: amber
+        )
+        LiveActivityMacroPill(
+          label: "C",
+          grams: state.carbs,
+          target: state.carbsTarget,
+          pct: state.carbsPct,
+          accent: sky
+        )
+      }
+    }
+    .padding(.horizontal, 16)
+    .padding(.vertical, 14)
+    .opacity(isStale ? 0.72 : 1.0)
+    .widgetURL(URL(string: "diana://food-log"))
+  }
+}
+
+@available(iOSApplicationExtension 16.2, *)
+struct DianaCaloriesLiveActivity: Widget {
+  var body: some WidgetConfiguration {
+    ActivityConfiguration(for: DianaLiveActivityAttributes.self) { context in
+      DianaLiveActivityLockScreenView(state: context.state, isStale: context.isStale)
+        .activityBackgroundTint(Color(hex: 0x10161F))
+        .activitySystemActionForegroundColor(Color(hex: 0x10B981))
+    } dynamicIsland: { context in
+      let remaining = context.state.kcalTarget - context.state.kcal
+      let barColor: Color = context.isStale
+        ? Color(hex: 0x94A3B8)
+        : (context.state.kcalTarget <= 0 || remaining >= 0 ? Color(hex: 0x10B981) : Color(hex: 0xF59E0B))
+      let trailingLabel: String = context.isStale
+        ? "Stale"
+        : (context.state.kcalTarget <= 0 ? "—" : (remaining >= 0 ? "\(remaining) left" : "\(abs(remaining)) over"))
+      return DynamicIsland {
+        DynamicIslandExpandedRegion(.leading) {
+          VStack(alignment: .leading, spacing: 2) {
+            Text("\(context.state.kcal) kcal")
+              .font(.system(size: 16, weight: .heavy))
+              .foregroundColor(Color(hex: 0xF8FAFC))
+              .monospacedDigit()
+            Text(context.state.kcalTarget > 0 ? "of \(context.state.kcalTarget)" : "No target")
+              .font(.system(size: 11, weight: .semibold))
+              .foregroundColor(Color(hex: 0x94A3B8))
+              .monospacedDigit()
+          }
+        }
+        DynamicIslandExpandedRegion(.trailing) {
+          Text(trailingLabel)
+            .font(.system(size: 12, weight: .bold))
+            .foregroundColor(barColor)
+            .monospacedDigit()
+        }
+        DynamicIslandExpandedRegion(.bottom) {
+          HStack(spacing: 10) {
+            LiveActivityMacroPill(
+              label: "P",
+              grams: context.state.protein,
+              target: context.state.proteinTarget,
+              pct: context.state.proteinPct,
+              accent: Color(hex: 0xF43F5E)
+            )
+            LiveActivityMacroPill(
+              label: "F",
+              grams: context.state.fat,
+              target: context.state.fatTarget,
+              pct: context.state.fatPct,
+              accent: Color(hex: 0xF59E0B)
+            )
+            LiveActivityMacroPill(
+              label: "C",
+              grams: context.state.carbs,
+              target: context.state.carbsTarget,
+              pct: context.state.carbsPct,
+              accent: Color(hex: 0x38BDF8)
+            )
+          }
+          .padding(.top, 4)
+        }
+      } compactLeading: {
+        Text("\(context.state.kcal)")
+          .font(.system(size: 12, weight: .bold))
+          .foregroundColor(barColor)
+          .monospacedDigit()
+      } compactTrailing: {
+        Text("P\(context.state.protein)g")
+          .font(.system(size: 12, weight: .bold))
+          .foregroundColor(Color(hex: 0xF43F5E))
+          .monospacedDigit()
+      } minimal: {
+        Text("\(Int(round(min(1.0, max(0.0, context.state.kcalProgress)) * 100)))%")
+          .font(.system(size: 10, weight: .bold))
+          .foregroundColor(barColor)
+          .monospacedDigit()
+      }
+      .widgetURL(URL(string: "diana://food-log"))
+    }
+  }
+}
+#endif
+
 @main
 struct DianaWidgetBundle: WidgetBundle {
   var body: some Widget {
     DianaWidget()
     DianaTrendWidget()
+    #if canImport(ActivityKit)
+    DianaCaloriesLiveActivity()
+    #endif
   }
 }

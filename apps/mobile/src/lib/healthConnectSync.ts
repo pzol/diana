@@ -6,12 +6,22 @@ import {
   hasWeightPermissions,
   isHealthConnectModuleAvailable,
   openHealthConnectSettings,
+  readBodyFatRecords,
+  readLeanBodyMassRecords,
   readWeightRecords,
   requestWeightPermissions,
   writeWeightRecord,
   type HealthConnectPermissions,
   type HealthConnectSdkStatus,
 } from "../../modules/diana-health-connect";
+import {
+  areBodyFatEntriesEqual,
+  areLeanBodyMassEntriesEqual,
+  mapHealthConnectBodyFatRecords,
+  mapHealthConnectLeanBodyMassRecords,
+  mergeBodyFatEntries,
+  mergeLeanBodyMassEntries,
+} from "./bodyCompositionSync";
 import {
   areWeightEntriesEqual,
   computeHealthConnectReplaceWindow,
@@ -21,7 +31,9 @@ import {
 } from "./weightSync";
 
 export type HealthConnectStatusSnapshot = {
+  isSupportedPlatform: boolean;
   isAndroid: boolean;
+  isIos: boolean;
   moduleAvailable: boolean;
   sdkStatus: HealthConnectSdkStatus;
   permissions: HealthConnectPermissions;
@@ -40,46 +52,67 @@ let syncInFlightDays = 0;
 let syncInFlightRequiresTimestamp = false;
 let lastAutoSyncAttemptMs = 0;
 
+const EMPTY_PERMISSIONS: HealthConnectPermissions = {
+  read: false,
+  write: false,
+  readBodyFat: false,
+  readLeanBodyMass: false,
+};
+
+export function isNativeHealthSyncSupported(): boolean {
+  return (Platform.OS === "android" || Platform.OS === "ios") && isHealthConnectModuleAvailable();
+}
+
 export function isAndroidHealthConnectSupported(): boolean {
-  return Platform.OS === "android" && isHealthConnectModuleAvailable();
+  return isNativeHealthSyncSupported();
 }
 
 export async function getHealthConnectStatus(): Promise<HealthConnectStatusSnapshot> {
   const isAndroid = Platform.OS === "android";
+  const isIos = Platform.OS === "ios";
+  const isSupportedPlatform = isAndroid || isIos;
   const moduleAvailable = isHealthConnectModuleAvailable();
-  if (!isAndroid || !moduleAvailable) {
+  if (!isSupportedPlatform || !moduleAvailable) {
     return {
+      isSupportedPlatform,
       isAndroid,
+      isIos,
       moduleAvailable,
       sdkStatus: "unavailable",
-      permissions: { read: false, write: false },
+      permissions: { ...EMPTY_PERMISSIONS },
     };
   }
 
   const sdkStatus = await getSdkStatus();
   if (sdkStatus !== "available") {
     return {
+      isSupportedPlatform,
       isAndroid,
+      isIos,
       moduleAvailable,
       sdkStatus,
-      permissions: { read: false, write: false },
+      permissions: { ...EMPTY_PERMISSIONS },
     };
   }
 
   try {
     const permissions = await hasWeightPermissions();
     return {
+      isSupportedPlatform,
       isAndroid,
+      isIos,
       moduleAvailable,
       sdkStatus,
       permissions,
     };
   } catch {
     return {
+      isSupportedPlatform,
       isAndroid,
+      isIos,
       moduleAvailable,
       sdkStatus,
-      permissions: { read: false, write: false },
+      permissions: { ...EMPTY_PERMISSIONS },
     };
   }
 }
@@ -89,7 +122,7 @@ export async function requestAndSyncHealthConnect(days = DEFAULT_HEALTH_CONNECT_
   syncResult: HealthConnectSyncResult | null;
 }> {
   if (!isAndroidHealthConnectSupported()) {
-    return { permissions: { read: false, write: false }, syncResult: null };
+    return { permissions: { ...EMPTY_PERMISSIONS }, syncResult: null };
   }
 
   const permissions = await requestWeightPermissions();
@@ -168,7 +201,8 @@ export async function syncHealthConnectWeights(options?: {
       const mapped = mapHealthConnectRecords(rawRecords);
       const replaceWindow = computeHealthConnectReplaceWindow(endDate, requestedDays);
 
-      const prevEntries = getFoodLogStateSnapshot().weightEntries;
+      const prevSnapshot = getFoodLogStateSnapshot();
+      const prevEntries = prevSnapshot.weightEntries;
       const nextEntries = mergeWeightEntries(prevEntries, mapped, { replaceWindow });
       const unchanged = areWeightEntriesEqual(prevEntries, nextEntries);
       const changedCount = unchanged ? 0 : countChangedReadings(prevEntries, nextEntries);
@@ -176,6 +210,52 @@ export async function syncHealthConnectWeights(options?: {
 
       if (!unchanged || syncInFlightRequiresTimestamp) {
         foodLogActions.mergeWeightEntries(mapped, { syncedAt, replaceWindow });
+      }
+
+      // Sync body fat % and lean body mass whenever their permissions are granted.
+      let mappedBodyFat: ReturnType<typeof mapHealthConnectBodyFatRecords> | undefined;
+      if (perms.readBodyFat) {
+        try {
+          const rawBodyFat = await readBodyFatRecords(requestedDays);
+          mappedBodyFat = mapHealthConnectBodyFatRecords(rawBodyFat);
+        } catch {
+          // Non-fatal: keep weight sync successful even if body fat read fails.
+        }
+      }
+
+      let mappedLeanMass: ReturnType<typeof mapHealthConnectLeanBodyMassRecords> | undefined;
+      if (perms.readLeanBodyMass) {
+        try {
+          const rawLeanMass = await readLeanBodyMassRecords(requestedDays);
+          mappedLeanMass = mapHealthConnectLeanBodyMassRecords(rawLeanMass);
+        } catch {
+          // Non-fatal: keep weight sync successful even if lean body mass read fails.
+        }
+      }
+
+      const bodyFatChanged =
+        mappedBodyFat !== undefined &&
+        !areBodyFatEntriesEqual(
+          prevSnapshot.bodyFatEntries,
+          mergeBodyFatEntries(prevSnapshot.bodyFatEntries, mappedBodyFat, { replaceWindow }),
+        );
+      const leanMassChanged =
+        mappedLeanMass !== undefined &&
+        !areLeanBodyMassEntriesEqual(
+          prevSnapshot.leanBodyMassEntries,
+          mergeLeanBodyMassEntries(prevSnapshot.leanBodyMassEntries, mappedLeanMass, { replaceWindow }),
+        );
+
+      if (bodyFatChanged || leanMassChanged) {
+        foodLogActions.mergeBodyCompositionEntries({
+          ...(mappedBodyFat !== undefined
+            ? { bodyFatEntries: mappedBodyFat, replaceBodyFatWindow: replaceWindow }
+            : {}),
+          ...(mappedLeanMass !== undefined
+            ? { leanBodyMassEntries: mappedLeanMass, replaceLeanMassWindow: replaceWindow }
+            : {}),
+          syncedAt,
+        });
       }
 
       return { status: "synced", readingsCount: mapped.length, changedCount, syncedAt };

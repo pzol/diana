@@ -17,7 +17,10 @@ import {
   type RemoteSourceStatus,
   type ServingOption,
 } from "@diana/contracts";
+import { findCustomFoodByBarcode } from "./customBarcodeMatch";
 import { getLocalSqliteFoodStats, lookupLocalSqliteBarcode, searchLocalSqliteFoods } from "./localSqliteFoods";
+
+export { findCustomFoodByBarcode };
 
 const OFF_PL_BASE = "https://pl.openfoodfacts.org";
 const OFF_SEARCH_BASE = "https://search.openfoodfacts.org/search";
@@ -27,7 +30,7 @@ export function resolveApiBaseUrl(): string {
   const configured =
     process.env.EXPO_PUBLIC_API_URL?.trim() ||
     (Constants.expoConfig?.extra as { apiUrl?: string } | undefined)?.apiUrl?.trim() ||
-    "http://localhost:8000";
+    "https://mini2.tail5a0500.ts.net:10000";
 
   if (Platform.OS === "android" && configured.includes("localhost")) {
     return configured.replace("localhost", "10.0.2.2");
@@ -239,9 +242,17 @@ export async function searchRemotePolishFoods(
 
 export async function lookupBarcodePolish(
   barcode: string,
+  options?: { customFoods?: readonly FoodItem[] },
 ): Promise<{ item: FoodItem | null; status: RemoteSourceStatus }> {
   const clean = barcode.replace(/\D/g, "");
   if (clean.length < 4) return { item: null, status: "skipped" };
+
+  if (options?.customFoods && options.customFoods.length > 0) {
+    const customHit = findCustomFoodByBarcode(clean, options.customFoods);
+    if (customHit) {
+      return { item: customHit, status: "ok" };
+    }
+  }
 
   if (Platform.OS !== "web") {
     try {

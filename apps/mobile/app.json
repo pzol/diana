@@ -45,15 +45,18 @@
       ],
       "expo-sqlite",
       "expo-sharing",
+      "expo-web-browser",
       "./plugins/withDianaWidget",
-      "./plugins/withHealthConnect"
+      "./plugins/withHealthConnect",
+      "./plugins/withTailscaleCleartext"
     ],
     "experiments": {
       "typedRoutes": true,
       "reactCompiler": true
     },
     "extra": {
-      "apiUrl": "http://localhost:8000"
+      "apiUrl": "https://mini2.tail5a0500.ts.net:10000",
+      "syncApiUrl": "https://mini2.tail5a0500.ts.net:10000"
     }
   }
 }

@@ -1,5 +1,35 @@
 # Changelog
 
+## Build 35 — unpushed
+
+- Fixed Nutrition Label OCR losing the scanned EAN barcode when switching via the top **Barcode | Label** toggle, and made the **Linked Barcode (EAN)** field always visible in Custom Food.
+- Removed the compact **Quick Plan Another Frequent Meal** bar from the Food Log timeline in favor of the **"What Should I Eat?"** sparkle button, and moved **Partially Logged** / **Fasting Day** toggles to the bottom of the timeline.
+
+- Added on-device **Nutrition Label OCR** scanner for Polish & EU food packaging (iOS Apple Vision + Android ML Kit): scan a nutrition table from **Add Food → Custom** or right from a missing barcode scan to pre-fill per-100 g macros, serving size, and linked EAN barcode for review before saving.
+- Added **"What Should I Eat?"** macro-gap finder (sparkle button in Food Log and Dashboard) suggesting scaled recent/custom foods, saved meals, and Polish staples that best close your remaining calories and protein/fat/carb gaps with 1-tap logging.
+- Added **Partially Logged** and **Fasting Day** day flags on the Food Log timeline so incomplete days are excluded from Dynamic TDEE & averages while confirmed fasts count accurately in Dynamic TDEE & calorie EMA.
+
+## Build 31 — 2026-12-25
+
+- Added 1-tap **Repeat Yesterday** / **Repeat Last [Weekday]** quick-copy cards on empty days in the Food Log timeline with 1-tap Undo.
+- Added **Lock Screen Live Activity** for today's calories and P/F/C macros on both iOS (ActivityKit Lock Screen + Dynamic Island) and Android (live Lock Screen / notification shade progress card), configurable in More & Settings.
+
+## Build 29 — 2026-12-25
+
+- Added a **What's New** popup the first time you open a new build so you can see the latest improvements right away.
+- Added Google Sign-In (OAuth 2.1) for the Diana MCP server so each user signs in with Google and can only access their own nutrition and body-tracking data.
+- Added Apple Health sync on iOS for body weight, body fat %, and lean body mass, plus saving manual weigh-ins back to Apple Health.
+- Fixed iOS keyboard overlap on the **Add Food** search bar and **Add to Meal Plate** button.
+
+- Hardened `@diana/api` for public internet exposure via Tailscale Funnel (`https://mini2.tail5a0500.ts.net:10000`): added per-IP rate limiting (`429`), enforced `SYNC_MAX_BATCH_BYTES` (`413`), tightened CORS under `DIANA_REQUIRE_AUTH=true`, and switched mobile default `apiUrl` & `syncApiUrl` to HTTPS Funnel on `:10000`.
+
+- Added Google Sign-In (`expo-auth-session` + `expo-web-browser`) and server-side Google ID token verification (`POST /api/auth/google`, `GET /api/auth/me`, `POST /api/auth/logout`) that binds `ownerId` to your Google account, enforces per-owner authorization on `/api/sync/*` and `/api/mcp`, and lets additional devices adopt the same canonical `ownerId`.
+- Added OpenTelemetry NDJSON stdout logging & request span tracing in `apps/api`.
+- Added full record-level sync backend (`apps/api` with `@libsql/client` supporting local SQLite and Turso), MCP Streamable HTTP server (`POST /api/mcp`), and Xenia-style mobile sync queue (5 s idle / 60 s max-wait outbox, embedded `mini2` Tailscale URL, delta pull-on-activation, and **Server Sync** card in More & Settings).
+- Added a **More** popup sheet on the Dashboard **Estimated Expenditure (Dynamic TDEE)** card showing daily expenditure data points, a 7-day EMA trend chart (`30D` / `90D` / `ALL`) with optional formula baseline, and recent data point breakdowns.
+- Added Android Health Connect sync for **Body Fat %** (`BodyFatRecord`) and **Muscle / Lean Body Mass** (`LeanBodyMassRecord`), added a tappable 4th **Body Fat %** box (current % + 7-day trend indicator) to the Dashboard **Weight & Trend** card, and added a dedicated **Body Fat % Over Time** graph sheet on tap.
+- Redesigned the Dashboard **Last 7d Macros** card to match the new **Rows** (independent Y-axis per macro with shaded green target bands, compliance pills, and out-of-band indicators) and **Stacked (%)** (100% calorie-weighted split with inside-bar percentages and daily kcal labels) views, plus an interactive selected-day summary and weekday strips.
+
 ## Build 21 — 2026-12-23
 
 - Automatically reset Dashboard and Food Log dates to today whenever the app becomes active.

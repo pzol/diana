@@ -21,5 +21,30 @@ class DianaWidgetModule : Module() {
       DianaTrendWidgetProvider.updateAllWidgets(context)
       true
     }
+
+    Function("isLiveActivitySupported") {
+      val context = appContext.reactContext ?: return@Function false
+      DianaLiveActivityManager.isSupported(context)
+    }
+
+    Function("isLiveActivityActive") {
+      val context = appContext.reactContext ?: return@Function false
+      DianaLiveActivityManager.isActive(context)
+    }
+
+    AsyncFunction("startLiveActivity") { json: String ->
+      val context = appContext.reactContext ?: return@AsyncFunction false
+      DianaLiveActivityManager.start(context, json)
+    }
+
+    AsyncFunction("updateLiveActivity") { json: String ->
+      val context = appContext.reactContext ?: return@AsyncFunction false
+      DianaLiveActivityManager.update(context, json)
+    }
+
+    AsyncFunction("endLiveActivity") {
+      val context = appContext.reactContext ?: return@AsyncFunction false
+      DianaLiveActivityManager.end(context)
+    }
   }
 }

@@ -7,6 +7,7 @@ import {
   formatKcal,
   parseDateKey,
   type DateKey,
+  type DayLogFlag,
   type FoodEntry,
 } from "@diana/contracts";
 import { Card, Heading, Tappable, Text, themedStyles, useColors, radius, space } from "@/ui";
@@ -92,11 +93,13 @@ export function CalorieEmaChart({
   entries,
   endDateKey,
   targetKcal,
+  dayFlags,
   onSelectDate,
 }: {
   entries: readonly FoodEntry[];
   endDateKey: DateKey;
   targetKcal: number;
+  dayFlags?: Readonly<Record<string, DayLogFlag>>;
   onSelectDate?: (date: DateKey) => void;
 }) {
   const st = useSt();
@@ -105,8 +108,8 @@ export function CalorieEmaChart({
   const [chartWidth, setChartWidth] = useState(320);
 
   const trend = useMemo(
-    () => computeDailySeriesWithEma(entries, endDateKey, windowDays, 7),
-    [entries, endDateKey, windowDays],
+    () => computeDailySeriesWithEma(entries, endDateKey, windowDays, 7, dayFlags),
+    [entries, endDateKey, windowDays, dayFlags],
   );
 
   const plotW = Math.max(120, chartWidth - PAD_LEFT - PAD_RIGHT);

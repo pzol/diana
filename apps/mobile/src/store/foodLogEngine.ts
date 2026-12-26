@@ -4,6 +4,7 @@ import {
   computeTotalGrams,
   DEFAULT_DAILY_TARGETS,
   normalizePolish,
+  parseDateKey,
   POLISH_FOOD_STAPLES,
   resolveServing,
   roundKcal,
@@ -11,12 +12,15 @@ import {
   shiftDateKey,
   sumMacros,
   toDateKey,
+  type BodyFatEntry,
   type DailyTargets,
   type DateKey,
+  type DayLogFlag,
   type FoodEntry,
   type FoodItem,
   type GoalPlan,
   type Hour,
+  type LeanBodyMassEntry,
   type Macros,
   type ParsedMacroFactorRow,
   type RecentFood,
@@ -25,6 +29,7 @@ import {
   type ServingOption,
   type WeightEntry,
 } from "@diana/contracts";
+import { mergeBodyFatEntries, mergeLeanBodyMassEntries } from "../lib/bodyCompositionSync";
 import { mergeWeightEntries, roundWeightKg, type WeightReplaceWindow } from "../lib/weightSync";
 
 export type FoodLogState = {
@@ -33,6 +38,7 @@ export type FoodLogState = {
   customFoods: FoodItem[];
   savedMeals: SavedMeal[];
   hiddenMealSignatures: string[];
+  dayFlags: Record<DateKey, DayLogFlag>;
   targets: DailyTargets;
   goalPlan?: GoalPlan;
   timelineStartHour: Hour;
@@ -40,8 +46,11 @@ export type FoodLogState = {
   showAllHours: boolean;
   onlineFoodDbEnabled: boolean;
   weightEntries: WeightEntry[];
+  bodyFatEntries: BodyFatEntry[];
+  leanBodyMassEntries: LeanBodyMassEntry[];
   healthConnectEnabled: boolean;
   healthConnectLastSyncedAt?: string;
+  liveActivityEnabled: boolean;
 };
 
 export const MAX_RECENTS = 100;
@@ -53,13 +62,17 @@ export function createInitialFoodLogState(): FoodLogState {
     customFoods: [],
     savedMeals: [],
     hiddenMealSignatures: [],
+    dayFlags: {},
     targets: { ...DEFAULT_DAILY_TARGETS },
     timelineStartHour: 6,
     timelineEndHour: 23,
     showAllHours: false,
     onlineFoodDbEnabled: true,
     weightEntries: [],
+    bodyFatEntries: [],
+    leanBodyMassEntries: [],
     healthConnectEnabled: false,
+    liveActivityEnabled: false,
   };
 }
 
@@ -427,14 +440,14 @@ function isFutureTarget(targetDate: DateKey, targetHour: Hour, todayKey: DateKey
   return false;
 }
 
-export function copyEntries(
+export function copyEntriesWithIds(
   state: FoodLogState,
   entryIds: readonly string[],
   targetDate: DateKey,
   targetHour: Hour | "keep",
   options?: CopyOptions,
-): FoodLogState {
-  if (entryIds.length === 0) return state;
+): { state: FoodLogState; createdIds: string[] } {
+  if (entryIds.length === 0) return { state, createdIds: [] };
   const toCopy = new Set(entryIds);
   const now = new Date();
   const nowIso = options?.nowIso ?? now.toISOString();
@@ -456,12 +469,25 @@ export function copyEntries(
       loggedAt: nowIso,
     });
   }
-  if (clones.length === 0) return state;
+  if (clones.length === 0) return { state, createdIds: [] };
 
   return {
-    ...state,
-    entries: [...state.entries, ...clones],
+    state: {
+      ...state,
+      entries: [...state.entries, ...clones],
+    },
+    createdIds: clones.map((c) => c.id),
   };
+}
+
+export function copyEntries(
+  state: FoodLogState,
+  entryIds: readonly string[],
+  targetDate: DateKey,
+  targetHour: Hour | "keep",
+  options?: CopyOptions,
+): FoodLogState {
+  return copyEntriesWithIds(state, entryIds, targetDate, targetHour, options).state;
 }
 
 export function copyHour(
@@ -487,14 +513,90 @@ export function moveHour(
   return moveEntries(state, ids, targetDate, targetHour);
 }
 
+export function copyDayWithIds(
+  state: FoodLogState,
+  sourceDate: DateKey,
+  targetDate: DateKey,
+  options?: CopyOptions,
+): { state: FoodLogState; createdIds: string[] } {
+  const ids = state.entries.filter((e) => e.date === sourceDate).map((e) => e.id);
+  return copyEntriesWithIds(state, ids, targetDate, "keep", options);
+}
+
 export function copyDay(
   state: FoodLogState,
   sourceDate: DateKey,
   targetDate: DateKey,
   options?: CopyOptions,
 ): FoodLogState {
-  const ids = state.entries.filter((e) => e.date === sourceDate).map((e) => e.id);
-  return copyEntries(state, ids, targetDate, "keep", options);
+  return copyDayWithIds(state, sourceDate, targetDate, options).state;
+}
+
+const WEEKDAY_NAMES = ["Sunday", "Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday"] as const;
+
+export type RepeatDayOption = {
+  kind: "previous-day" | "last-weekday";
+  sourceDate: DateKey;
+  label: string;
+  shortSourceLabel: string;
+  itemCount: number;
+  totals: Macros;
+};
+
+/**
+ * Computes 1-tap full-day repeat candidates for `targetDate`:
+ * 1) The immediately preceding day (`targetDate - 1d`, e.g. "Repeat Yesterday" / "Repeat Today")
+ * 2) The same weekday one week earlier (`targetDate - 7d`, e.g. "Repeat Last Monday")
+ * Only candidates with at least one logged entry are returned.
+ */
+export function getRepeatDayOptions(state: FoodLogState, targetDate: DateKey, todayDate: DateKey): RepeatDayOption[] {
+  const options: RepeatDayOption[] = [];
+
+  const prevDate = shiftDateKey(targetDate, -1);
+  const prevEntries = state.entries.filter((e) => e.date === prevDate);
+  if (prevEntries.length > 0) {
+    const yesterdayDate = shiftDateKey(todayDate, -1);
+    let label: string;
+    let shortSourceLabel: string;
+    if (prevDate === todayDate) {
+      label = "Repeat Today";
+      shortSourceLabel = "Today";
+    } else if (prevDate === yesterdayDate) {
+      label = "Repeat Yesterday";
+      shortSourceLabel = "Yesterday";
+    } else {
+      label = "Repeat Previous Day";
+      shortSourceLabel = parseDateKey(prevDate).toLocaleDateString("en-GB", {
+        weekday: "short",
+        day: "numeric",
+        month: "short",
+      });
+    }
+    options.push({
+      kind: "previous-day",
+      sourceDate: prevDate,
+      label,
+      shortSourceLabel,
+      itemCount: prevEntries.length,
+      totals: sumMacros(prevEntries),
+    });
+  }
+
+  const lastWeekDate = shiftDateKey(targetDate, -7);
+  const lastWeekEntries = state.entries.filter((e) => e.date === lastWeekDate);
+  if (lastWeekEntries.length > 0) {
+    const weekdayName = WEEKDAY_NAMES[parseDateKey(lastWeekDate).getDay()] ?? "Day";
+    options.push({
+      kind: "last-weekday",
+      sourceDate: lastWeekDate,
+      label: `Repeat Last ${weekdayName}`,
+      shortSourceLabel: `Last ${weekdayName}`,
+      itemCount: lastWeekEntries.length,
+      totals: sumMacros(lastWeekEntries),
+    });
+  }
+
+  return options;
 }
 
 export function saveCustomFood(state: FoodLogState, food: FoodItem): FoodLogState {
@@ -1383,6 +1485,40 @@ export function mergeSyncedWeightEntries(
   };
 }
 
+export function mergeSyncedBodyCompositionEntries(
+  state: FoodLogState,
+  input: {
+    bodyFatEntries?: readonly BodyFatEntry[];
+    leanBodyMassEntries?: readonly LeanBodyMassEntry[];
+    replaceBodyFatWindow?: WeightReplaceWindow;
+    replaceLeanMassWindow?: WeightReplaceWindow;
+    syncedAt?: string;
+  },
+): FoodLogState {
+  return {
+    ...state,
+    ...(input.bodyFatEntries !== undefined
+      ? {
+          bodyFatEntries: mergeBodyFatEntries(
+            state.bodyFatEntries,
+            input.bodyFatEntries,
+            input.replaceBodyFatWindow ? { replaceWindow: input.replaceBodyFatWindow } : undefined,
+          ),
+        }
+      : {}),
+    ...(input.leanBodyMassEntries !== undefined
+      ? {
+          leanBodyMassEntries: mergeLeanBodyMassEntries(
+            state.leanBodyMassEntries,
+            input.leanBodyMassEntries,
+            input.replaceLeanMassWindow ? { replaceWindow: input.replaceLeanMassWindow } : undefined,
+          ),
+        }
+      : {}),
+    ...(input.syncedAt ? { healthConnectLastSyncedAt: input.syncedAt } : {}),
+  };
+}
+
 export function logManualWeight(
   state: FoodLogState,
   input: {
@@ -1418,6 +1554,31 @@ export function setHealthConnectEnabled(state: FoodLogState, enabled: boolean): 
   return {
     ...state,
     healthConnectEnabled: enabled,
+  };
+}
+
+export function setLiveActivityEnabled(state: FoodLogState, enabled: boolean): FoodLogState {
+  return {
+    ...state,
+    liveActivityEnabled: enabled,
+  };
+}
+
+export function setDayFlag(state: FoodLogState, date: DateKey, flag: DayLogFlag | null): FoodLogState {
+  const existing = state.dayFlags[date];
+  if (flag === null) {
+    if (existing === undefined) return state;
+    const next = { ...state.dayFlags };
+    delete next[date];
+    return { ...state, dayFlags: next };
+  }
+  if (existing === flag) return state;
+  return {
+    ...state,
+    dayFlags: {
+      ...state.dayFlags,
+      [date]: flag,
+    },
   };
 }
 

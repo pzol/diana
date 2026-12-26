@@ -1,0 +1,1099 @@
+import assert from "node:assert/strict";
+import { describe, it } from "node:test";
+import {
+  SyncPushRequestSchema,
+  SyncRecordEnvelopeSchema,
+  type BodyFatEntry,
+  type FoodEntry,
+  type FoodItem,
+  type GoalPlan,
+  type LeanBodyMassEntry,
+  type SavedMeal,
+  type SyncPushRequest,
+  type SyncRecordEnvelope,
+  type WeightEntry,
+} from "@diana/contracts";
+import { createInitialFoodLogState, type FoodLogState } from "../../store/foodLogEngine";
+import { diffFoodLogState, hasSyncableUserData, snapshotAllSyncRecords } from "./syncDiff";
+import { applyServerSyncRecords } from "./syncPull";
+import {
+  BACKOFF_STEPS_MS,
+  IDLE_DEBOUNCE_MS,
+  LAST_SERVER_SEQ_KEY,
+  MAX_BATCH_BYTES,
+  MAX_BATCH_RECORDS,
+  MAX_WAIT_MS,
+  OWNER_ID_KEY,
+  SyncEngine,
+  utf8ByteLength,
+} from "./syncEngine";
+import { CHUNK_SIZE, SyncOutboxQueue, type KeyValueStorage } from "./syncQueue";
+
+function createMemoryStorage(): KeyValueStorage & { data: Map<string, string> } {
+  const data = new Map<string, string>();
+  return {
+    data,
+    async getItem(key: string) {
+      return data.get(key) ?? null;
+    },
+    async setItem(key: string, value: string) {
+      data.set(key, value);
+    },
+    async removeItem(key: string) {
+      data.delete(key);
+    },
+    async getAllKeys() {
+      return Array.from(data.keys());
+    },
+  };
+}
+
+function makeCounterId(prefix = "mut"): () => string {
+  let n = 0;
+  return () => {
+    n += 1;
+    return `${prefix}-${n}`;
+  };
+}
+
+function sampleFoodEntry(id: string, kcal = 250): FoodEntry {
+  return {
+    id,
+    date: "2026-12-25",
+    hour: 8,
+    foodId: `food-${id}`,
+    name: `Owsianka ${id}`,
+    source: "polish-staples",
+    servingId: "100g",
+    servingLabel: "100 g",
+    servingGrams: 100,
+    amount: 1,
+    totalGrams: 100,
+    kcal,
+    protein: 10,
+    fat: 5,
+    carbs: 40,
+    loggedAt: "2026-12-25T08:00:00.000Z",
+    status: "eaten",
+  };
+}
+
+function sampleWeightEntry(id: string, weightKg = 78.4): WeightEntry {
+  return {
+    id,
+    date: "2026-12-25",
+    weightKg,
+    recordedAt: "2026-12-25T07:00:00.000Z",
+    source: "manual",
+  };
+}
+
+function sampleBodyFatEntry(id: string, percentage = 16.5): BodyFatEntry {
+  return {
+    id,
+    date: "2026-12-25",
+    percentage,
+    recordedAt: "2026-12-25T07:05:00.000Z",
+    source: "health-connect",
+  };
+}
+
+function sampleLeanMassEntry(id: string, massKg = 65.2): LeanBodyMassEntry {
+  return {
+    id,
+    date: "2026-12-25",
+    massKg,
+    recordedAt: "2026-12-25T07:05:00.000Z",
+    source: "health-connect",
+  };
+}
+
+function sampleCustomFood(id: string): FoodItem {
+  return {
+    id,
+    name: `Custom ${id}`,
+    source: "custom",
+    per100g: { kcal: 200, protein: 20, fat: 5, carbs: 18 },
+    servings: [{ id: "100g", label: "100 g", grams: 100 }],
+    defaultServingId: "100g",
+    defaultAmount: 1,
+  };
+}
+
+function sampleSavedMeal(id: string): SavedMeal {
+  return {
+    id,
+    title: `Meal ${id}`,
+    typicalHour: 8,
+    items: [
+      {
+        id: `item-${id}`,
+        foodId: `food-${id}`,
+        name: `Custom ${id}`,
+        source: "custom",
+        servingId: "100g",
+        servingLabel: "100 g",
+        servingGrams: 100,
+        amount: 1,
+        totalGrams: 100,
+        kcal: 200,
+        protein: 20,
+        fat: 5,
+        carbs: 18,
+      },
+    ],
+    updatedAt: "2026-12-25T08:00:00.000Z",
+  };
+}
+
+function sampleGoalPlan(): GoalPlan {
+  return {
+    currentWeightKg: 80,
+    targetWeightKg: 75,
+    targetDate: "2027-03-05",
+    priority: "high-protein",
+    activityLevel: "moderate",
+    estimatedMaintenanceKcal: 2650,
+    weeklyRateKg: -0.5,
+    dailyDeltaKcal: -550,
+    plannedTargets: { kcal: 2100, protein: 170, fat: 65, carbs: 210 },
+    updatedAt: "2026-12-25T08:00:00.000Z",
+  };
+}
+
+function makeEnvelope(
+  overrides: Partial<SyncRecordEnvelope> & Pick<SyncRecordEnvelope, "entityType" | "recordId" | "mutationId">,
+): SyncRecordEnvelope {
+  const op = overrides.op ?? "upsert";
+  return {
+    ownerId: overrides.ownerId ?? "owner-1",
+    updatedAt: overrides.updatedAt ?? "2026-12-25T08:00:00.000Z",
+    ...(overrides.dateKey ? { dateKey: overrides.dateKey } : {}),
+    ...(op === "upsert" ? { payload: overrides.payload ?? { ok: true } } : {}),
+    ...overrides,
+    op,
+  };
+}
+
+function sleep(ms: number): Promise<void> {
+  return new Promise((resolve) => setTimeout(resolve, ms));
+}
+
+describe("syncDiff", () => {
+  const ownerId = "owner-uuid-1";
+  const nowIso = "2026-12-25T09:00:00.000Z";
+
+  it("returns empty diff for identical or unchanged state", () => {
+    const s1 = createInitialFoodLogState();
+    const s2: FoodLogState = { ...s1, entries: [...s1.entries], targets: { ...s1.targets } };
+    assert.deepEqual(diffFoodLogState(s1, s1, ownerId, nowIso, makeCounterId()), []);
+    assert.deepEqual(diffFoodLogState(s1, s2, ownerId, nowIso, makeCounterId()), []);
+  });
+
+  it("emits upserts, edits, deletes, and singleton changes with ownerId attached", () => {
+    const entry1 = sampleFoodEntry("e1", 300);
+    const entry2 = sampleFoodEntry("e2", 400);
+    const prev: FoodLogState = {
+      ...createInitialFoodLogState(),
+      entries: [entry1, entry2],
+      weightEntries: [sampleWeightEntry("w1", 80)],
+      goalPlan: sampleGoalPlan(),
+    };
+    const next: FoodLogState = {
+      ...prev,
+      // e1 edited, e2 deleted, e3 added
+      entries: [{ ...entry1, kcal: 350 }, sampleFoodEntry("e3", 500)],
+      // weight unchanged
+      bodyFatEntries: [sampleBodyFatEntry("bf1")],
+      leanBodyMassEntries: [sampleLeanMassEntry("lbm1")],
+      savedMeals: [sampleSavedMeal("sm1")],
+      customFoods: [sampleCustomFood("cf1")],
+      targets: { ...prev.targets, kcal: 2100 },
+      goalPlan: undefined,
+      timelineStartHour: 7,
+      hiddenMealSignatures: ["sig-1"],
+    };
+
+    const records = diffFoodLogState(prev, next, ownerId, nowIso, makeCounterId());
+
+    for (const rec of records) {
+      assert.equal(rec.ownerId, ownerId);
+      assert.equal(rec.updatedAt, nowIso);
+      assert.equal(SyncRecordEnvelopeSchema.safeParse(rec).success, true);
+    }
+
+    const byKey = new Map(records.map((r) => [`${r.entityType}:${r.recordId}`, r]));
+    assert.equal(byKey.get("food_entry:e1")?.op, "upsert");
+    assert.equal(byKey.get("food_entry:e1")?.dateKey, "2026-12-25");
+    assert.equal(byKey.get("food_entry:e1")?.payload?.kcal, 350);
+    assert.equal(byKey.get("food_entry:e3")?.op, "upsert");
+    assert.equal(byKey.get("food_entry:e2")?.op, "delete");
+    assert.equal(byKey.get("food_entry:e2")?.payload, undefined);
+    assert.equal(byKey.has("weight_entry:w1"), false);
+    assert.equal(byKey.get("body_fat_entry:bf1")?.op, "upsert");
+    assert.equal(byKey.get("body_fat_entry:bf1")?.dateKey, "2026-12-25");
+    assert.equal(byKey.get("lean_body_mass_entry:lbm1")?.op, "upsert");
+    assert.equal(byKey.get("saved_meal:sm1")?.op, "upsert");
+    assert.equal(byKey.get("custom_food:cf1")?.op, "upsert");
+    assert.equal(byKey.get("daily_targets:singleton")?.op, "upsert");
+    assert.equal(byKey.get("daily_targets:singleton")?.payload?.kcal, 2100);
+    assert.equal(byKey.get("goal_plan:singleton")?.op, "delete");
+    assert.equal(byKey.get("preferences:singleton")?.op, "upsert");
+    assert.equal(byKey.get("preferences:singleton")?.payload?.timelineStartHour, 7);
+    assert.deepEqual(byKey.get("preferences:singleton")?.payload?.hiddenMealSignatures, ["sig-1"]);
+  });
+
+  it("snapshots all syncable records for backfill", () => {
+    const empty = createInitialFoodLogState();
+    assert.equal(hasSyncableUserData(empty), false);
+
+    const populated: FoodLogState = {
+      ...empty,
+      entries: [sampleFoodEntry("e1")],
+      weightEntries: [sampleWeightEntry("w1")],
+      bodyFatEntries: [sampleBodyFatEntry("bf1")],
+      leanBodyMassEntries: [sampleLeanMassEntry("lbm1")],
+      savedMeals: [sampleSavedMeal("sm1")],
+      customFoods: [sampleCustomFood("cf1")],
+      goalPlan: sampleGoalPlan(),
+    };
+    assert.equal(hasSyncableUserData(populated), true);
+
+    const snapshot = snapshotAllSyncRecords(populated, ownerId, nowIso, makeCounterId());
+    assert.equal(snapshot.length, 9);
+    for (const rec of snapshot) {
+      assert.equal(rec.ownerId, ownerId);
+      assert.equal(rec.op, "upsert");
+      assert.equal(SyncRecordEnvelopeSchema.safeParse(rec).success, true);
+    }
+  });
+});
+
+describe("SyncOutboxQueue", () => {
+  it("persists in chunks of 20 and hydrates back cleanly", async () => {
+    const storage = createMemoryStorage();
+    const queue = new SyncOutboxQueue(storage);
+    await queue.hydrate();
+
+    const total = CHUNK_SIZE * 2 + 5;
+    for (let i = 1; i <= total; i += 1) {
+      queue.enqueue(
+        makeEnvelope({
+          entityType: "food_entry",
+          recordId: `e-${i}`,
+          mutationId: `m-${i}`,
+          dateKey: "2026-12-25",
+          payload: { id: `e-${i}`, kcal: i * 10 },
+        }),
+      );
+    }
+    await queue.flushPersistence();
+
+    const indexRaw = storage.data.get("diana.sync.q.index");
+    assert.ok(indexRaw);
+    const chunkIds = JSON.parse(indexRaw) as number[];
+    assert.equal(chunkIds.length, 3);
+
+    const rehydrated = new SyncOutboxQueue(storage);
+    await rehydrated.hydrate();
+    assert.equal(rehydrated.size, total);
+    assert.equal(rehydrated.peekBatch(total)[0]?.recordId, "e-1");
+    assert.equal(rehydrated.peekBatch(total)[total - 1]?.recordId, `e-${total}`);
+
+    await rehydrated.clear();
+    assert.equal(rehydrated.size, 0);
+    assert.equal(storage.data.size, 0);
+  });
+
+  it("coalesces rapid edits by (entityType, recordId) and preserves newer in-flight edits on removeAcked", async () => {
+    const storage = createMemoryStorage();
+    const queue = new SyncOutboxQueue(storage);
+
+    queue.enqueue(
+      makeEnvelope({
+        entityType: "food_entry",
+        recordId: "e-1",
+        mutationId: "m-1",
+        payload: { kcal: 100 },
+      }),
+    );
+    queue.enqueue(
+      makeEnvelope({
+        entityType: "food_entry",
+        recordId: "e-1",
+        mutationId: "m-2",
+        payload: { kcal: 200 },
+      }),
+    );
+    assert.equal(queue.size, 1);
+    assert.equal(queue.peekBatch(10)[0]?.mutationId, "m-2");
+    assert.equal(queue.peekBatch(10)[0]?.payload?.kcal, 200);
+
+    // Simulate m-2 in flight while user edits e-1 again -> m-3
+    const inflightBatch = queue.peekBatch(10);
+    assert.equal(inflightBatch[0]?.mutationId, "m-2");
+
+    queue.enqueue(
+      makeEnvelope({
+        entityType: "food_entry",
+        recordId: "e-1",
+        mutationId: "m-3",
+        payload: { kcal: 300 },
+      }),
+    );
+
+    // Server ACKs m-2: queue MUST keep m-3!
+    const removed = queue.removeAcked(["m-2"]);
+    assert.equal(removed, 0);
+    assert.equal(queue.size, 1);
+    assert.equal(queue.peekBatch(10)[0]?.mutationId, "m-3");
+
+    // Server ACKs m-3: now removed.
+    assert.equal(queue.removeAcked(["m-3"]), 1);
+    assert.equal(queue.size, 0);
+    await queue.flushPersistence();
+  });
+});
+
+describe("SyncEngine", () => {
+  it("exports Xenia-style default timing and batch constants", () => {
+    assert.equal(IDLE_DEBOUNCE_MS, 5_000);
+    assert.equal(MAX_WAIT_MS, 60_000);
+    assert.equal(MAX_BATCH_RECORDS, 50);
+    assert.equal(MAX_BATCH_BYTES, 128 * 1024);
+    assert.deepEqual(BACKOFF_STEPS_MS, [5_000, 15_000, 45_000, 120_000, 300_000]);
+  });
+
+  it("flushes after idle debounce and validates SyncPushRequest contract", async () => {
+    const storage = createMemoryStorage();
+    const sent: SyncPushRequest[] = [];
+    const engine = new SyncEngine({
+      storage,
+      serverUrl: () => "http://100.93.140.117:8000/",
+      syncToken: () => "secret-token",
+      platform: "android",
+      appVersion: "1.0.0",
+      build: 42,
+      randomUUID: makeCounterId("uuid"),
+      idleDebounceMs: 40,
+      maxWaitMs: 300,
+      fetchFn: (async (url, init) => {
+        assert.equal(String(url), "http://100.93.140.117:8000/api/sync/push");
+        const headers = init?.headers as Record<string, string>;
+        assert.equal(headers.Authorization, "Bearer secret-token");
+        const body = JSON.parse(String(init?.body)) as SyncPushRequest;
+        assert.equal(SyncPushRequestSchema.safeParse(body).success, true);
+        sent.push(body);
+        return new Response(
+          JSON.stringify({
+            ok: true,
+            ownerId: body.ownerId,
+            serverSeq: 1,
+            applied: body.records.length,
+            ignoredStale: 0,
+            ackedMutationIds: body.records.map((r) => r.mutationId),
+            serverTime: "2026-12-25T09:00:00.000Z",
+          }),
+          { status: 200, headers: { "Content-Type": "application/json" } },
+        );
+      }) as typeof fetch,
+    });
+
+    await engine.init();
+    engine.enqueue([
+      makeEnvelope({
+        ownerId: engine.getOwnerId(),
+        entityType: "food_entry",
+        recordId: "e-1",
+        mutationId: "m-1",
+      }),
+    ]);
+
+    assert.equal(sent.length, 0);
+    await sleep(90);
+    assert.equal(sent.length, 1);
+    assert.equal(engine.getQueueSize(), 0);
+    assert.equal(engine.getStatus().lastStatus, 200);
+    assert.equal(engine.getStatus().lastSyncedCount, 1);
+    assert.equal(engine.getStatus().lastError, null);
+    engine.dispose();
+  });
+
+  it("flushes within maxWaitMs even under continuous mutations that keep resetting idle debounce", async () => {
+    const storage = createMemoryStorage();
+    let flushCount = 0;
+    const engine = new SyncEngine({
+      storage,
+      serverUrl: () => "http://100.93.140.117:8000",
+      platform: "android",
+      randomUUID: makeCounterId("uuid"),
+      idleDebounceMs: 60,
+      maxWaitMs: 130,
+      fetchFn: (async (_url, init) => {
+        flushCount += 1;
+        const body = JSON.parse(String(init?.body)) as SyncPushRequest;
+        return new Response(
+          JSON.stringify({
+            ok: true,
+            ownerId: body.ownerId,
+            serverSeq: flushCount,
+            applied: body.records.length,
+            ignoredStale: 0,
+            ackedMutationIds: body.records.map((r) => r.mutationId),
+            serverTime: "2026-12-25T09:00:00.000Z",
+          }),
+          { status: 200 },
+        );
+      }) as typeof fetch,
+    });
+
+    await engine.init();
+    // Enqueue every 35ms (less than 60ms idle debounce) over ~175ms (> 130ms maxWaitMs).
+    for (let i = 1; i <= 5; i += 1) {
+      engine.enqueue([
+        makeEnvelope({
+          ownerId: engine.getOwnerId(),
+          entityType: "food_entry",
+          recordId: `e-${i}`,
+          mutationId: `m-${i}`,
+        }),
+      ]);
+      await sleep(35);
+    }
+
+    assert.ok(flushCount >= 1, `expected max-wait flush to fire, got ${flushCount}`);
+    engine.dispose();
+  });
+
+  it("flushes immediately on background and with keepalive on web visibility hidden", async () => {
+    const storage = createMemoryStorage();
+    const calls: { keepalive: boolean | undefined; count: number }[] = [];
+    const engine = new SyncEngine({
+      storage,
+      serverUrl: () => "http://100.93.140.117:8000",
+      platform: "web",
+      randomUUID: makeCounterId("uuid"),
+      idleDebounceMs: 10_000,
+      maxWaitMs: 60_000,
+      fetchFn: (async (_url, init) => {
+        const body = JSON.parse(String(init?.body)) as SyncPushRequest;
+        calls.push({ keepalive: init?.keepalive, count: body.records.length });
+        return new Response(
+          JSON.stringify({
+            ok: true,
+            ownerId: body.ownerId,
+            serverSeq: calls.length,
+            applied: body.records.length,
+            ignoredStale: 0,
+            ackedMutationIds: body.records.map((r) => r.mutationId),
+            serverTime: "2026-12-25T09:00:00.000Z",
+          }),
+          { status: 200 },
+        );
+      }) as typeof fetch,
+    });
+
+    await engine.init();
+    engine.enqueue([
+      makeEnvelope({ ownerId: engine.getOwnerId(), entityType: "food_entry", recordId: "e-bg", mutationId: "m-bg" }),
+    ]);
+    engine.onAppStateChange("background");
+    await sleep(25);
+    assert.equal(calls.length, 1);
+    assert.equal(calls[0]?.keepalive, undefined);
+
+    engine.enqueue([
+      makeEnvelope({ ownerId: engine.getOwnerId(), entityType: "food_entry", recordId: "e-web", mutationId: "m-web" }),
+    ]);
+    engine.onWebVisibilityChange(true);
+    await sleep(25);
+    assert.equal(calls.length, 2);
+    assert.equal(calls[1]?.keepalive, true);
+    engine.dispose();
+  });
+
+  it("backs off on network/5xx errors, resets on recovery, and drops only rejected batch on non-429 4xx", async () => {
+    const storage = createMemoryStorage();
+    let attempt = 0;
+    const engine = new SyncEngine({
+      storage,
+      serverUrl: () => "http://100.93.140.117:8000",
+      platform: "android",
+      randomUUID: makeCounterId("uuid"),
+      idleDebounceMs: 10_000,
+      maxWaitMs: 60_000,
+      backoffStepsMs: [35, 70],
+      fetchFn: (async (_url, init) => {
+        attempt += 1;
+        const body = JSON.parse(String(init?.body)) as SyncPushRequest;
+        if (attempt === 1) {
+          throw new Error("Offline");
+        }
+        if (attempt === 2) {
+          return new Response("Server Busy", { status: 503 });
+        }
+        if (attempt === 3) {
+          return new Response(
+            JSON.stringify({
+              ok: true,
+              ownerId: body.ownerId,
+              serverSeq: 1,
+              applied: body.records.length,
+              ignoredStale: 0,
+              ackedMutationIds: body.records.map((r) => r.mutationId),
+              serverTime: "2026-12-25T09:00:00.000Z",
+            }),
+            { status: 200 },
+          );
+        }
+        return new Response("Invalid record", { status: 400 });
+      }) as typeof fetch,
+    });
+
+    await engine.init();
+    engine.enqueue([
+      makeEnvelope({ ownerId: engine.getOwnerId(), entityType: "food_entry", recordId: "e-1", mutationId: "m-1" }),
+    ]);
+
+    // Attempt 1: network error -> stays queued, backoff scheduled (35ms)
+    await engine.flush();
+    assert.equal(engine.getQueueSize(), 1);
+    assert.equal(engine.getStatus().lastError, "Offline");
+
+    // Wait for attempt 2 (503) and attempt 3 (200) via backoff timers
+    await sleep(160);
+    assert.equal(attempt, 3);
+    assert.equal(engine.getQueueSize(), 0);
+    assert.equal(engine.getStatus().lastError, null);
+    assert.equal(engine.getStatus().lastStatus, 200);
+
+    // Attempt 4: 400 Bad Request -> drops rejected batch and records lastError
+    engine.enqueue([
+      makeEnvelope({ ownerId: engine.getOwnerId(), entityType: "food_entry", recordId: "e-bad", mutationId: "m-bad" }),
+    ]);
+    await engine.flush();
+    assert.equal(engine.getQueueSize(), 0);
+    assert.equal(engine.getStatus().lastStatus, 400);
+    assert.match(engine.getStatus().lastError ?? "", /HTTP 400/);
+    engine.dispose();
+  });
+
+  it("halves oversized batches to stay within 128 KB UTF-8 cap", async () => {
+    const storage = createMemoryStorage();
+    const sentByteSizes: number[] = [];
+    const engine = new SyncEngine({
+      storage,
+      serverUrl: () => "http://100.93.140.117:8000",
+      platform: "android",
+      randomUUID: makeCounterId("uuid"),
+      idleDebounceMs: 10_000,
+      maxWaitMs: 60_000,
+      fetchFn: (async (_url, init) => {
+        const raw = String(init?.body);
+        sentByteSizes.push(utf8ByteLength(raw));
+        const body = JSON.parse(raw) as SyncPushRequest;
+        return new Response(
+          JSON.stringify({
+            ok: true,
+            ownerId: body.ownerId,
+            serverSeq: sentByteSizes.length,
+            applied: body.records.length,
+            ignoredStale: 0,
+            ackedMutationIds: body.records.map((r) => r.mutationId),
+            serverTime: "2026-12-25T09:00:00.000Z",
+          }),
+          { status: 200 },
+        );
+      }) as typeof fetch,
+    });
+
+    await engine.init();
+    const bigBlob = "x".repeat(20_000);
+    const records: SyncRecordEnvelope[] = [];
+    for (let i = 1; i <= 10; i += 1) {
+      records.push(
+        makeEnvelope({
+          ownerId: engine.getOwnerId(),
+          entityType: "food_entry",
+          recordId: `big-${i}`,
+          mutationId: `m-big-${i}`,
+          payload: { blob: bigBlob },
+        }),
+      );
+    }
+    engine.enqueue(records);
+    await engine.flush();
+
+    assert.equal(sentByteSizes.length, 1);
+    assert.ok((sentByteSizes[0] ?? Infinity) <= MAX_BATCH_BYTES);
+    assert.ok(engine.getQueueSize() > 0, "remaining records stay queued for next batch");
+    engine.dispose();
+  });
+
+  it("persists ownerId across restarts and runs maybeInitialBackfill only once", async () => {
+    const storage = createMemoryStorage();
+    const makeEngine = () =>
+      new SyncEngine({
+        storage,
+        serverUrl: () => "http://100.93.140.117:8000",
+        platform: "android",
+        randomUUID: makeCounterId("uuid"),
+        idleDebounceMs: 10_000,
+        maxWaitMs: 60_000,
+        fetchFn: (async () => new Response("{}", { status: 500 })) as typeof fetch,
+      });
+
+    const e1 = makeEngine();
+    await e1.init();
+    const firstOwner = e1.getOwnerId();
+    assert.equal(storage.data.get(OWNER_ID_KEY), firstOwner);
+
+    await e1.maybeInitialBackfill(
+      () => true,
+      (ownerId, nowIso, makeId) => [
+        makeEnvelope({ ownerId, updatedAt: nowIso, entityType: "food_entry", recordId: "bf-1", mutationId: makeId() }),
+      ],
+    );
+    assert.equal(e1.getQueueSize(), 1);
+    await e1.waitForStorage();
+    e1.dispose();
+
+    const e2 = makeEngine();
+    await e2.init();
+    assert.equal(e2.getOwnerId(), firstOwner);
+    assert.equal(e2.getQueueSize(), 1);
+
+    let backfillCalledAgain = false;
+    await e2.maybeInitialBackfill(
+      () => true,
+      () => {
+        backfillCalledAgain = true;
+        return [];
+      },
+    );
+    assert.equal(backfillCalledAgain, false);
+    e2.dispose();
+  });
+
+  it("retains queued records on 401/404 and isolates a single bad record on 400", async () => {
+    const storage = createMemoryStorage();
+    let mode: "401" | "split-400" = "401";
+    const accepted: string[] = [];
+
+    const engine = new SyncEngine({
+      storage,
+      serverUrl: () => "http://100.93.140.117:8000",
+      platform: "android",
+      randomUUID: makeCounterId("uuid"),
+      idleDebounceMs: 10_000,
+      maxWaitMs: 60_000,
+      backoffStepsMs: [10_000],
+      fetchFn: (async (_url, init) => {
+        if (mode === "401") return new Response("Unauthorized", { status: 401 });
+        const body = JSON.parse(String(init?.body)) as SyncPushRequest;
+        if (body.records.some((r) => r.recordId === "bad-rec")) {
+          return new Response("Bad record", { status: 400 });
+        }
+        for (const r of body.records) accepted.push(r.recordId);
+        return new Response(
+          JSON.stringify({
+            ok: true,
+            ownerId: body.ownerId,
+            serverSeq: accepted.length,
+            applied: body.records.length,
+            ignoredStale: 0,
+            ackedMutationIds: body.records.map((r) => r.mutationId),
+            serverTime: "2026-12-25T09:00:00.000Z",
+          }),
+          { status: 200 },
+        );
+      }) as typeof fetch,
+    });
+
+    await engine.init();
+    engine.enqueue([
+      makeEnvelope({ ownerId: engine.getOwnerId(), entityType: "food_entry", recordId: "good-1", mutationId: "m-1" }),
+      makeEnvelope({ ownerId: engine.getOwnerId(), entityType: "food_entry", recordId: "bad-rec", mutationId: "m-2" }),
+      makeEnvelope({ ownerId: engine.getOwnerId(), entityType: "food_entry", recordId: "good-2", mutationId: "m-3" }),
+    ]);
+
+    await engine.flush();
+    assert.equal(engine.getQueueSize(), 3, "401 must never drop queued records");
+
+    mode = "split-400";
+    await engine.flush({ drainAll: true });
+    assert.equal(engine.getQueueSize(), 0);
+    assert.deepEqual(accepted.sort(), ["good-1", "good-2"]);
+    engine.dispose();
+  });
+
+  it("pulls newer server deltas on activation without overwriting pending local edits", async () => {
+    const storage = createMemoryStorage();
+    let localState = createInitialFoodLogState();
+    localState = {
+      ...localState,
+      entries: [
+        {
+          id: "local-pending",
+          date: "2026-12-25",
+          hour: 8,
+          foodId: "f1",
+          name: "Local Edited Oats",
+          source: "custom",
+          servingId: "g",
+          servingLabel: "g",
+          servingGrams: 1,
+          amount: 100,
+          totalGrams: 100,
+          kcal: 400,
+          protein: 20,
+          fat: 10,
+          carbs: 55,
+          loggedAt: "2026-12-25T08:00:00.000Z",
+        },
+      ],
+    };
+
+    const engine = new SyncEngine({
+      storage,
+      serverUrl: () => "http://100.93.140.117:8000",
+      platform: "android",
+      randomUUID: makeCounterId("uuid"),
+      idleDebounceMs: 10_000,
+      maxWaitMs: 60_000,
+      fetchFn: (async (url) => {
+        const u = String(url);
+        if (u.includes("/api/sync/status")) {
+          return new Response(
+            JSON.stringify({
+              ok: true,
+              driver: "sqlite",
+              ownerId: engine.getOwnerId(),
+              serverSeq: 5,
+              totalRecords: 2,
+              countsByType: { food_entry: 2 },
+              lastSyncAt: "2026-12-25T09:00:00.000Z",
+            }),
+            { status: 200 },
+          );
+        }
+        return new Response(
+          JSON.stringify({
+            ownerId: engine.getOwnerId(),
+            serverSeq: 5,
+            hasMore: false,
+            records: [
+              {
+                ownerId: engine.getOwnerId(),
+                entityType: "food_entry",
+                recordId: "local-pending",
+                op: "upsert",
+                dateKey: "2026-12-25",
+                payload: { ...localState.entries[0]!, name: "Stale Server Copy" },
+                clientUpdatedAt: "2026-12-25T07:00:00.000Z",
+                serverSeq: 4,
+                deviceId: "other-dev",
+                updatedAt: "2026-12-25T07:00:00.000Z",
+              },
+              {
+                ownerId: engine.getOwnerId(),
+                entityType: "food_entry",
+                recordId: "from-mcp",
+                op: "upsert",
+                dateKey: "2026-12-25",
+                payload: { ...localState.entries[0]!, id: "from-mcp", name: "MCP Protein Shake", kcal: 220 },
+                clientUpdatedAt: "2026-12-25T09:00:00.000Z",
+                serverSeq: 5,
+                deviceId: "diana-mcp",
+                updatedAt: "2026-12-25T09:00:00.000Z",
+              },
+            ],
+          }),
+          { status: 200 },
+        );
+      }) as typeof fetch,
+    });
+
+    await engine.init();
+    engine.enqueue([
+      makeEnvelope({
+        ownerId: engine.getOwnerId(),
+        entityType: "food_entry",
+        recordId: "local-pending",
+        mutationId: "m-local",
+      }),
+    ]);
+
+    const res = await engine.pullIfNewer((records, pendingKeys) => {
+      const applied = applyServerSyncRecords(localState, records, pendingKeys);
+      localState = applied.state;
+      return applied.appliedCount;
+    });
+
+    assert.equal(res.pulled, 1);
+    assert.equal(res.serverSeq, 5);
+    assert.equal(engine.getLastServerSeq(), 5);
+    assert.equal(localState.entries.find((e) => e.id === "local-pending")?.name, "Local Edited Oats");
+    assert.equal(localState.entries.find((e) => e.id === "from-mcp")?.name, "MCP Protein Shake");
+    engine.dispose();
+  });
+
+  it("adoptAuthenticatedOwner switches ownerId on a second device, rewrites queued records, resets lastServerSeq, and prefers session Bearer token", async () => {
+    const storage = createMemoryStorage();
+    storage.data.set(OWNER_ID_KEY, "device-2-anon-owner");
+    storage.data.set(LAST_SERVER_SEQ_KEY, "12");
+
+    const seenRequests: { url: string; authHeader: string | undefined; pushBody?: SyncPushRequest }[] = [];
+    const engine = new SyncEngine({
+      storage,
+      serverUrl: () => "http://100.93.140.117:8000",
+      syncToken: () => "static-fallback-token",
+      platform: "android",
+      randomUUID: makeCounterId("uuid"),
+      idleDebounceMs: 10_000,
+      maxWaitMs: 60_000,
+      fetchFn: (async (url, init) => {
+        const u = String(url);
+        const headers = init?.headers as Record<string, string> | undefined;
+        const authHeader = headers?.Authorization;
+        if (u.includes("/api/sync/push")) {
+          const body = JSON.parse(String(init?.body)) as SyncPushRequest;
+          seenRequests.push({ url: u, authHeader, pushBody: body });
+          return new Response(
+            JSON.stringify({
+              ok: true,
+              ownerId: body.ownerId,
+              serverSeq: 20,
+              applied: body.records.length,
+              ignoredStale: 0,
+              ackedMutationIds: body.records.map((r) => r.mutationId),
+              serverTime: "2026-12-25T09:10:00.000Z",
+            }),
+            { status: 200 },
+          );
+        }
+        seenRequests.push({ url: u, authHeader });
+        if (u.includes("/api/sync/status")) {
+          return new Response(
+            JSON.stringify({
+              ok: true,
+              driver: "sqlite",
+              ownerId: "canonical-owner-1",
+              serverSeq: 20,
+              totalRecords: 1,
+              countsByType: { food_entry: 1 },
+              lastSyncAt: "2026-12-25T09:10:00.000Z",
+            }),
+            { status: 200 },
+          );
+        }
+        return new Response(
+          JSON.stringify({
+            ownerId: "canonical-owner-1",
+            serverSeq: 20,
+            hasMore: false,
+            records: [],
+          }),
+          { status: 200 },
+        );
+      }) as typeof fetch,
+    });
+
+    await engine.init();
+    assert.equal(engine.getOwnerId(), "device-2-anon-owner");
+    assert.equal(engine.getLastServerSeq(), 12);
+
+    // Enqueue a record under the anonymous owner before signing in.
+    engine.enqueue([
+      makeEnvelope({
+        ownerId: "device-2-anon-owner",
+        entityType: "food_entry",
+        recordId: "e-local",
+        mutationId: "m-local",
+      }),
+    ]);
+
+    const result = await engine.adoptAuthenticatedOwner("canonical-owner-1", "diana_sess_live_token");
+    assert.equal(result.switchedOwner, true);
+    assert.equal(engine.getOwnerId(), "canonical-owner-1");
+    assert.equal(storage.data.get(OWNER_ID_KEY), "canonical-owner-1");
+    assert.equal(engine.getLastServerSeq(), 0);
+    assert.equal(storage.data.get(`${LAST_SERVER_SEQ_KEY}.canonical-owner-1`), "0");
+
+    // Pull should start from sinceSeq=0 using the session Bearer token.
+    await engine.pullIfNewer(() => 0);
+    const statusReq = seenRequests.find((r) => r.url.includes("/api/sync/status"));
+    const pullReq = seenRequests.find((r) => r.url.includes("/api/sync/pull"));
+    assert.equal(statusReq?.authHeader, "Bearer diana_sess_live_token");
+    assert.equal(pullReq?.authHeader, "Bearer diana_sess_live_token");
+    assert.ok(pullReq?.url.includes("ownerId=canonical-owner-1"));
+    assert.ok(pullReq?.url.includes("sinceSeq=0"));
+
+    // Push should use the session Bearer token and send the rewritten ownerId on queued records.
+    await engine.flush({ drainAll: true });
+    const pushReq = seenRequests.find((r) => r.url.includes("/api/sync/push"));
+    assert.equal(pushReq?.authHeader, "Bearer diana_sess_live_token");
+    assert.equal(pushReq?.pushBody?.ownerId, "canonical-owner-1");
+    assert.equal(pushReq?.pushBody?.records[0]?.ownerId, "canonical-owner-1");
+    engine.dispose();
+  });
+
+  it("adoptAuthenticatedOwner preserves lastServerSeq when claiming the same existing ownerId and clearAuthToken keeps local data", async () => {
+    const storage = createMemoryStorage();
+    storage.data.set(OWNER_ID_KEY, "existing-owner-1");
+    storage.data.set(LAST_SERVER_SEQ_KEY, "9");
+
+    const seenAuthHeaders: (string | undefined)[] = [];
+    const engine = new SyncEngine({
+      storage,
+      serverUrl: () => "http://100.93.140.117:8000",
+      platform: "ios",
+      randomUUID: makeCounterId("uuid"),
+      idleDebounceMs: 10_000,
+      maxWaitMs: 60_000,
+      fetchFn: (async (_url, init) => {
+        const headers = init?.headers as Record<string, string> | undefined;
+        seenAuthHeaders.push(headers?.Authorization);
+        const body = JSON.parse(String(init?.body)) as SyncPushRequest;
+        return new Response(
+          JSON.stringify({
+            ok: true,
+            ownerId: body.ownerId,
+            serverSeq: 10,
+            applied: body.records.length,
+            ignoredStale: 0,
+            ackedMutationIds: body.records.map((r) => r.mutationId),
+            serverTime: "2026-12-25T09:15:00.000Z",
+          }),
+          { status: 200 },
+        );
+      }) as typeof fetch,
+    });
+
+    await engine.init();
+    assert.equal(engine.getLastServerSeq(), 9);
+
+    const res = await engine.adoptAuthenticatedOwner("existing-owner-1", "diana_sess_same_owner");
+    assert.equal(res.switchedOwner, false);
+    assert.equal(engine.getLastServerSeq(), 9);
+    assert.equal(storage.data.get(LAST_SERVER_SEQ_KEY), "9");
+
+    engine.enqueue([
+      makeEnvelope({ ownerId: "existing-owner-1", entityType: "food_entry", recordId: "e-1", mutationId: "m-1" }),
+    ]);
+    await engine.flush();
+    assert.equal(seenAuthHeaders[0], "Bearer diana_sess_same_owner");
+
+    // Signing out clears the auth token while preserving ownerId, lastServerSeq, and queued records.
+    engine.enqueue([
+      makeEnvelope({ ownerId: "existing-owner-1", entityType: "food_entry", recordId: "e-2", mutationId: "m-2" }),
+    ]);
+    engine.clearAuthToken();
+    assert.equal(engine.getOwnerId(), "existing-owner-1");
+    assert.equal(engine.getLastServerSeq(), 9);
+    assert.equal(engine.getQueueSize(), 1);
+
+    await engine.flush();
+    assert.equal(seenAuthHeaders[1], undefined);
+    engine.dispose();
+  });
+
+  it("adoptAuthenticatedOwner ignores stale in-flight push ACKs and stale pull cursors from the prior owner epoch", async () => {
+    const storage = createMemoryStorage();
+    storage.data.set(OWNER_ID_KEY, "old-anon-owner");
+
+    let resolveOldPush!: (res: Response) => void;
+    let resolveOldStatus!: (res: Response) => void;
+    let pushCalls = 0;
+
+    const engine = new SyncEngine({
+      storage,
+      serverUrl: () => "http://100.93.140.117:8000",
+      platform: "android",
+      randomUUID: makeCounterId("uuid"),
+      idleDebounceMs: 10_000,
+      maxWaitMs: 60_000,
+      fetchFn: ((url: string | URL | Request, init?: RequestInit) => {
+        const u = String(url);
+        if (u.includes("/api/sync/push")) {
+          pushCalls += 1;
+          if (pushCalls === 1) {
+            return new Promise<Response>((resolve) => {
+              resolveOldPush = resolve;
+            });
+          }
+          const body = JSON.parse(String(init?.body)) as SyncPushRequest;
+          return Promise.resolve(
+            new Response(
+              JSON.stringify({
+                ok: true,
+                ownerId: body.ownerId,
+                serverSeq: 5,
+                applied: body.records.length,
+                ignoredStale: 0,
+                ackedMutationIds: body.records.map((r) => r.mutationId),
+                serverTime: "2026-12-25T09:20:00.000Z",
+              }),
+              { status: 200 },
+            ),
+          );
+        }
+        return new Promise<Response>((resolve) => {
+          resolveOldStatus = resolve;
+        });
+      }) as typeof fetch,
+    });
+
+    await engine.init();
+    engine.enqueue([
+      makeEnvelope({ ownerId: "old-anon-owner", entityType: "food_entry", recordId: "r-1", mutationId: "m-1" }),
+    ]);
+
+    const oldFlush = engine.flush();
+    const oldPull = engine.pullIfNewer(() => 0);
+
+    // Switch owner while both old push and old pull are in flight
+    await engine.adoptAuthenticatedOwner("canonical-owner-2", "diana_sess_new");
+
+    // Resolve the stale old requests
+    resolveOldPush(
+      new Response(
+        JSON.stringify({
+          ok: true,
+          ownerId: "old-anon-owner",
+          serverSeq: 99,
+          applied: 1,
+          ignoredStale: 0,
+          ackedMutationIds: ["m-1"],
+          serverTime: "2026-12-25T09:19:00.000Z",
+        }),
+        { status: 200 },
+      ),
+    );
+    resolveOldStatus(
+      new Response(
+        JSON.stringify({
+          ok: true,
+          driver: "sqlite",
+          ownerId: "old-anon-owner",
+          serverSeq: 500,
+          totalRecords: 10,
+          countsByType: {},
+          lastSyncAt: null,
+        }),
+        { status: 200 },
+      ),
+    );
+
+    await Promise.all([oldFlush, oldPull]);
+
+    // The rewritten record must still be queued and the canonical cursor must remain 0
+    assert.equal(engine.getQueueSize(), 1);
+    assert.equal(engine.getLastServerSeq(), 0);
+
+    // Now a fresh flush delivers it to canonical-owner-2
+    await engine.flush();
+    assert.equal(engine.getQueueSize(), 0);
+    engine.dispose();
+  });
+});

@@ -11,7 +11,21 @@ import {
   type FoodItem,
 } from "@diana/contracts";
 import { lookupBarcodePolish } from "@/lib/foodSearch";
-import { Badge, Button, Card, Icon, Sheet, Text, TextField, themedStyles, useColors, radius, space } from "@/ui";
+import {
+  Badge,
+  Button,
+  Card,
+  Icon,
+  Sheet,
+  Tappable,
+  Text,
+  TextField,
+  themedStyles,
+  useColors,
+  radius,
+  space,
+} from "@/ui";
+import { isNutritionOcrSupported } from "../../../modules/diana-ocr";
 
 const useSt = themedStyles((c) => ({
   body: {
@@ -67,6 +81,25 @@ const useSt = themedStyles((c) => ({
     flexDirection: "row",
     alignItems: "flex-end",
     gap: space.sm,
+  },
+  modeToggle: {
+    flexDirection: "row",
+    backgroundColor: c.surfaceMuted,
+    borderRadius: radius.md,
+    padding: 3,
+    gap: 4,
+  },
+  modeBtn: {
+    flex: 1,
+    minHeight: 34,
+    borderRadius: radius.sm,
+    flexDirection: "row",
+    alignItems: "center",
+    justifyContent: "center",
+    gap: 6,
+  },
+  modeBtnActive: {
+    backgroundColor: c.surface,
   },
 }));
 
@@ -225,8 +258,10 @@ function WebCameraScanner({
 
 type BarcodeScannerSheetProps = {
   visible: boolean;
+  customFoods?: readonly FoodItem[];
   onClose: () => void;
   onFoodFound: (food: FoodItem) => void;
+  onScanNutritionLabel?: (barcode?: string) => void;
 };
 
 export function BarcodeScannerSheet(props: BarcodeScannerSheetProps) {
@@ -234,12 +269,19 @@ export function BarcodeScannerSheet(props: BarcodeScannerSheetProps) {
   return <BarcodeScannerSheetContent {...props} />;
 }
 
-function BarcodeScannerSheetContent({ visible, onClose, onFoodFound }: BarcodeScannerSheetProps) {
+function BarcodeScannerSheetContent({
+  visible,
+  customFoods,
+  onClose,
+  onFoodFound,
+  onScanNutritionLabel,
+}: BarcodeScannerSheetProps) {
   const st = useSt();
   const c = useColors();
   const [permission, requestPermission] = useCameraPermissions();
   const [torch, setTorch] = useState(false);
   const [manualCode, setManualCode] = useState("");
+  const canScanLabel = Boolean(onScanNutritionLabel && isNutritionOcrSupported());
   const [lookupState, setLookupState] = useState<
     | { kind: "idle" }
     | { kind: "loading"; code: string }
@@ -258,26 +300,29 @@ function BarcodeScannerSheetContent({ visible, onClose, onFoodFound }: BarcodeSc
     }
   }, [permission, requestPermission]);
 
-  const performLookup = useCallback(async (rawCode: string) => {
-    const clean = rawCode.replace(/\D/g, "");
-    if (clean.length < 4 || lockedRef.current) return;
-    lockedRef.current = true;
-    setLookupState({ kind: "loading", code: clean });
+  const performLookup = useCallback(
+    async (rawCode: string) => {
+      const clean = rawCode.replace(/\D/g, "");
+      if (clean.length < 4 || lockedRef.current) return;
+      lockedRef.current = true;
+      setLookupState({ kind: "loading", code: clean });
 
-    const res = await lookupBarcodePolish(clean);
-    if (res.item) {
-      setLookupState({ kind: "found", code: clean, food: res.item });
-    } else {
-      setLookupState({
-        kind: "not-found",
-        code: clean,
-        message:
-          res.status === "degraded"
-            ? "Could not reach Polish food database right now."
-            : `No product found for barcode ${clean}.`,
-      });
-    }
-  }, []);
+      const res = await lookupBarcodePolish(clean, { customFoods });
+      if (res.item) {
+        setLookupState({ kind: "found", code: clean, food: res.item });
+      } else {
+        setLookupState({
+          kind: "not-found",
+          code: clean,
+          message:
+            res.status === "degraded"
+              ? "Could not reach Polish food database right now."
+              : `No product found for barcode ${clean}.`,
+        });
+      }
+    },
+    [customFoods],
+  );
 
   const resetScan = () => {
     lockedRef.current = false;
@@ -311,6 +356,35 @@ function BarcodeScannerSheetContent({ visible, onClose, onFoodFound }: BarcodeSc
       }
     >
       <View style={st.body}>
+        {canScanLabel ? (
+          <View style={st.modeToggle}>
+            <View style={[st.modeBtn, st.modeBtnActive]}>
+              <Icon name="barcode" size={16} color="primary" />
+              <Text variant="smallStrong" color="primary">
+                Barcode
+              </Text>
+            </View>
+            <Tappable
+              label="Switch to nutrition label scanner"
+              onPress={() => {
+                const activeCode =
+                  lookupState.kind !== "idle"
+                    ? lookupState.code
+                    : manualCode.replace(/\D/g, "").length >= 4
+                      ? manualCode.replace(/\D/g, "")
+                      : undefined;
+                onScanNutritionLabel?.(activeCode);
+              }}
+              style={st.modeBtn}
+            >
+              <Icon name="camera" size={16} color="textMuted" />
+              <Text variant="smallStrong" color="textMuted">
+                Label
+              </Text>
+            </Tappable>
+          </View>
+        ) : null}
+
         {Platform.OS === "web" ? (
           <WebCameraScanner open={visible} scanning={scannerActive} onScanned={(code) => void performLookup(code)} />
         ) : !permission ? (
@@ -408,7 +482,25 @@ function BarcodeScannerSheetContent({ visible, onClose, onFoodFound }: BarcodeSc
             <Text variant="bodyStrong" color="danger">
               {lookupState.message}
             </Text>
-            <Button title="Scan Again" icon="barcode" variant="outline" size="sm" onPress={resetScan} />
+            <View style={{ flexDirection: "row", gap: space.sm }}>
+              {canScanLabel ? (
+                <Button
+                  title="Scan Nutrition Label"
+                  icon="camera"
+                  size="sm"
+                  style={{ flex: 1 }}
+                  onPress={() => onScanNutritionLabel?.(lookupState.code)}
+                />
+              ) : null}
+              <Button
+                title="Scan Again"
+                icon="barcode"
+                variant="outline"
+                size="sm"
+                style={canScanLabel ? undefined : { flex: 1 }}
+                onPress={resetScan}
+              />
+            </View>
           </Card>
         ) : null}
 

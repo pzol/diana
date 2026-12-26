@@ -1,0 +1,719 @@
+import {
+  SYNC_SCHEMA_VERSION,
+  SyncPullResponseSchema,
+  SyncPushResponseSchema,
+  SyncStatusResponseSchema,
+  type SyncPlatform,
+  type SyncPushRequest,
+  type SyncRecordEnvelope,
+  type SyncServerRecord,
+} from "@diana/contracts";
+import { SyncOutboxQueue, type KeyValueStorage } from "./syncQueue";
+
+export const OWNER_ID_KEY = "diana.sync.ownerId";
+export const DEVICE_ID_KEY = "diana.sync.deviceId";
+export const BACKFILLED_KEY = "diana.sync.backfilled.v1";
+export const LAST_SERVER_SEQ_KEY = "diana.sync.lastServerSeq";
+
+export const IDLE_DEBOUNCE_MS = 5_000;
+export const MAX_WAIT_MS = 60_000;
+export const MAX_BATCH_RECORDS = 50;
+export const MAX_BATCH_BYTES = 128 * 1024;
+export const KEEPALIVE_MAX_BATCH_BYTES = 60 * 1024;
+export const REQUEST_TIMEOUT_MS = 20_000;
+export const BACKOFF_STEPS_MS = [5_000, 15_000, 45_000, 120_000, 300_000] as const;
+
+export type SyncClientStatus = {
+  ownerId: string;
+  deviceId: string;
+  serverUrl: string;
+  queueSize: number;
+  flushing: boolean;
+  pulling: boolean;
+  lastSyncAt: string | null;
+  lastStatus: number | null;
+  lastError: string | null;
+  lastSyncedCount: number;
+  lastPulledCount: number;
+  lastServerSeq: number;
+};
+
+export type SyncEngineOptions = {
+  storage: KeyValueStorage;
+  fetchFn: typeof fetch;
+  serverUrl: () => string;
+  syncToken?: () => string | undefined;
+  platform: SyncPlatform;
+  appVersion?: string;
+  build?: number;
+  randomUUID: () => string;
+  now?: () => number;
+  idleDebounceMs?: number;
+  maxWaitMs?: number;
+  requestTimeoutMs?: number;
+  backoffStepsMs?: readonly number[];
+};
+
+export function utf8ByteLength(str: string): number {
+  let bytes = 0;
+  for (let i = 0; i < str.length; i += 1) {
+    const code = str.charCodeAt(i);
+    if (code < 0x80) bytes += 1;
+    else if (code < 0x800) bytes += 2;
+    else if (code >= 0xd800 && code <= 0xdbff) {
+      bytes += 4;
+      i += 1;
+    } else bytes += 3;
+  }
+  return bytes;
+}
+
+function isPermanentPayloadRejection(status: number): boolean {
+  return status === 400 || status === 413 || status === 422;
+}
+
+/**
+ * Pure, Node-testable Xenia-style mobile sync engine (Spec 0201).
+ * - Holds mutations for `5 s` idle or at most `60 s` before flushing.
+ * - Flushes immediately on app background / web visibility hidden.
+ * - Keeps unsent records on 401/403/404/408/429/5xx/timeouts with exponential backoff;
+ *   splits batches on 400/413/422 to isolate and drop only a malformed single record.
+ * - Supports delta pull-on-activation (`pullIfNewer`) guarded by `lastServerSeq` and `pendingKeys`.
+ */
+export class SyncEngine {
+  private readonly queue: SyncOutboxQueue;
+  private readonly now: () => number;
+  private readonly idleDebounceMs: number;
+  private readonly maxWaitMs: number;
+  private readonly requestTimeoutMs: number;
+  private readonly backoffStepsMs: readonly number[];
+
+  private ownerId: string;
+  private deviceId: string;
+  private authToken: string | null = null;
+  private backfilled = false;
+  private lastServerSeq = 0;
+  private ownerEpoch = 0;
+  private initPromise: Promise<void> | null = null;
+  private initialized = false;
+  private ownerReadFailed = false;
+
+  private idleTimer: ReturnType<typeof setTimeout> | null = null;
+  private maxWaitTimer: ReturnType<typeof setTimeout> | null = null;
+  private backoffTimer: ReturnType<typeof setTimeout> | null = null;
+  private consecutiveFailures = 0;
+  private batchLimitOverride: number | null = null;
+
+  private inflightController: AbortController | null = null;
+  private inflightPromise: Promise<void> | null = null;
+  private pullInflightPromise: Promise<{ pulled: number; serverSeq: number }> | null = null;
+  private flushing = false;
+  private flushingKeepalive = false;
+  private webHidden = false;
+
+  private lastSyncAt: string | null = null;
+  private lastStatus: number | null = null;
+  private lastError: string | null = null;
+  private lastSyncedCount = 0;
+  private lastPulledCount = 0;
+  private pulling = false;
+
+  private listeners = new Set<() => void>();
+  private cachedStatus: SyncClientStatus | null = null;
+
+  constructor(private readonly opts: SyncEngineOptions) {
+    this.now = opts.now ?? (() => Date.now());
+    this.idleDebounceMs = opts.idleDebounceMs ?? IDLE_DEBOUNCE_MS;
+    this.maxWaitMs = opts.maxWaitMs ?? MAX_WAIT_MS;
+    this.requestTimeoutMs = opts.requestTimeoutMs ?? REQUEST_TIMEOUT_MS;
+    this.backoffStepsMs = opts.backoffStepsMs ?? BACKOFF_STEPS_MS;
+    this.queue = new SyncOutboxQueue(opts.storage);
+    this.ownerId = opts.randomUUID();
+    this.deviceId = opts.randomUUID();
+  }
+
+  getOwnerId(): string {
+    return this.ownerId;
+  }
+
+  getDeviceId(): string {
+    return this.deviceId;
+  }
+
+  getQueueSize(): number {
+    return this.queue.size;
+  }
+
+  getLastServerSeq(): number {
+    return this.lastServerSeq;
+  }
+
+  private resolveAuthToken(): string | undefined {
+    return this.authToken ?? this.opts.syncToken?.();
+  }
+
+  setAuthToken(token: string | null): void {
+    const normalized = token?.trim() ?? "";
+    this.authToken = normalized.length > 0 ? normalized : null;
+    this.emitStatus();
+  }
+
+  private lastServerSeqKeyFor(ownerId: string): string {
+    return `${LAST_SERVER_SEQ_KEY}.${ownerId}`;
+  }
+
+  async adoptAuthenticatedOwner(ownerId: string, sessionToken: string): Promise<{ switchedOwner: boolean }> {
+    await this.init();
+    // Bump epoch and cancel/detach any in-flight push or pull from the previous owner so stale
+    // ACKs or pull cursors can never drop rewritten records or advance the canonical owner's cursor.
+    this.ownerEpoch += 1;
+    this.clearAllTimers();
+    if (this.inflightController) {
+      this.inflightController.abort();
+      this.inflightController = null;
+      this.flushing = false;
+      this.flushingKeepalive = false;
+      this.inflightPromise = null;
+    }
+    this.pullInflightPromise = null;
+
+    const normalizedToken = sessionToken.trim();
+    this.authToken = normalizedToken.length > 0 ? normalizedToken : null;
+
+    const switchedOwner = this.ownerId !== ownerId;
+    this.ownerId = ownerId;
+    this.ownerReadFailed = false;
+    await this.opts.storage.setItem(OWNER_ID_KEY, ownerId).catch(() => {});
+    this.queue.rewriteOwnerId(ownerId);
+
+    if (switchedOwner) {
+      const savedOwnerSeq = await this.opts.storage.getItem(this.lastServerSeqKeyFor(ownerId)).catch(() => null);
+      const parsedOwnerSeq = savedOwnerSeq ? Number.parseInt(savedOwnerSeq, 10) : 0;
+      this.lastServerSeq = Number.isFinite(parsedOwnerSeq) && parsedOwnerSeq >= 0 ? parsedOwnerSeq : 0;
+      await this.opts.storage.setItem(this.lastServerSeqKeyFor(ownerId), String(this.lastServerSeq)).catch(() => {});
+    }
+
+    this.consecutiveFailures = 0;
+    this.lastError = null;
+    this.emitStatus();
+    return { switchedOwner };
+  }
+
+  clearAuthToken(): void {
+    this.authToken = null;
+    this.emitStatus();
+  }
+
+  async init(): Promise<void> {
+    if (this.initPromise) return this.initPromise;
+    this.initPromise = (async () => {
+      // Distinguish genuine empty read (null) from storage error so a transient storage failure
+      // never overwrites an existing persisted ownerId or deviceId.
+      try {
+        const storedOwnerId = await this.opts.storage.getItem(OWNER_ID_KEY);
+        if (storedOwnerId) {
+          this.ownerId = storedOwnerId;
+        } else {
+          await this.opts.storage.setItem(OWNER_ID_KEY, this.ownerId).catch(() => {});
+        }
+      } catch {
+        this.ownerReadFailed = true;
+      }
+
+      try {
+        const storedDeviceId = await this.opts.storage.getItem(DEVICE_ID_KEY);
+        if (storedDeviceId) {
+          this.deviceId = storedDeviceId;
+        } else {
+          await this.opts.storage.setItem(DEVICE_ID_KEY, this.deviceId).catch(() => {});
+        }
+      } catch {
+        // Keep in-memory deviceId without overwriting storage.
+      }
+
+      const [storedBackfilled, storedOwnerSeq, legacySeq] = await Promise.all([
+        this.opts.storage.getItem(BACKFILLED_KEY).catch(() => null),
+        this.opts.storage.getItem(this.lastServerSeqKeyFor(this.ownerId)).catch(() => null),
+        this.opts.storage.getItem(LAST_SERVER_SEQ_KEY).catch(() => null),
+      ]);
+
+      this.backfilled = storedBackfilled === "1";
+      const seqRaw = storedOwnerSeq ?? legacySeq;
+      if (seqRaw) {
+        const parsedSeq = Number.parseInt(seqRaw, 10);
+        if (Number.isFinite(parsedSeq) && parsedSeq >= 0) {
+          this.lastServerSeq = parsedSeq;
+        }
+      }
+
+      await this.queue.hydrate();
+      // Normalize ownerId AFTER hydration so both pre-init in-memory records and disk-loaded
+      // records match the authoritative ownerId.
+      if (!this.ownerReadFailed) {
+        this.queue.rewriteOwnerId(this.ownerId);
+      }
+
+      this.initialized = true;
+      this.emitStatus();
+
+      if (this.queue.size > 0 && !this.flushing && this.backoffTimer === null) {
+        this.scheduleFlush();
+      }
+    })();
+    return this.initPromise;
+  }
+
+  enqueue(records: readonly SyncRecordEnvelope[]): void {
+    if (records.length === 0) return;
+    this.queue.enqueueMany(records);
+    this.emitStatus();
+    if (this.backoffTimer === null) {
+      this.scheduleFlush();
+    }
+  }
+
+  async maybeInitialBackfill(
+    getHasData: () => boolean,
+    buildRecords: (ownerId: string, nowIso: string, makeMutationId: () => string) => SyncRecordEnvelope[],
+  ): Promise<void> {
+    await this.init();
+    if (this.backfilled || !getHasData()) return;
+
+    const nowIso = new Date(this.now()).toISOString();
+    const records = buildRecords(this.ownerId, nowIso, this.opts.randomUUID);
+    if (records.length > 0) {
+      this.enqueue(records);
+    }
+    this.backfilled = true;
+    await this.opts.storage.setItem(BACKFILLED_KEY, "1").catch(() => {});
+    this.emitStatus();
+  }
+
+  onAppStateChange(state: "active" | "background" | "inactive"): void {
+    if (state === "background") {
+      this.clearAllTimers();
+      void this.flush();
+    } else if (state === "active") {
+      if (this.queue.size > 0 && !this.flushing && this.backoffTimer === null) {
+        this.scheduleFlush();
+      }
+    }
+  }
+
+  onWebVisibilityChange(hidden: boolean): void {
+    this.webHidden = hidden;
+    if (hidden) {
+      this.clearAllTimers();
+      void this.flush({ keepalive: true });
+    } else if (this.queue.size > 0 && !this.flushing && this.backoffTimer === null) {
+      this.scheduleFlush();
+    }
+  }
+
+  private scheduleFlush(): void {
+    if (this.idleTimer !== null) {
+      clearTimeout(this.idleTimer);
+    }
+    this.idleTimer = setTimeout(() => {
+      this.clearFlushTimers();
+      void this.flush();
+    }, this.idleDebounceMs);
+
+    if (this.maxWaitTimer === null) {
+      this.maxWaitTimer = setTimeout(() => {
+        this.clearFlushTimers();
+        void this.flush();
+      }, this.maxWaitMs);
+    }
+  }
+
+  private scheduleBackoff(): void {
+    this.clearAllTimers();
+    this.consecutiveFailures += 1;
+    const stepIndex = Math.min(this.consecutiveFailures - 1, this.backoffStepsMs.length - 1);
+    const delayMs = this.backoffStepsMs[stepIndex] ?? BACKOFF_STEPS_MS[BACKOFF_STEPS_MS.length - 1];
+    this.backoffTimer = setTimeout(() => {
+      this.backoffTimer = null;
+      void this.flush();
+    }, delayMs);
+  }
+
+  private clearFlushTimers(): void {
+    if (this.idleTimer !== null) {
+      clearTimeout(this.idleTimer);
+      this.idleTimer = null;
+    }
+    if (this.maxWaitTimer !== null) {
+      clearTimeout(this.maxWaitTimer);
+      this.maxWaitTimer = null;
+    }
+  }
+
+  private clearAllTimers(): void {
+    this.clearFlushTimers();
+    if (this.backoffTimer !== null) {
+      clearTimeout(this.backoffTimer);
+      this.backoffTimer = null;
+    }
+  }
+
+  private fitBatchToCap(
+    baseBody: Omit<SyncPushRequest, "records">,
+    candidates: SyncRecordEnvelope[],
+    maxBytes: number,
+  ): { records: SyncRecordEnvelope[]; serialized: string } {
+    let count = candidates.length;
+    while (count > 1) {
+      const slice = candidates.slice(0, count);
+      const serialized = JSON.stringify({ ...baseBody, records: slice });
+      if (utf8ByteLength(serialized) <= maxBytes) {
+        return { records: slice, serialized };
+      }
+      count = Math.max(1, Math.floor(count / 2));
+    }
+    const single = candidates.slice(0, 1);
+    return { records: single, serialized: JSON.stringify({ ...baseBody, records: single }) };
+  }
+
+  private async fetchWithTimeout(url: string, init: RequestInit, parentController: AbortController): Promise<Response> {
+    let timedOut = false;
+    const timer = setTimeout(() => {
+      timedOut = true;
+      parentController.abort();
+    }, this.requestTimeoutMs);
+    try {
+      return await this.opts.fetchFn(url, { ...init, signal: parentController.signal });
+    } catch (err) {
+      if (timedOut) {
+        throw new Error(`Sync request timed out after ${this.requestTimeoutMs}ms`);
+      }
+      throw err;
+    } finally {
+      clearTimeout(timer);
+    }
+  }
+
+  async flush(opts: { keepalive?: boolean; drainAll?: boolean } = {}): Promise<void> {
+    if (!opts.keepalive && !this.initialized) {
+      await this.init();
+    }
+    if (this.ownerReadFailed) {
+      this.lastError = "Storage error reading ownerId; sync paused to protect identity";
+      this.emitStatus();
+      return;
+    }
+
+    if (this.flushing) {
+      if (opts.keepalive && !this.flushingKeepalive) {
+        this.inflightController?.abort();
+        this.inflightController = null;
+        this.flushing = false;
+        this.flushingKeepalive = false;
+      } else {
+        await this.inflightPromise;
+        if (opts.drainAll && this.queue.size > 0 && this.consecutiveFailures === 0) {
+          return this.flush(opts);
+        }
+        return;
+      }
+    }
+
+    this.clearAllTimers();
+    if (this.queue.size === 0) return;
+
+    const maxBytes = opts.keepalive ? KEEPALIVE_MAX_BATCH_BYTES : MAX_BATCH_BYTES;
+    const flushEpoch = this.ownerEpoch;
+
+    const run = (async () => {
+      let shouldScheduleNext = false;
+      let shouldBackoff = false;
+      let totalAcked = 0;
+
+      while (this.queue.size > 0) {
+        const batchCap = this.batchLimitOverride ?? MAX_BATCH_RECORDS;
+        const candidates = this.queue.peekBatch(batchCap);
+        if (candidates.length === 0) break;
+
+        const controller = new AbortController();
+        this.inflightController = controller;
+        this.flushing = true;
+        this.flushingKeepalive = Boolean(opts.keepalive);
+        this.emitStatus();
+
+        let batchSucceeded = false;
+        let retrySplitImmediately = false;
+
+        try {
+          const baseBody: Omit<SyncPushRequest, "records"> = {
+            schemaVersion: SYNC_SCHEMA_VERSION,
+            ownerId: this.ownerId,
+            deviceId: this.deviceId,
+            platform: this.opts.platform,
+            ...(this.opts.appVersion ? { appVersion: this.opts.appVersion } : {}),
+            ...(this.opts.build ? { build: this.opts.build } : {}),
+          };
+
+          const { records, serialized } = this.fitBatchToCap(baseBody, candidates, maxBytes);
+          const endpoint = `${this.opts.serverUrl().replace(/\/+$/, "")}/api/sync/push`;
+          const token = this.resolveAuthToken();
+
+          const res = await this.fetchWithTimeout(
+            endpoint,
+            {
+              method: "POST",
+              headers: {
+                "Content-Type": "application/json",
+                ...(token ? { Authorization: `Bearer ${token}` } : {}),
+              },
+              body: serialized,
+              ...(opts.keepalive ? { keepalive: true } : {}),
+            },
+            controller,
+          );
+
+          if (controller.signal.aborted || flushEpoch !== this.ownerEpoch) break;
+
+          this.lastStatus = res.status;
+
+          if (res.ok) {
+            let json: unknown;
+            try {
+              json = await res.json();
+            } catch {
+              json = null;
+            }
+            const parsed = SyncPushResponseSchema.safeParse(json);
+            if (parsed.success) {
+              this.queue.removeAcked(parsed.data.ackedMutationIds);
+              this.consecutiveFailures = 0;
+              this.batchLimitOverride = null;
+              this.lastError = null;
+              this.lastSyncAt = new Date(this.now()).toISOString();
+              totalAcked += parsed.data.ackedMutationIds.length;
+              this.lastSyncedCount = totalAcked;
+              batchSucceeded = true;
+              shouldScheduleNext = true;
+            } else {
+              this.lastError = "Invalid sync response";
+              shouldBackoff = true;
+            }
+          } else if (isPermanentPayloadRejection(res.status)) {
+            const detail = await res.text().catch(() => "");
+            this.lastError = detail.trim()
+              ? `HTTP ${res.status}: ${detail.trim().slice(0, 160)}`
+              : `HTTP ${res.status}`;
+            if (records.length > 1) {
+              // Isolate the bad record instead of discarding up to 49 valid siblings.
+              this.batchLimitOverride = Math.max(1, Math.floor(records.length / 2));
+              retrySplitImmediately = true;
+            } else {
+              // Single record rejected as unprocessable: drop only this record so it doesn't wedge the queue.
+              this.queue.removeAcked(records.map((r) => r.mutationId));
+              this.batchLimitOverride = null;
+              this.consecutiveFailures = 0;
+              shouldScheduleNext = true;
+            }
+          } else {
+            // 401, 403, 404, 408, 429, 5xx: keep all unsent records and back off!
+            this.lastError = `HTTP ${res.status}`;
+            shouldBackoff = true;
+          }
+        } catch (err) {
+          const message = err instanceof Error ? err.message : "Network error";
+          if (controller.signal.aborted && !message.includes("timed out")) {
+            break;
+          }
+          this.lastError = message;
+          shouldBackoff = true;
+        } finally {
+          if (this.inflightController === controller) {
+            this.inflightController = null;
+            this.flushing = false;
+            this.flushingKeepalive = false;
+            this.inflightPromise = null;
+          }
+          this.emitStatus();
+        }
+
+        if (retrySplitImmediately && !opts.keepalive) {
+          continue;
+        }
+        if (shouldBackoff) {
+          break;
+        }
+        if (opts.drainAll && (batchSucceeded || shouldScheduleNext) && this.queue.size > 0) {
+          continue;
+        }
+        break;
+      }
+
+      if (shouldBackoff && this.queue.size > 0 && !opts.keepalive) {
+        this.scheduleBackoff();
+      } else if (shouldScheduleNext && this.queue.size > 0 && (!opts.keepalive || !this.webHidden)) {
+        this.scheduleFlush();
+      }
+    })();
+
+    this.inflightPromise = run;
+    await run;
+  }
+
+  /**
+   * Checks the server on app activation; if the server has a newer `serverSeq` for this owner,
+   * pulls all delta pages since `lastServerSeq` and passes them + current `pendingKeys` to `applyRecords`.
+   */
+  async pullIfNewer(
+    applyRecords: (records: readonly SyncServerRecord[], pendingKeys: ReadonlySet<string>) => number,
+  ): Promise<{ pulled: number; serverSeq: number }> {
+    await this.init();
+    if (this.ownerReadFailed) {
+      return { pulled: 0, serverSeq: this.lastServerSeq };
+    }
+    if (this.pullInflightPromise) {
+      return this.pullInflightPromise;
+    }
+
+    const pullEpoch = this.ownerEpoch;
+    const pullOwnerId = this.ownerId;
+    const task = (async (): Promise<{ pulled: number; serverSeq: number }> => {
+      const baseUrl = this.opts.serverUrl().replace(/\/+$/, "");
+      const token = this.resolveAuthToken();
+      const headers: Record<string, string> = {
+        ...(token ? { Authorization: `Bearer ${token}` } : {}),
+      };
+
+      const statusController = new AbortController();
+      this.pulling = true;
+      this.emitStatus();
+      try {
+        const statusUrl = `${baseUrl}/api/sync/status?ownerId=${encodeURIComponent(pullOwnerId)}`;
+        const statusRes = await this.fetchWithTimeout(statusUrl, { method: "GET", headers }, statusController);
+        if (pullEpoch !== this.ownerEpoch) return { pulled: 0, serverSeq: this.lastServerSeq };
+        this.lastStatus = statusRes.status;
+        if (!statusRes.ok) {
+          this.lastError = `Pull status HTTP ${statusRes.status}`;
+          return { pulled: 0, serverSeq: this.lastServerSeq };
+        }
+        const parsedStatus = SyncStatusResponseSchema.safeParse(await statusRes.json().catch(() => null));
+        if (!parsedStatus.success || pullEpoch !== this.ownerEpoch) {
+          return { pulled: 0, serverSeq: this.lastServerSeq };
+        }
+        this.lastError = null;
+        if (parsedStatus.data.serverSeq <= this.lastServerSeq) {
+          this.lastPulledCount = 0;
+          this.lastSyncAt = new Date(this.now()).toISOString();
+          return { pulled: 0, serverSeq: this.lastServerSeq };
+        }
+
+        let cursor = this.lastServerSeq;
+        let hasMore = true;
+        const collected: SyncServerRecord[] = [];
+        let pages = 0;
+
+        while (hasMore && pages < 50) {
+          if (pullEpoch !== this.ownerEpoch) return { pulled: 0, serverSeq: this.lastServerSeq };
+          pages += 1;
+          const pullController = new AbortController();
+          const pullUrl = `${baseUrl}/api/sync/pull?ownerId=${encodeURIComponent(pullOwnerId)}&sinceSeq=${cursor}&limit=500`;
+          const pullRes = await this.fetchWithTimeout(pullUrl, { method: "GET", headers }, pullController);
+          if (!pullRes.ok || pullEpoch !== this.ownerEpoch) break;
+
+          const parsedPull = SyncPullResponseSchema.safeParse(await pullRes.json().catch(() => null));
+          if (!parsedPull.success || pullEpoch !== this.ownerEpoch) break;
+
+          collected.push(...parsedPull.data.records);
+          if (parsedPull.data.serverSeq > cursor) {
+            cursor = parsedPull.data.serverSeq;
+          } else if (parsedPull.data.hasMore) {
+            break;
+          }
+          hasMore = parsedPull.data.hasMore;
+        }
+
+        if (pullEpoch !== this.ownerEpoch) {
+          return { pulled: 0, serverSeq: this.lastServerSeq };
+        }
+
+        const appliedCount = collected.length > 0 ? applyRecords(collected, this.queue.getPendingKeys()) : 0;
+
+        if (cursor > this.lastServerSeq) {
+          this.lastServerSeq = cursor;
+          await this.opts.storage.setItem(this.lastServerSeqKeyFor(pullOwnerId), String(cursor)).catch(() => {});
+        }
+        this.lastPulledCount = appliedCount;
+        this.lastSyncAt = new Date(this.now()).toISOString();
+        return { pulled: appliedCount, serverSeq: this.lastServerSeq };
+      } catch (err) {
+        if (pullEpoch === this.ownerEpoch) {
+          this.lastError = err instanceof Error ? err.message : "Pull failed";
+        }
+        return { pulled: 0, serverSeq: this.lastServerSeq };
+      } finally {
+        if (pullEpoch === this.ownerEpoch) {
+          this.pulling = false;
+          this.emitStatus();
+        }
+      }
+    })();
+
+    this.pullInflightPromise = task;
+    try {
+      return await task;
+    } finally {
+      if (this.pullInflightPromise === task) {
+        this.pullInflightPromise = null;
+      }
+    }
+  }
+
+  getStatus(): SyncClientStatus {
+    if (!this.cachedStatus) {
+      this.cachedStatus = {
+        ownerId: this.ownerId,
+        deviceId: this.deviceId,
+        serverUrl: this.opts.serverUrl().replace(/\/+$/, ""),
+        queueSize: this.queue.size,
+        flushing: this.flushing,
+        pulling: this.pulling,
+        lastSyncAt: this.lastSyncAt,
+        lastStatus: this.lastStatus,
+        lastError: this.lastError,
+        lastSyncedCount: this.lastSyncedCount,
+        lastPulledCount: this.lastPulledCount,
+        lastServerSeq: this.lastServerSeq,
+      };
+    }
+    return this.cachedStatus;
+  }
+
+  subscribe(listener: () => void): () => void {
+    this.listeners.add(listener);
+    return () => {
+      this.listeners.delete(listener);
+    };
+  }
+
+  private emitStatus(): void {
+    this.cachedStatus = null;
+    if (this.listeners.size > 0) {
+      for (const listener of this.listeners) {
+        listener();
+      }
+    }
+  }
+
+  async waitForStorage(): Promise<void> {
+    await this.queue.flushPersistence();
+  }
+
+  dispose(): void {
+    this.clearAllTimers();
+    if (this.inflightController) {
+      this.inflightController.abort();
+      this.inflightController = null;
+    }
+    this.flushing = false;
+    this.flushingKeepalive = false;
+    this.inflightPromise = null;
+  }
+}

@@ -1,0 +1,106 @@
+import { NextResponse } from "next/server";
+import { corsHeadersForRequest } from "./cors";
+
+export interface RateLimitRule {
+  maxRequests: number;
+  windowMs: number;
+}
+
+export type RateLimitBucket = "auth" | "sync" | "foods" | "mcp";
+
+export const RATE_LIMIT_RULES: Record<RateLimitBucket, RateLimitRule> = {
+  auth: { maxRequests: 20, windowMs: 60_000 },
+  sync: { maxRequests: 120, windowMs: 60_000 },
+  foods: { maxRequests: 60, windowMs: 60_000 },
+  mcp: { maxRequests: 60, windowMs: 60_000 },
+};
+
+interface CounterEntry {
+  count: number;
+  resetAtMs: number;
+}
+
+const MAX_TRACKED_KEYS = 5_000;
+const counters = new Map<string, CounterEntry>();
+
+export function resetRateLimiterForTests(): void {
+  counters.clear();
+}
+
+export function extractClientIp(request: Request): string {
+  const xff = request.headers.get("x-forwarded-for");
+  if (xff) {
+    const first = xff.split(",")[0]?.trim();
+    if (first) return first;
+  }
+  const realIp = request.headers.get("x-real-ip")?.trim();
+  if (realIp) return realIp;
+  const cfIp = request.headers.get("cf-connecting-ip")?.trim();
+  if (cfIp) return cfIp;
+  return "local";
+}
+
+function pruneExpired(nowMs: number): void {
+  if (counters.size < MAX_TRACKED_KEYS) return;
+  for (const [key, entry] of counters) {
+    if (entry.resetAtMs <= nowMs) {
+      counters.delete(key);
+    }
+  }
+  // If still over cap after pruning expired entries, evict oldest entries.
+  if (counters.size >= MAX_TRACKED_KEYS) {
+    const excess = counters.size - Math.floor(MAX_TRACKED_KEYS / 2);
+    let removed = 0;
+    for (const key of counters.keys()) {
+      counters.delete(key);
+      removed += 1;
+      if (removed >= excess) break;
+    }
+  }
+}
+
+export type RateLimitCheckResult = { allowed: true } | { allowed: false; retryAfterSec: number };
+
+export function checkRateLimit(
+  request: Request,
+  bucket: RateLimitBucket,
+  opts?: { rule?: RateLimitRule; nowMs?: number },
+): RateLimitCheckResult {
+  if (process.env.DIANA_DISABLE_RATE_LIMIT === "true") {
+    return { allowed: true };
+  }
+
+  const rule = opts?.rule ?? RATE_LIMIT_RULES[bucket];
+  const nowMs = opts?.nowMs ?? Date.now();
+  const ip = extractClientIp(request);
+  const key = `${bucket}:${ip}`;
+
+  pruneExpired(nowMs);
+
+  const existing = counters.get(key);
+  if (!existing || existing.resetAtMs <= nowMs) {
+    counters.set(key, { count: 1, resetAtMs: nowMs + rule.windowMs });
+    return { allowed: true };
+  }
+
+  if (existing.count >= rule.maxRequests) {
+    const retryAfterSec = Math.max(1, Math.ceil((existing.resetAtMs - nowMs) / 1000));
+    return { allowed: false, retryAfterSec };
+  }
+
+  existing.count += 1;
+  return { allowed: true };
+}
+
+export function rateLimitedResponse(retryAfterSec: number, request?: Request): NextResponse {
+  return NextResponse.json(
+    { ok: false, error: "Too many requests. Please slow down and try again." },
+    {
+      status: 429,
+      headers: {
+        ...corsHeadersForRequest(request),
+        "Retry-After": String(retryAfterSec),
+      },
+    },
+  );
+}

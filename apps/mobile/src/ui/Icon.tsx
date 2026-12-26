@@ -23,6 +23,7 @@ const ICONS = {
   chevronDown: "chevron-down",
   search: "magnify",
   barcode: "barcode-scan",
+  camera: "camera-outline",
   bolt: "lightning-bolt",
   history: "history",
   copy: "content-copy",

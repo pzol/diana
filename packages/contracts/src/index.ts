@@ -1,4 +1,6 @@
+export * from "./auth";
 export * from "./schemas";
+export * from "./sync";
 export * from "./nutrition";
 export * from "./analytics";
 export * from "./polishText";
@@ -7,3 +9,4 @@ export * from "./offSearch";
 export * from "./goalPlanner";
 export * from "./macroFactorCsv";
 export * from "./tdee";
+export * from "./nutritionLabelOcr";

@@ -1,0 +1,98 @@
+import assert from "node:assert/strict";
+import { describe, test } from "node:test";
+import { POLISH_FOOD_STAPLES, type SavedMeal } from "@diana/contracts";
+import { createInitialFoodLogState, logFoodItem, logQuickAdd, saveMeal, updateTargets } from "./foodLogEngine";
+import { findMacroGapSuggestions } from "./macroGapFinder";
+
+describe("findMacroGapSuggestions", () => {
+  test("recommends high-protein recent foods and saved meals that fit remaining calories", () => {
+    let state = updateTargets(createInitialFoodLogState(), { kcal: 2000, protein: 160, fat: 65, carbs: 195 });
+    // User already ate 1600 kcal with 115g protein -> 400 kcal & 45g protein left.
+    state = logQuickAdd(state, { date: "2026-12-25", hour: 13, kcal: 1600, protein: 115, fat: 55, carbs: 160 }).state;
+
+    // Add a lean high-protein food (skyr or chicken) and a calorie-dense food to recents
+    const leanFood = POLISH_FOOD_STAPLES.find((f) => f.per100g.protein >= 10 && f.per100g.kcal <= 170)!;
+    assert.ok(leanFood);
+    state = logFoodItem(state, { food: leanFood, date: "2026-12-24", hour: 8, amount: 1 }).state;
+
+    const heavyMeal: SavedMeal = {
+      id: "meal-heavy",
+      title: "Giant Pizza",
+      typicalHour: 19,
+      updatedAt: "2026-12-24T19:00:00.000Z",
+      items: [
+        {
+          id: "i1",
+          foodId: "custom-pizza",
+          name: "Pizza",
+          source: "custom",
+          servingId: "g",
+          servingLabel: "g",
+          servingGrams: 1,
+          amount: 400,
+          totalGrams: 400,
+          kcal: 1100,
+          protein: 45,
+          fat: 44,
+          carbs: 130,
+        },
+      ],
+    };
+    const fittingMeal: SavedMeal = {
+      id: "meal-fit",
+      title: "Protein Bowl",
+      typicalHour: 19,
+      updatedAt: "2026-12-24T19:00:00.000Z",
+      items: [
+        {
+          id: "i2",
+          foodId: "custom-bowl",
+          name: "Twaróg + Skyr",
+          source: "custom",
+          servingId: "g",
+          servingLabel: "g",
+          servingGrams: 1,
+          amount: 300,
+          totalGrams: 300,
+          kcal: 340,
+          protein: 44,
+          fat: 6,
+          carbs: 26,
+        },
+      ],
+    };
+    state = saveMeal(saveMeal(state, heavyMeal), fittingMeal);
+
+    const res = findMacroGapSuggestions({ state, date: "2026-12-25", filter: "all", limit: 8 });
+    assert.equal(res.overKcal, false);
+    assert.equal(res.remaining.kcal, 400);
+    assert.equal(res.remaining.protein, 45);
+    assert.ok(res.suggestions.length > 0);
+
+    // Heavy meal (1100 kcal) must be filtered out; fitting saved meal (340 kcal, 44g P) should appear near top
+    assert.ok(!res.suggestions.some((s) => s.title === "Giant Pizza"));
+    assert.ok(res.suggestions.some((s) => s.title === "Protein Bowl"));
+
+    // Meals-only filter returns only saved/frequent meals
+    const mealsOnly = findMacroGapSuggestions({ state, date: "2026-12-25", filter: "meals" });
+    assert.equal(mealsOnly.suggestions.length, 1);
+    assert.equal(mealsOnly.suggestions[0]?.title, "Protein Bowl");
+
+    // High-protein filter enforces >= 15g protein
+    const highProtein = findMacroGapSuggestions({ state, date: "2026-12-25", filter: "high-protein" });
+    assert.ok(highProtein.suggestions.length > 0);
+    for (const s of highProtein.suggestions) {
+      assert.ok(s.macros.protein >= 15);
+    }
+  });
+
+  test("marks overKcal when daily calorie target is already met", () => {
+    let state = updateTargets(createInitialFoodLogState(), { kcal: 2000, protein: 160, fat: 65, carbs: 195 });
+    state = logQuickAdd(state, { date: "2026-12-25", hour: 19, kcal: 2050, protein: 140, fat: 70, carbs: 210 }).state;
+
+    const res = findMacroGapSuggestions({ state, date: "2026-12-25" });
+    assert.equal(res.overKcal, true);
+    assert.equal(res.remaining.kcal, 0);
+    assert.equal(res.remaining.protein, 20);
+  });
+});

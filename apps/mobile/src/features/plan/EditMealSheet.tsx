@@ -279,7 +279,7 @@ function EditMealSheetContent({
     if (!looksLikeBarcode) return;
     setBarcodeLoading(true);
     setBarcodeError(null);
-    const res = await lookupBarcodePolish(trimmedQuery);
+    const res = await lookupBarcodePolish(trimmedQuery, { customFoods });
     setBarcodeLoading(false);
     if (res.item) {
       addFood(res.item);
@@ -386,6 +386,7 @@ function EditMealSheetContent({
     return (
       <BarcodeScannerSheet
         visible
+        customFoods={customFoods}
         onClose={() => {
           didScrollToHourRef.current = false;
           setScannerOpen(false);

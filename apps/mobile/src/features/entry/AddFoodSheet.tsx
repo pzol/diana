@@ -20,6 +20,8 @@ import {
   type FoodSource,
   type Hour,
   type Macros,
+  type NutritionLabelConfidence,
+  type ParsedNutritionLabel,
   type RecentFood,
   type RemoteSourceStatus,
   type SavedMeal,
@@ -51,6 +53,8 @@ import {
   space,
 } from "@/ui";
 import { BarcodeScannerSheet } from "./BarcodeScannerSheet";
+import { NutritionLabelScannerSheet } from "./NutritionLabelScannerSheet";
+import { isNutritionOcrSupported } from "../../../modules/diana-ocr";
 
 type EntryMode = "search" | "quick" | "custom";
 
@@ -493,6 +497,8 @@ function AddFoodSheetContent({
   const [barcodeLoading, setBarcodeLoading] = useState(false);
   const [barcodeError, setBarcodeError] = useState<string | null>(null);
   const [scannerOpen, setScannerOpen] = useState(Boolean(initialOpenScanner));
+  const [labelScannerOpen, setLabelScannerOpen] = useState(false);
+  const [labelScannerBarcode, setLabelScannerBarcode] = useState<string | undefined>(undefined);
   const [keyboardOpen, setKeyboardOpen] = useState(false);
   const [searchFocused, setSearchFocused] = useState(false);
   const blurTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
@@ -531,12 +537,18 @@ function AddFoodSheetContent({
   // Custom Food state
   const [customName, setCustomName] = useState("");
   const [customBrand, setCustomBrand] = useState("");
+  const [customBarcode, setCustomBarcode] = useState("");
   const [customKcal, setCustomKcal] = useState("");
   const [customProtein, setCustomProtein] = useState("");
   const [customFat, setCustomFat] = useState("");
   const [customCarbs, setCustomCarbs] = useState("");
   const [customServingLabel, setCustomServingLabel] = useState("porcja");
   const [customServingGrams, setCustomServingGrams] = useState("100");
+  const [ocrNotice, setOcrNotice] = useState<{
+    confidence: NutritionLabelConfidence;
+    warning?: string;
+    missingFields: string[];
+  } | null>(null);
 
   const searchSeqRef = useRef(0);
   const trimmedQuery = query.trim();
@@ -697,7 +709,7 @@ function AddFoodSheetContent({
     if (!looksLikeBarcode) return;
     setBarcodeLoading(true);
     setBarcodeError(null);
-    const res = await lookupBarcodePolish(trimmedQuery);
+    const res = await lookupBarcodePolish(trimmedQuery, { customFoods });
     setBarcodeLoading(false);
     if (res.item) {
       setSelectedFood({
@@ -741,6 +753,39 @@ function AddFoodSheetContent({
     setQuickCarbs("");
   };
 
+  const handleLabelParsed = (parsed: ParsedNutritionLabel, barcode?: string) => {
+    const { kcal, protein, fat, carbs } = parsed.per100g;
+    setCustomKcal(kcal !== undefined ? String(kcal) : "");
+    setCustomProtein(protein !== undefined ? String(protein) : "");
+    setCustomFat(fat !== undefined ? String(fat) : "");
+    setCustomCarbs(carbs !== undefined ? String(carbs) : "");
+    if (parsed.servingGrams !== undefined) {
+      setCustomServingGrams(String(parsed.servingGrams));
+      setCustomServingLabel(parsed.servingLabel ?? "porcja");
+    } else {
+      setCustomServingGrams("100");
+      setCustomServingLabel("porcja");
+    }
+    if (barcode !== undefined) {
+      setCustomBarcode(barcode);
+    }
+
+    const missingFields: string[] = [];
+    if (kcal === undefined) missingFields.push("Calories");
+    if (protein === undefined) missingFields.push("Protein");
+    if (fat === undefined) missingFields.push("Fat");
+    if (carbs === undefined) missingFields.push("Carbs");
+
+    setOcrNotice({
+      confidence: parsed.confidence,
+      ...(parsed.atwaterWarning ? { warning: parsed.atwaterWarning } : {}),
+      missingFields,
+    });
+    setLabelScannerOpen(false);
+    setLabelScannerBarcode(undefined);
+    setMode("custom");
+  };
+
   const handleCreateCustomFood = () => {
     const name = customName.trim();
     const kcal = Number(customKcal.replace(",", "."));
@@ -750,11 +795,13 @@ function AddFoodSheetContent({
     const carbs = roundMacro(Number(customCarbs.replace(",", ".")) || 0);
     const servingGrams = Math.max(1, Number(customServingGrams.replace(",", ".")) || 100);
     const servingLabel = customServingLabel.trim() || "porcja";
+    const cleanBarcode = customBarcode.replace(/\D/g, "");
 
     const food: FoodItem = {
       id: generateId("custom"),
       name,
       ...(customBrand.trim() ? { brand: customBrand.trim() } : {}),
+      ...(cleanBarcode.length >= 4 ? { barcode: cleanBarcode } : {}),
       source: "custom",
       per100g: {
         kcal: roundKcal(kcal),
@@ -774,10 +821,12 @@ function AddFoodSheetContent({
     stageFoodItem(food, "custom-serving", 1);
     setCustomName("");
     setCustomBrand("");
+    setCustomBarcode("");
     setCustomKcal("");
     setCustomProtein("");
     setCustomFat("");
     setCustomCarbs("");
+    setOcrNotice(null);
     setMode("search");
   };
 
@@ -786,8 +835,29 @@ function AddFoodSheetContent({
     return (
       <BarcodeScannerSheet
         visible={visible}
+        customFoods={customFoods}
         onClose={() => setScannerOpen(false)}
         onFoodFound={(food) => stageFoodItem(food)}
+        onScanNutritionLabel={(code) => {
+          setScannerOpen(false);
+          setLabelScannerBarcode(code);
+          setLabelScannerOpen(true);
+        }}
+      />
+    );
+  }
+
+  // On-device nutrition label OCR scanner sub-view
+  if (labelScannerOpen) {
+    return (
+      <NutritionLabelScannerSheet
+        visible={visible}
+        barcode={labelScannerBarcode}
+        onClose={() => {
+          setLabelScannerOpen(false);
+          setLabelScannerBarcode(undefined);
+        }}
+        onLabelParsed={handleLabelParsed}
       />
     );
   }
@@ -1227,6 +1297,56 @@ function AddFoodSheetContent({
       ) : (
         <ScrollView style={{ flex: 1 }} contentContainerStyle={st.scrollContent} keyboardShouldPersistTaps="handled">
           <Card style={{ gap: space.md }}>
+            {isNutritionOcrSupported() ? (
+              <Button
+                title={ocrNotice ? "Rescan Nutrition Label" : "Scan Nutrition Label"}
+                icon="camera"
+                variant="outline"
+                onPress={() => {
+                  setLabelScannerBarcode(customBarcode.trim() || undefined);
+                  setLabelScannerOpen(true);
+                }}
+              />
+            ) : null}
+            {ocrNotice ? (
+              <Card
+                tone={ocrNotice.confidence === "high" && !ocrNotice.warning ? "brand" : "muted"}
+                style={{
+                  gap: space.xs,
+                  ...(ocrNotice.warning || ocrNotice.missingFields.length > 0
+                    ? { borderColor: c.warning, backgroundColor: c.warningBg }
+                    : {}),
+                }}
+              >
+                <View style={{ flexDirection: "row", alignItems: "center", gap: space.xs, flexWrap: "wrap" }}>
+                  <Badge
+                    label={
+                      ocrNotice.confidence === "high"
+                        ? "Label Scanned · High Confidence"
+                        : ocrNotice.confidence === "medium"
+                          ? "Label Scanned · Review Values"
+                          : "Label Scanned · Low Confidence"
+                    }
+                    tone={ocrNotice.confidence === "high" && !ocrNotice.warning ? "success" : "warning"}
+                  />
+                  {customBarcode.trim() ? <Badge label={`EAN ${customBarcode.trim()}`} tone="neutral" /> : null}
+                </View>
+                {ocrNotice.warning ? (
+                  <Text variant="small" color="warning">
+                    {ocrNotice.warning}
+                  </Text>
+                ) : null}
+                {ocrNotice.missingFields.length > 0 ? (
+                  <Text variant="small" color="warning">
+                    Missing fields to fill in: {ocrNotice.missingFields.join(", ")}.
+                  </Text>
+                ) : !ocrNotice.warning ? (
+                  <Text variant="small" color="textMuted">
+                    Macros pre-filled per 100 g. Add a product name and verify values before saving.
+                  </Text>
+                ) : null}
+              </Card>
+            ) : null}
             <TextField
               label="Food Name"
               value={customName}
@@ -1238,6 +1358,14 @@ function AddFoodSheetContent({
               value={customBrand}
               onChangeText={setCustomBrand}
               placeholder="np. Biedronka / Piątnica / Domowe"
+            />
+            <TextField
+              label="Linked Barcode (EAN, optional)"
+              value={customBarcode}
+              onChangeText={setCustomBarcode}
+              placeholder="e.g. 5900531004506"
+              keyboardType="numeric"
+              clearable
             />
             <TextField
               label="Calories per 100g"

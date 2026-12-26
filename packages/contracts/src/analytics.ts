@@ -1,5 +1,5 @@
 import { ceilMacro, roundKcal, roundMacro, shiftDateKey, sumMacros } from "./nutrition";
-import type { DailyTargets, DateKey, FoodEntry } from "./schemas";
+import type { DailyTargets, DateKey, DayLogFlag, FoodEntry } from "./schemas";
 
 export type DailyTrendPoint = {
   dateKey: DateKey;
@@ -33,6 +33,7 @@ export function computeDailySeriesWithEma(
   endDateKey: DateKey,
   windowDays = 7,
   emaSpan = 7,
+  dayFlags?: Readonly<Record<string, DayLogFlag>>,
 ): DailyTrendSummary {
   const safeWindow = Math.max(1, Math.min(90, Math.floor(windowDays)));
   const safeSpan = Math.max(2, Math.floor(emaSpan));
@@ -53,11 +54,13 @@ export function computeDailySeriesWithEma(
 
   for (let offset = -(totalSpan - 1); offset <= 0; offset += 1) {
     const dateKey = shiftDateKey(endDateKey, offset);
+    const flag = dayFlags?.[dateKey];
     const dayEntries = grouped.get(dateKey) ?? [];
     const hasEntries = dayEntries.length > 0;
     const macros = hasEntries ? sumMacros(dayEntries) : { kcal: 0, protein: 0, fat: 0, carbs: 0 };
+    const countsForAverage = flag === "fasting" || (flag !== "partial" && hasEntries && macros.kcal > 0);
 
-    if (hasEntries && macros.kcal > 0) {
+    if (countsForAverage) {
       runningEma = runningEma === null ? macros.kcal : alpha * macros.kcal + (1 - alpha) * runningEma;
     }
 
@@ -70,12 +73,12 @@ export function computeDailySeriesWithEma(
         fat: macros.fat,
         carbs: macros.carbs,
         emaKcal: runningEma !== null ? roundKcal(runningEma) : null,
-        hasEntries,
+        hasEntries: countsForAverage,
       });
     }
   }
 
-  const loggedPoints = points.filter((p) => p.hasEntries && p.kcal > 0);
+  const loggedPoints = points.filter((p) => p.hasEntries);
   const loggedDays = loggedPoints.length;
   const divisor = Math.max(1, loggedDays);
 
@@ -159,6 +162,7 @@ export function computeMacroCompliance(
   targets: DailyTargets,
   endDateKey: DateKey,
   windowDays: 7 | 30 = 7,
+  dayFlags?: Readonly<Record<string, DayLogFlag>>,
 ): MacroComplianceSummary {
   const safeWindow = Math.max(1, Math.min(90, Math.floor(windowDays)));
   const grouped = new Map<DateKey, FoodEntry[]>();
@@ -187,9 +191,11 @@ export function computeMacroCompliance(
 
   for (let offset = -(safeWindow - 1); offset <= 0; offset += 1) {
     const dateKey = shiftDateKey(endDateKey, offset);
+    const flag = dayFlags?.[dateKey];
     const dayEntries = grouped.get(dateKey) ?? [];
     const macros = dayEntries.length > 0 ? sumMacros(dayEntries) : { kcal: 0, protein: 0, fat: 0, carbs: 0 };
-    const hasLogged = dayEntries.length > 0 && macros.kcal > 0;
+    // Exclude explicitly marked partial or fasting days from daily macro target compliance.
+    const hasLogged = flag !== "partial" && flag !== "fasting" && dayEntries.length > 0 && macros.kcal > 0;
 
     if (hasLogged) {
       loggedDays += 1;

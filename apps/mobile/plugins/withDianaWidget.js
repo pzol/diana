@@ -1,12 +1,12 @@
 const fs = require("node:fs");
 const path = require("node:path");
-const { withDangerousMod, withEntitlementsPlist, withXcodeProject } = require("@expo/config-plugins");
+const { withDangerousMod, withEntitlementsPlist, withInfoPlist, withXcodeProject } = require("@expo/config-plugins");
 
 const APP_GROUP_ID = "group.app.diana.calories";
 const WIDGET_TARGET_NAME = "DianaWidgetExtension";
 const WIDGET_ENTITLEMENTS_FILE = `${WIDGET_TARGET_NAME}.entitlements`;
-const WIDGET_FILES = ["DianaWidget.swift", "Info.plist", WIDGET_ENTITLEMENTS_FILE];
-const WIDGET_SOURCE_FILES = ["DianaWidget.swift"];
+const WIDGET_FILES = ["DianaWidget.swift", "DianaLiveActivityAttributes.swift", "Info.plist", WIDGET_ENTITLEMENTS_FILE];
+const WIDGET_SOURCE_FILES = ["DianaWidget.swift", "DianaLiveActivityAttributes.swift"];
 
 function widgetInfoPlist() {
   return `<?xml version="1.0" encoding="UTF-8"?>
@@ -78,7 +78,13 @@ function withDianaWidget(config) {
     return mod;
   });
 
-  // 2. Copy SwiftUI widget source + Info.plist + entitlements into ios/DianaWidgetExtension/.
+  // 1b. Enable iOS Live Activities in the main app Info.plist.
+  config = withInfoPlist(config, (mod) => {
+    mod.modResults.NSSupportsLiveActivities = true;
+    return mod;
+  });
+
+  // 2. Copy SwiftUI widget & Live Activity sources + Info.plist + entitlements into ios/DianaWidgetExtension/.
   config = withDangerousMod(config, [
     "ios",
     async (mod) => {
@@ -88,7 +94,15 @@ function withDianaWidget(config) {
       fs.mkdirSync(widgetDir, { recursive: true });
 
       const widgetSrc = path.join(projectRoot, "modules", "diana-widget", "ios-widget", "DianaWidget.swift");
+      const liveActivityAttrsSrc = path.join(
+        projectRoot,
+        "modules",
+        "diana-widget",
+        "ios",
+        "DianaLiveActivityAttributes.swift",
+      );
       fs.copyFileSync(widgetSrc, path.join(widgetDir, "DianaWidget.swift"));
+      fs.copyFileSync(liveActivityAttrsSrc, path.join(widgetDir, "DianaLiveActivityAttributes.swift"));
       fs.writeFileSync(path.join(widgetDir, "Info.plist"), widgetInfoPlist(), "utf8");
       fs.writeFileSync(path.join(widgetDir, WIDGET_ENTITLEMENTS_FILE), widgetEntitlementsPlist(), "utf8");
 
@@ -136,6 +150,21 @@ function withDianaWidget(config) {
     let targetConfigListUuid;
     if (existing) {
       targetConfigListUuid = existing.buildConfigurationList;
+      // Ensure DianaLiveActivityAttributes.swift is attached to an existing extension target on incremental prebuild.
+      const existingUuid = Object.keys(nativeTargets).find((key) => nativeTargets[key] === existing);
+      const widgetGroupKey = xcodeProject.findPBXGroupKey({ name: WIDGET_TARGET_NAME });
+      const widgetGroup = widgetGroupKey ? xcodeProject.getPBXGroupByKey(widgetGroupKey) : null;
+      const hasAttrsFile = Array.isArray(widgetGroup?.children)
+        ? widgetGroup.children.some(
+            (child) =>
+              child &&
+              typeof child.comment === "string" &&
+              child.comment.replace(/^"|"$/g, "") === "DianaLiveActivityAttributes.swift",
+          )
+        : false;
+      if (!hasAttrsFile && existingUuid && widgetGroupKey) {
+        xcodeProject.addSourceFile("DianaLiveActivityAttributes.swift", { target: existingUuid }, widgetGroupKey);
+      }
     } else {
       const target = xcodeProject.addTarget(WIDGET_TARGET_NAME, "app_extension", WIDGET_TARGET_NAME, widgetBundleId);
 

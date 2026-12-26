@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { Platform, ScrollView, Switch, TextInput, View } from "react-native";
+import { PermissionsAndroid, Platform, ScrollView, Switch, TextInput, View } from "react-native";
 import Constants from "expo-constants";
 import {
   ACTIVITY_LEVEL_META,
@@ -32,6 +32,7 @@ import type { CsvImportClearMode } from "@/store/foodLogEngine";
 import { foodLogActions, useFoodLog } from "@/store/foodLogStore";
 import { CsvFileImportButton, WebCsvDownloadLink } from "./CsvActionButtons";
 import { HealthConnectCard } from "./HealthConnectCard";
+import { SyncStatusCard } from "./SyncStatusCard";
 import {
   Badge,
   Button,
@@ -1064,7 +1065,35 @@ export function SettingsScreen() {
 
   const [dbStatus, setDbStatus] = useState<FoodDatabaseStatus | null>(null);
   const [dbRefreshing, setDbRefreshing] = useState(false);
+  const [liveActivityNotice, setLiveActivityNotice] = useState<string | null>(null);
+  const [liveActivityBusy, setLiveActivityBusy] = useState(false);
   const dbReqSeqRef = useRef(0);
+
+  const handleToggleLiveActivity = useCallback(async (nextValue: boolean) => {
+    setLiveActivityBusy(true);
+    setLiveActivityNotice(null);
+    try {
+      if (nextValue && Platform.OS === "android" && typeof Platform.Version === "number" && Platform.Version >= 33) {
+        const res = await PermissionsAndroid.request(PermissionsAndroid.PERMISSIONS.POST_NOTIFICATIONS);
+        if (res !== PermissionsAndroid.RESULTS.GRANTED) {
+          setLiveActivityNotice("Notification permission is required to show the Lock Screen live card.");
+          return;
+        }
+      }
+      const ok = await foodLogActions.setLiveActivityEnabled(nextValue);
+      if (nextValue && !ok) {
+        setLiveActivityNotice(
+          Platform.OS === "ios"
+            ? "Enable Live Activities for Diana in iOS Settings (requires iOS 16.2+ on a physical or native build)."
+            : "Could not start Lock Screen live card. Check that notifications are enabled for Diana.",
+        );
+      }
+    } catch {
+      setLiveActivityNotice("Could not update Lock Screen live activity. Check notification permissions in Settings.");
+    } finally {
+      setLiveActivityBusy(false);
+    }
+  }, []);
 
   const handleRefreshFoodDb = useCallback(async () => {
     const seq = ++dbReqSeqRef.current;
@@ -1119,6 +1148,8 @@ export function SettingsScreen() {
           hasGoalPlan={Boolean(state.goalPlan)}
         />
 
+        <SyncStatusCard />
+
         <GoalPlannerCard
           goalPlan={state.goalPlan}
           latestWeightKg={weightTrend.latestTrendKg ?? weightTrend.latestScaleKg}
@@ -1169,6 +1200,35 @@ export function SettingsScreen() {
               trackColor={{ false: c.borderStrong, true: c.primary }}
             />
           </View>
+
+          {Platform.OS !== "web" ? (
+            <>
+              <View style={st.csvDivider} />
+              <View style={st.rowBetween}>
+                <View style={{ flex: 1 }}>
+                  <Text variant="bodyStrong">Lock Screen Live Activity</Text>
+                  <Text variant="small" color="textMuted">
+                    {Platform.OS === "ios"
+                      ? "Show today's calories and P/F/C macros live on your Lock Screen and Dynamic Island."
+                      : "Pin today's calories and P/F/C macros live on your Lock Screen and notification shade."}
+                  </Text>
+                </View>
+                <Switch
+                  value={state.liveActivityEnabled}
+                  disabled={liveActivityBusy}
+                  onValueChange={(value) => void handleToggleLiveActivity(value)}
+                  trackColor={{ false: c.borderStrong, true: c.primary }}
+                />
+              </View>
+              {liveActivityNotice ? (
+                <View style={st.warningBox}>
+                  <Text variant="caption" color="warning">
+                    {liveActivityNotice}
+                  </Text>
+                </View>
+              ) : null}
+            </>
+          ) : null}
         </Card>
 
         <Card style={st.sectionCard}>

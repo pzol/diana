@@ -1,15 +1,50 @@
 import { NextResponse } from "next/server";
 
-export const CORS_HEADERS = {
+const DEFAULT_STRICT_ORIGINS = ["http://localhost:8081", "http://127.0.0.1:8081"];
+
+export const CORS_HEADERS: Record<string, string> = {
   "Access-Control-Allow-Origin": "*",
-  "Access-Control-Allow-Methods": "GET, OPTIONS",
-  "Access-Control-Allow-Headers": "Content-Type",
+  "Access-Control-Allow-Methods": "GET, POST, OPTIONS",
+  "Access-Control-Allow-Headers": "Content-Type, Authorization",
 };
 
-export function jsonWithCors(data: unknown, status = 200): NextResponse {
-  return NextResponse.json(data, { status, headers: CORS_HEADERS });
+function resolveAllowedOrigins(): string[] | "*" {
+  const configured = process.env.DIANA_ALLOWED_ORIGINS?.trim();
+  if (configured) {
+    if (configured === "*") return "*";
+    return configured
+      .split(",")
+      .map((s) => s.trim())
+      .filter((s) => s.length > 0);
+  }
+  if (process.env.DIANA_REQUIRE_AUTH === "true") {
+    return DEFAULT_STRICT_ORIGINS;
+  }
+  return "*";
 }
 
-export function optionsCors(): NextResponse {
-  return new NextResponse(null, { status: 204, headers: CORS_HEADERS });
+export function corsHeadersForRequest(request?: Request): Record<string, string> {
+  const allowed = resolveAllowedOrigins();
+  if (allowed === "*") {
+    return CORS_HEADERS;
+  }
+
+  const origin = request?.headers.get("origin")?.trim();
+  const base: Record<string, string> = {
+    "Access-Control-Allow-Methods": "GET, POST, OPTIONS",
+    "Access-Control-Allow-Headers": "Content-Type, Authorization",
+    Vary: "Origin",
+  };
+  if (origin && allowed.includes(origin)) {
+    base["Access-Control-Allow-Origin"] = origin;
+  }
+  return base;
+}
+
+export function jsonWithCors(data: unknown, status = 200, request?: Request): NextResponse {
+  return NextResponse.json(data, { status, headers: corsHeadersForRequest(request) });
+}
+
+export function optionsCors(request?: Request): NextResponse {
+  return new NextResponse(null, { status: 204, headers: corsHeadersForRequest(request) });
 }

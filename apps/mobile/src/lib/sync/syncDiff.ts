@@ -1,0 +1,332 @@
+import type { DateKey, DayLogFlag, SyncEntityType, SyncRecordEnvelope } from "@diana/contracts";
+import type { FoodLogState } from "../../store/foodLogEngine";
+
+const SINGLETON_RECORD_ID = "singleton";
+
+type SyncPreferencesPayload = {
+  timelineStartHour: FoodLogState["timelineStartHour"];
+  timelineEndHour: FoodLogState["timelineEndHour"];
+  showAllHours: boolean;
+  onlineFoodDbEnabled: boolean;
+  hiddenMealSignatures: string[];
+  dayFlags: Record<DateKey, DayLogFlag>;
+};
+
+function deepEqual(a: unknown, b: unknown): boolean {
+  if (a === b) return true;
+  if (a === null || b === null || typeof a !== "object" || typeof b !== "object") {
+    return false;
+  }
+  if (Array.isArray(a) || Array.isArray(b)) {
+    if (!Array.isArray(a) || !Array.isArray(b) || a.length !== b.length) return false;
+    for (let i = 0; i < a.length; i += 1) {
+      if (!deepEqual(a[i], b[i])) return false;
+    }
+    return true;
+  }
+  const objA = a as Record<string, unknown>;
+  const objB = b as Record<string, unknown>;
+  const keysA = Object.keys(objA).filter((k) => objA[k] !== undefined);
+  const keysB = Object.keys(objB).filter((k) => objB[k] !== undefined);
+  if (keysA.length !== keysB.length) return false;
+  for (const key of keysA) {
+    if (!Object.prototype.hasOwnProperty.call(objB, key) || !deepEqual(objA[key], objB[key])) {
+      return false;
+    }
+  }
+  return true;
+}
+
+function extractPreferences(state: FoodLogState): SyncPreferencesPayload {
+  return {
+    timelineStartHour: state.timelineStartHour,
+    timelineEndHour: state.timelineEndHour,
+    showAllHours: state.showAllHours,
+    onlineFoodDbEnabled: state.onlineFoodDbEnabled,
+    hiddenMealSignatures: [...state.hiddenMealSignatures],
+    dayFlags: { ...state.dayFlags },
+  };
+}
+
+function toPayload(value: object): Record<string, unknown> {
+  return { ...(value as Record<string, unknown>) };
+}
+
+function diffCollection<T extends { id: string }>(
+  prevItems: readonly T[],
+  nextItems: readonly T[],
+  entityType: SyncEntityType,
+  ownerId: string,
+  nowIso: string,
+  makeMutationId: () => string,
+  out: SyncRecordEnvelope[],
+  getDateKey?: (item: T) => DateKey,
+): void {
+  if (prevItems === nextItems) return;
+
+  const prevMap = new Map<string, T>();
+  for (const item of prevItems) {
+    prevMap.set(item.id, item);
+  }
+  const nextMap = new Map<string, T>();
+  for (const item of nextItems) {
+    nextMap.set(item.id, item);
+    const prevItem = prevMap.get(item.id);
+    if (!prevItem || !deepEqual(prevItem, item)) {
+      const dateKey = getDateKey?.(item);
+      out.push({
+        mutationId: makeMutationId(),
+        ownerId,
+        entityType,
+        recordId: item.id,
+        op: "upsert",
+        updatedAt: nowIso,
+        ...(dateKey ? { dateKey } : {}),
+        payload: toPayload(item),
+      });
+    }
+  }
+
+  for (const prevItem of prevItems) {
+    if (!nextMap.has(prevItem.id)) {
+      const dateKey = getDateKey?.(prevItem);
+      out.push({
+        mutationId: makeMutationId(),
+        ownerId,
+        entityType,
+        recordId: prevItem.id,
+        op: "delete",
+        updatedAt: nowIso,
+        ...(dateKey ? { dateKey } : {}),
+      });
+    }
+  }
+}
+
+export function diffFoodLogState(
+  prev: FoodLogState,
+  next: FoodLogState,
+  ownerId: string,
+  nowIso: string,
+  makeMutationId: () => string,
+): SyncRecordEnvelope[] {
+  if (prev === next) return [];
+
+  const records: SyncRecordEnvelope[] = [];
+
+  diffCollection(prev.entries, next.entries, "food_entry", ownerId, nowIso, makeMutationId, records, (x) => x.date);
+  diffCollection(
+    prev.weightEntries,
+    next.weightEntries,
+    "weight_entry",
+    ownerId,
+    nowIso,
+    makeMutationId,
+    records,
+    (x) => x.date,
+  );
+  diffCollection(
+    prev.bodyFatEntries,
+    next.bodyFatEntries,
+    "body_fat_entry",
+    ownerId,
+    nowIso,
+    makeMutationId,
+    records,
+    (x) => x.date,
+  );
+  diffCollection(
+    prev.leanBodyMassEntries,
+    next.leanBodyMassEntries,
+    "lean_body_mass_entry",
+    ownerId,
+    nowIso,
+    makeMutationId,
+    records,
+    (x) => x.date,
+  );
+  diffCollection(prev.savedMeals, next.savedMeals, "saved_meal", ownerId, nowIso, makeMutationId, records);
+  diffCollection(prev.customFoods, next.customFoods, "custom_food", ownerId, nowIso, makeMutationId, records);
+
+  if (!deepEqual(prev.targets, next.targets)) {
+    records.push({
+      mutationId: makeMutationId(),
+      ownerId,
+      entityType: "daily_targets",
+      recordId: SINGLETON_RECORD_ID,
+      op: "upsert",
+      updatedAt: nowIso,
+      payload: toPayload(next.targets),
+    });
+  }
+
+  if (!deepEqual(prev.goalPlan, next.goalPlan)) {
+    if (next.goalPlan) {
+      records.push({
+        mutationId: makeMutationId(),
+        ownerId,
+        entityType: "goal_plan",
+        recordId: SINGLETON_RECORD_ID,
+        op: "upsert",
+        updatedAt: nowIso,
+        payload: toPayload(next.goalPlan),
+      });
+    } else if (prev.goalPlan) {
+      records.push({
+        mutationId: makeMutationId(),
+        ownerId,
+        entityType: "goal_plan",
+        recordId: SINGLETON_RECORD_ID,
+        op: "delete",
+        updatedAt: nowIso,
+      });
+    }
+  }
+
+  const prevPrefs = extractPreferences(prev);
+  const nextPrefs = extractPreferences(next);
+  if (!deepEqual(prevPrefs, nextPrefs)) {
+    records.push({
+      mutationId: makeMutationId(),
+      ownerId,
+      entityType: "preferences",
+      recordId: SINGLETON_RECORD_ID,
+      op: "upsert",
+      updatedAt: nowIso,
+      payload: toPayload(nextPrefs),
+    });
+  }
+
+  return records;
+}
+
+export function snapshotAllSyncRecords(
+  state: FoodLogState,
+  ownerId: string,
+  nowIso: string,
+  makeMutationId: () => string,
+): SyncRecordEnvelope[] {
+  const records: SyncRecordEnvelope[] = [];
+
+  for (const item of state.entries) {
+    records.push({
+      mutationId: makeMutationId(),
+      ownerId,
+      entityType: "food_entry",
+      recordId: item.id,
+      op: "upsert",
+      updatedAt: nowIso,
+      dateKey: item.date,
+      payload: toPayload(item),
+    });
+  }
+
+  for (const item of state.weightEntries) {
+    records.push({
+      mutationId: makeMutationId(),
+      ownerId,
+      entityType: "weight_entry",
+      recordId: item.id,
+      op: "upsert",
+      updatedAt: nowIso,
+      dateKey: item.date,
+      payload: toPayload(item),
+    });
+  }
+
+  for (const item of state.bodyFatEntries) {
+    records.push({
+      mutationId: makeMutationId(),
+      ownerId,
+      entityType: "body_fat_entry",
+      recordId: item.id,
+      op: "upsert",
+      updatedAt: nowIso,
+      dateKey: item.date,
+      payload: toPayload(item),
+    });
+  }
+
+  for (const item of state.leanBodyMassEntries) {
+    records.push({
+      mutationId: makeMutationId(),
+      ownerId,
+      entityType: "lean_body_mass_entry",
+      recordId: item.id,
+      op: "upsert",
+      updatedAt: nowIso,
+      dateKey: item.date,
+      payload: toPayload(item),
+    });
+  }
+
+  for (const item of state.savedMeals) {
+    records.push({
+      mutationId: makeMutationId(),
+      ownerId,
+      entityType: "saved_meal",
+      recordId: item.id,
+      op: "upsert",
+      updatedAt: nowIso,
+      payload: toPayload(item),
+    });
+  }
+
+  for (const item of state.customFoods) {
+    records.push({
+      mutationId: makeMutationId(),
+      ownerId,
+      entityType: "custom_food",
+      recordId: item.id,
+      op: "upsert",
+      updatedAt: nowIso,
+      payload: toPayload(item),
+    });
+  }
+
+  records.push({
+    mutationId: makeMutationId(),
+    ownerId,
+    entityType: "daily_targets",
+    recordId: SINGLETON_RECORD_ID,
+    op: "upsert",
+    updatedAt: nowIso,
+    payload: toPayload(state.targets),
+  });
+
+  if (state.goalPlan) {
+    records.push({
+      mutationId: makeMutationId(),
+      ownerId,
+      entityType: "goal_plan",
+      recordId: SINGLETON_RECORD_ID,
+      op: "upsert",
+      updatedAt: nowIso,
+      payload: toPayload(state.goalPlan),
+    });
+  }
+
+  records.push({
+    mutationId: makeMutationId(),
+    ownerId,
+    entityType: "preferences",
+    recordId: SINGLETON_RECORD_ID,
+    op: "upsert",
+    updatedAt: nowIso,
+    payload: toPayload(extractPreferences(state)),
+  });
+
+  return records;
+}
+
+export function hasSyncableUserData(state: FoodLogState): boolean {
+  return (
+    state.entries.length > 0 ||
+    state.weightEntries.length > 0 ||
+    state.bodyFatEntries.length > 0 ||
+    state.leanBodyMassEntries.length > 0 ||
+    state.savedMeals.length > 0 ||
+    state.customFoods.length > 0 ||
+    state.goalPlan !== undefined
+  );
+}

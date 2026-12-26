@@ -1,0 +1,430 @@
+import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import type { Client } from "@libsql/client";
+import { SYNC_SCHEMA_VERSION, type SyncPushRequest } from "@diana/contracts";
+import {
+  applySyncPush,
+  closeSyncDbForTests,
+  createSyncDbClient,
+  detectSyncDbDriver,
+  getSyncStatus,
+  pullSyncRecords,
+  verifySyncAuth,
+} from "./syncDb";
+import { OPTIONS as pushOptions, POST as pushPost } from "@/app/api/sync/push/route";
+import { GET as pullGet } from "@/app/api/sync/pull/route";
+import { GET as statusGet } from "@/app/api/sync/status/route";
+
+function makePushRequest(
+  ownerId: string,
+  records: SyncPushRequest["records"],
+  overrides?: Partial<Omit<SyncPushRequest, "ownerId" | "records">>,
+): SyncPushRequest {
+  return {
+    schemaVersion: SYNC_SCHEMA_VERSION,
+    ownerId,
+    deviceId: overrides?.deviceId ?? "device-1",
+    platform: overrides?.platform ?? "android",
+    appVersion: overrides?.appVersion ?? "1.0.0",
+    build: overrides?.build ?? 42,
+    records,
+  };
+}
+
+describe("syncDb", () => {
+  let client: Client;
+  const originalSyncToken = process.env.DIANA_SYNC_TOKEN;
+  const originalDbUrl = process.env.DIANA_SYNC_DB_URL;
+
+  beforeEach(() => {
+    client = createSyncDbClient(":memory:");
+    delete process.env.DIANA_SYNC_TOKEN;
+    delete process.env.DIANA_SYNC_DB_URL;
+  });
+
+  afterEach(() => {
+    client.close();
+    closeSyncDbForTests();
+    if (originalSyncToken === undefined) {
+      delete process.env.DIANA_SYNC_TOKEN;
+    } else {
+      process.env.DIANA_SYNC_TOKEN = originalSyncToken;
+    }
+    if (originalDbUrl === undefined) {
+      delete process.env.DIANA_SYNC_DB_URL;
+    } else {
+      process.env.DIANA_SYNC_DB_URL = originalDbUrl;
+    }
+  });
+
+  it("detects sqlite vs turso driver from URL", () => {
+    expect(detectSyncDbDriver("file:data/diana-sync.sqlite")).toBe("sqlite");
+    expect(detectSyncDbDriver(":memory:")).toBe("sqlite");
+    expect(detectSyncDbDriver("libsql://diana-prod.turso.io")).toBe("turso");
+    expect(detectSyncDbDriver("https://diana-prod.turso.io")).toBe("turso");
+  });
+
+  it("applies pushes idempotently without creating duplicate rows", async () => {
+    const req = makePushRequest("owner-a", [
+      {
+        mutationId: "mut-1",
+        ownerId: "owner-a",
+        entityType: "food_entry",
+        recordId: "food-1",
+        op: "upsert",
+        updatedAt: "2026-12-25T08:00:00.000Z",
+        dateKey: "2026-12-25",
+        payload: { name: "Owsianka", kcal: 350 },
+      },
+    ]);
+
+    const first = await applySyncPush(client, req);
+    expect(first.ok).toBe(true);
+    expect(first.applied).toBe(1);
+    expect(first.ignoredStale).toBe(0);
+    expect(first.ackedMutationIds).toEqual(["mut-1"]);
+    expect(first.serverSeq).toBe(1);
+
+    const second = await applySyncPush(client, req);
+    expect(second.ok).toBe(true);
+    expect(second.applied).toBe(0);
+    expect(second.serverSeq).toBe(first.serverSeq);
+    expect(second.ignoredStale).toBe(0);
+    expect(second.ackedMutationIds).toEqual(["mut-1"]);
+
+    const pulled = await pullSyncRecords(client, { ownerId: "owner-a" });
+    expect(pulled.records).toHaveLength(1);
+    expect(pulled.records[0]?.recordId).toBe("food-1");
+    expect(pulled.records[0]?.payload).toEqual({ name: "Owsianka", kcal: 350 });
+  });
+
+  it("ignores stale writes without overwriting newer records and still acknowledges mutationId", async () => {
+    await applySyncPush(
+      client,
+      makePushRequest("owner-a", [
+        {
+          mutationId: "mut-new",
+          ownerId: "owner-a",
+          entityType: "weight_entry",
+          recordId: "w-1",
+          op: "upsert",
+          updatedAt: "2026-12-25T10:00:00.000Z",
+          dateKey: "2026-12-25",
+          payload: { weightKg: 75.4 },
+        },
+      ]),
+    );
+
+    const staleRes = await applySyncPush(
+      client,
+      makePushRequest("owner-a", [
+        {
+          mutationId: "mut-stale",
+          ownerId: "owner-a",
+          entityType: "weight_entry",
+          recordId: "w-1",
+          op: "upsert",
+          updatedAt: "2026-12-25T09:00:00.000Z",
+          dateKey: "2026-12-25",
+          payload: { weightKg: 79.9 },
+        },
+      ]),
+    );
+
+    expect(staleRes.applied).toBe(0);
+    expect(staleRes.ignoredStale).toBe(1);
+    expect(staleRes.ackedMutationIds).toEqual(["mut-stale"]);
+    expect(staleRes.serverSeq).toBe(1);
+
+    const pulled = await pullSyncRecords(client, { ownerId: "owner-a" });
+    expect(pulled.records).toHaveLength(1);
+    expect(pulled.records[0]?.payload).toEqual({ weightKg: 75.4 });
+    expect(pulled.records[0]?.clientUpdatedAt).toBe("2026-12-25T10:00:00.000Z");
+  });
+
+  it("stores delete tombstones with null payload and blocks stale resurrection", async () => {
+    await applySyncPush(
+      client,
+      makePushRequest("owner-a", [
+        {
+          mutationId: "mut-1",
+          ownerId: "owner-a",
+          entityType: "food_entry",
+          recordId: "food-del",
+          op: "upsert",
+          updatedAt: "2026-12-25T08:00:00.000Z",
+          dateKey: "2026-12-25",
+          payload: { name: "Jajecznica", kcal: 420 },
+        },
+      ]),
+    );
+
+    const delRes = await applySyncPush(
+      client,
+      makePushRequest("owner-a", [
+        {
+          mutationId: "mut-2",
+          ownerId: "owner-a",
+          entityType: "food_entry",
+          recordId: "food-del",
+          op: "delete",
+          updatedAt: "2026-12-25T09:00:00.000Z",
+          dateKey: "2026-12-25",
+        },
+      ]),
+    );
+    expect(delRes.applied).toBe(1);
+
+    // Stale upsert arriving out of order must not resurrect tombstone
+    const staleUpsert = await applySyncPush(
+      client,
+      makePushRequest("owner-a", [
+        {
+          mutationId: "mut-3",
+          ownerId: "owner-a",
+          entityType: "food_entry",
+          recordId: "food-del",
+          op: "upsert",
+          updatedAt: "2026-12-25T08:30:00.000Z",
+          dateKey: "2026-12-25",
+          payload: { name: "Jajecznica", kcal: 420 },
+        },
+      ]),
+    );
+    expect(staleUpsert.applied).toBe(0);
+    expect(staleUpsert.ignoredStale).toBe(1);
+    expect(staleUpsert.ackedMutationIds).toEqual(["mut-3"]);
+
+    const pulled = await pullSyncRecords(client, { ownerId: "owner-a" });
+    expect(pulled.records).toHaveLength(1);
+    expect(pulled.records[0]?.op).toBe("delete");
+    expect(pulled.records[0]?.payload).toBeNull();
+  });
+
+  it("strictly isolates records and status across owners", async () => {
+    await applySyncPush(
+      client,
+      makePushRequest("owner-a", [
+        {
+          mutationId: "a-1",
+          ownerId: "owner-a",
+          entityType: "food_entry",
+          recordId: "shared-id",
+          op: "upsert",
+          updatedAt: "2026-12-25T08:00:00.000Z",
+          dateKey: "2026-12-25",
+          payload: { owner: "A" },
+        },
+      ]),
+    );
+    await applySyncPush(
+      client,
+      makePushRequest("owner-b", [
+        {
+          mutationId: "b-1",
+          ownerId: "owner-b",
+          entityType: "food_entry",
+          recordId: "shared-id",
+          op: "upsert",
+          updatedAt: "2026-12-25T08:05:00.000Z",
+          dateKey: "2026-12-25",
+          payload: { owner: "B" },
+        },
+        {
+          mutationId: "b-2",
+          ownerId: "owner-b",
+          entityType: "daily_targets",
+          recordId: "singleton",
+          op: "upsert",
+          updatedAt: "2026-12-25T08:06:00.000Z",
+          payload: { kcal: 2400 },
+        },
+      ]),
+    );
+
+    const pullA = await pullSyncRecords(client, { ownerId: "owner-a" });
+    const pullB = await pullSyncRecords(client, { ownerId: "owner-b" });
+
+    expect(pullA.records).toHaveLength(1);
+    expect(pullA.records[0]?.payload).toEqual({ owner: "A" });
+    expect(pullB.records).toHaveLength(2);
+    expect(pullB.records.map((r) => r.recordId)).toEqual(["shared-id", "singleton"]);
+
+    const statusA = await getSyncStatus(client, "sqlite", "owner-a");
+    expect(statusA.ownerId).toBe("owner-a");
+    expect(statusA.totalRecords).toBe(1);
+    expect(statusA.countsByType).toEqual({ food_entry: 1 });
+    expect(statusA.serverSeq).toBe(1);
+    expect(statusA.lastSyncAt).not.toBeNull();
+
+    const statusAll = await getSyncStatus(client, "sqlite");
+    expect(statusAll.ownerId).toBeUndefined();
+    expect(statusAll.totalRecords).toBe(3);
+    expect(statusAll.countsByType).toEqual({ food_entry: 2, daily_targets: 1 });
+    expect(statusAll.serverSeq).toBe(3);
+  });
+
+  it("supports sinceSeq pagination and entityType/dateFrom/dateTo filters", async () => {
+    await applySyncPush(
+      client,
+      makePushRequest("owner-a", [
+        {
+          mutationId: "m-1",
+          ownerId: "owner-a",
+          entityType: "food_entry",
+          recordId: "f-1",
+          op: "upsert",
+          updatedAt: "2026-12-20T08:00:00.000Z",
+          dateKey: "2026-12-20",
+          payload: { day: 20 },
+        },
+        {
+          mutationId: "m-2",
+          ownerId: "owner-a",
+          entityType: "weight_entry",
+          recordId: "w-1",
+          op: "upsert",
+          updatedAt: "2026-12-22T08:00:00.000Z",
+          dateKey: "2026-12-22",
+          payload: { weightKg: 74.2 },
+        },
+        {
+          mutationId: "m-3",
+          ownerId: "owner-a",
+          entityType: "food_entry",
+          recordId: "f-2",
+          op: "upsert",
+          updatedAt: "2026-12-24T08:00:00.000Z",
+          dateKey: "2026-12-24",
+          payload: { day: 24 },
+        },
+        {
+          mutationId: "m-4",
+          ownerId: "owner-a",
+          entityType: "preferences",
+          recordId: "singleton",
+          op: "upsert",
+          updatedAt: "2026-12-25T08:00:00.000Z",
+          payload: { showAllHours: true },
+        },
+      ]),
+    );
+
+    const page1 = await pullSyncRecords(client, { ownerId: "owner-a", sinceSeq: 0, limit: 2 });
+    expect(page1.hasMore).toBe(true);
+    expect(page1.records.map((r) => r.recordId)).toEqual(["f-1", "w-1"]);
+    expect(page1.serverSeq).toBe(2);
+
+    const page2 = await pullSyncRecords(client, { ownerId: "owner-a", sinceSeq: page1.serverSeq, limit: 2 });
+    expect(page2.hasMore).toBe(false);
+    expect(page2.records.map((r) => r.recordId)).toEqual(["f-2", "singleton"]);
+    expect(page2.serverSeq).toBe(4);
+
+    const foodOnly = await pullSyncRecords(client, { ownerId: "owner-a", entityType: "food_entry" });
+    expect(foodOnly.records.map((r) => r.recordId)).toEqual(["f-1", "f-2"]);
+
+    const dateFiltered = await pullSyncRecords(client, {
+      ownerId: "owner-a",
+      dateFrom: "2026-12-21",
+      dateTo: "2026-12-24",
+    });
+    expect(dateFiltered.records.map((r) => r.recordId)).toEqual(["w-1", "f-2"]);
+  });
+
+  it("verifies optional Bearer token authentication with timing-safe comparison", () => {
+    const unauthReq = new Request("http://localhost:8000/api/sync/status");
+    expect(verifySyncAuth(unauthReq)).toBe(true);
+
+    process.env.DIANA_SYNC_TOKEN = "super-secret-token";
+    expect(verifySyncAuth(unauthReq)).toBe(false);
+
+    const wrongReq = new Request("http://localhost:8000/api/sync/status", {
+      headers: { Authorization: "Bearer wrong" },
+    });
+    expect(verifySyncAuth(wrongReq)).toBe(false);
+
+    const malformedReq = new Request("http://localhost:8000/api/sync/status", {
+      headers: { Authorization: "Basic super-secret-token" },
+    });
+    expect(verifySyncAuth(malformedReq)).toBe(false);
+
+    const validReq = new Request("http://localhost:8000/api/sync/status", {
+      headers: { Authorization: "Bearer super-secret-token" },
+    });
+    expect(verifySyncAuth(validReq)).toBe(true);
+  });
+
+  it("serves push, pull, status, and OPTIONS route handlers with auth and validation", async () => {
+    process.env.DIANA_SYNC_DB_URL = ":memory:";
+    process.env.DIANA_SYNC_TOKEN = "route-secret";
+    process.env.DIANA_REQUIRE_AUTH = "true";
+
+    const optRes = pushOptions();
+    expect(optRes.status).toBe(204);
+    expect(optRes.headers.get("Access-Control-Allow-Methods")).toContain("POST");
+    expect(optRes.headers.get("Access-Control-Allow-Headers")).toContain("Authorization");
+
+    const unauthStatus = await statusGet(new Request("http://localhost:8000/api/sync/status"));
+    expect(unauthStatus.status).toBe(401);
+
+    const authHeaders = {
+      "Content-Type": "application/json",
+      Authorization: "Bearer route-secret",
+    };
+
+    const missingOwnerPull = await pullGet(
+      new Request("http://localhost:8000/api/sync/pull", { headers: authHeaders }),
+    );
+    expect(missingOwnerPull.status).toBe(400);
+
+    const badPush = await pushPost(
+      new Request("http://localhost:8000/api/sync/push", {
+        method: "POST",
+        headers: authHeaders,
+        body: JSON.stringify({ schemaVersion: 1, ownerId: "o1", records: [] }),
+      }),
+    );
+    expect(badPush.status).toBe(400);
+
+    const okPush = await pushPost(
+      new Request("http://localhost:8000/api/sync/push", {
+        method: "POST",
+        headers: authHeaders,
+        body: JSON.stringify(
+          makePushRequest("owner-route", [
+            {
+              mutationId: "r-1",
+              ownerId: "owner-route",
+              entityType: "food_entry",
+              recordId: "food-r1",
+              op: "upsert",
+              updatedAt: "2026-12-25T11:00:00.000Z",
+              dateKey: "2026-12-25",
+              payload: { name: "Kefir", kcal: 180 },
+            },
+          ]),
+        ),
+      }),
+    );
+    expect(okPush.status).toBe(200);
+    const pushBody = (await okPush.json()) as { applied: number; serverSeq: number };
+    expect(pushBody.applied).toBe(1);
+    expect(pushBody.serverSeq).toBe(1);
+
+    const okPull = await pullGet(
+      new Request("http://localhost:8000/api/sync/pull?ownerId=owner-route", { headers: authHeaders }),
+    );
+    expect(okPull.status).toBe(200);
+    const pullBody = (await okPull.json()) as { records: Array<{ recordId: string }> };
+    expect(pullBody.records).toHaveLength(1);
+    expect(pullBody.records[0]?.recordId).toBe("food-r1");
+
+    const okStatus = await statusGet(
+      new Request("http://localhost:8000/api/sync/status?ownerId=owner-route", { headers: authHeaders }),
+    );
+    expect(okStatus.status).toBe(200);
+    const statusBody = (await okStatus.json()) as { driver: string; totalRecords: number };
+    expect(statusBody.driver).toBe("sqlite");
+    expect(statusBody.totalRecords).toBe(1);
+    delete process.env.DIANA_REQUIRE_AUTH;
+  });
+});

@@ -1,35 +1,45 @@
 import { useEffect, useSyncExternalStore } from "react";
 import AsyncStorage from "@react-native-async-storage/async-storage";
 import {
+  BodyFatEntrySchema,
   DailyTargetsSchema,
+  DateKeySchema,
+  DayLogFlagSchema,
   FoodEntrySchema,
   FoodItemSchema,
   GoalPlanSchema,
+  LeanBodyMassEntrySchema,
   RecentFoodSchema,
   SavedMealSchema,
   toDateKey,
   WeightEntrySchema,
+  type BodyFatEntry,
   type DailyTargets,
   type DateKey,
+  type DayLogFlag,
   type FoodEntry,
   type FoodItem,
   type GoalPlan,
   type Hour,
+  type LeanBodyMassEntry,
   type ParsedMacroFactorRow,
   type SavedMeal,
+  type SyncServerRecord,
   type WeightEntry,
 } from "@diana/contracts";
 import { z } from "zod";
+import { enqueueStateDiff } from "@/lib/sync/syncClient";
+import { applyServerSyncRecords } from "@/lib/sync/syncPull";
 import type { WeightReplaceWindow } from "@/lib/weightSync";
 import { computeWidgetSnapshot, serializeWidgetSnapshot } from "@/lib/widgetSnapshot";
-import { syncWidgetSnapshot } from "../../modules/diana-widget";
+import { endLiveActivity, startLiveActivity, syncWidgetSnapshot, updateLiveActivity } from "../../modules/diana-widget";
 import { resolveActivationDates } from "./activeDate";
 import {
   applyGoalPlan as engineApplyGoalPlan,
   clearGoalPlan as engineClearGoalPlan,
   confirmEntriesEaten as engineConfirmEntriesEaten,
   confirmHourEaten as engineConfirmHourEaten,
-  copyDay as engineCopyDay,
+  copyDayWithIds as engineCopyDayWithIds,
   copyEntries as engineCopyEntries,
   copyHour as engineCopyHour,
   createInitialFoodLogState,
@@ -43,6 +53,7 @@ import {
   logManualWeight as engineLogManualWeight,
   logMealBatch as engineLogMealBatch,
   logQuickAdd as engineLogQuickAdd,
+  mergeSyncedBodyCompositionEntries as engineMergeSyncedBodyCompositionEntries,
   mergeSyncedWeightEntries as engineMergeSyncedWeightEntries,
   moveEntries as engineMoveEntries,
   moveHour as engineMoveHour,
@@ -53,7 +64,9 @@ import {
   saveCustomFood as engineSaveCustomFood,
   saveMeal as engineSaveMeal,
   seedSamplePolishDays,
+  setDayFlag as engineSetDayFlag,
   setHealthConnectEnabled as engineSetHealthConnectEnabled,
+  setLiveActivityEnabled as engineSetLiveActivityEnabled,
   syncWeightToGoalPlan as engineSyncWeightToGoalPlan,
   updateEntry as engineUpdateEntry,
   updateTargets as engineUpdateTargets,
@@ -77,6 +90,19 @@ function filterValidItems<T>(raw: unknown, schema: z.ZodType<T>): T[] {
   return valid;
 }
 
+function filterValidDayFlags(raw: unknown): Record<DateKey, DayLogFlag> {
+  if (!raw || typeof raw !== "object" || Array.isArray(raw)) return {};
+  const valid: Record<DateKey, DayLogFlag> = {};
+  for (const [k, v] of Object.entries(raw as Record<string, unknown>)) {
+    const parsedKey = DateKeySchema.safeParse(k);
+    const parsedVal = DayLogFlagSchema.safeParse(v);
+    if (parsedKey.success && parsedVal.success) {
+      valid[parsedKey.data] = parsedVal.data;
+    }
+  }
+  return valid;
+}
+
 function parsePersistedStateDefensively(rawJson: unknown): FoodLogState | null {
   if (!rawJson || typeof rawJson !== "object" || Array.isArray(rawJson)) {
     return null;
@@ -96,6 +122,7 @@ function parsePersistedStateDefensively(rawJson: unknown): FoodLogState | null {
     customFoods: filterValidItems(obj.customFoods, FoodItemSchema),
     savedMeals: filterValidItems(obj.savedMeals, SavedMealSchema),
     hiddenMealSignatures: filterValidItems(obj.hiddenMealSignatures, z.string()),
+    dayFlags: filterValidDayFlags(obj.dayFlags),
     targets: parsedTargets.success ? parsedTargets.data : base.targets,
     ...(parsedGoalPlan.success ? { goalPlan: parsedGoalPlan.data } : {}),
     timelineStartHour: (startH.success ? startH.data : base.timelineStartHour) as Hour,
@@ -104,9 +131,13 @@ function parsePersistedStateDefensively(rawJson: unknown): FoodLogState | null {
     onlineFoodDbEnabled:
       typeof obj.onlineFoodDbEnabled === "boolean" ? obj.onlineFoodDbEnabled : base.onlineFoodDbEnabled,
     weightEntries: filterValidItems(obj.weightEntries, WeightEntrySchema),
+    bodyFatEntries: filterValidItems(obj.bodyFatEntries, BodyFatEntrySchema),
+    leanBodyMassEntries: filterValidItems(obj.leanBodyMassEntries, LeanBodyMassEntrySchema),
     healthConnectEnabled:
       typeof obj.healthConnectEnabled === "boolean" ? obj.healthConnectEnabled : base.healthConnectEnabled,
     ...(lastSynced.success ? { healthConnectLastSyncedAt: lastSynced.data } : {}),
+    liveActivityEnabled:
+      typeof obj.liveActivityEnabled === "boolean" ? obj.liveActivityEnabled : base.liveActivityEnabled,
   };
 }
 
@@ -128,6 +159,8 @@ let snapshot: StoreSnapshot = {
 
 let hydratePromise: Promise<void> | null = null;
 let didMutateBeforeHydration = false;
+let liveActivityEpoch = 0;
+let liveActivityChain: Promise<void> = Promise.resolve();
 const listeners = new Set<() => void>();
 
 function emit() {
@@ -140,15 +173,35 @@ function persist(nextState: FoodLogState) {
   });
 }
 
-function syncWidget(state: FoodLogState) {
+function buildSerializedWidgetSnapshot(state: FoodLogState): string {
   const widgetSnap = computeWidgetSnapshot({
     entries: state.entries,
     targets: state.targets,
     dateKey: toDateKey(new Date()),
     weightEntries: state.weightEntries,
     goalPlan: state.goalPlan,
+    dayFlags: state.dayFlags,
   });
-  syncWidgetSnapshot(serializeWidgetSnapshot(widgetSnap));
+  return serializeWidgetSnapshot(widgetSnap);
+}
+
+function syncWidget(state: FoodLogState) {
+  const serialized = buildSerializedWidgetSnapshot(state);
+  syncWidgetSnapshot(serialized);
+  if (state.liveActivityEnabled) {
+    const epoch = liveActivityEpoch;
+    liveActivityChain = liveActivityChain
+      .then(async () => {
+        if (epoch !== liveActivityEpoch || !snapshot.state.liveActivityEnabled) return;
+        const updated = await updateLiveActivity(serialized);
+        if (!updated && epoch === liveActivityEpoch && snapshot.state.liveActivityEnabled) {
+          await startLiveActivity(serialized);
+        }
+      })
+      .catch(() => {
+        // Non-fatal Live Activity sync error.
+      });
+  }
 }
 
 export function syncFoodLogWidget(): void {
@@ -160,11 +213,27 @@ function commit(updater: (prev: FoodLogState) => FoodLogState) {
   if (snapshot.loading) {
     didMutateBeforeHydration = true;
   }
-  const nextState = updater(snapshot.state);
+  const prevState = snapshot.state;
+  const nextState = updater(prevState);
   snapshot = { ...snapshot, loading: false, state: nextState };
   emit();
   persist(nextState);
   syncWidget(nextState);
+  enqueueStateDiff(prevState, nextState);
+}
+
+/**
+ * Applies records pulled from the sync server into local state WITHOUT re-enqueueing them
+ * back into the outbound sync queue.
+ */
+export function applyPulledSyncRecords(records: readonly SyncServerRecord[], pendingKeys: ReadonlySet<string>): number {
+  const { state: nextState, appliedCount } = applyServerSyncRecords(snapshot.state, records, pendingKeys);
+  if (appliedCount === 0 || nextState === snapshot.state) return 0;
+  snapshot = { ...snapshot, loading: false, state: nextState };
+  emit();
+  persist(nextState);
+  syncWidget(nextState);
+  return appliedCount;
 }
 
 export function hydrateFoodLog(): Promise<void> {
@@ -259,8 +328,15 @@ export const foodLogActions = {
   logMealBatch(input: { date: DateKey; hour: Hour; items: readonly StagedMealItem[]; mealLabel?: string }) {
     commit((prev) => engineLogMealBatch(prev, input).state);
   },
-  planMealBundle(input: { date: DateKey; bundle: FrequentMealBundle; hour?: Hour }) {
-    commit((prev) => enginePlanMealBundle(prev, input).state);
+  planMealBundle(input: { date: DateKey; bundle: FrequentMealBundle; hour?: Hour }): string[] {
+    let createdIds: string[] = [];
+    commit((prev) => {
+      const prevIds = new Set(prev.entries.map((e) => e.id));
+      const next = enginePlanMealBundle(prev, input).state;
+      createdIds = next.entries.filter((e) => !prevIds.has(e.id)).map((e) => e.id);
+      return next;
+    });
+    return createdIds;
   },
   planMealBundleForDates(input: {
     dates: readonly DateKey[];
@@ -312,8 +388,14 @@ export const foodLogActions = {
   moveHour(sourceDate: DateKey, sourceHour: Hour, targetDate: DateKey, targetHour: Hour) {
     commit((prev) => engineMoveHour(prev, sourceDate, sourceHour, targetDate, targetHour));
   },
-  copyDay(sourceDate: DateKey, targetDate: DateKey) {
-    commit((prev) => engineCopyDay(prev, sourceDate, targetDate));
+  copyDay(sourceDate: DateKey, targetDate: DateKey): string[] {
+    let createdIds: string[] = [];
+    commit((prev) => {
+      const res = engineCopyDayWithIds(prev, sourceDate, targetDate);
+      createdIds = res.createdIds;
+      return res.state;
+    });
+    return createdIds;
   },
   saveCustomFood(food: FoodItem) {
     commit((prev) => engineSaveCustomFood(prev, food));
@@ -347,11 +429,17 @@ export const foodLogActions = {
   },
   seedSampleDays() {
     commit((prev) =>
-      seedSamplePolishDays({ ...prev, entries: [], recents: [], hiddenMealSignatures: [] }, toDateKey(new Date())),
+      seedSamplePolishDays(
+        { ...prev, entries: [], recents: [], hiddenMealSignatures: [], dayFlags: {} },
+        toDateKey(new Date()),
+      ),
     );
   },
   clearAllLogs() {
-    commit((prev) => ({ ...prev, entries: [], recents: [], hiddenMealSignatures: [] }));
+    commit((prev) => ({ ...prev, entries: [], recents: [], hiddenMealSignatures: [], dayFlags: {} }));
+  },
+  setDayFlag(date: DateKey, flag: DayLogFlag | null) {
+    commit((prev) => engineSetDayFlag(prev, date, flag));
   },
   importCsvRows(rows: readonly ParsedMacroFactorRow[], mode: CsvImportClearMode): Omit<CsvImportResult, "state"> {
     let summary: Omit<CsvImportResult, "state"> = { importedCount: 0, importedDays: 0, clearedDays: 0 };
@@ -372,6 +460,15 @@ export const foodLogActions = {
   ) {
     commit((prev) => engineMergeSyncedWeightEntries(prev, entries, options));
   },
+  mergeBodyCompositionEntries(input: {
+    bodyFatEntries?: readonly BodyFatEntry[];
+    leanBodyMassEntries?: readonly LeanBodyMassEntry[];
+    replaceBodyFatWindow?: WeightReplaceWindow;
+    replaceLeanMassWindow?: WeightReplaceWindow;
+    syncedAt?: string;
+  }) {
+    commit((prev) => engineMergeSyncedBodyCompositionEntries(prev, input));
+  },
   logManualWeight(input: { weightKg: number; date?: DateKey; recordedAt?: string; id?: string }): WeightEntry {
     let created: WeightEntry | undefined;
     commit((prev) => {
@@ -383,6 +480,37 @@ export const foodLogActions = {
   },
   setHealthConnectEnabled(enabled: boolean) {
     commit((prev) => engineSetHealthConnectEnabled(prev, enabled));
+  },
+  async setLiveActivityEnabled(enabled: boolean): Promise<boolean> {
+    liveActivityEpoch += 1;
+    const epoch = liveActivityEpoch;
+    if (enabled) {
+      const serialized = buildSerializedWidgetSnapshot(snapshot.state);
+      let started = false;
+      liveActivityChain = liveActivityChain
+        .then(async () => {
+          if (epoch !== liveActivityEpoch) return;
+          started = await startLiveActivity(serialized);
+        })
+        .catch(() => {
+          started = false;
+        });
+      await liveActivityChain;
+      if (!started || epoch !== liveActivityEpoch) return false;
+      commit((prev) => engineSetLiveActivityEnabled(prev, true));
+      return true;
+    }
+    // Persist disabled state immediately so any concurrent commit/syncWidget cannot resurrect the activity.
+    commit((prev) => engineSetLiveActivityEnabled(prev, false));
+    liveActivityChain = liveActivityChain
+      .then(async () => {
+        await endLiveActivity();
+      })
+      .catch(() => {
+        // Non-fatal end error.
+      });
+    await liveActivityChain;
+    return true;
   },
   syncWeightToGoalPlan(weightKg: number) {
     commit((prev) => engineSyncWeightToGoalPlan(prev, weightKg, toDateKey(new Date())));

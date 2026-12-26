@@ -12,6 +12,12 @@ export type FoodSource = z.infer<typeof FoodSourceSchema>;
 export const EntryStatusSchema = z.enum(["eaten", "planned"]);
 export type EntryStatus = z.infer<typeof EntryStatusSchema>;
 
+export const DayLogFlagSchema = z.enum(["partial", "fasting"]);
+export type DayLogFlag = z.infer<typeof DayLogFlagSchema>;
+
+export const DayLogFlagsMapSchema = z.record(DateKeySchema, DayLogFlagSchema);
+export type DayLogFlagsMap = z.infer<typeof DayLogFlagsMapSchema>;
+
 export const ServingOptionSchema = z.object({
   id: z.string().min(1),
   label: z.string().min(1),
@@ -150,6 +156,24 @@ export const WeightEntrySchema = z.object({
   source: WeightSourceSchema,
 });
 export type WeightEntry = z.infer<typeof WeightEntrySchema>;
+
+export const BodyFatEntrySchema = z.object({
+  id: z.string().min(1),
+  date: DateKeySchema,
+  recordedAt: z.string().min(1),
+  percentage: z.number().finite().min(1).max(75),
+  source: WeightSourceSchema,
+});
+export type BodyFatEntry = z.infer<typeof BodyFatEntrySchema>;
+
+export const LeanBodyMassEntrySchema = z.object({
+  id: z.string().min(1),
+  date: DateKeySchema,
+  recordedAt: z.string().min(1),
+  massKg: z.number().finite().min(10).max(250),
+  source: WeightSourceSchema,
+});
+export type LeanBodyMassEntry = z.infer<typeof LeanBodyMassEntrySchema>;
 
 export const RemoteSourceStatusSchema = z.enum(["ok", "degraded", "skipped"]);
 export type RemoteSourceStatus = z.infer<typeof RemoteSourceStatusSchema>;

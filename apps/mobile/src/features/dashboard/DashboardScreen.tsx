@@ -1,4 +1,4 @@
-import { useMemo } from "react";
+import { useMemo, useState } from "react";
 import { ScrollView, View } from "react-native";
 import { router } from "expo-router";
 import {
@@ -11,6 +11,7 @@ import {
   parseDateKey,
   type DateKey,
 } from "@diana/contracts";
+import { MacroGapSheet } from "@/features/timeline/MacroGapSheet";
 import { MacroSummaryCard } from "@/features/timeline/MacroSummaryCard";
 import { dayMacros } from "@/store/foodLogEngine";
 import { foodLogActions, useFoodLog } from "@/store/foodLogStore";
@@ -65,10 +66,11 @@ const useSt = themedStyles((c) => ({
 export function DashboardScreen() {
   const st = useSt();
   const { state, todayDate: todayKey } = useFoodLog();
+  const [macroGapOpen, setMacroGapOpen] = useState(false);
   const todayTotals = useMemo(() => dayMacros(state, todayKey), [state, todayKey]);
   const emaLatestKcal = useMemo(
-    () => computeDailySeriesWithEma(state.entries, todayKey, 7).latestEmaKcal,
-    [state.entries, todayKey],
+    () => computeDailySeriesWithEma(state.entries, todayKey, 7, 7, state.dayFlags).latestEmaKcal,
+    [state.entries, todayKey, state.dayFlags],
   );
   const dynamicTdee = useMemo(
     () =>
@@ -78,8 +80,9 @@ export function DashboardScreen() {
         todayKey,
         goalPlan: state.goalPlan,
         targets: state.targets,
+        dayFlags: state.dayFlags,
       }),
-    [state.entries, state.weightEntries, todayKey, state.goalPlan, state.targets],
+    [state.entries, state.weightEntries, todayKey, state.goalPlan, state.targets, state.dayFlags],
   );
   const dynamicTargetKcal = dynamicTdee.status === "ready" ? dynamicTdee.suggestedTargetKcal : null;
 
@@ -116,12 +119,20 @@ export function DashboardScreen() {
             {todayFormatted}
           </Text>
         </View>
-        <IconButton
-          icon="calendar"
-          label="Open full calorie calendar"
-          variant="surface"
-          onPress={() => router.push("/calendar")}
-        />
+        <View style={{ flexDirection: "row", alignItems: "center", gap: space.xs }}>
+          <IconButton
+            icon="sparkle"
+            label="What should I eat? Macro-gap finder"
+            variant="surface"
+            onPress={() => setMacroGapOpen(true)}
+          />
+          <IconButton
+            icon="calendar"
+            label="Open full calorie calendar"
+            variant="surface"
+            onPress={() => router.push("/calendar")}
+          />
+        </View>
       </View>
 
       <ScrollView contentContainerStyle={st.content}>
@@ -131,12 +142,23 @@ export function DashboardScreen() {
 
         <WeightTrendCard
           weightEntries={state.weightEntries}
+          bodyFatEntries={state.bodyFatEntries}
+          leanBodyMassEntries={state.leanBodyMassEntries}
           healthConnectEnabled={state.healthConnectEnabled}
           lastSyncedAt={state.healthConnectLastSyncedAt}
           onPressManage={() => router.navigate("/more")}
         />
 
-        <DynamicTdeeCard tdee={dynamicTdee} goalPlan={goalPlan} onPressSyncWeight={() => router.navigate("/more")} />
+        <DynamicTdeeCard
+          tdee={dynamicTdee}
+          entries={state.entries}
+          weightEntries={state.weightEntries}
+          todayKey={todayKey}
+          goalPlan={goalPlan}
+          targets={state.targets}
+          dayFlags={state.dayFlags}
+          onPressSyncWeight={() => router.navigate("/more")}
+        />
 
         {goalPlan ? (
           <Card style={{ gap: space.sm }}>
@@ -255,18 +277,28 @@ export function DashboardScreen() {
           entries={state.entries}
           endDateKey={todayKey}
           targetKcal={state.targets.kcal}
+          dayFlags={state.dayFlags}
           onSelectDate={openFoodLogFor}
         />
 
-        <WeeklyMacrosChart entries={state.entries} endDateKey={todayKey} onSelectDate={openFoodLogFor} />
+        <WeeklyMacrosChart
+          entries={state.entries}
+          targets={state.targets}
+          endDateKey={todayKey}
+          dayFlags={state.dayFlags}
+          onSelectDate={openFoodLogFor}
+        />
 
         <MacroComplianceCard
           entries={state.entries}
           targets={state.targets}
           endDateKey={todayKey}
+          dayFlags={state.dayFlags}
           onSelectDate={openFoodLogFor}
         />
       </ScrollView>
+
+      <MacroGapSheet visible={macroGapOpen} date={todayKey} onClose={() => setMacroGapOpen(false)} />
     </Screen>
   );
 }

@@ -1,14 +1,29 @@
 import { useEffect, useMemo } from "react";
-import { AppState } from "react-native";
+import { AppState, Platform } from "react-native";
 import { DarkTheme, DefaultTheme, Stack, ThemeProvider as NavigationTheme, type Theme } from "expo-router";
 import * as SplashScreen from "expo-splash-screen";
 import { StatusBar } from "expo-status-bar";
 import * as SystemUI from "expo-system-ui";
 import { GestureHandlerRootView } from "react-native-gesture-handler";
 import { AddFoodHost } from "@/features/entry/AddFoodHost";
+import { WhatsNewModal } from "@/features/whatsNew/WhatsNewModal";
+import { hydrateAuthSession } from "@/lib/auth/authStore";
 import { maybeAutoSyncHealthConnectWeights } from "@/lib/healthConnectSync";
 import { preloadLocalSqliteFoods } from "@/lib/localSqliteFoods";
-import { hydrateFoodLog, resetDatesToToday, syncFoodLogWidget } from "@/store/foodLogStore";
+import {
+  handleSyncAppStateChange,
+  handleSyncWebVisibilityChange,
+  initMobileSync,
+  maybeInitialBackfill,
+  pullSyncIfNewer,
+} from "@/lib/sync/syncClient";
+import {
+  applyPulledSyncRecords,
+  getFoodLogStateSnapshot,
+  hydrateFoodLog,
+  resetDatesToToday,
+  syncFoodLogWidget,
+} from "@/store/foodLogStore";
 import { ThemeProvider, useAppFonts, useAppearance, useColors, useScheme, type Palette, type Scheme } from "@/ui";
 
 SplashScreen.preventAutoHideAsync().catch(() => {});
@@ -52,6 +67,7 @@ function AppStack() {
         </Stack>
       </NavigationTheme>
       <AddFoodHost />
+      <WhatsNewModal />
     </>
   );
 }
@@ -62,17 +78,38 @@ export default function RootLayout() {
 
   useEffect(() => {
     resetDatesToToday();
-    void hydrateFoodLog().then(() => maybeAutoSyncHealthConnectWeights());
+    const authReady = hydrateAuthSession();
+    void initMobileSync();
+    void Promise.all([hydrateFoodLog(), authReady]).then(async () => {
+      await pullSyncIfNewer(applyPulledSyncRecords);
+      void maybeInitialBackfill(getFoodLogStateSnapshot);
+      return maybeAutoSyncHealthConnectWeights();
+    });
     preloadLocalSqliteFoods();
     const sub = AppState.addEventListener("change", (nextState) => {
+      if (nextState === "active" || nextState === "background" || nextState === "inactive") {
+        handleSyncAppStateChange(nextState);
+      }
       if (nextState === "active") {
         resetDatesToToday();
         syncFoodLogWidget();
+        void pullSyncIfNewer(applyPulledSyncRecords);
         void maybeAutoSyncHealthConnectWeights();
       }
     });
+    let removeWebVisibility: (() => void) | undefined;
+    if (Platform.OS === "web" && typeof document !== "undefined") {
+      const onVisibilityChange = () => {
+        handleSyncWebVisibilityChange(document.visibilityState === "hidden");
+      };
+      document.addEventListener("visibilitychange", onVisibilityChange);
+      removeWebVisibility = () => {
+        document.removeEventListener("visibilitychange", onVisibilityChange);
+      };
+    }
     return () => {
       sub.remove();
+      removeWebVisibility?.();
     };
   }, []);
 

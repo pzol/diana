@@ -1,0 +1,645 @@
+import crypto from "node:crypto";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import type { Client } from "@libsql/client";
+import { SYNC_SCHEMA_VERSION, type SyncPushRequest } from "@diana/contracts";
+import {
+  authorizeSyncRequest,
+  bindGoogleAccountAndCreateSession,
+  getAuthSessionByToken,
+  hashSessionToken,
+  isOwnerBound,
+  revokeAuthSession,
+  SESSION_TOKEN_PREFIX,
+} from "./authDb";
+import {
+  GoogleAuthError,
+  resetGoogleJwksCacheForTests,
+  setGoogleTokenVerifierForTests,
+  verifyGoogleIdToken,
+} from "./googleAuth";
+import { closeSyncDbForTests, createSyncDbClient } from "./syncDb";
+import { OPTIONS as googleOptions, POST as googlePost } from "@/app/api/auth/google/route";
+import { GET as meGet, OPTIONS as meOptions } from "@/app/api/auth/me/route";
+import { OPTIONS as logoutOptions, POST as logoutPost } from "@/app/api/auth/logout/route";
+import { POST as syncPushPost } from "@/app/api/sync/push/route";
+import { GET as syncPullGet } from "@/app/api/sync/pull/route";
+import { GET as syncStatusGet } from "@/app/api/sync/status/route";
+
+interface GeneratedKeyPair {
+  kid: string;
+  privateKey: crypto.KeyObject;
+  jwk: crypto.JsonWebKey & { kid: string; alg: string; use: string };
+}
+
+function generateRsaKeyPair(kid: string): GeneratedKeyPair {
+  const { publicKey, privateKey } = crypto.generateKeyPairSync("rsa", { modulusLength: 2048 });
+  const exported = publicKey.export({ format: "jwk" });
+  return {
+    kid,
+    privateKey,
+    jwk: {
+      ...exported,
+      kid,
+      alg: "RS256",
+      use: "sig",
+    },
+  };
+}
+
+function signTestJwt(
+  header: Record<string, unknown>,
+  payload: Record<string, unknown>,
+  privateKey: crypto.KeyObject,
+): string {
+  const headerB64 = Buffer.from(JSON.stringify(header), "utf8").toString("base64url");
+  const payloadB64 = Buffer.from(JSON.stringify(payload), "utf8").toString("base64url");
+  const signer = crypto.createSign("RSA-SHA256");
+  signer.update(`${headerB64}.${payloadB64}`);
+  signer.end();
+  const sigB64 = signer.sign(privateKey).toString("base64url");
+  return `${headerB64}.${payloadB64}.${sigB64}`;
+}
+
+function makeJwksFetch(keys: Array<crypto.JsonWebKey & { kid: string }>): typeof fetch {
+  return vi.fn(async () => {
+    return new Response(JSON.stringify({ keys }), {
+      status: 200,
+      headers: { "Content-Type": "application/json" },
+    });
+  }) as unknown as typeof fetch;
+}
+
+function makePushBody(ownerId: string, recordId = "food-1"): SyncPushRequest {
+  return {
+    schemaVersion: SYNC_SCHEMA_VERSION,
+    ownerId,
+    deviceId: "device-1",
+    platform: "android",
+    records: [
+      {
+        mutationId: `mut-${ownerId}-${recordId}`,
+        ownerId,
+        entityType: "food_entry",
+        recordId,
+        op: "upsert",
+        updatedAt: "2026-12-25T10:00:00.000Z",
+        dateKey: "2026-12-25",
+        payload: { name: "Owsianka", kcal: 350 },
+      },
+    ],
+  };
+}
+
+describe("googleAuth", () => {
+  const key1 = generateRsaKeyPair("kid-1");
+  const key2 = generateRsaKeyPair("kid-2");
+  const fixedNowMs = Date.parse("2026-12-25T12:00:00.000Z");
+  const validExp = Math.floor(fixedNowMs / 1000) + 3600;
+  const originalClientIds = process.env.DIANA_GOOGLE_CLIENT_IDS;
+
+  beforeEach(() => {
+    resetGoogleJwksCacheForTests();
+    setGoogleTokenVerifierForTests(null);
+    delete process.env.DIANA_GOOGLE_CLIENT_IDS;
+  });
+
+  afterEach(() => {
+    resetGoogleJwksCacheForTests();
+    setGoogleTokenVerifierForTests(null);
+    if (originalClientIds === undefined) {
+      delete process.env.DIANA_GOOGLE_CLIENT_IDS;
+    } else {
+      process.env.DIANA_GOOGLE_CLIENT_IDS = originalClientIds;
+    }
+  });
+
+  it("verifies a valid RS256 Google ID token and validates claims without network calls", async () => {
+    const fetchFn = makeJwksFetch([key1.jwk]);
+    const token = signTestJwt(
+      { alg: "RS256", kid: key1.kid, typ: "JWT" },
+      {
+        iss: "https://accounts.google.com",
+        aud: "client-web.apps.googleusercontent.com",
+        sub: "google-sub-123",
+        email: "alice@example.com",
+        email_verified: true,
+        name: "Alice",
+        picture: "https://lh3.googleusercontent.com/a/alice",
+        exp: validExp,
+      },
+      key1.privateKey,
+    );
+
+    const identity = await verifyGoogleIdToken(token, {
+      allowedClientIds: ["client-web.apps.googleusercontent.com"],
+      fetchFn,
+      nowMs: fixedNowMs,
+    });
+
+    expect(identity).toEqual({
+      sub: "google-sub-123",
+      email: "alice@example.com",
+      name: "Alice",
+      picture: "https://lh3.googleusercontent.com/a/alice",
+    });
+    expect(fetchFn).toHaveBeenCalledTimes(1);
+  });
+
+  it("caches JWKS within TTL and refreshes once when an unknown kid appears", async () => {
+    let callCount = 0;
+    const fetchFn = vi.fn(async () => {
+      callCount += 1;
+      const keys = callCount === 1 ? [key1.jwk] : [key1.jwk, key2.jwk];
+      return new Response(JSON.stringify({ keys }), { status: 200 });
+    }) as unknown as typeof fetch;
+
+    const basePayload = {
+      iss: "accounts.google.com",
+      aud: "client-1",
+      sub: "sub-1",
+      email: "bob@example.com",
+      email_verified: true,
+      exp: validExp,
+    };
+
+    const token1 = signTestJwt({ alg: "RS256", kid: key1.kid }, basePayload, key1.privateKey);
+    await verifyGoogleIdToken(token1, { allowedClientIds: ["client-1"], fetchFn, nowMs: fixedNowMs });
+    await verifyGoogleIdToken(token1, { allowedClientIds: ["client-1"], fetchFn, nowMs: fixedNowMs + 60_000 });
+    expect(fetchFn).toHaveBeenCalledTimes(1);
+
+    const token2 = signTestJwt({ alg: "RS256", kid: key2.kid }, basePayload, key2.privateKey);
+    const id2 = await verifyGoogleIdToken(token2, {
+      allowedClientIds: ["client-1"],
+      fetchFn,
+      nowMs: fixedNowMs + 120_000,
+    });
+    expect(id2.sub).toBe("sub-1");
+    expect(fetchFn).toHaveBeenCalledTimes(2);
+  });
+
+  it("rejects tampered signatures, wrong aud/iss, expired tokens, and unverified emails", async () => {
+    const fetchFn = makeJwksFetch([key1.jwk]);
+    const basePayload = {
+      iss: "https://accounts.google.com",
+      aud: "expected-client",
+      sub: "sub-1",
+      email: "user@example.com",
+      email_verified: true,
+      exp: validExp,
+    };
+
+    // Tampered signature (signed with key2 but claims kid-1)
+    const badSig = signTestJwt({ alg: "RS256", kid: key1.kid }, basePayload, key2.privateKey);
+    await expect(
+      verifyGoogleIdToken(badSig, { allowedClientIds: ["expected-client"], fetchFn, nowMs: fixedNowMs }),
+    ).rejects.toThrow(GoogleAuthError);
+
+    // Wrong issuer
+    const badIss = signTestJwt(
+      { alg: "RS256", kid: key1.kid },
+      { ...basePayload, iss: "https://evil.example.com" },
+      key1.privateKey,
+    );
+    await expect(
+      verifyGoogleIdToken(badIss, { allowedClientIds: ["expected-client"], fetchFn, nowMs: fixedNowMs }),
+    ).rejects.toThrow(/issuer/i);
+
+    // Expired
+    const expired = signTestJwt(
+      { alg: "RS256", kid: key1.kid },
+      { ...basePayload, exp: Math.floor(fixedNowMs / 1000) - 10 },
+      key1.privateKey,
+    );
+    await expect(
+      verifyGoogleIdToken(expired, { allowedClientIds: ["expected-client"], fetchFn, nowMs: fixedNowMs }),
+    ).rejects.toThrow(/expired/i);
+
+    // Unverified email
+    const unverified = signTestJwt(
+      { alg: "RS256", kid: key1.kid },
+      { ...basePayload, email_verified: false },
+      key1.privateKey,
+    );
+    await expect(
+      verifyGoogleIdToken(unverified, { allowedClientIds: ["expected-client"], fetchFn, nowMs: fixedNowMs }),
+    ).rejects.toThrow(/verified/i);
+
+    // Audience mismatch via DIANA_GOOGLE_CLIENT_IDS env var
+    process.env.DIANA_GOOGLE_CLIENT_IDS = "client-a, client-b";
+    const badAud = signTestJwt({ alg: "RS256", kid: key1.kid }, basePayload, key1.privateKey);
+    await expect(verifyGoogleIdToken(badAud, { fetchFn, nowMs: fixedNowMs })).rejects.toThrow(/audience/i);
+
+    // Future nbf rejected
+    const futureNbf = signTestJwt(
+      { alg: "RS256", kid: key1.kid },
+      { ...basePayload, nbf: Math.floor(fixedNowMs / 1000) + 300 },
+      key1.privateKey,
+    );
+    await expect(
+      verifyGoogleIdToken(futureNbf, { allowedClientIds: ["expected-client"], fetchFn, nowMs: fixedNowMs }),
+    ).rejects.toThrow(/not yet valid/i);
+  });
+
+  it("rejects with 503 when DIANA_GOOGLE_CLIENT_IDS is unset and sanitizes oversized name/invalid picture", async () => {
+    const fetchFn = makeJwksFetch([key1.jwk]);
+    const token = signTestJwt(
+      { alg: "RS256", kid: key1.kid },
+      {
+        iss: "https://accounts.google.com",
+        aud: "client-1",
+        sub: "sub-1",
+        email: "alice@example.com",
+        email_verified: true,
+        name: "A".repeat(250),
+        picture: "not-a-valid-url",
+        exp: validExp,
+      },
+      key1.privateKey,
+    );
+
+    // Unset allowlist fails closed with 503 before fetching JWKS
+    let caught: unknown;
+    try {
+      await verifyGoogleIdToken(token, { fetchFn, nowMs: fixedNowMs });
+    } catch (err) {
+      caught = err;
+    }
+    expect(caught).toBeInstanceOf(GoogleAuthError);
+    expect((caught as GoogleAuthError).status).toBe(503);
+    expect(fetchFn).not.toHaveBeenCalled();
+
+    // With allowlist configured, oversized name is truncated and invalid picture URL is dropped
+    const verified = await verifyGoogleIdToken(token, {
+      allowedClientIds: ["client-1"],
+      fetchFn,
+      nowMs: fixedNowMs,
+    });
+    expect(verified.name?.length).toBe(200);
+    expect(verified.picture).toBeUndefined();
+  });
+});
+
+describe("authDb", () => {
+  let client: Client;
+  const originalSyncToken = process.env.DIANA_SYNC_TOKEN;
+  const originalRequireAuth = process.env.DIANA_REQUIRE_AUTH;
+  const originalDbUrl = process.env.DIANA_SYNC_DB_URL;
+
+  beforeEach(() => {
+    client = createSyncDbClient(":memory:");
+    delete process.env.DIANA_SYNC_TOKEN;
+    delete process.env.DIANA_REQUIRE_AUTH;
+    delete process.env.DIANA_SYNC_DB_URL;
+    setGoogleTokenVerifierForTests(null);
+  });
+
+  afterEach(() => {
+    client.close();
+    closeSyncDbForTests();
+    setGoogleTokenVerifierForTests(null);
+    if (originalSyncToken === undefined) {
+      delete process.env.DIANA_SYNC_TOKEN;
+    } else {
+      process.env.DIANA_SYNC_TOKEN = originalSyncToken;
+    }
+    if (originalRequireAuth === undefined) {
+      delete process.env.DIANA_REQUIRE_AUTH;
+    } else {
+      process.env.DIANA_REQUIRE_AUTH = originalRequireAuth;
+    }
+    if (originalDbUrl === undefined) {
+      delete process.env.DIANA_SYNC_DB_URL;
+    } else {
+      process.env.DIANA_SYNC_DB_URL = originalDbUrl;
+    }
+  });
+
+  it("claims unbound currentOwnerId on first sign-in, returns canonical ownerId on second device, and blocks hijacking", async () => {
+    const t0 = new Date("2026-12-25T10:00:00.000Z");
+
+    // 1. First device signs in with existing anonymous ownerId -> claims it
+    const first = await bindGoogleAccountAndCreateSession(
+      client,
+      { sub: "sub-alice", email: "alice@example.com", name: "Alice" },
+      { currentOwnerId: "anon-owner-1", deviceId: "phone-1", now: t0 },
+    );
+
+    expect(first.ok).toBe(true);
+    expect(first.adoptedExistingOwner).toBe(true);
+    expect(first.user.ownerId).toBe("anon-owner-1");
+    expect(first.sessionToken.startsWith(SESSION_TOKEN_PREFIX)).toBe(true);
+    expect(await isOwnerBound(client, "anon-owner-1")).toBe(true);
+
+    // Ensure raw token is NOT stored in DB, only SHA-256 hash
+    const storedRows = await client.execute("SELECT token_hash FROM auth_sessions");
+    expect(storedRows.rows).toHaveLength(1);
+    expect(String(storedRows.rows[0]?.token_hash)).toBe(hashSessionToken(first.sessionToken));
+    expect(String(storedRows.rows[0]?.token_hash)).not.toBe(first.sessionToken);
+
+    // 2. Second device signs in with same Google account -> gets canonical ownerId
+    const t1 = new Date("2026-12-25T11:00:00.000Z");
+    const second = await bindGoogleAccountAndCreateSession(
+      client,
+      {
+        sub: "sub-alice",
+        email: "alice+new@example.com",
+        name: "Alice Updated",
+        picture: "https://example.com/avatar.png",
+      },
+      { currentOwnerId: "anon-owner-device-2", deviceId: "tablet-2", now: t1 },
+    );
+
+    expect(second.adoptedExistingOwner).toBe(false);
+    expect(second.user.ownerId).toBe("anon-owner-1");
+    expect(second.user.email).toBe("alice+new@example.com");
+    expect(second.user.name).toBe("Alice Updated");
+    expect(second.user.boundAt).toBe(t0.toISOString());
+
+    // 3. Another Google account trying to claim already-bound "anon-owner-1" cannot hijack it
+    const bob = await bindGoogleAccountAndCreateSession(
+      client,
+      { sub: "sub-bob", email: "bob@example.com" },
+      { currentOwnerId: "anon-owner-1", deviceId: "bob-phone", now: t1 },
+    );
+
+    expect(bob.adoptedExistingOwner).toBe(false);
+    expect(bob.user.ownerId).not.toBe("anon-owner-1");
+    expect(bob.user.ownerId.length).toBeGreaterThan(10);
+
+    // Session lookup respects expiry
+    const activeUser = await getAuthSessionByToken(client, first.sessionToken, t1);
+    expect(activeUser?.ownerId).toBe("anon-owner-1");
+    expect(activeUser?.email).toBe("alice+new@example.com");
+
+    const afterExpiry = new Date(Date.parse(first.expiresAt) + 1000);
+    const expiredUser = await getAuthSessionByToken(client, first.sessionToken, afterExpiry);
+    expect(expiredUser).toBeNull();
+  });
+
+  it("enforces per-owner authorization, admin token, bound-owner anonymous rejection, and logout revocation", async () => {
+    const alice = await bindGoogleAccountAndCreateSession(
+      client,
+      { sub: "sub-alice", email: "alice@example.com" },
+      { currentOwnerId: "owner-alice" },
+    );
+    const bob = await bindGoogleAccountAndCreateSession(
+      client,
+      { sub: "sub-bob", email: "bob@example.com" },
+      { currentOwnerId: "owner-bob" },
+    );
+
+    // Anonymous request against bound owner -> 401
+    const anonBound = await authorizeSyncRequest(
+      client,
+      new Request("http://localhost:8000/api/sync/pull?ownerId=owner-alice"),
+      "owner-alice",
+    );
+    expect(anonBound).toEqual({
+      ok: false,
+      status: 401,
+      error: "Authentication required for bound owner",
+    });
+
+    // Anonymous request against unbound owner -> allowed when DIANA_SYNC_TOKEN and DIANA_REQUIRE_AUTH unset
+    const anonUnbound = await authorizeSyncRequest(
+      client,
+      new Request("http://localhost:8000/api/sync/pull?ownerId=owner-anon"),
+      "owner-anon",
+    );
+    expect(anonUnbound).toEqual({ ok: true, mode: "anonymous" });
+
+    // DIANA_REQUIRE_AUTH=true rejects anonymous even for unbound owner
+    process.env.DIANA_REQUIRE_AUTH = "true";
+    const anonRequired = await authorizeSyncRequest(
+      client,
+      new Request("http://localhost:8000/api/sync/pull?ownerId=owner-anon"),
+      "owner-anon",
+    );
+    expect(anonRequired.ok).toBe(false);
+    if (!anonRequired.ok) expect(anonRequired.status).toBe(401);
+    delete process.env.DIANA_REQUIRE_AUTH;
+
+    // Cross-owner session -> 403
+    const crossOwner = await authorizeSyncRequest(
+      client,
+      new Request("http://localhost:8000/api/sync/pull?ownerId=owner-alice", {
+        headers: { Authorization: `Bearer ${bob.sessionToken}` },
+      }),
+      "owner-alice",
+    );
+    expect(crossOwner.ok).toBe(false);
+    if (!crossOwner.ok) expect(crossOwner.status).toBe(403);
+
+    // Own session -> ok
+    const ownSession = await authorizeSyncRequest(
+      client,
+      new Request("http://localhost:8000/api/sync/pull?ownerId=owner-alice", {
+        headers: { Authorization: `Bearer ${alice.sessionToken}` },
+      }),
+      "owner-alice",
+    );
+    expect(ownSession).toEqual({ ok: true, mode: "session", ownerId: "owner-alice" });
+
+    // Admin DIANA_SYNC_TOKEN -> ok for any owner, and does not block unbound anonymous mobile sync
+    process.env.DIANA_SYNC_TOKEN = "admin-secret";
+    const adminAuth = await authorizeSyncRequest(
+      client,
+      new Request("http://localhost:8000/api/sync/pull?ownerId=owner-alice", {
+        headers: { Authorization: "Bearer admin-secret" },
+      }),
+      "owner-alice",
+    );
+    expect(adminAuth).toEqual({ ok: true, mode: "admin" });
+
+    const unboundWithAdminConfigured = await authorizeSyncRequest(
+      client,
+      new Request("http://localhost:8000/api/sync/pull?ownerId=owner-anon"),
+      "owner-anon",
+    );
+    expect(unboundWithAdminConfigured).toEqual({ ok: true, mode: "anonymous" });
+
+    // Unknown bearer token -> 401
+    const badBearer = await authorizeSyncRequest(
+      client,
+      new Request("http://localhost:8000/api/sync/pull?ownerId=owner-alice", {
+        headers: { Authorization: "Bearer wrong-token" },
+      }),
+      "owner-alice",
+    );
+    expect(badBearer.ok).toBe(false);
+    if (!badBearer.ok) expect(badBearer.status).toBe(401);
+
+    // Revoke Alice's session -> 401
+    expect(await revokeAuthSession(client, alice.sessionToken)).toBe(true);
+    expect(await revokeAuthSession(client, alice.sessionToken)).toBe(false);
+
+    const revokedAuth = await authorizeSyncRequest(
+      client,
+      new Request("http://localhost:8000/api/sync/pull?ownerId=owner-alice", {
+        headers: { Authorization: `Bearer ${alice.sessionToken}` },
+      }),
+      "owner-alice",
+    );
+    expect(revokedAuth.ok).toBe(false);
+    if (!revokedAuth.ok) expect(revokedAuth.status).toBe(401);
+  });
+
+  it("wires /api/auth/{google,me,logout} and /api/sync/{push,pull,status} end-to-end", async () => {
+    process.env.DIANA_SYNC_DB_URL = ":memory:";
+
+    expect(googleOptions().status).toBe(204);
+    expect(meOptions().status).toBe(204);
+    expect(logoutOptions().status).toBe(204);
+
+    setGoogleTokenVerifierForTests(async (idToken) => {
+      if (idToken === "valid-token-alice") {
+        return { sub: "sub-alice", email: "alice@example.com", name: "Alice" };
+      }
+      if (idToken === "valid-token-bob") {
+        return { sub: "sub-bob", email: "bob@example.com", name: "Bob" };
+      }
+      throw new GoogleAuthError("Invalid Google token", 401);
+    });
+
+    // Bad token -> 401
+    const badRes = await googlePost(
+      new Request("http://localhost:8000/api/auth/google", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ idToken: "invalid-token-value" }),
+      }),
+    );
+    expect(badRes.status).toBe(401);
+
+    // Alice signs in claiming "owner-alice"
+    const aliceAuthRes = await googlePost(
+      new Request("http://localhost:8000/api/auth/google", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          idToken: "valid-token-alice",
+          currentOwnerId: "owner-alice",
+          deviceId: "dev-a",
+          platform: "android",
+        }),
+      }),
+    );
+    expect(aliceAuthRes.status).toBe(200);
+    const aliceAuth = (await aliceAuthRes.json()) as {
+      ok: boolean;
+      sessionToken: string;
+      adoptedExistingOwner: boolean;
+      user: { ownerId: string; email: string };
+    };
+    expect(aliceAuth.adoptedExistingOwner).toBe(true);
+    expect(aliceAuth.user.ownerId).toBe("owner-alice");
+
+    // Bob signs in
+    const bobAuthRes = await googlePost(
+      new Request("http://localhost:8000/api/auth/google", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ idToken: "valid-token-bob", currentOwnerId: "owner-bob" }),
+      }),
+    );
+    const bobAuth = (await bobAuthRes.json()) as { sessionToken: string };
+
+    // GET /api/auth/me with Alice's token
+    const meRes = await meGet(
+      new Request("http://localhost:8000/api/auth/me", {
+        headers: { Authorization: `Bearer ${aliceAuth.sessionToken}` },
+      }),
+    );
+    expect(meRes.status).toBe(200);
+    const meBody = (await meRes.json()) as { authenticated: boolean; user: { ownerId: string } | null };
+    expect(meBody.authenticated).toBe(true);
+    expect(meBody.user?.ownerId).toBe("owner-alice");
+
+    // Anonymous push to Alice's bound owner -> 401
+    const anonPush = await syncPushPost(
+      new Request("http://localhost:8000/api/sync/push", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(makePushBody("owner-alice")),
+      }),
+    );
+    expect(anonPush.status).toBe(401);
+
+    // Bob pushing to Alice's owner -> 403
+    const bobPushToAlice = await syncPushPost(
+      new Request("http://localhost:8000/api/sync/push", {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+          Authorization: `Bearer ${bobAuth.sessionToken}`,
+        },
+        body: JSON.stringify(makePushBody("owner-alice")),
+      }),
+    );
+    expect(bobPushToAlice.status).toBe(403);
+
+    // Alice pushing, pulling, and checking status -> 200
+    const alicePush = await syncPushPost(
+      new Request("http://localhost:8000/api/sync/push", {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+          Authorization: `Bearer ${aliceAuth.sessionToken}`,
+        },
+        body: JSON.stringify(makePushBody("owner-alice")),
+      }),
+    );
+    expect(alicePush.status).toBe(200);
+
+    const alicePull = await syncPullGet(
+      new Request("http://localhost:8000/api/sync/pull?ownerId=owner-alice", {
+        headers: { Authorization: `Bearer ${aliceAuth.sessionToken}` },
+      }),
+    );
+    expect(alicePull.status).toBe(200);
+    const pullData = (await alicePull.json()) as { records: Array<{ recordId: string }> };
+    expect(pullData.records).toHaveLength(1);
+
+    const aliceStatus = await syncStatusGet(
+      new Request("http://localhost:8000/api/sync/status", {
+        headers: { Authorization: `Bearer ${aliceAuth.sessionToken}` },
+      }),
+    );
+    expect(aliceStatus.status).toBe(200);
+    const statusData = (await aliceStatus.json()) as { ownerId?: string; totalRecords: number };
+    expect(statusData.ownerId).toBe("owner-alice");
+    expect(statusData.totalRecords).toBe(1);
+
+    // Bob pulling Alice's records -> 403
+    const bobPullAlice = await syncPullGet(
+      new Request("http://localhost:8000/api/sync/pull?ownerId=owner-alice", {
+        headers: { Authorization: `Bearer ${bobAuth.sessionToken}` },
+      }),
+    );
+    expect(bobPullAlice.status).toBe(403);
+
+    // Alice logs out -> /api/auth/me returns authenticated: false, sync returns 401
+    const logoutRes = await logoutPost(
+      new Request("http://localhost:8000/api/auth/logout", {
+        method: "POST",
+        headers: { Authorization: `Bearer ${aliceAuth.sessionToken}` },
+      }),
+    );
+    expect(logoutRes.status).toBe(200);
+    expect(await logoutRes.json()).toEqual({ ok: true, revoked: true });
+
+    const meAfterLogout = await meGet(
+      new Request("http://localhost:8000/api/auth/me", {
+        headers: { Authorization: `Bearer ${aliceAuth.sessionToken}` },
+      }),
+    );
+    expect(await meAfterLogout.json()).toEqual({ authenticated: false, user: null });
+
+    const pullAfterLogout = await syncPullGet(
+      new Request("http://localhost:8000/api/sync/pull?ownerId=owner-alice", {
+        headers: { Authorization: `Bearer ${aliceAuth.sessionToken}` },
+      }),
+    );
+    expect(pullAfterLogout.status).toBe(401);
+  });
+});

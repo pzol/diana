@@ -1,0 +1,90 @@
+import { SYNC_MAX_BATCH_BYTES, SyncPushRequestSchema, SyncPushResponseSchema } from "@diana/contracts";
+import { authorizeSyncRequest } from "@/lib/authDb";
+import { jsonWithCors, optionsCors } from "@/lib/cors";
+import { withOtelRoute } from "@/lib/otel";
+import { checkRateLimit, rateLimitedResponse } from "@/lib/rateLimit";
+import { applySyncPush, getDefaultSyncDb } from "@/lib/syncDb";
+
+export function OPTIONS(request?: Request) {
+  return optionsCors(request);
+}
+
+export async function POST(request: Request) {
+  return withOtelRoute("POST /api/sync/push", request, async (_trace, addAttrs) => {
+    const rl = checkRateLimit(request, "sync");
+    if (!rl.allowed) {
+      return rateLimitedResponse(rl.retryAfterSec, request);
+    }
+
+    const declaredLength = Number(request.headers.get("content-length") ?? "0");
+    if (Number.isFinite(declaredLength) && declaredLength > SYNC_MAX_BATCH_BYTES) {
+      return jsonWithCors({ ok: false, error: `Sync batch exceeds ${SYNC_MAX_BATCH_BYTES} byte limit` }, 413, request);
+    }
+
+    let rawText = "";
+    let body: unknown;
+    let jsonInvalid = false;
+    try {
+      rawText = await request.text();
+    } catch {
+      jsonInvalid = true;
+    }
+
+    if (!jsonInvalid && Buffer.byteLength(rawText, "utf8") > SYNC_MAX_BATCH_BYTES) {
+      return jsonWithCors({ ok: false, error: `Sync batch exceeds ${SYNC_MAX_BATCH_BYTES} byte limit` }, 413, request);
+    }
+
+    if (!jsonInvalid) {
+      try {
+        body = JSON.parse(rawText);
+      } catch {
+        jsonInvalid = true;
+      }
+    }
+
+    const parsed = jsonInvalid ? null : SyncPushRequestSchema.safeParse(body);
+    const targetOwnerId = parsed?.success ? parsed.data.ownerId : undefined;
+
+    try {
+      const { client } = getDefaultSyncDb();
+      const auth = await authorizeSyncRequest(client, request, targetOwnerId);
+      if (!auth.ok) {
+        return jsonWithCors({ ok: false, error: auth.error }, auth.status, request);
+      }
+      addAttrs({ "auth.mode": auth.mode });
+
+      if (jsonInvalid) {
+        return jsonWithCors({ ok: false, error: "Invalid JSON body" }, 400, request);
+      }
+      if (!parsed || !parsed.success) {
+        return jsonWithCors(
+          {
+            ok: false,
+            error: "Invalid sync push payload",
+            issues: parsed?.error.issues ?? [],
+          },
+          400,
+          request,
+        );
+      }
+
+      addAttrs({
+        "sync.owner_id": parsed.data.ownerId,
+        "sync.device_id": parsed.data.deviceId,
+        "sync.platform": parsed.data.platform,
+        "sync.records_in": parsed.data.records.length,
+      });
+
+      const result = await applySyncPush(client, parsed.data);
+      const validated = SyncPushResponseSchema.parse(result);
+      addAttrs({
+        "sync.applied": validated.applied,
+        "sync.ignored_stale": validated.ignoredStale,
+        "sync.server_seq": validated.serverSeq,
+      });
+      return jsonWithCors(validated, 200, request);
+    } catch {
+      return jsonWithCors({ ok: false, error: "Sync database temporarily unavailable" }, 503, request);
+    }
+  });
+}

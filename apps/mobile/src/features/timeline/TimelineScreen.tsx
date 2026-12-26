@@ -11,6 +11,7 @@ import {
   shiftDateKey,
   sumMacros,
   type DateKey,
+  type DayLogFlag,
   type FoodEntry,
   type Hour,
 } from "@diana/contracts";
@@ -23,17 +24,23 @@ import {
   dayPlannedCaloriesMap,
   dayPlannedMacros,
   entriesByHour,
+  entriesForDate,
   extractFrequentMeals,
-  type FrequentMealBundle,
+  getRepeatDayOptions,
+  type RepeatDayOption,
 } from "@/store/foodLogEngine";
-import { foodLogActions, useFoodLog } from "@/store/foodLogStore";
+import { foodLogActions, getFoodLogStateSnapshot, useFoodLog } from "@/store/foodLogStore";
 import { Badge, Button, Heading, Icon, IconButton, Screen, Tappable, Text, themedStyles, radius, space } from "@/ui";
 import { CopyMoveSheet, type CopyMoveMode } from "./CopyMoveSheet";
 import { DayScrollbar } from "./DayScrollbar";
 import { EntryEditSheet } from "./EntryEditSheet";
 import { FrequentMealsCard } from "./FrequentMealsCard";
+import { MacroGapSheet } from "./MacroGapSheet";
 import { MacroSummaryCard } from "./MacroSummaryCard";
+import { RepeatDayCard } from "./RepeatDayCard";
 import { SwipeToDeleteRow } from "./SwipeToDeleteRow";
+
+type UndoBanner = { kind: "delete"; entry: FoodEntry } | { kind: "copy-day"; label: string; createdIds: string[] };
 
 type CopyMoveRequest =
   | { kind: "entries"; mode: CopyMoveMode; entryIds: string[]; defaultHour: Hour | "keep"; label: string }
@@ -70,6 +77,39 @@ const useSt = themedStyles((c) => ({
   },
   inlineSummaryWrap: {
     paddingBottom: space.xs,
+  },
+  dayFlagFooter: {
+    paddingTop: space.md,
+    gap: space.xs,
+  },
+  dayFlagRow: {
+    flexDirection: "row",
+    alignItems: "center",
+    gap: space.xs,
+  },
+  dayFlagChip: {
+    flex: 1,
+    flexDirection: "row",
+    alignItems: "center",
+    justifyContent: "center",
+    gap: 6,
+    minHeight: 34,
+    paddingHorizontal: space.sm,
+    borderRadius: radius.md,
+    borderWidth: 1,
+    borderColor: c.border,
+    backgroundColor: c.surface,
+  },
+  dayFlagChipPartial: {
+    borderColor: c.warning,
+    backgroundColor: c.warningBg,
+  },
+  dayFlagChipFasting: {
+    borderColor: c.primary,
+    backgroundColor: c.primarySoft,
+  },
+  dayFlagHint: {
+    paddingHorizontal: space.xs,
   },
   floatingSummaryWrap: {
     position: "absolute",
@@ -268,9 +308,10 @@ export function TimelineScreen() {
   const [selectionMode, setSelectionMode] = useState(false);
   const [selectedIds, setSelectedIds] = useState<Set<string>>(() => new Set());
   const [copyMoveReq, setCopyMoveReq] = useState<CopyMoveRequest | null>(null);
+  const [macroGapOpen, setMacroGapOpen] = useState(false);
   const [showEarlyHours, setShowEarlyHours] = useState(false);
   const [showFloatingSummary, setShowFloatingSummary] = useState(false);
-  const [undoEntry, setUndoEntry] = useState<FoodEntry | null>(null);
+  const [undoBanner, setUndoBanner] = useState<UndoBanner | null>(null);
   const undoTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const timelineScrollRef = useRef<ComponentRef<typeof ScrollView>>(null);
   const summaryHeightRef = useRef(120);
@@ -298,13 +339,29 @@ export function TimelineScreen() {
     };
   }, []);
 
-  const deleteWithUndo = (entry: FoodEntry) => {
-    foodLogActions.deleteEntries([entry.id]);
-    setUndoEntry(entry);
+  const showUndoBanner = (banner: UndoBanner) => {
+    setUndoBanner(banner);
     if (undoTimerRef.current) clearTimeout(undoTimerRef.current);
     undoTimerRef.current = setTimeout(() => {
-      setUndoEntry(null);
+      setUndoBanner(null);
     }, 4500);
+  };
+
+  const deleteWithUndo = (entry: FoodEntry) => {
+    foodLogActions.deleteEntries([entry.id]);
+    showUndoBanner({ kind: "delete", entry });
+  };
+
+  const handleRepeatDay = (option: RepeatDayOption) => {
+    // Guard against rapid double-taps before the empty-day card unmounts.
+    if (entriesForDate(getFoodLogStateSnapshot(), selectedDate).length > 0) return;
+    const createdIds = foodLogActions.copyDay(option.sourceDate, selectedDate);
+    if (createdIds.length === 0) return;
+    showUndoBanner({
+      kind: "copy-day",
+      label: `Copied ${createdIds.length} ${createdIds.length === 1 ? "item" : "items"} from ${option.shortSourceLabel}`,
+      createdIds,
+    });
   };
 
   const caloriesByDate = useMemo(() => dayCaloriesMap(state), [state]);
@@ -313,11 +370,10 @@ export function TimelineScreen() {
   const plannedTotals = useMemo(() => dayPlannedMacros(state, selectedDate), [state, selectedDate]);
   const byHour = useMemo(() => entriesByHour(state, selectedDate), [state, selectedDate]);
   const frequentMeals = useMemo(() => extractFrequentMeals(state, 5), [state]);
-
-  const unscheduledFrequentMeals = useMemo<FrequentMealBundle[]>(() => {
-    const occupiedHours = new Set(byHour.keys());
-    return frequentMeals.filter((b) => !occupiedHours.has(b.typicalHour));
-  }, [frequentMeals, byHour]);
+  const repeatDayOptions = useMemo(
+    () => getRepeatDayOptions(state, selectedDate, todayKey),
+    [state, selectedDate, todayKey],
+  );
 
   const visibleHours = useMemo<Hour[]>(() => {
     const start = state.showAllHours || showEarlyHours ? 0 : state.timelineStartHour;
@@ -330,6 +386,11 @@ export function TimelineScreen() {
   }, [state.showAllHours, state.timelineStartHour, state.timelineEndHour, showEarlyHours, byHour]);
 
   const hasEntriesToday = byHour.size > 0;
+  const activeDayFlag: DayLogFlag | null = state.dayFlags[selectedDate] ?? null;
+
+  const toggleDayFlag = (flag: DayLogFlag) => {
+    foodLogActions.setDayFlag(selectedDate, activeDayFlag === flag ? null : flag);
+  };
 
   const toggleSelectId = (id: string) => {
     setSelectedIds((prev) => {
@@ -424,6 +485,15 @@ export function TimelineScreen() {
           ) : null}
           {!selectionMode ? (
             <IconButton
+              icon="sparkle"
+              label="What should I eat? Macro-gap finder"
+              variant="surface"
+              size={18}
+              onPress={() => setMacroGapOpen(true)}
+            />
+          ) : null}
+          {!selectionMode ? (
+            <IconButton
               icon="calendar"
               label="Open full calorie calendar"
               variant="surface"
@@ -458,7 +528,10 @@ export function TimelineScreen() {
           >
             <MacroSummaryCard totals={totals} planned={plannedTotals} targets={state.targets} />
           </View>
-          {!hasEntriesToday && frequentMeals.length > 0 ? (
+          {!hasEntriesToday && activeDayFlag !== "fasting" && repeatDayOptions.length > 0 ? (
+            <RepeatDayCard options={repeatDayOptions} onRepeat={handleRepeatDay} />
+          ) : null}
+          {!hasEntriesToday && activeDayFlag !== "fasting" && frequentMeals.length > 0 ? (
             <FrequentMealsCard
               bundles={frequentMeals}
               onPlanBundle={(bundle) => foodLogActions.planMealBundle({ date: selectedDate, bundle })}
@@ -470,12 +543,6 @@ export function TimelineScreen() {
                   foodLogActions.planMealBundle({ date: selectedDate, bundle });
                 }
               }}
-            />
-          ) : hasEntriesToday && plannedTotals.kcal > 0 && unscheduledFrequentMeals.length > 0 ? (
-            <FrequentMealsCard
-              compact
-              bundles={unscheduledFrequentMeals}
-              onPlanBundle={(bundle) => foodLogActions.planMealBundle({ date: selectedDate, bundle })}
             />
           ) : null}
           {!state.showAllHours && !showEarlyHours && state.timelineStartHour > 0 ? (
@@ -706,6 +773,52 @@ export function TimelineScreen() {
               </View>
             );
           })}
+
+          <View style={st.dayFlagFooter}>
+            <View style={st.dayFlagRow}>
+              <Tappable
+                label={
+                  activeDayFlag === "partial"
+                    ? "Remove Partially Logged flag"
+                    : "Mark day as Partially Logged (excluded from Dynamic TDEE)"
+                }
+                selected={activeDayFlag === "partial"}
+                onPress={() => toggleDayFlag("partial")}
+                style={[st.dayFlagChip, activeDayFlag === "partial" ? st.dayFlagChipPartial : null]}
+              >
+                <Icon name="eyeOff" size={14} color={activeDayFlag === "partial" ? "warning" : "textMuted"} />
+                <Text variant="caption" color={activeDayFlag === "partial" ? "warning" : "textMuted"}>
+                  Partially Logged
+                </Text>
+              </Tappable>
+              <Tappable
+                label={
+                  activeDayFlag === "fasting"
+                    ? "Remove Fasting Day flag"
+                    : "Mark day as Fasting Day (counted in Dynamic TDEE & calorie EMA)"
+                }
+                selected={activeDayFlag === "fasting"}
+                onPress={() => toggleDayFlag("fasting")}
+                style={[st.dayFlagChip, activeDayFlag === "fasting" ? st.dayFlagChipFasting : null]}
+              >
+                <Icon name="moon" size={14} color={activeDayFlag === "fasting" ? "primary" : "textMuted"} />
+                <Text variant="caption" color={activeDayFlag === "fasting" ? "primary" : "textMuted"}>
+                  Fasting Day
+                </Text>
+              </Tappable>
+            </View>
+            {activeDayFlag ? (
+              <Text
+                variant="caption"
+                color={activeDayFlag === "partial" ? "warning" : "primary"}
+                style={st.dayFlagHint}
+              >
+                {activeDayFlag === "partial"
+                  ? "Marked incomplete — excluded from Dynamic TDEE, EMA, and compliance averages."
+                  : "Confirmed fasting day — counted in Dynamic TDEE & calorie EMA (excluded from macro target compliance)."}
+              </Text>
+            ) : null}
+          </View>
         </ScrollView>
         {showFloatingSummary ? (
           <View style={st.floatingSummaryWrap}>
@@ -770,18 +883,22 @@ export function TimelineScreen() {
             />
           </View>
         </View>
-      ) : undoEntry ? (
+      ) : undoBanner ? (
         <View style={st.undoBar}>
           <Text variant="smallStrong" numberOfLines={1} style={{ flex: 1 }}>
-            Deleted {undoEntry.name}
+            {undoBanner.kind === "delete" ? `Deleted ${undoBanner.entry.name}` : undoBanner.label}
           </Text>
           <Button
             title="Undo"
             variant="secondary"
             size="sm"
             onPress={() => {
-              foodLogActions.restoreEntries([undoEntry]);
-              setUndoEntry(null);
+              if (undoBanner.kind === "delete") {
+                foodLogActions.restoreEntries([undoBanner.entry]);
+              } else {
+                foodLogActions.deleteEntries(undoBanner.createdIds);
+              }
+              setUndoBanner(null);
             }}
           />
         </View>
@@ -843,6 +960,8 @@ export function TimelineScreen() {
         onClose={() => setCopyMoveReq(null)}
         onConfirm={handleCopyMoveConfirm}
       />
+
+      <MacroGapSheet visible={macroGapOpen} date={selectedDate} onClose={() => setMacroGapOpen(false)} />
     </Screen>
   );
 }

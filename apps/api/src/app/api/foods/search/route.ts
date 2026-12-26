@@ -1,12 +1,18 @@
 import { FoodSearchResponseSchema } from "@diana/contracts";
 import { jsonWithCors, optionsCors } from "@/lib/cors";
 import { searchPolishFoods } from "@/lib/openFoodFacts";
+import { checkRateLimit, rateLimitedResponse } from "@/lib/rateLimit";
 
-export function OPTIONS() {
-  return optionsCors();
+export function OPTIONS(request?: Request) {
+  return optionsCors(request);
 }
 
 export async function GET(request: Request) {
+  const rl = checkRateLimit(request, "foods");
+  if (!rl.allowed) {
+    return rateLimitedResponse(rl.retryAfterSec, request);
+  }
+
   const { searchParams } = new URL(request.url);
   const query = searchParams.get("q") ?? "";
   const rawLimit = Number(searchParams.get("limit") ?? "25");
@@ -14,5 +20,5 @@ export async function GET(request: Request) {
 
   const result = await searchPolishFoods(query, { limit });
   const validated = FoodSearchResponseSchema.parse(result);
-  return jsonWithCors(validated);
+  return jsonWithCors(validated, 200, request);
 }

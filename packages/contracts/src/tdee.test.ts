@@ -3,7 +3,7 @@ import { describe, test } from "node:test";
 import { computeGoalPlan } from "./goalPlanner";
 import { shiftDateKey } from "./nutrition";
 import type { DateKey, FoodEntry, WeightEntry } from "./schemas";
-import { computeDynamicTdee } from "./tdee";
+import { computeDynamicTdee, computeDynamicTdeeHistory } from "./tdee";
 
 function makeEntry(date: DateKey, kcal: number, status: "eaten" | "planned" = "eaten"): FoodEntry {
   return {
@@ -168,5 +168,75 @@ describe("computeDynamicTdee", () => {
     assert.equal(res.status, "insufficient-data");
     assert.equal(res.trackedFoodDays, 2);
     assert.equal(res.weightSpanDays, 1);
+  });
+
+  test("computeDynamicTdeeHistory builds time-series points, EMA trend, and 7d delta", () => {
+    const entries: FoodEntry[] = [];
+    const weights: WeightEntry[] = [];
+    for (let i = 0; i <= 20; i += 1) {
+      const date = shiftDateKey("2026-12-01", i);
+      // Gradually increasing intake while weight stays flat -> TDEE rises over time.
+      entries.push(makeEntry(date, 2200 + i * 25));
+      weights.push(makeWeight(date, 80.0));
+    }
+
+    const history = computeDynamicTdeeHistory({
+      entries,
+      weightEntries: weights,
+      todayKey: "2026-12-21",
+    });
+
+    assert.ok(history.points.length >= 10);
+    assert.ok(history.latestTdeeKcal !== null && history.latestTdeeKcal > 2400);
+    assert.ok(history.latestTrendKcal !== null);
+    assert.ok(history.delta7dKcal !== null && history.delta7dKcal > 0);
+    assert.ok(
+      history.minTdeeKcal !== null && history.maxTdeeKcal !== null && history.maxTdeeKcal > history.minTdeeKcal,
+    );
+  });
+
+  test("dayFlags excludes partial days even above 400 kcal and includes fasting days as 0 kcal", () => {
+    const entries: FoodEntry[] = [];
+    const weights: WeightEntry[] = [];
+    // 14-day window 2026-12-01..2026-12-15 with stable weight (80 kg).
+    // 12 normal days at 2400 kcal, 1 partial day at 600 kcal (2026-12-05), 1 fasting day with 0 entries (2026-12-10).
+    for (let i = 0; i <= 14; i += 1) {
+      const date = shiftDateKey("2026-12-01", i);
+      weights.push(makeWeight(date, 80.0));
+      if (i < 14) {
+        if (date === "2026-12-05") {
+          entries.push(makeEntry(date, 600));
+        } else if (date !== "2026-12-10") {
+          entries.push(makeEntry(date, 2400));
+        }
+      }
+    }
+
+    const withoutFlags = computeDynamicTdee({
+      entries,
+      weightEntries: weights,
+      todayKey: "2026-12-15",
+    });
+    assert.equal(withoutFlags.status, "ready");
+    // Without flags: 13 tracked days (12*2400 + 600) / 13 = 2262 kcal; fasting day ignored.
+    assert.equal(withoutFlags.trackedFoodDays, 13);
+    assert.equal(withoutFlags.excludedPartialDays, 0);
+    assert.equal(withoutFlags.fastingDays, 0);
+
+    const withFlags = computeDynamicTdee({
+      entries,
+      weightEntries: weights,
+      todayKey: "2026-12-15",
+      dayFlags: {
+        "2026-12-05": "partial",
+        "2026-12-10": "fasting",
+      },
+    });
+    assert.equal(withFlags.status, "ready");
+    // With flags: 12 normal days (2400) + 1 fasting day (0) = 13 tracked days; partial 600 kcal day excluded!
+    assert.equal(withFlags.trackedFoodDays, 13);
+    assert.equal(withFlags.excludedPartialDays, 1);
+    assert.equal(withFlags.fastingDays, 1);
+    assert.equal(withFlags.avgIntakeKcal, Math.round((12 * 2400) / 13));
   });
 });

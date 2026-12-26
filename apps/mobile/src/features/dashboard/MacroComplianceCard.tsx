@@ -8,6 +8,7 @@ import {
   type ComplianceStatus,
   type DailyTargets,
   type DateKey,
+  type DayLogFlag,
   type FoodEntry,
   type MacroMetricCompliance,
 } from "@diana/contracts";
@@ -265,11 +266,13 @@ export function MacroComplianceCard({
   entries,
   targets,
   endDateKey,
+  dayFlags,
   onSelectDate,
 }: {
   entries: readonly FoodEntry[];
   targets: DailyTargets;
   endDateKey: DateKey;
+  dayFlags?: Readonly<Record<string, DayLogFlag>>;
   onSelectDate?: (date: DateKey) => void;
 }) {
   const st = useSt();
@@ -277,8 +280,8 @@ export function MacroComplianceCard({
   const [windowDays, setWindowDays] = useState<ComplianceWindow>(7);
 
   const compliance = useMemo(
-    () => computeMacroCompliance(entries, targets, endDateKey, windowDays),
-    [entries, targets, endDateKey, windowDays],
+    () => computeMacroCompliance(entries, targets, endDateKey, windowDays, dayFlags),
+    [entries, targets, endDateKey, windowDays, dayFlags],
   );
 
   return (

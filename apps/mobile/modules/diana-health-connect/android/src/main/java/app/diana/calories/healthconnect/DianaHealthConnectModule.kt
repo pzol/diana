@@ -10,6 +10,8 @@ import androidx.activity.result.ActivityResultLauncher
 import androidx.health.connect.client.HealthConnectClient
 import androidx.health.connect.client.PermissionController
 import androidx.health.connect.client.permission.HealthPermission
+import androidx.health.connect.client.records.BodyFatRecord
+import androidx.health.connect.client.records.LeanBodyMassRecord
 import androidx.health.connect.client.records.WeightRecord
 import androidx.health.connect.client.records.metadata.Metadata
 import androidx.health.connect.client.request.ReadRecordsRequest
@@ -37,7 +39,14 @@ class DianaHealthConnectModule : Module() {
     private const val PERMISSION_REQUEST_TIMEOUT_MS = 90_000L
     private val READ_WEIGHT_PERMISSION = HealthPermission.getReadPermission(WeightRecord::class)
     private val WRITE_WEIGHT_PERMISSION = HealthPermission.getWritePermission(WeightRecord::class)
-    private val WEIGHT_PERMISSIONS = setOf(READ_WEIGHT_PERMISSION, WRITE_WEIGHT_PERMISSION)
+    private val READ_BODY_FAT_PERMISSION = HealthPermission.getReadPermission(BodyFatRecord::class)
+    private val READ_LEAN_BODY_MASS_PERMISSION = HealthPermission.getReadPermission(LeanBodyMassRecord::class)
+    private val WEIGHT_PERMISSIONS = setOf(
+      READ_WEIGHT_PERMISSION,
+      WRITE_WEIGHT_PERMISSION,
+      READ_BODY_FAT_PERMISSION,
+      READ_LEAN_BODY_MASS_PERMISSION,
+    )
   }
 
   private val permissionRequestInFlight = AtomicBoolean(false)
@@ -60,9 +69,15 @@ class DianaHealthConnectModule : Module() {
     }
 
     AsyncFunction("hasWeightPermissions") Coroutine { ->
-      val context = appContext.reactContext ?: return@Coroutine mapOf("read" to false, "write" to false)
+      val emptyPerms = mapOf(
+        "read" to false,
+        "write" to false,
+        "readBodyFat" to false,
+        "readLeanBodyMass" to false,
+      )
+      val context = appContext.reactContext ?: return@Coroutine emptyPerms
       if (HealthConnectClient.getSdkStatus(context) != HealthConnectClient.SDK_AVAILABLE) {
-        return@Coroutine mapOf("read" to false, "write" to false)
+        return@Coroutine emptyPerms
       }
       try {
         val client = HealthConnectClient.getOrCreate(context)
@@ -70,6 +85,8 @@ class DianaHealthConnectModule : Module() {
         mapOf(
           "read" to granted.contains(READ_WEIGHT_PERMISSION),
           "write" to granted.contains(WRITE_WEIGHT_PERMISSION),
+          "readBodyFat" to granted.contains(READ_BODY_FAT_PERMISSION),
+          "readLeanBodyMass" to granted.contains(READ_LEAN_BODY_MASS_PERMISSION),
         )
       } catch (ce: CancellationException) {
         throw ce
@@ -77,20 +94,26 @@ class DianaHealthConnectModule : Module() {
     }
 
     AsyncFunction("requestWeightPermissions") { promise: Promise ->
+      val emptyPerms = mapOf(
+        "read" to false,
+        "write" to false,
+        "readBodyFat" to false,
+        "readLeanBodyMass" to false,
+      )
       val context = appContext.reactContext
       if (context == null || HealthConnectClient.getSdkStatus(context) != HealthConnectClient.SDK_AVAILABLE) {
-        promise.resolve(mapOf("read" to false, "write" to false))
+        promise.resolve(emptyPerms)
         return@AsyncFunction
       }
 
       val activity = appContext.currentActivity as? ComponentActivity
       if (activity == null || activity.isFinishing || activity.isDestroyed) {
-        promise.resolve(mapOf("read" to false, "write" to false))
+        promise.resolve(emptyPerms)
         return@AsyncFunction
       }
 
       if (!permissionRequestInFlight.compareAndSet(false, true)) {
-        promise.resolve(mapOf("read" to false, "write" to false))
+        promise.resolve(emptyPerms)
         return@AsyncFunction
       }
 
@@ -103,7 +126,7 @@ class DianaHealthConnectModule : Module() {
         var lifecycleObserver: DefaultLifecycleObserver? = null
         var timeoutRunnable: Runnable? = null
 
-        fun finish(read: Boolean, write: Boolean) {
+        fun finish(read: Boolean, write: Boolean, readBodyFat: Boolean, readLeanBodyMass: Boolean) {
           if (!resolved.compareAndSet(false, true)) return
           cancelPendingPermissionRequest = null
           permissionRequestInFlight.set(false)
@@ -120,11 +143,18 @@ class DianaHealthConnectModule : Module() {
           } catch (_: Throwable) {
             // Ignore unregister errors if already released.
           }
-          promise.resolve(mapOf("read" to read, "write" to write))
+          promise.resolve(
+            mapOf(
+              "read" to read,
+              "write" to write,
+              "readBodyFat" to readBodyFat,
+              "readLeanBodyMass" to readLeanBodyMass,
+            ),
+          )
         }
 
         cancelPendingPermissionRequest = {
-          mainHandler.post { finish(false, false) }
+          mainHandler.post { finish(false, false, false, false) }
         }
 
         if (
@@ -132,19 +162,19 @@ class DianaHealthConnectModule : Module() {
           activity.isDestroyed ||
           activity.lifecycle.currentState == Lifecycle.State.DESTROYED
         ) {
-          finish(false, false)
+          finish(false, false, false, false)
           return@runOnUiThread
         }
 
         val observer = object : DefaultLifecycleObserver {
           override fun onDestroy(owner: LifecycleOwner) {
-            finish(false, false)
+            finish(false, false, false, false)
           }
         }
         lifecycleObserver = observer
         activity.lifecycle.addObserver(observer)
 
-        val timeout = Runnable { finish(false, false) }
+        val timeout = Runnable { finish(false, false, false, false) }
         timeoutRunnable = timeout
         mainHandler.postDelayed(timeout, PERMISSION_REQUEST_TIMEOUT_MS)
 
@@ -154,11 +184,13 @@ class DianaHealthConnectModule : Module() {
             finish(
               granted.contains(READ_WEIGHT_PERMISSION),
               granted.contains(WRITE_WEIGHT_PERMISSION),
+              granted.contains(READ_BODY_FAT_PERMISSION),
+              granted.contains(READ_LEAN_BODY_MASS_PERMISSION),
             )
           }
           launcher.launch(WEIGHT_PERMISSIONS)
         } catch (_: Throwable) {
-          finish(false, false)
+          finish(false, false, false, false)
         }
       }
     }
@@ -297,6 +329,94 @@ class DianaHealthConnectModule : Module() {
         "recordedAt" to instant.toString(),
         "weightKg" to roundedKg,
       )
+    }
+
+    AsyncFunction("readBodyFatRecords") Coroutine { days: Int ->
+      val context = appContext.reactContext
+        ?: throw IllegalStateException("React context is unavailable")
+      if (HealthConnectClient.getSdkStatus(context) != HealthConnectClient.SDK_AVAILABLE) {
+        throw IllegalStateException("Health Connect is unavailable on this device")
+      }
+
+      val safeDays = days.coerceIn(1, 365)
+      val endTime = Instant.now()
+      val startTime = endTime.minus((safeDays + 1).toLong(), ChronoUnit.DAYS)
+      val client = HealthConnectClient.getOrCreate(context)
+      val results = mutableListOf<BodyFatRecord>()
+      var pageToken: String? = null
+
+      do {
+        val response = client.readRecords(
+          ReadRecordsRequest(
+            recordType = BodyFatRecord::class,
+            timeRangeFilter = TimeRangeFilter.between(startTime, endTime),
+            pageToken = pageToken,
+          ),
+        )
+        results.addAll(response.records)
+        pageToken = response.pageToken
+      } while (pageToken != null)
+
+      val systemZone = ZoneId.systemDefault()
+      results
+        .sortedBy { it.time }
+        .mapNotNull { record ->
+          val pct = record.percentage.value
+          if (!pct.isFinite() || pct < 1.0 || pct > 75.0) return@mapNotNull null
+          val zone = record.zoneOffset ?: systemZone
+          val date = record.time.atZone(zone).toLocalDate().format(DateTimeFormatter.ISO_LOCAL_DATE)
+          val id = record.metadata.id.ifBlank { "hc-bf-${record.time.toEpochMilli()}" }
+          mapOf<String, Any>(
+            "id" to id,
+            "date" to date,
+            "recordedAt" to record.time.toString(),
+            "percentage" to (round(pct * 10.0) / 10.0),
+          )
+        }
+    }
+
+    AsyncFunction("readLeanBodyMassRecords") Coroutine { days: Int ->
+      val context = appContext.reactContext
+        ?: throw IllegalStateException("React context is unavailable")
+      if (HealthConnectClient.getSdkStatus(context) != HealthConnectClient.SDK_AVAILABLE) {
+        throw IllegalStateException("Health Connect is unavailable on this device")
+      }
+
+      val safeDays = days.coerceIn(1, 365)
+      val endTime = Instant.now()
+      val startTime = endTime.minus((safeDays + 1).toLong(), ChronoUnit.DAYS)
+      val client = HealthConnectClient.getOrCreate(context)
+      val results = mutableListOf<LeanBodyMassRecord>()
+      var pageToken: String? = null
+
+      do {
+        val response = client.readRecords(
+          ReadRecordsRequest(
+            recordType = LeanBodyMassRecord::class,
+            timeRangeFilter = TimeRangeFilter.between(startTime, endTime),
+            pageToken = pageToken,
+          ),
+        )
+        results.addAll(response.records)
+        pageToken = response.pageToken
+      } while (pageToken != null)
+
+      val systemZone = ZoneId.systemDefault()
+      results
+        .sortedBy { it.time }
+        .mapNotNull { record ->
+          val kg = record.mass.inKilograms
+          if (!kg.isFinite() || kg < 10.0 || kg > 250.0) return@mapNotNull null
+          val zone = record.zoneOffset ?: systemZone
+          val date = record.time.atZone(zone).toLocalDate().format(DateTimeFormatter.ISO_LOCAL_DATE)
+          val id = record.metadata.id.ifBlank { "hc-lbm-${record.time.toEpochMilli()}" }
+          mapOf<String, Any>(
+            "id" to id,
+            "date" to date,
+            "recordedAt" to record.time.toString(),
+            "massKg" to (round(kg * 100.0) / 100.0),
+          )
+        }
     }
   }
 }

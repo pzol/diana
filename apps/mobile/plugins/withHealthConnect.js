@@ -1,8 +1,18 @@
-const { withAndroidManifest, withGradleProperties } = require("@expo/config-plugins");
+const {
+  withAndroidManifest,
+  withEntitlementsPlist,
+  withGradleProperties,
+  withInfoPlist,
+} = require("@expo/config-plugins");
 
 const MIN_HEALTH_CONNECT_SDK = 26;
 
-const HEALTH_PERMISSIONS = ["android.permission.health.READ_WEIGHT", "android.permission.health.WRITE_WEIGHT"];
+const HEALTH_PERMISSIONS = [
+  "android.permission.health.READ_WEIGHT",
+  "android.permission.health.WRITE_WEIGHT",
+  "android.permission.health.READ_BODY_FAT",
+  "android.permission.health.READ_LEAN_BODY_MASS",
+];
 const HEALTH_CONNECT_PACKAGE = "com.google.android.apps.healthdata";
 const VIEW_USAGE_ACTION = "android.intent.action.VIEW_PERMISSION_USAGE";
 const HEALTH_PERMISSIONS_CATEGORY = "android.intent.category.HEALTH_PERMISSIONS";
@@ -86,6 +96,23 @@ function ensureViewPermissionUsageAlias(application) {
  *   (standard launchMode, never aborting the active Health Connect permission sheet).
  */
 function withHealthConnect(config) {
+  config = withInfoPlist(config, (mod) => {
+    if (!mod.modResults.NSHealthShareUsageDescription) {
+      mod.modResults.NSHealthShareUsageDescription =
+        "Allow Diana to read your body weight, body fat percentage, and lean body mass from Apple Health to track your weight trend and estimate Dynamic TDEE.";
+    }
+    if (!mod.modResults.NSHealthUpdateUsageDescription) {
+      mod.modResults.NSHealthUpdateUsageDescription =
+        "Allow Diana to save manual weigh-ins logged in the app to Apple Health.";
+    }
+    return mod;
+  });
+
+  config = withEntitlementsPlist(config, (mod) => {
+    mod.modResults["com.apple.developer.healthkit"] = true;
+    return mod;
+  });
+
   config = withGradleProperties(config, (mod) => {
     const existing = mod.modResults.find((item) => item.type === "property" && item.key === "android.minSdkVersion");
     if (existing) {

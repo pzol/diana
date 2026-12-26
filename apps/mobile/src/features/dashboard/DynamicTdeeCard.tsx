@@ -1,6 +1,17 @@
+import { useState } from "react";
 import { View } from "react-native";
-import { formatKcal, type DynamicTdeeEstimate, type GoalPlan } from "@diana/contracts";
+import {
+  formatKcal,
+  type DailyTargets,
+  type DateKey,
+  type DayLogFlag,
+  type DynamicTdeeEstimate,
+  type FoodEntry,
+  type GoalPlan,
+  type WeightEntry,
+} from "@diana/contracts";
 import { Badge, Button, Card, Heading, Text, themedStyles, radius, space } from "@/ui";
+import { DynamicTdeeSheet } from "./DynamicTdeeSheet";
 
 const useSt = themedStyles((c) => ({
   card: {
@@ -11,6 +22,11 @@ const useSt = themedStyles((c) => ({
     alignItems: "flex-start",
     justifyContent: "space-between",
     gap: space.sm,
+  },
+  headerActions: {
+    flexDirection: "row",
+    alignItems: "center",
+    gap: space.xs,
   },
   statsRow: {
     flexDirection: "row",
@@ -59,14 +75,25 @@ function formatSignedKg(val: number, decimals: 1 | 2): string {
 
 export function DynamicTdeeCard({
   tdee,
+  entries,
+  weightEntries,
+  todayKey,
   goalPlan,
+  targets,
+  dayFlags,
   onPressSyncWeight,
 }: {
   tdee: DynamicTdeeEstimate;
+  entries: readonly FoodEntry[];
+  weightEntries: readonly WeightEntry[];
+  todayKey: DateKey;
   goalPlan?: GoalPlan;
+  targets?: DailyTargets;
+  dayFlags?: Readonly<Record<string, DayLogFlag>>;
   onPressSyncWeight: () => void;
 }) {
   const st = useSt();
+  const [detailOpen, setDetailOpen] = useState(false);
 
   if (tdee.status === "insufficient-data") {
     const foodLabel = tdee.reason === "need-food-days" ? "FOOD DAYS (WINDOW)" : "FOOD DAYS (30D)";
@@ -156,7 +183,10 @@ export function DynamicTdeeCard({
             weigh-ins
           </Text>
         </View>
-        <Badge label={badge.label} tone={badge.tone} />
+        <View style={st.headerActions}>
+          <Badge label={badge.label} tone={badge.tone} />
+          <Button title="More" variant="secondary" size="sm" onPress={() => setDetailOpen(true)} />
+        </View>
       </View>
 
       <View style={st.statsRow}>
@@ -216,6 +246,17 @@ export function DynamicTdeeCard({
           ) : null}
         </View>
       ) : null}
+      <DynamicTdeeSheet
+        visible={detailOpen}
+        onClose={() => setDetailOpen(false)}
+        tdee={tdee}
+        entries={entries}
+        weightEntries={weightEntries}
+        todayKey={todayKey}
+        goalPlan={goalPlan}
+        targets={targets}
+        dayFlags={dayFlags}
+      />
     </Card>
   );
 }

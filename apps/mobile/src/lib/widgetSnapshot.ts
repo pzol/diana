@@ -6,6 +6,7 @@ import {
   sumMacros,
   type DailyTargets,
   type DateKey,
+  type DayLogFlag,
   type FoodEntry,
   type GoalPlan,
   type WeightEntry,
@@ -70,9 +71,10 @@ export function computeWidgetSnapshot(input: {
   dateKey: DateKey;
   weightEntries?: readonly WeightEntry[];
   goalPlan?: GoalPlan;
+  dayFlags?: Readonly<Record<string, DayLogFlag>>;
   updatedAt?: string;
 }): WidgetSnapshot {
-  const { entries, targets, dateKey, weightEntries = [], goalPlan } = input;
+  const { entries, targets, dateKey, weightEntries = [], goalPlan, dayFlags } = input;
   const eatenToday = entries.filter((entry) => entry.date === dateKey && entry.status !== "planned");
   const totals = sumMacros(eatenToday);
 
@@ -92,7 +94,7 @@ export function computeWidgetSnapshot(input: {
   const carbsTarget = ceilMacro(targets.carbs);
   const carbsPct = computePct(totals.carbs, targets.carbs);
 
-  const series7 = computeDailySeriesWithEma(entries, dateKey, 7);
+  const series7 = computeDailySeriesWithEma(entries, dateKey, 7, 7, dayFlags);
   const kcalAvg7d = series7.loggedDays > 0 ? safeNonNegKcal(series7.avgKcal) : null;
 
   const weightTrend = computeWeightTrend(weightEntries);
@@ -106,7 +108,7 @@ export function computeWidgetSnapshot(input: {
 
   const tdee =
     weightEntries.length >= 2
-      ? computeDynamicTdee({ entries, weightEntries, todayKey: dateKey, goalPlan, targets })
+      ? computeDynamicTdee({ entries, weightEntries, todayKey: dateKey, goalPlan, targets, dayFlags })
       : null;
   const dynamicTdeeKcal = tdee && tdee.status === "ready" ? tdee.estimatedTdeeKcal : null;
 

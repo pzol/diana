@@ -4,6 +4,7 @@ import {
   DateKeySchema,
   type DailyTargets,
   type DateKey,
+  type DayLogFlag,
   type FoodEntry,
   type GoalPlan,
   type WeightEntry,
@@ -31,6 +32,8 @@ export type DynamicTdeeEstimate =
       windowEndDate: DateKey;
       spanDays: number;
       trackedFoodDays: number;
+      excludedPartialDays: number;
+      fastingDays: number;
       weightPointsInWindow: number;
       avgIntakeKcal: number;
       startTrendKg: number;
@@ -194,18 +197,24 @@ export function computeDynamicTdee(input: {
   todayKey: DateKey;
   goalPlan?: GoalPlan;
   targets?: DailyTargets;
+  dayFlags?: Readonly<Record<string, DayLogFlag>>;
 }): DynamicTdeeEstimate {
-  const { entries, weightEntries, todayKey, goalPlan } = input;
+  const { entries, weightEntries, todayKey, goalPlan, dayFlags } = input;
   const formulaBaselineKcal = goalPlan ? goalPlan.estimatedMaintenanceKcal : null;
 
   const dailyKcal = buildDailyEatenKcal(entries);
   const trendSeries = buildWeightTrendSeries(weightEntries, todayKey);
 
   // Count recent tracked food days (last 30 calendar days including today) for calibration progress.
-  const recentCutoff = shiftDateKey(todayKey, -(MAX_SPAN_DAYS - 1));
+  // - "partial" days are always excluded (even if >= 400 kcal) so incomplete logs never skew TDEE.
+  // - "fasting" days are explicitly included (typically 0 kcal) regardless of the 400 kcal floor.
   let recentTrackedFoodDays = 0;
-  for (const [date, kcal] of dailyKcal.entries()) {
-    if (date >= recentCutoff && date <= todayKey && kcal >= MIN_TRACKED_DAY_KCAL) {
+  for (let offset = -(MAX_SPAN_DAYS - 1); offset <= 0; offset += 1) {
+    const day = shiftDateKey(todayKey, offset);
+    const flag = dayFlags?.[day];
+    if (flag === "partial") continue;
+    const kcal = dailyKcal.get(day) ?? 0;
+    if (flag === "fasting" || kcal >= MIN_TRACKED_DAY_KCAL) {
       recentTrackedFoodDays += 1;
     }
   }
@@ -261,11 +270,22 @@ export function computeDynamicTdee(input: {
 
   // Collect tracked food days in [bestStart.date, endPt.date) — the full days between the two weigh-ins.
   let trackedFoodDays = 0;
+  let excludedPartialDays = 0;
+  let fastingDays = 0;
   let totalIntakeKcal = 0;
   for (let offset = 0; offset < spanDays; offset += 1) {
     const day = shiftDateKey(bestStart.date, offset);
+    const flag = dayFlags?.[day];
+    if (flag === "partial") {
+      excludedPartialDays += 1;
+      continue;
+    }
     const kcal = dailyKcal.get(day) ?? 0;
-    if (kcal >= MIN_TRACKED_DAY_KCAL) {
+    if (flag === "fasting") {
+      trackedFoodDays += 1;
+      fastingDays += 1;
+      totalIntakeKcal += kcal;
+    } else if (kcal >= MIN_TRACKED_DAY_KCAL) {
       trackedFoodDays += 1;
       totalIntakeKcal += kcal;
     }
@@ -330,6 +350,8 @@ export function computeDynamicTdee(input: {
     windowEndDate: endPt.date,
     spanDays,
     trackedFoodDays,
+    excludedPartialDays,
+    fastingDays,
     weightPointsInWindow,
     avgIntakeKcal,
     startTrendKg: bestStart.trendKg,
@@ -341,5 +363,163 @@ export function computeDynamicTdee(input: {
     suggestedTargetKcal,
     goalPaceWeeklyKg,
     daysSinceLastWeighIn,
+  };
+}
+
+export type DynamicTdeeHistoryPoint = {
+  date: DateKey;
+  estimatedTdeeKcal: number;
+  trendTdeeKcal: number;
+  avgIntakeKcal: number;
+  impliedDailyBalanceKcal: number;
+  confidence: TdeeConfidence;
+};
+
+export type DynamicTdeeHistory = {
+  points: DynamicTdeeHistoryPoint[];
+  latestTdeeKcal: number | null;
+  latestTrendKcal: number | null;
+  delta7dKcal: number | null;
+  minTdeeKcal: number | null;
+  maxTdeeKcal: number | null;
+  avgTdeeKcal: number | null;
+};
+
+/**
+ * Evaluates Dynamic TDEE across historical dates up to `todayKey` (capped to `maxDays`)
+ * and computes a day-gap-aware 7-day EMA trend line plus 7-day delta.
+ */
+export function computeDynamicTdeeHistory(input: {
+  entries: readonly FoodEntry[];
+  weightEntries: readonly WeightEntry[];
+  todayKey: DateKey;
+  goalPlan?: GoalPlan;
+  targets?: DailyTargets;
+  dayFlags?: Readonly<Record<string, DayLogFlag>>;
+  maxDays?: number;
+  emaSpan?: number;
+}): DynamicTdeeHistory {
+  const { entries, weightEntries, todayKey, goalPlan, targets, dayFlags } = input;
+  const maxDays = Math.max(7, Math.min(365, Math.floor(input.maxDays ?? 180)));
+  const emaSpan = Math.max(2, Math.floor(input.emaSpan ?? 7));
+
+  const trendSeries = buildWeightTrendSeries(weightEntries, todayKey);
+  if (trendSeries.length < 2) {
+    return {
+      points: [],
+      latestTdeeKcal: null,
+      latestTrendKcal: null,
+      delta7dKcal: null,
+      minTdeeKcal: null,
+      maxTdeeKcal: null,
+      avgTdeeKcal: null,
+    };
+  }
+
+  const earliestPossible = shiftDateKey(trendSeries[0]!.date, MIN_SPAN_DAYS);
+  const windowFloor = shiftDateKey(todayKey, -(maxDays - 1));
+  const startDate = earliestPossible > windowFloor ? earliestPossible : windowFloor;
+
+  if (startDate > todayKey) {
+    return {
+      points: [],
+      latestTdeeKcal: null,
+      latestTrendKcal: null,
+      delta7dKcal: null,
+      minTdeeKcal: null,
+      maxTdeeKcal: null,
+      avgTdeeKcal: null,
+    };
+  }
+
+  const totalDays = daysBetweenDateKeys(startDate, todayKey);
+  const rawPoints: Omit<DynamicTdeeHistoryPoint, "trendTdeeKcal">[] = [];
+  let lastWindowSignature = "";
+
+  for (let offset = 0; offset <= totalDays; offset += 1) {
+    const date = shiftDateKey(startDate, offset);
+    const est = computeDynamicTdee({ entries, weightEntries, todayKey: date, goalPlan, targets, dayFlags });
+    if (est.status !== "ready") continue;
+
+    // Emit a data point on dates where a weigh-in or logged food day updated the window,
+    // or on the final date (`todayKey`), avoiding flat duplicate tail points when no new weigh-ins occurred.
+    const sig = `${est.windowStartDate}|${est.windowEndDate}|${est.estimatedTdeeKcal}|${est.avgIntakeKcal}`;
+    if (sig === lastWindowSignature && date !== todayKey) continue;
+    lastWindowSignature = sig;
+
+    rawPoints.push({
+      date,
+      estimatedTdeeKcal: est.estimatedTdeeKcal,
+      avgIntakeKcal: est.avgIntakeKcal,
+      impliedDailyBalanceKcal: est.impliedDailyBalanceKcal,
+      confidence: est.confidence,
+    });
+  }
+
+  if (rawPoints.length === 0) {
+    return {
+      points: [],
+      latestTdeeKcal: null,
+      latestTrendKcal: null,
+      delta7dKcal: null,
+      minTdeeKcal: null,
+      maxTdeeKcal: null,
+      avgTdeeKcal: null,
+    };
+  }
+
+  const dailyAlpha = 2 / (emaSpan + 1);
+  let ema = rawPoints[0]!.estimatedTdeeKcal;
+  let minTdee = Number.POSITIVE_INFINITY;
+  let maxTdee = Number.NEGATIVE_INFINITY;
+  let sumTdee = 0;
+
+  const points: DynamicTdeeHistoryPoint[] = [];
+  for (let i = 0; i < rawPoints.length; i += 1) {
+    const cur = rawPoints[i]!;
+    if (i > 0) {
+      const prev = rawPoints[i - 1]!;
+      const gap = Math.max(1, daysBetweenDateKeys(prev.date, cur.date));
+      const effectiveAlpha = 1 - Math.pow(1 - dailyAlpha, gap);
+      ema = effectiveAlpha * cur.estimatedTdeeKcal + (1 - effectiveAlpha) * ema;
+    }
+    const trendTdeeKcal = Math.round(ema);
+    minTdee = Math.min(minTdee, cur.estimatedTdeeKcal);
+    maxTdee = Math.max(maxTdee, cur.estimatedTdeeKcal);
+    sumTdee += cur.estimatedTdeeKcal;
+    points.push({
+      ...cur,
+      trendTdeeKcal,
+    });
+  }
+
+  const latest = points[points.length - 1]!;
+  let delta7dKcal: number | null = null;
+  if (points.length >= 2) {
+    let bestRef: DynamicTdeeHistoryPoint | undefined;
+    let bestDist = Number.POSITIVE_INFINITY;
+    for (let i = 0; i < points.length - 1; i += 1) {
+      const pt = points[i]!;
+      const daysAgo = daysBetweenDateKeys(pt.date, latest.date);
+      if (daysAgo < 3 || daysAgo > 10) continue;
+      const dist = Math.abs(daysAgo - 7);
+      if (dist < bestDist || (dist === bestDist && bestRef && pt.date > bestRef.date)) {
+        bestDist = dist;
+        bestRef = pt;
+      }
+    }
+    if (bestRef) {
+      delta7dKcal = Math.round(latest.trendTdeeKcal - bestRef.trendTdeeKcal);
+    }
+  }
+
+  return {
+    points,
+    latestTdeeKcal: latest.estimatedTdeeKcal,
+    latestTrendKcal: latest.trendTdeeKcal,
+    delta7dKcal,
+    minTdeeKcal: minTdee,
+    maxTdeeKcal: maxTdee,
+    avgTdeeKcal: Math.round(sumTdee / points.length),
   };
 }

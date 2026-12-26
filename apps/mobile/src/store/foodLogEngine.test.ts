@@ -8,6 +8,7 @@ import {
   confirmEntriesEaten,
   confirmHourEaten,
   copyDay,
+  copyDayWithIds,
   copyEntries,
   copyHour,
   createInitialFoodLogState,
@@ -20,6 +21,7 @@ import {
   entriesByHour,
   extractFrequentMeals,
   extractSimilarTimeMealBundles,
+  getRepeatDayOptions,
   hideFrequentMeal,
   importMacroFactorRows,
   logFoodItem,
@@ -33,6 +35,7 @@ import {
   planRoutineForDates,
   restoreEntries,
   saveMeal,
+  setDayFlag,
   seedSamplePolishDays,
   unhideFrequentMeal,
   updateEntry,
@@ -403,6 +406,93 @@ describe("foodLogEngine", () => {
     const fresh = importMacroFactorRows(seeded, parsed.rows, "clear-all");
     assert.equal(fresh.state.entries.length, 2);
     assert.equal(fresh.state.recents.length, 2);
+  });
+
+  test("getRepeatDayOptions returns Repeat Yesterday and Repeat Last Weekday when populated", () => {
+    // 2026-12-21 is a Monday; yesterday = 2026-12-20 (Sun), last Monday = 2026-12-14 (Mon)
+    let state = createInitialFoodLogState();
+    state = logQuickAdd(state, { date: "2026-12-20", hour: 8, kcal: 500, protein: 35, fat: 15, carbs: 55 }).state;
+    state = logQuickAdd(state, { date: "2026-12-20", hour: 13, kcal: 700, protein: 45, fat: 20, carbs: 80 }).state;
+    state = logQuickAdd(state, { date: "2026-12-14", hour: 9, kcal: 600, protein: 40, fat: 18, carbs: 65 }).state;
+
+    const opts = getRepeatDayOptions(state, "2026-12-21", "2026-12-21");
+    assert.equal(opts.length, 2);
+    assert.equal(opts[0]?.kind, "previous-day");
+    assert.equal(opts[0]?.sourceDate, "2026-12-20");
+    assert.equal(opts[0]?.label, "Repeat Yesterday");
+    assert.equal(opts[0]?.itemCount, 2);
+    assert.equal(opts[0]?.totals.kcal, 1200);
+    assert.equal(opts[1]?.kind, "last-weekday");
+    assert.equal(opts[1]?.sourceDate, "2026-12-14");
+    assert.equal(opts[1]?.label, "Repeat Last Monday");
+    assert.equal(opts[1]?.itemCount, 1);
+    assert.equal(opts[1]?.totals.kcal, 600);
+
+    // Viewing tomorrow (2026-12-22) when today (2026-12-21) has entries labels previous day as "Repeat Today"
+    const withToday = logQuickAdd(state, { date: "2026-12-21", hour: 8, kcal: 420, protein: 30 }).state;
+    const tomorrowOpts = getRepeatDayOptions(withToday, "2026-12-22", "2026-12-21");
+    assert.equal(tomorrowOpts.length, 1);
+    assert.equal(tomorrowOpts[0]?.label, "Repeat Today");
+    assert.equal(tomorrowOpts[0]?.sourceDate, "2026-12-21");
+
+    // Viewing an older day with an entry the day before uses "Repeat Previous Day"
+    const pastOpts = getRepeatDayOptions(state, "2026-12-15", "2026-12-21");
+    assert.equal(pastOpts.length, 1);
+    assert.equal(pastOpts[0]?.label, "Repeat Previous Day");
+    assert.equal(pastOpts[0]?.sourceDate, "2026-12-14");
+
+    // Empty source dates return no options
+    const emptyOpts = getRepeatDayOptions(createInitialFoodLogState(), "2026-12-21", "2026-12-21");
+    assert.equal(emptyOpts.length, 0);
+  });
+
+  test("getRepeatDayOptions handles last-weekday-only, future dates, and ignores target entries", () => {
+    // Only last Monday (2026-12-14) populated, plus entries already on target (2026-12-21)
+    let state = createInitialFoodLogState();
+    state = logQuickAdd(state, { date: "2026-12-14", hour: 9, kcal: 550, protein: 35 }).state;
+    state = logQuickAdd(state, { date: "2026-12-21", hour: 8, kcal: 300, protein: 20 }).state;
+
+    const opts = getRepeatDayOptions(state, "2026-12-21", "2026-12-21");
+    assert.equal(opts.length, 1);
+    assert.equal(opts[0]?.kind, "last-weekday");
+    assert.equal(opts[0]?.label, "Repeat Last Monday");
+
+    // Target 3 days ahead of today with previous day populated -> "Repeat Previous Day"
+    const futureState = logQuickAdd(createInitialFoodLogState(), { date: "2026-12-23", hour: 12, kcal: 640 }).state;
+    const futureOpts = getRepeatDayOptions(futureState, "2026-12-24", "2026-12-21");
+    assert.equal(futureOpts.length, 1);
+    assert.equal(futureOpts[0]?.label, "Repeat Previous Day");
+    assert.notEqual(futureOpts[0]?.shortSourceLabel, "2026-12-23");
+  });
+
+  test("copyDayWithIds returns exact created IDs so undo deletes only the copied entries", () => {
+    let state = createInitialFoodLogState();
+    const existing = logQuickAdd(state, { date: "2026-12-21", hour: 7, kcal: 100 });
+    state = existing.state;
+    state = logQuickAdd(state, { date: "2026-12-20", hour: 8, kcal: 400 }).state;
+    state = logQuickAdd(state, { date: "2026-12-20", hour: 13, kcal: 600 }).state;
+
+    const copied = copyDayWithIds(state, "2026-12-20", "2026-12-21", { todayKey: "2026-12-21", currentHour: 20 });
+    assert.equal(copied.createdIds.length, 2);
+    assert.equal(copied.state.entries.filter((e) => e.date === "2026-12-21").length, 3);
+
+    const undone = deleteEntries(copied.state, copied.createdIds);
+    const remaining = undone.entries.filter((e) => e.date === "2026-12-21");
+    assert.equal(remaining.length, 1);
+    assert.equal(remaining[0]?.id, existing.entry.id);
+  });
+
+  test("setDayFlag sets, switches, and clears partial/fasting day flags cleanly", () => {
+    let state = createInitialFoodLogState();
+    state = setDayFlag(state, "2026-12-21", "partial");
+    assert.equal(state.dayFlags["2026-12-21"], "partial");
+
+    state = setDayFlag(state, "2026-12-21", "fasting");
+    assert.equal(state.dayFlags["2026-12-21"], "fasting");
+
+    state = setDayFlag(state, "2026-12-21", null);
+    assert.equal(state.dayFlags["2026-12-21"], undefined);
+    assert.equal(Object.keys(state.dayFlags).length, 0);
   });
 
   test("property: moving entries on the same day always conserves total daily calories", () => {

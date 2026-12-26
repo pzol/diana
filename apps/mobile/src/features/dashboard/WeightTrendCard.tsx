@@ -1,9 +1,17 @@
 import { useMemo, useState } from "react";
-import { View } from "react-native";
+import { Platform, View } from "react-native";
 import Svg, { Circle, Line, Path, Text as SvgText } from "react-native-svg";
-import { daysBetweenDateKeys, parseDateKey, type WeightEntry } from "@diana/contracts";
+import {
+  daysBetweenDateKeys,
+  parseDateKey,
+  type BodyFatEntry,
+  type LeanBodyMassEntry,
+  type WeightEntry,
+} from "@diana/contracts";
+import { computeBodyFatTrend } from "@/lib/bodyCompositionSync";
 import { computeWeightTrend } from "@/lib/weightSync";
-import { Badge, Button, Card, Heading, Text, themedStyles, useColors, radius, space } from "@/ui";
+import { Badge, Button, Card, Heading, Tappable, Text, themedStyles, useColors, radius, space } from "@/ui";
+import { BodyFatTrendSheet } from "./BodyFatTrendSheet";
 
 const CHART_HEIGHT = 128;
 const PAD_TOP = 14;
@@ -21,6 +29,9 @@ const useSt = themedStyles((c) => ({
     justifyContent: "space-between",
     gap: space.sm,
   },
+  statsGrid: {
+    gap: space.sm,
+  },
   statsRow: {
     flexDirection: "row",
     gap: space.sm,
@@ -32,6 +43,16 @@ const useSt = themedStyles((c) => ({
     borderRadius: radius.md,
     backgroundColor: c.surfaceMuted,
     gap: 2,
+  },
+  statTileInteractive: {
+    borderWidth: 1,
+    borderColor: c.border,
+  },
+  statHeaderRow: {
+    flexDirection: "row",
+    alignItems: "center",
+    justifyContent: "space-between",
+    gap: 4,
   },
   badgeRow: {
     flexDirection: "row",
@@ -77,11 +98,15 @@ function formatShortDate(dateKey: string): string {
 
 export function WeightTrendCard({
   weightEntries,
+  bodyFatEntries = [],
+  leanBodyMassEntries = [],
   healthConnectEnabled,
   lastSyncedAt,
   onPressManage,
 }: {
   weightEntries: readonly WeightEntry[];
+  bodyFatEntries?: readonly BodyFatEntry[];
+  leanBodyMassEntries?: readonly LeanBodyMassEntry[];
   healthConnectEnabled: boolean;
   lastSyncedAt?: string;
   onPressManage: () => void;
@@ -89,7 +114,9 @@ export function WeightTrendCard({
   const st = useSt();
   const c = useColors();
   const [chartWidth, setChartWidth] = useState(0);
+  const [bodyFatSheetOpen, setBodyFatSheetOpen] = useState(false);
   const trend = useMemo(() => computeWeightTrend(weightEntries), [weightEntries]);
+  const bfTrend = useMemo(() => computeBodyFatTrend(bodyFatEntries), [bodyFatEntries]);
 
   const chartPoints = useMemo(() => trend.points.slice(-30), [trend.points]);
 
@@ -101,12 +128,31 @@ export function WeightTrendCard({
   const deltaText = safeDelta === null ? "—" : `${safeDelta > 0 ? "+" : ""}${safeDelta.toFixed(1)} kg`;
   const deltaColor = safeDelta === null || safeDelta === 0 ? "textMuted" : safeDelta < 0 ? "primary" : "warning";
 
+  const bfSafeDelta = bfTrend.delta7dPct !== null && Math.abs(bfTrend.delta7dPct) < 0.05 ? 0 : bfTrend.delta7dPct;
+  const bfTrendText =
+    bfTrend.latestPct === null
+      ? "Tap to sync"
+      : bfSafeDelta === null
+        ? "Tap for graph"
+        : bfSafeDelta === 0
+          ? "→ 0.0% (7d)"
+          : `${bfSafeDelta < 0 ? "↓" : "↑"} ${bfSafeDelta > 0 ? "+" : ""}${bfSafeDelta.toFixed(1)}% (7d)`;
+  const bfTrendColor =
+    bfSafeDelta === null || bfSafeDelta === 0 ? "textSubtle" : bfSafeDelta < 0 ? "primary" : "warning";
+
+  const isIos = Platform.OS === "ios";
   const syncBadgeLabel = healthConnectEnabled
     ? lastSyncedAt
-      ? "HC Synced"
-      : "HC Auto-Sync"
+      ? isIos
+        ? "Health Synced"
+        : "HC Synced"
+      : isIos
+        ? "Health Auto-Sync"
+        : "HC Auto-Sync"
     : trend.latestEntry.source === "health-connect"
-      ? "Health Connect"
+      ? isIos
+        ? "Apple Health"
+        : "Health Connect"
       : "Manual";
 
   const chartGeometry = (() => {
@@ -174,41 +220,66 @@ export function WeightTrendCard({
         </View>
       </View>
 
-      <View style={st.statsRow}>
-        <View style={st.statTile}>
-          <Text variant="caption" color="textMuted">
-            SCALE WEIGHT
-          </Text>
-          <Text variant="bodyStrong" tabular>
-            {trend.latestScaleKg.toFixed(1)} kg
-          </Text>
-          <Text variant="caption" color="textSubtle">
-            {formatShortDate(trend.latestEntry.date)}
-          </Text>
+      <View style={st.statsGrid}>
+        <View style={st.statsRow}>
+          <View style={st.statTile}>
+            <Text variant="caption" color="textMuted">
+              SCALE WEIGHT
+            </Text>
+            <Text variant="bodyStrong" tabular>
+              {trend.latestScaleKg.toFixed(1)} kg
+            </Text>
+            <Text variant="caption" color="textSubtle">
+              {formatShortDate(trend.latestEntry.date)}
+            </Text>
+          </View>
+
+          <View style={st.statTile}>
+            <Text variant="caption" color="textMuted">
+              7D TREND (EMA)
+            </Text>
+            <Text variant="bodyStrong" color="primary" tabular>
+              {trend.latestTrendKg.toFixed(1)} kg
+            </Text>
+            <Text variant="caption" color="textSubtle" tabular>
+              {trend.entryCount} {trend.entryCount === 1 ? "reading" : "readings"}
+            </Text>
+          </View>
         </View>
 
-        <View style={st.statTile}>
-          <Text variant="caption" color="textMuted">
-            7D TREND (EMA)
-          </Text>
-          <Text variant="bodyStrong" color="primary" tabular>
-            {trend.latestTrendKg.toFixed(1)} kg
-          </Text>
-          <Text variant="caption" color="textSubtle" tabular>
-            {trend.entryCount} {trend.entryCount === 1 ? "reading" : "readings"}
-          </Text>
-        </View>
+        <View style={st.statsRow}>
+          <View style={st.statTile}>
+            <Text variant="caption" color="textMuted">
+              7D DELTA
+            </Text>
+            <Text variant="bodyStrong" color={deltaColor} tabular>
+              {deltaText}
+            </Text>
+            <Text variant="caption" color="textSubtle">
+              {trend.delta7dKg === null ? "Need ~7d span" : "vs ~7d ago"}
+            </Text>
+          </View>
 
-        <View style={st.statTile}>
-          <Text variant="caption" color="textMuted">
-            7D DELTA
-          </Text>
-          <Text variant="bodyStrong" color={deltaColor} tabular>
-            {deltaText}
-          </Text>
-          <Text variant="caption" color="textSubtle">
-            {trend.delta7dKg === null ? "Need ~7d span" : "vs ~7d ago"}
-          </Text>
+          <Tappable
+            label="Open body fat percentage trend graph"
+            onPress={() => setBodyFatSheetOpen(true)}
+            style={[st.statTile, st.statTileInteractive]}
+          >
+            <View style={st.statHeaderRow}>
+              <Text variant="caption" color="textMuted">
+                BODY FAT %
+              </Text>
+              <Text variant="caption" color="primaryText">
+                ↗
+              </Text>
+            </View>
+            <Text variant="bodyStrong" tabular>
+              {bfTrend.latestPct !== null ? `${bfTrend.latestPct.toFixed(1)}%` : "—"}
+            </Text>
+            <Text variant="caption" color={bfTrendColor} tabular>
+              {bfTrendText}
+            </Text>
+          </Tappable>
         </View>
       </View>
 
@@ -310,6 +381,13 @@ export function WeightTrendCard({
           ) : null}
         </View>
       ) : null}
+      <BodyFatTrendSheet
+        visible={bodyFatSheetOpen}
+        onClose={() => setBodyFatSheetOpen(false)}
+        bodyFatEntries={bodyFatEntries}
+        leanBodyMassEntries={leanBodyMassEntries}
+        onPressManageHealthConnect={onPressManage}
+      />
     </Card>
   );
 }

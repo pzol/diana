@@ -86,6 +86,9 @@ export function HealthConnectCard({
   const st = useSt();
   const c = useColors();
   const isAndroid = Platform.OS === "android";
+  const isIos = Platform.OS === "ios";
+  const isNativeHealthSupported = isAndroid || isIos;
+  const platformLabel = isIos ? "Apple Health" : "Health Connect";
 
   const [status, setStatus] = useState<HealthConnectStatusSnapshot | null>(null);
   const [busy, setBusy] = useState(false);
@@ -106,7 +109,7 @@ export function HealthConnectCard({
 
   useEffect(() => {
     mountedRef.current = true;
-    if (!isAndroid) {
+    if (!isNativeHealthSupported) {
       return () => {
         mountedRef.current = false;
       };
@@ -119,7 +122,7 @@ export function HealthConnectCard({
       mountedRef.current = false;
       sub.remove();
     };
-  }, [isAndroid, refreshStatus]);
+  }, [isNativeHealthSupported, refreshStatus]);
 
   const handleConnect = async () => {
     if (busy) return;
@@ -131,14 +134,14 @@ export function HealthConnectCard({
       if (!mountedRef.current) return;
       if (!permissions.read) {
         foodLogActions.setHealthConnectEnabled(false);
-        setFeedback("Weight read permission was not granted. You can enable it in Health Connect settings.");
+        setFeedback(`Weight read permission was not granted. You can enable it in ${platformLabel} settings.`);
       } else if (syncResult?.status === "synced") {
         setFeedback(
           syncResult.readingsCount > 0
             ? `Connected & synced ${syncResult.readingsCount} weight ${
                 syncResult.readingsCount === 1 ? "reading" : "readings"
               }${syncResult.changedCount > 0 ? ` (${syncResult.changedCount} updated)` : ""}.`
-            : `Connected to Health Connect. No weight readings found in the last ${DEFAULT_HEALTH_CONNECT_SYNC_DAYS} days.`,
+            : `Connected to ${platformLabel}. No weight readings found in the last ${DEFAULT_HEALTH_CONNECT_SYNC_DAYS} days.`,
         );
       } else if (syncResult?.status === "error") {
         setFeedback(syncResult.message);
@@ -171,18 +174,18 @@ export function HealthConnectCard({
                 : `Up to date (${result.readingsCount} ${
                     result.readingsCount === 1 ? "reading" : "readings"
                   } in last ${DEFAULT_HEALTH_CONNECT_SYNC_DAYS} days).`
-              : `Health Connect checked — no weight readings in the last ${DEFAULT_HEALTH_CONNECT_SYNC_DAYS} days.`,
+              : `${platformLabel} checked — no weight readings in the last ${DEFAULT_HEALTH_CONNECT_SYNC_DAYS} days.`,
           );
           break;
         case "no-permission":
           foodLogActions.setHealthConnectEnabled(false);
-          setFeedback("Health Connect permissions were revoked. Tap Connect & Grant Permissions to reconnect.");
+          setFeedback(`${platformLabel} permissions were revoked. Tap Connect & Grant Permissions to reconnect.`);
           break;
         case "unavailable":
           setFeedback(
             result.sdkStatus === "update_required"
-              ? "Health Connect needs an update before syncing."
-              : "Health Connect is unavailable on this device.",
+              ? `${platformLabel} needs an update before syncing.`
+              : `${platformLabel} is unavailable on this device.`,
           );
           break;
         case "error":
@@ -238,7 +241,7 @@ export function HealthConnectCard({
         setManualWeightText("");
         setFeedback(
           syncedToHealthConnect
-            ? `Logged ${entry.weightKg.toFixed(1)} kg & saved to Health Connect.`
+            ? `Logged ${entry.weightKg.toFixed(1)} kg & saved to ${platformLabel}.`
             : `Logged ${entry.weightKg.toFixed(1)} kg.`,
         );
       })
@@ -265,7 +268,7 @@ export function HealthConnectCard({
   const effectiveAutoSync = Boolean(healthConnectEnabled && status?.permissions.read);
 
   const statusBadge = (() => {
-    if (!isAndroid) return { label: "Android only", tone: "neutral" as const };
+    if (!isNativeHealthSupported) return { label: "Mobile only", tone: "neutral" as const };
     if (!status) return { label: "Checking…", tone: "neutral" as const };
     if (!status.moduleAvailable) return { label: "Native build required", tone: "warning" as const };
     if (status.sdkStatus === "update_required") return { label: "Update required", tone: "warning" as const };
@@ -282,11 +285,11 @@ export function HealthConnectCard({
     <Card style={st.card}>
       <View style={st.rowBetween}>
         <View style={{ flex: 1 }}>
-          <Heading level={3}>Health Connect (Weight Sync)</Heading>
+          <Heading level={3}>{platformLabel} (Body Sync)</Heading>
           <Text variant="small" color="textMuted">
-            {isAndroid
-              ? "Sync body weight from smart scales & Android Health Connect to track your 7-day trend."
-              : "Health Connect is Android-only. You can still log your weight manually below to track your 7-day trend."}
+            {isNativeHealthSupported
+              ? `Sync body weight, body fat %, and muscle / lean mass from smart scales & ${platformLabel}.`
+              : "Native health sync is available on iOS & Android. You can still log your weight manually below to track your 7-day trend."}
           </Text>
         </View>
         <Badge label={statusBadge.label} tone={statusBadge.tone} />
@@ -319,7 +322,7 @@ export function HealthConnectCard({
         </View>
       ) : null}
 
-      {isAndroid ? (
+      {isNativeHealthSupported ? (
         <>
           {status?.moduleAvailable && status.sdkStatus === "available" ? (
             <>
@@ -341,7 +344,7 @@ export function HealthConnectCard({
               <View style={st.actionRow}>
                 {status.permissions.read ? (
                   <Button
-                    title="Sync Weight Now"
+                    title="Sync Now"
                     icon="history"
                     size="sm"
                     loading={busy}
@@ -359,7 +362,7 @@ export function HealthConnectCard({
                   />
                 )}
                 <Button
-                  title="HC Settings"
+                  title={isIos ? "Apple Health" : "HC Settings"}
                   icon="settings"
                   variant="outline"
                   size="sm"
@@ -367,14 +370,25 @@ export function HealthConnectCard({
                   onPress={handleOpenSettings}
                 />
               </View>
+
+              {status.permissions.read && (!status.permissions.readBodyFat || !status.permissions.readLeanBodyMass) ? (
+                <Button
+                  title="Grant Body Fat % & Muscle Permissions"
+                  icon="check"
+                  variant="secondary"
+                  size="sm"
+                  loading={busy}
+                  onPress={() => void handleConnect()}
+                />
+              ) : null}
             </>
           ) : status?.moduleAvailable ? (
             <View style={st.actionRow}>
               <Button
                 title={
                   status.sdkStatus === "update_required"
-                    ? "Install / Update Health Connect"
-                    : "Open Health Connect Settings"
+                    ? `Install / Update ${platformLabel}`
+                    : `Open ${platformLabel} Settings`
                 }
                 icon="settings"
                 variant="secondary"

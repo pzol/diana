@@ -1,3 +1,6 @@
 # Search first; open only matching specs.
 # id	title	tags	file
 0101-mobile-food-log-timeline-and-calendar	MacroFactor-style hourly food log, recents-first entry, copy/move and calorie calendar	[mobile, api, contracts, mvp]	0101-mobile-food-log-timeline-and-calendar.md
+0102-mobile-nutrition-label-ocr	On-device Nutrition Label OCR for Polish & EU food packaging	[mobile, contracts, ocr, polish, custom-foods, camera]	0102-mobile-nutrition-label-ocr.md
+0201-api-and-mobile-record-sync	Idempotent record-level sync backend (Turso / SQLite) and Xenia-style mobile sync queue	[api, mobile, contracts, sync, turso, sqlite, tailscale]	0201-api-and-mobile-record-sync.md
+0202-google-auth-and-owner-binding	Google Sign-In authentication and binding ownerId to Google accounts	[api, mobile, contracts, auth, google, sync]	0202-google-auth-and-owner-binding.md
