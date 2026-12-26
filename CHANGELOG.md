@@ -1,5 +1,9 @@
 # Changelog
 
+## Build 19 — unpushed
+
+- Parallelized root `typecheck`, `lint`, and `test` workspace scripts via a bounded-concurrency runner (`scripts/run-workspaces.mjs`, configurable with `DIANA_MAX_CONCURRENCY`) to cut wall-clock verification time without interleaving logs.
+
 ## Build 18 — 2026-12-20
 
 - Fixed Android startup freeze and crash on the splash screen caused by a self-referencing promise cycle in the offline SQLite food database preloader.

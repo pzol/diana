@@ -8,9 +8,9 @@
   "scripts": {
     "api": "npm run dev --workspace @diana/api",
     "mobile": "npm run start --workspace @diana/mobile",
-    "typecheck": "npm run typecheck --workspaces --if-present",
-    "lint": "npm run lint --workspaces --if-present",
-    "test": "npm run test --workspaces --if-present",
+    "typecheck": "node scripts/run-workspaces.mjs typecheck",
+    "lint": "node scripts/run-workspaces.mjs lint",
+    "test": "node scripts/run-workspaces.mjs test",
     "format": "prettier --write \"**/*.{ts,tsx,js,mjs,cjs}\"",
     "format:check": "prettier --check \"**/*.{ts,tsx,js,mjs,cjs}\"",
     "db:import-off": "npm run db:import-off --workspace @diana/api",
