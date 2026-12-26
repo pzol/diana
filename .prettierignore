@@ -17,3 +17,6 @@ builds/
 *.md
 spec/
 .npm/
+.cache/
+apps/mobile/modules/*/android/build/
+apps/mobile/modules/*/ios/build/
