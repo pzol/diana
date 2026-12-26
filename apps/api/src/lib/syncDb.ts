@@ -242,22 +242,13 @@ export async function applySyncPush(client: Client, req: SyncPushRequest): Promi
 
   const tx = await client.transaction("write");
   try {
-    const seqResult = await tx.execute({
-      sql: "SELECT value FROM sync_meta WHERE key = ?",
-      args: [META_LAST_SERVER_SEQ_KEY],
-    });
-    const seqRow = seqResult.rows[0];
-    let serverSeq = seqRow ? Number.parseInt(String(seqRow.value), 10) : 0;
-    if (!Number.isFinite(serverSeq) || serverSeq < 0) {
-      serverSeq = 0;
-    }
-
-    const serverTime = new Date().toISOString();
-    let applied = 0;
-    let ignoredStale = 0;
-    const ackedMutationIds: string[] = [];
-
-    const existingRows = new Map<string, ExistingSyncRow>();
+    // All reads (sync_meta seq + chunked prefetch of existing rows) go in one batch: 1 round-trip.
+    const readStatements: InStatement[] = [
+      {
+        sql: "SELECT value FROM sync_meta WHERE key = ?",
+        args: [META_LAST_SERVER_SEQ_KEY],
+      },
+    ];
 
     if (req.records.length > 0) {
       const uniqueKeys: Array<{ entityType: string; recordId: string }> = [];
@@ -277,20 +268,37 @@ export async function applySyncPush(client: Client, req: SyncPushRequest): Promi
         for (const item of chunk) {
           args.push(item.entityType, item.recordId);
         }
-        const existingResult = await tx.execute({
+        readStatements.push({
           sql: `SELECT entity_type, record_id, client_updated_at, op, date_key, payload_json
                 FROM sync_records
                 WHERE owner_id = ? AND (entity_type, record_id) IN (VALUES ${valueTuples})`,
           args,
         });
-        for (const row of existingResult.rows) {
-          existingRows.set(syncRecordKey(String(row.entity_type), String(row.record_id)), {
-            clientUpdatedAt: String(row.client_updated_at),
-            op: String(row.op),
-            dateKey: row.date_key == null ? null : String(row.date_key),
-            payloadJson: row.payload_json == null ? null : String(row.payload_json),
-          });
-        }
+      }
+    }
+
+    const [seqResult, ...prefetchResults] = await tx.batch(readStatements);
+
+    const seqRow = seqResult?.rows[0];
+    let serverSeq = seqRow ? Number.parseInt(String(seqRow.value), 10) : 0;
+    if (!Number.isFinite(serverSeq) || serverSeq < 0) {
+      serverSeq = 0;
+    }
+
+    const serverTime = new Date().toISOString();
+    let applied = 0;
+    let ignoredStale = 0;
+    const ackedMutationIds: string[] = [];
+
+    const existingRows = new Map<string, ExistingSyncRow>();
+    for (const existingResult of prefetchResults) {
+      for (const row of existingResult.rows) {
+        existingRows.set(syncRecordKey(String(row.entity_type), String(row.record_id)), {
+          clientUpdatedAt: String(row.client_updated_at),
+          op: String(row.op),
+          dateKey: row.date_key == null ? null : String(row.date_key),
+          payloadJson: row.payload_json == null ? null : String(row.payload_json),
+        });
       }
     }
 

@@ -605,12 +605,12 @@ describe("syncDb", () => {
     expect(byId.get("item-seeded")?.serverSeq).toBe(4);
   });
 
-  it("batches 100-record push into 3 DB round-trips and skips prefetch for empty batches", async () => {
+  it("batches pushes into 2 DB round-trips (1 read batch + 1 write batch), incl. multi-chunk prefetch", async () => {
     await ensureSyncSchema(client);
 
     let txExecuteCalls = 0;
     let txBatchCalls = 0;
-    let lastBatchSize = 0;
+    let batchSizes: number[] = [];
 
     const spiedClient = new Proxy(client, {
       get(target, prop, receiver) {
@@ -628,7 +628,7 @@ describe("syncDb", () => {
                 if (txProp === "batch") {
                   return (stmts: Parameters<Transaction["batch"]>[0]) => {
                     txBatchCalls += 1;
-                    lastBatchSize = stmts.length;
+                    batchSizes.push(stmts.length);
                     return txTarget.batch(stmts);
                   };
                 }
@@ -643,39 +643,59 @@ describe("syncDb", () => {
       },
     });
 
+    const resetCounters = () => {
+      txExecuteCalls = 0;
+      txBatchCalls = 0;
+      batchSizes = [];
+    };
+
+    const makeRecords = (count: number, prefix: string) =>
+      Array.from({ length: count }, (_, i) => ({
+        mutationId: `mut-${prefix}-${i}`,
+        ownerId: "owner-batch",
+        entityType: "food_entry" as const,
+        recordId: `${prefix}-${i}`,
+        op: "upsert" as const,
+        updatedAt: "2026-12-25T10:00:00.000Z",
+        dateKey: "2026-12-25",
+        payload: { name: `Food ${i}`, kcal: 100 + i },
+      }));
+
     // Warm ensureSyncSchema cache for the proxy wrapper before counting.
     await ensureSyncSchema(spiedClient);
 
-    // 1. 100-record batch: 1 sync_meta SELECT + 1 prefetch SELECT + 1 tx.batch (100 upserts + sync_meta + sync_devices)
-    const records100 = Array.from({ length: 100 }, (_, i) => ({
-      mutationId: `mut-batch-${i}`,
-      ownerId: "owner-batch",
-      entityType: "food_entry" as const,
-      recordId: `food-${i}`,
-      op: "upsert" as const,
-      updatedAt: "2026-12-25T10:00:00.000Z",
-      dateKey: "2026-12-25",
-      payload: { name: `Food ${i}`, kcal: 100 + i },
-    }));
-
-    const pushRes = await applySyncPush(spiedClient, makePushRequest("owner-batch", records100));
+    // 1. 100-record batch: 1 read batch (sync_meta + 1 prefetch chunk) + 1 write batch (100 upserts + sync_meta + sync_devices)
+    const pushRes = await applySyncPush(spiedClient, makePushRequest("owner-batch", makeRecords(100, "food")));
     expect(pushRes.applied).toBe(100);
     expect(pushRes.ignoredStale).toBe(0);
     expect(pushRes.serverSeq).toBe(100);
-    expect(txExecuteCalls).toBe(2);
-    expect(txBatchCalls).toBe(1);
-    expect(lastBatchSize).toBe(102);
+    expect(txExecuteCalls).toBe(0);
+    expect(txBatchCalls).toBe(2);
+    expect(batchSizes).toEqual([2, 102]);
 
-    // 2. Empty batch: skips upfront SELECT -> 1 sync_meta SELECT + 1 tx.batch (sync_devices only)
-    txExecuteCalls = 0;
-    txBatchCalls = 0;
-    lastBatchSize = 0;
+    // 2. 250-record batch spans 2 prefetch chunks (200 + 50), still 2 round-trips.
+    //    The 100 already-stored records are re-pushed with an older timestamp at positions 150-249, so they
+    //    straddle both prefetch chunks; all must be detected as stale via the batched prefetch results.
+    resetCounters();
+    const staleRecords = makeRecords(100, "food").map((r) => ({ ...r, updatedAt: "2026-12-24T10:00:00.000Z" }));
+    const records250 = [...makeRecords(150, "food-more"), ...staleRecords];
+    const multiRes = await applySyncPush(spiedClient, makePushRequest("owner-batch", records250));
+    expect(multiRes.applied).toBe(150);
+    expect(multiRes.ignoredStale).toBe(100);
+    expect(multiRes.serverSeq).toBe(250);
+    expect(txExecuteCalls).toBe(0);
+    expect(txBatchCalls).toBe(2);
+    expect(batchSizes).toEqual([3, 152]);
 
+    // 3. Empty batch: read batch holds only the sync_meta SELECT (prefetch skipped) + write batch (sync_devices only)
+    resetCounters();
     const emptyRes = await applySyncPush(spiedClient, makePushRequest("owner-batch", []));
     expect(emptyRes.applied).toBe(0);
-    expect(emptyRes.serverSeq).toBe(100);
-    expect(txExecuteCalls).toBe(1);
-    expect(txBatchCalls).toBe(1);
-    expect(lastBatchSize).toBe(1);
+    expect(emptyRes.serverSeq).toBe(250);
+    expect(txExecuteCalls).toBe(0);
+    expect(txBatchCalls).toBe(2);
+    const [readBatchSize, writeBatchSize] = batchSizes;
+    expect(readBatchSize).toBe(1);
+    expect(writeBatchSize).toBe(1);
   });
 });
