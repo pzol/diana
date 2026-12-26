@@ -606,9 +606,196 @@ describe("Diana MCP server", () => {
       maxDays: 90,
     });
     expect(tdeeRes.roundTrips).toBe(1);
-    // 126 days * 3 food entries (378) + 100 weights + 2 settings = 480 << 724 total rows
-    expect(tdeeRes.rowsRead).toBeLessThan(allFoodEntries.length);
+    // All food and weights up to `date` (the window follows the last weigh-in, however old) + goal_plan + daily_targets
+    expect(tdeeRes.rowsRead).toBe(allFoodEntries.length + allWeightEntries.length + 2);
     expect(tdeeRes.data.estimate).toEqual(expectedEstimate);
     expect(tdeeRes.data.history).toEqual(expectedHistory);
+  });
+
+  describe("get_dynamic_tdee targeted loading edge cases", () => {
+    const ownerId = "tdee-owner";
+    const date = "2026-12-25";
+    const auth = { mode: "session" as const, ownerId };
+    type PushRecord = Parameters<typeof applySyncPush>[1]["records"][number];
+
+    const makeWeight = (id: string, daysBefore: number, weightKg: number): WeightEntry => {
+      const day = shiftDateKey(date, -daysBefore);
+      return { id, date: day, recordedAt: `${day}T07:00:00.000Z`, weightKg, source: "manual" };
+    };
+
+    // One entry per day with calories that differ every day, so averaging over a truncated window changes the result.
+    const makeVaryingFood = (oldestDaysBefore: number): FoodEntry[] =>
+      Array.from({ length: oldestDaysBefore + 1 }, (_, i) => {
+        const daysBefore = oldestDaysBefore - i;
+        const day = shiftDateKey(date, -daysBefore);
+        return {
+          id: `food-${daysBefore}`,
+          date: day,
+          hour: 12,
+          foodId: "staple",
+          name: "Meal",
+          source: "polish-staples",
+          servingId: "g100",
+          servingLabel: "100 g",
+          servingGrams: 100,
+          amount: 1,
+          totalGrams: 100,
+          kcal: 1500 + daysBefore * 9 + (daysBefore % 5) * 40,
+          protein: 100,
+          fat: 60,
+          carbs: 200,
+          status: "eaten",
+          loggedAt: `${day}T12:00:00.000Z`,
+        };
+      });
+
+    const toRecord = (
+      entityType: "food_entry" | "weight_entry",
+      entry: FoodEntry | WeightEntry,
+      updatedAt = "2026-12-25T08:00:00.000Z",
+    ): PushRecord => ({
+      mutationId: `mut-${entry.id}-${updatedAt}`,
+      ownerId,
+      entityType,
+      recordId: entry.id,
+      op: "upsert",
+      updatedAt,
+      dateKey: entry.date,
+      payload: entry as unknown as Record<string, unknown>,
+    });
+
+    const push = async (records: PushRecord[]) => {
+      for (let i = 0; i < records.length; i += 100) {
+        await applySyncPush(client, {
+          schemaVersion: SYNC_SCHEMA_VERSION,
+          ownerId,
+          deviceId: "test-device",
+          platform: "ios",
+          records: records.slice(i, i + 100),
+        });
+      }
+    };
+
+    const callTool = async <T>(name: string, args: Record<string, unknown>, target: Client = client): Promise<T> => {
+      const res = await handleMcpRpc(
+        target,
+        "sqlite",
+        { jsonrpc: "2.0", id: 1, method: "tools/call", params: { name, arguments: args } },
+        fixedNow,
+        auth,
+      );
+      const result = res?.result as { isError: boolean; structuredContent: T };
+      expect(result.isError).toBe(false);
+      return result.structuredContent;
+    };
+
+    type TdeeResult = {
+      estimate: ReturnType<typeof computeDynamicTdee>;
+      history: ReturnType<typeof computeDynamicTdeeHistory>;
+    };
+
+    const expectTdeeParity = async (entries: FoodEntry[], weightEntries: WeightEntry[]): Promise<TdeeResult> => {
+      const actual = await callTool<TdeeResult>("get_dynamic_tdee", { date });
+      const input = { entries, weightEntries, todayKey: date };
+      expect(actual.estimate).toEqual(computeDynamicTdee(input));
+      expect(actual.history).toEqual(computeDynamicTdeeHistory({ ...input, maxDays: 90 }));
+      return actual;
+    };
+
+    it("stays ready with exact parity when the last weigh-in is months old", async () => {
+      const food = makeVaryingFood(160);
+      const weights = [makeWeight("w-150", 150, 84), makeWeight("w-143", 143, 83.6), makeWeight("w-136", 136, 83.1)];
+      await push([...food.map((f) => toRecord("food_entry", f)), ...weights.map((w) => toRecord("weight_entry", w))]);
+
+      const { estimate } = await expectTdeeParity(food, weights);
+      expect(estimate).toMatchObject({
+        status: "ready",
+        windowStartDate: shiftDateKey(date, -150),
+        windowEndDate: shiftDateKey(date, -136),
+        trackedFoodDays: 14,
+        daysSinceLastWeighIn: 136,
+      });
+    });
+
+    it("keeps exact history parity when a weigh-in gap precedes the 90-day history start", async () => {
+      const food = makeVaryingFood(160);
+      const weights = [
+        makeWeight("w-150", 150, 85),
+        makeWeight("w-120", 120, 83.8),
+        makeWeight("w-20", 20, 81),
+        makeWeight("w-10", 10, 80.6),
+        makeWeight("w-1", 1, 80.1),
+      ];
+      await push([...food.map((f) => toRecord("food_entry", f)), ...weights.map((w) => toRecord("weight_entry", w))]);
+
+      const { estimate, history } = await expectTdeeParity(food, weights);
+      expect(estimate.status).toBe("ready");
+      // The first history point still uses the 150 -> 120 days-ago weigh-in window.
+      expect(history.points[0]?.date).toBe(shiftDateKey(date, -89));
+    });
+
+    it("breaks same-day weigh-in ties by server_seq when readings are edited out of order", async () => {
+      const food = makeVaryingFood(30);
+      const start = makeWeight("w-start", 14, 82);
+      const first = makeWeight("w-first", 0, 81);
+      const second = makeWeight("w-second", 0, 80);
+      const editedFirst: WeightEntry = { ...first, weightKg: 81.5 };
+      await push([
+        ...food.map((f) => toRecord("food_entry", f)),
+        toRecord("weight_entry", start),
+        toRecord("weight_entry", first),
+        toRecord("weight_entry", second),
+      ]);
+      // Editing the first reading gives it the highest server_seq while it keeps its original rowid.
+      await push([toRecord("weight_entry", editedFirst, "2026-12-25T09:00:00.000Z")]);
+
+      const seqOrder = [start, second, editedFirst];
+      const body = await callTool<{ latestWeight: WeightEntry | null; weightEntries: WeightEntry[] }>(
+        "get_weight_and_body_composition",
+        { days: 30 },
+      );
+      expect(body.weightEntries).toEqual(seqOrder);
+      expect(body.latestWeight).toEqual(editedFirst);
+
+      const { estimate } = await expectTdeeParity(food, seqOrder);
+      expect(estimate.status).toBe("ready");
+    });
+
+    it("keeps every targeted query on the owner/type/date index", async () => {
+      await ensureSyncSchema(client);
+      const statements: InStatement[] = [];
+      const recordingClient = new Proxy(client, {
+        get(target, prop, receiver) {
+          if (prop === "batch") {
+            return (stmts: InStatement[], mode?: TransactionMode) => {
+              statements.push(...stmts);
+              return target.batch(stmts, mode);
+            };
+          }
+          const value = Reflect.get(target, prop, receiver);
+          return typeof value === "function" ? value.bind(target) : value;
+        },
+      });
+      await ensureSyncSchema(recordingClient);
+      statements.length = 0;
+
+      for (const name of [
+        "get_goal_plan",
+        "get_day_summary",
+        "get_food_log",
+        "get_weight_and_body_composition",
+        "get_macro_compliance",
+        "get_dynamic_tdee",
+      ]) {
+        await callTool(name, {}, recordingClient);
+      }
+
+      expect(statements.length).toBeGreaterThan(0);
+      for (const stmt of statements) {
+        if (typeof stmt === "string") throw new Error("Expected a parameterized statement");
+        const plan = await client.execute({ ...stmt, sql: `EXPLAIN QUERY PLAN ${stmt.sql}` });
+        expect(plan.rows.map((row) => String(row.detail)).join("\n")).toContain("idx_sync_records_owner_type_date");
+      }
+    });
   });
 });

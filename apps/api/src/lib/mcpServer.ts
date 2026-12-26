@@ -305,8 +305,6 @@ type EntityQuerySpec = {
   dateFrom?: DateKey;
   /** Inclusive upper bound on `date_key` (always includes `date_key IS NULL`). */
   dateTo?: DateKey;
-  /** Preserve `server_seq ASC` ordering so later upserts win for singleton records. */
-  orderByServerSeq?: boolean;
 };
 
 function buildTargetedEntityStatement(ownerId: string, spec: EntityQuerySpec): InStatement {
@@ -327,9 +325,10 @@ function buildTargetedEntityStatement(ownerId: string, spec: EntityQuerySpec): I
     args.push(spec.dateTo);
   }
 
-  const orderClause = spec.orderByServerSeq ? " ORDER BY server_seq ASC" : "";
+  // `server_seq` order decides same-day ties and lets later singleton upserts win. The unary `+` stops SQLite from
+  // picking `idx_sync_records_owner_seq` to avoid the sort, which would scan the owner's entire history.
   return {
-    sql: `SELECT entity_type, payload_json FROM sync_records WHERE ${conditions.join(" AND ")}${orderClause}`,
+    sql: `SELECT entity_type, payload_json FROM sync_records WHERE ${conditions.join(" AND ")} ORDER BY +server_seq ASC`,
     args,
   };
 }
@@ -488,7 +487,7 @@ async function executeTool(
       const date = asDateKey(args.date, todayKey);
       const data = await loadTargetedOwnerData(client, ownerId, [
         { entityType: "food_entry", dateEquals: date },
-        { entityType: "daily_targets", orderByServerSeq: true },
+        { entityType: "daily_targets" },
       ]);
       const dayEntries = data.entries.filter((e) => e.date === date);
       const eatenEntries = dayEntries.filter((e) => e.status !== "planned");
@@ -560,12 +559,12 @@ async function executeTool(
     case "get_dynamic_tdee": {
       const ownerId = await resolveOwnerId(client, args.ownerId, auth);
       const date = asDateKey(args.date, todayKey);
-      const foodFrom = shiftDateKey(date, -125);
       const data = await loadTargetedOwnerData(client, ownerId, [
-        { entityType: "food_entry", dateFrom: foodFrom, dateTo: date },
+        // No lower bound: the TDEE window is anchored on the last weigh-in, however old that is.
+        { entityType: "food_entry", dateTo: date },
         { entityType: "weight_entry", dateTo: date },
-        { entityType: "goal_plan", orderByServerSeq: true },
-        { entityType: "daily_targets", orderByServerSeq: true },
+        { entityType: "goal_plan" },
+        { entityType: "daily_targets" },
       ]);
       const estimate = computeDynamicTdee({
         entries: data.entries,
@@ -592,7 +591,7 @@ async function executeTool(
       const foodFrom = shiftDateKey(date, -(windowDays + 2));
       const data = await loadTargetedOwnerData(client, ownerId, [
         { entityType: "food_entry", dateFrom: foodFrom, dateTo: date },
-        { entityType: "daily_targets", orderByServerSeq: true },
+        { entityType: "daily_targets" },
       ]);
       return {
         ownerId,
@@ -604,8 +603,8 @@ async function executeTool(
     case "get_goal_plan": {
       const ownerId = await resolveOwnerId(client, args.ownerId, auth);
       const data = await loadTargetedOwnerData(client, ownerId, [
-        { entityType: "daily_targets", orderByServerSeq: true },
-        { entityType: "goal_plan", orderByServerSeq: true },
+        { entityType: "daily_targets" },
+        { entityType: "goal_plan" },
       ]);
       return {
         ownerId,
