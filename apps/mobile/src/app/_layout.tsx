@@ -81,7 +81,7 @@ export default function RootLayout() {
     const authReady = hydrateAuthSession();
     void initMobileSync();
     void Promise.all([hydrateFoodLog(), authReady]).then(async () => {
-      await pullSyncIfNewer(applyPulledSyncRecords);
+      await pullSyncIfNewer(applyPulledSyncRecords, { force: true });
       void maybeInitialBackfill(getFoodLogStateSnapshot);
       return maybeAutoSyncHealthConnectWeights();
     });

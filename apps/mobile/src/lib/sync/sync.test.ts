@@ -25,6 +25,7 @@ import {
   MAX_BATCH_RECORDS,
   MAX_WAIT_MS,
   OWNER_ID_KEY,
+  PULL_COOLDOWN_MS,
   SyncEngine,
   utf8ByteLength,
 } from "./syncEngine";
@@ -1131,7 +1132,7 @@ describe("SyncEngine", () => {
     ]);
     engine.clearAuthToken();
     assert.equal(engine.getOwnerId(), "existing-owner-1");
-    assert.equal(engine.getLastServerSeq(), 9);
+    assert.equal(engine.getLastServerSeq(), 10);
     assert.equal(engine.getQueueSize(), 1);
 
     await engine.flush();
@@ -1236,5 +1237,139 @@ describe("SyncEngine", () => {
     await engine.flush();
     assert.equal(engine.getQueueSize(), 0);
     engine.dispose();
+  });
+});
+
+describe("SyncEngine self-push fast-forward and pull cooldown", () => {
+  const OWNER = "owner-ff";
+  const SEQ_KEY = `${LAST_SERVER_SEQ_KEY}.${OWNER}`;
+
+  async function setup(startSeq: number, push: { serverSeq: number; applied: number; ignoredStale: number }) {
+    const storage = createMemoryStorage();
+    storage.data.set(OWNER_ID_KEY, OWNER);
+    storage.data.set(SEQ_KEY, String(startSeq));
+    const server = { seq: push.serverSeq, statusCode: 200, pullCode: 200 };
+    const clock = { ms: Date.parse("2026-12-26T08:00:00.000Z") };
+    const calls = { status: 0, pullSince: [] as string[] };
+    const engine = new SyncEngine({
+      storage,
+      serverUrl: () => "http://sync.test",
+      platform: "ios",
+      randomUUID: makeCounterId("uuid"),
+      now: () => clock.ms,
+      fetchFn: (async (url, init) => {
+        const u = new URL(String(url));
+        if (u.pathname === "/api/sync/push") {
+          const body = JSON.parse(String(init?.body)) as SyncPushRequest;
+          return Response.json({
+            ok: true,
+            ownerId: OWNER,
+            ...push,
+            ackedMutationIds: body.records.map((r) => r.mutationId),
+            serverTime: "2026-12-26T08:00:00.000Z",
+          });
+        }
+        if (u.pathname === "/api/sync/status") {
+          calls.status += 1;
+          return Response.json(
+            {
+              ok: true,
+              driver: "sqlite",
+              ownerId: OWNER,
+              serverSeq: server.seq,
+              totalRecords: 1,
+              countsByType: {},
+              lastSyncAt: null,
+            },
+            { status: server.statusCode },
+          );
+        }
+        calls.pullSince.push(u.searchParams.get("sinceSeq") ?? "");
+        return Response.json(
+          { ownerId: OWNER, serverSeq: server.seq, hasMore: false, records: [] },
+          { status: server.pullCode },
+        );
+      }) as typeof fetch,
+    });
+    await engine.init();
+    const pushOnce = async () => {
+      engine.enqueue([
+        makeEnvelope({ ownerId: OWNER, entityType: "food_entry", recordId: "r-1", mutationId: "m-1" }),
+        makeEnvelope({ ownerId: OWNER, entityType: "food_entry", recordId: "r-2", mutationId: "m-2" }),
+      ]);
+      await engine.flush();
+      assert.equal(engine.getQueueSize(), 0);
+    };
+    return { engine, storage, server, clock, calls, pushOnce };
+  }
+
+  it("fast-forwards and persists the cursor after a contiguous push, so the next pull downloads nothing", async () => {
+    const t = await setup(10, { serverSeq: 12, applied: 2, ignoredStale: 0 });
+    await t.pushOnce();
+    assert.equal(t.engine.getLastServerSeq(), 12);
+    assert.equal(t.storage.data.get(SEQ_KEY), "12");
+    await t.engine.pullIfNewer(() => 0);
+    assert.equal(t.calls.status, 1);
+    assert.deepEqual(t.calls.pullSince, []);
+    t.engine.dispose();
+  });
+
+  const skipped = [
+    { name: "the cursor is 0", startSeq: 0, push: { serverSeq: 2, applied: 2, ignoredStale: 0 } },
+    { name: "a record was ignored as stale", startSeq: 10, push: { serverSeq: 11, applied: 1, ignoredStale: 1 } },
+    { name: "another device wrote in between", startSeq: 10, push: { serverSeq: 13, applied: 2, ignoredStale: 0 } },
+    { name: "nothing was applied", startSeq: 10, push: { serverSeq: 10, applied: 0, ignoredStale: 0 } },
+  ];
+  for (const { name, startSeq, push } of skipped) {
+    it(`does not fast-forward when ${name}`, async () => {
+      const t = await setup(startSeq, push);
+      await t.pushOnce();
+      assert.equal(t.engine.getLastServerSeq(), startSeq);
+      assert.equal(t.storage.data.get(SEQ_KEY), String(startSeq));
+      await t.engine.pullIfNewer(() => 0);
+      assert.deepEqual(t.calls.pullSince, push.serverSeq > startSeq ? [String(startSeq)] : []);
+      t.engine.dispose();
+    });
+  }
+
+  it("skips automatic pulls within the cooldown, lets force through, and resumes afterwards", async () => {
+    const t = await setup(10, { serverSeq: 10, applied: 0, ignoredStale: 0 });
+    await t.engine.pullIfNewer(() => 0);
+    t.server.seq = 11;
+    t.clock.ms += PULL_COOLDOWN_MS - 1;
+    assert.deepEqual(await t.engine.pullIfNewer(() => 0), { pulled: 0, serverSeq: 10 });
+    assert.equal(t.calls.status, 1);
+
+    assert.equal((await t.engine.pullIfNewer(() => 0, { force: true })).serverSeq, 11);
+    assert.equal(t.calls.status, 2);
+
+    await t.engine.pullIfNewer(() => 0);
+    assert.equal(t.calls.status, 2);
+    t.clock.ms += PULL_COOLDOWN_MS;
+    await t.engine.pullIfNewer(() => 0);
+    assert.equal(t.calls.status, 3);
+    t.engine.dispose();
+  });
+
+  it("does not start the cooldown after a failed status check or a failed pull page", async () => {
+    const t = await setup(10, { serverSeq: 11, applied: 0, ignoredStale: 0 });
+    t.server.statusCode = 503;
+    await t.engine.pullIfNewer(() => 0);
+    t.server.statusCode = 200;
+    t.server.pullCode = 503;
+    await t.engine.pullIfNewer(() => 0);
+    t.server.pullCode = 200;
+    assert.equal((await t.engine.pullIfNewer(() => 0)).serverSeq, 11);
+    assert.equal(t.calls.status, 3);
+    t.engine.dispose();
+  });
+
+  it("clears the cooldown when an authenticated owner is adopted", async () => {
+    const t = await setup(10, { serverSeq: 10, applied: 0, ignoredStale: 0 });
+    await t.engine.pullIfNewer(() => 0);
+    await t.engine.adoptAuthenticatedOwner(OWNER, "session-token");
+    await t.engine.pullIfNewer(() => 0);
+    assert.equal(t.calls.status, 2);
+    t.engine.dispose();
   });
 });

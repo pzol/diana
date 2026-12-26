@@ -5,6 +5,7 @@ import {
   SyncStatusResponseSchema,
   type SyncPlatform,
   type SyncPushRequest,
+  type SyncPushResponse,
   type SyncRecordEnvelope,
   type SyncServerRecord,
 } from "@diana/contracts";
@@ -21,6 +22,7 @@ export const MAX_BATCH_RECORDS = 50;
 export const MAX_BATCH_BYTES = 128 * 1024;
 export const KEEPALIVE_MAX_BATCH_BYTES = 60 * 1024;
 export const REQUEST_TIMEOUT_MS = 20_000;
+export const PULL_COOLDOWN_MS = 15_000;
 export const BACKOFF_STEPS_MS = [5_000, 15_000, 45_000, 120_000, 300_000] as const;
 
 export type SyncClientStatus = {
@@ -51,6 +53,7 @@ export type SyncEngineOptions = {
   idleDebounceMs?: number;
   maxWaitMs?: number;
   requestTimeoutMs?: number;
+  pullCooldownMs?: number;
   backoffStepsMs?: readonly number[];
 };
 
@@ -86,6 +89,7 @@ export class SyncEngine {
   private readonly idleDebounceMs: number;
   private readonly maxWaitMs: number;
   private readonly requestTimeoutMs: number;
+  private readonly pullCooldownMs: number;
   private readonly backoffStepsMs: readonly number[];
 
   private ownerId: string;
@@ -93,6 +97,7 @@ export class SyncEngine {
   private authToken: string | null = null;
   private backfilled = false;
   private lastServerSeq = 0;
+  private lastPullCompletedAt: number | null = null;
   private ownerEpoch = 0;
   private initPromise: Promise<void> | null = null;
   private initialized = false;
@@ -126,6 +131,7 @@ export class SyncEngine {
     this.idleDebounceMs = opts.idleDebounceMs ?? IDLE_DEBOUNCE_MS;
     this.maxWaitMs = opts.maxWaitMs ?? MAX_WAIT_MS;
     this.requestTimeoutMs = opts.requestTimeoutMs ?? REQUEST_TIMEOUT_MS;
+    this.pullCooldownMs = opts.pullCooldownMs ?? PULL_COOLDOWN_MS;
     this.backoffStepsMs = opts.backoffStepsMs ?? BACKOFF_STEPS_MS;
     this.queue = new SyncOutboxQueue(opts.storage);
     this.ownerId = opts.randomUUID();
@@ -176,6 +182,7 @@ export class SyncEngine {
       this.inflightPromise = null;
     }
     this.pullInflightPromise = null;
+    this.lastPullCompletedAt = null;
 
     const normalizedToken = sessionToken.trim();
     this.authToken = normalizedToken.length > 0 ? normalizedToken : null;
@@ -485,6 +492,9 @@ export class SyncEngine {
             const parsed = SyncPushResponseSchema.safeParse(json);
             if (parsed.success) {
               this.queue.removeAcked(parsed.data.ackedMutationIds);
+              if (flushEpoch === this.ownerEpoch) {
+                this.fastForwardOwnPush(baseBody.ownerId, parsed.data);
+              }
               this.consecutiveFailures = 0;
               this.batchLimitOverride = null;
               this.lastError = null;
@@ -559,11 +569,38 @@ export class SyncEngine {
   }
 
   /**
+   * Skips past the sequence numbers our own push just created so the next pull does not download
+   * them again. Only safe when those numbers directly follow our cursor: any gap, stale record or
+   * never-pulled cursor means the server holds changes this device has not seen.
+   */
+  private fastForwardOwnPush(ownerId: string, push: SyncPushResponse): void {
+    if (
+      this.lastServerSeq > 0 &&
+      push.applied > 0 &&
+      push.ignoredStale === 0 &&
+      push.serverSeq === this.lastServerSeq + push.applied
+    ) {
+      this.lastServerSeq = push.serverSeq;
+      void this.opts.storage.setItem(this.lastServerSeqKeyFor(ownerId), String(push.serverSeq)).catch(() => {});
+    }
+  }
+
+  private isPullCoolingDown(): boolean {
+    if (this.lastPullCompletedAt === null) return false;
+    const elapsedMs = this.now() - this.lastPullCompletedAt;
+    // A negative value means the wall clock moved back; pull rather than wait for it to catch up.
+    return elapsedMs >= 0 && elapsedMs < this.pullCooldownMs;
+  }
+
+  /**
    * Checks the server on app activation; if the server has a newer `serverSeq` for this owner,
    * pulls all delta pages since `lastServerSeq` and passes them + current `pendingKeys` to `applyRecords`.
+   * Skipped within `pullCooldownMs` of the last completed check unless `force` is set. Failed or
+   * partial pulls do not start the cooldown, so the next activation retries them.
    */
   async pullIfNewer(
     applyRecords: (records: readonly SyncServerRecord[], pendingKeys: ReadonlySet<string>) => number,
+    opts: { force?: boolean } = {},
   ): Promise<{ pulled: number; serverSeq: number }> {
     await this.init();
     if (this.ownerReadFailed) {
@@ -571,6 +608,9 @@ export class SyncEngine {
     }
     if (this.pullInflightPromise) {
       return this.pullInflightPromise;
+    }
+    if (!opts.force && this.isPullCoolingDown()) {
+      return { pulled: 0, serverSeq: this.lastServerSeq };
     }
 
     const pullEpoch = this.ownerEpoch;
@@ -601,6 +641,7 @@ export class SyncEngine {
         this.lastError = null;
         if (parsedStatus.data.serverSeq <= this.lastServerSeq) {
           this.lastPulledCount = 0;
+          this.lastPullCompletedAt = this.now();
           this.lastSyncAt = new Date(this.now()).toISOString();
           return { pulled: 0, serverSeq: this.lastServerSeq };
         }
@@ -639,6 +680,9 @@ export class SyncEngine {
         if (cursor > this.lastServerSeq) {
           this.lastServerSeq = cursor;
           await this.opts.storage.setItem(this.lastServerSeqKeyFor(pullOwnerId), String(cursor)).catch(() => {});
+        }
+        if (!hasMore && pullEpoch === this.ownerEpoch) {
+          this.lastPullCompletedAt = this.now();
         }
         this.lastPulledCount = appliedCount;
         this.lastSyncAt = new Date(this.now()).toISOString();
