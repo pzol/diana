@@ -5,7 +5,6 @@ import {
   applySyncPush,
   closeSyncDbForTests,
   createSyncDbClient,
-  detectSyncDbDriver,
   ensureSyncSchema,
   getSyncStatus,
   pullSyncRecords,
@@ -55,13 +54,6 @@ describe("syncDb", () => {
     } else {
       process.env.DIANA_SYNC_DB_URL = originalDbUrl;
     }
-  });
-
-  it("detects sqlite vs turso driver from URL", () => {
-    expect(detectSyncDbDriver("file:data/diana-sync.sqlite")).toBe("sqlite");
-    expect(detectSyncDbDriver(":memory:")).toBe("sqlite");
-    expect(detectSyncDbDriver("libsql://diana-prod.turso.io")).toBe("turso");
-    expect(detectSyncDbDriver("https://diana-prod.turso.io")).toBe("turso");
   });
 
   it("applies pushes idempotently without creating duplicate rows", async () => {

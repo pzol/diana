@@ -1,7 +1,6 @@
 import assert from "node:assert/strict";
 import { describe, test } from "node:test";
-import { computeGoalPlan, WeightEntrySchema, type WeightEntry } from "@diana/contracts";
-import { z } from "zod";
+import { computeGoalPlan, type WeightEntry } from "@diana/contracts";
 import {
   applyGoalPlan,
   createInitialFoodLogState,
@@ -280,20 +279,5 @@ describe("weightSync", () => {
     assert.equal(updated.goalPlan?.currentWeightKg, 84);
     assert.deepEqual(updated.targets, updated.goalPlan?.plannedTargets);
     assert.notEqual(updated.targets.kcal, withPlan.targets.kcal);
-  });
-
-  test("persisted state schema stays backward compatible when weightEntries is missing or malformed", () => {
-    const schema = z.object({
-      weightEntries: z.array(WeightEntrySchema).catch([]).default([]),
-      healthConnectEnabled: z.boolean().optional(),
-      healthConnectLastSyncedAt: z.string().min(1).optional(),
-    });
-
-    const legacy = schema.parse({});
-    assert.deepEqual(legacy.weightEntries, []);
-    assert.equal(legacy.healthConnectEnabled, undefined);
-
-    const corrupted = schema.parse({ weightEntries: [{ id: "", weightKg: -5 }] });
-    assert.deepEqual(corrupted.weightEntries, []);
   });
 });

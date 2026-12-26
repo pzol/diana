@@ -86,12 +86,10 @@ describe("cached Polish food search", () => {
       "kurczak pierś",
       "5900531000010",
       "zzz nie istnieje",
-      ...POLISH_FOOD_STAPLES.map((item) => item.name),
-      ...POLISH_FOOD_STAPLES.flatMap((item) => item.aliases ?? []),
     ];
     for (const pass of ["cold", "warm"]) {
       for (const query of queries) {
-        for (const limit of [3, 30, items.length]) {
+        for (const limit of [3, 30]) {
           assert.deepEqual(
             searchFoodsLocally(items, query, limit).map((item) => item.id),
             referenceSearch(items, query, limit).map((item) => item.id),

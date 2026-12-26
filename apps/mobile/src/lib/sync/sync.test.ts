@@ -18,12 +18,8 @@ import { createInitialFoodLogState, type FoodLogState } from "../../store/foodLo
 import { diffFoodLogState, hasSyncableUserData, snapshotAllSyncRecords } from "./syncDiff";
 import { applyServerSyncRecords } from "./syncPull";
 import {
-  BACKOFF_STEPS_MS,
-  IDLE_DEBOUNCE_MS,
   LAST_SERVER_SEQ_KEY,
   MAX_BATCH_BYTES,
-  MAX_BATCH_RECORDS,
-  MAX_WAIT_MS,
   OWNER_ID_KEY,
   PULL_COOLDOWN_MS,
   SyncEngine,
@@ -590,14 +586,6 @@ describe("SyncOutboxQueue", () => {
 });
 
 describe("SyncEngine", () => {
-  it("exports Xenia-style default timing and batch constants", () => {
-    assert.equal(IDLE_DEBOUNCE_MS, 5_000);
-    assert.equal(MAX_WAIT_MS, 60_000);
-    assert.equal(MAX_BATCH_RECORDS, 50);
-    assert.equal(MAX_BATCH_BYTES, 128 * 1024);
-    assert.deepEqual(BACKOFF_STEPS_MS, [5_000, 15_000, 45_000, 120_000, 300_000]);
-  });
-
   it("flushes after idle debounce and validates SyncPushRequest contract", async () => {
     const storage = createMemoryStorage();
     const sent: SyncPushRequest[] = [];

@@ -2,6 +2,7 @@
 
 ## Build 35 — unpushed
 
+- Purged redundant, framework-only, and schema-only unit tests, trimmed slow duplicate search loops, parallelized `npm run test` across workspaces, and optimized GitHub Actions CI with Expo/Metro caching, path filtering, and a fast PR test workflow.
 - Added a test that verifies mobile sync retries both pages after a later page fails, without saving partial results.
 - Faster server sync: pushes now batch database reads and writes into a few round-trips instead of two per record.
 - Made the server sync status check faster by fetching record counts, sequence and last sync time in one database round-trip instead of three.
