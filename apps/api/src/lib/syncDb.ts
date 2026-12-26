@@ -85,6 +85,8 @@ const SCHEMA_STATEMENTS = [
 ] as const;
 
 const initializedClients = new WeakMap<Client, Promise<void>>();
+const clientDrivers = new WeakMap<Client, SyncDbDriver>();
+const localPragmaRuns = new WeakMap<Client, Promise<void>>();
 let cachedDefaultSyncDb: DefaultSyncDb | null = null;
 
 export function detectSyncDbDriver(url: string): SyncDbDriver {
@@ -126,15 +128,26 @@ export function resolveSyncDbConfig(): SyncDbConfig {
   return authToken ? { url, authToken, driver } : { url, driver };
 }
 
+function createTrackedClient({ url, authToken, driver }: SyncDbConfig): Client {
+  const client = createClient(authToken ? { url, authToken } : { url });
+  clientDrivers.set(client, driver);
+  return client;
+}
+
+/** Driver the client was created with, or `undefined` for clients not created by this module. */
+export function getSyncDbClientDriver(client: Client): SyncDbDriver | undefined {
+  return clientDrivers.get(client);
+}
+
 export function createSyncDbClient(url?: string, authToken?: string): Client {
   if (url !== undefined) {
-    if (detectSyncDbDriver(url) === "sqlite") {
+    const driver = detectSyncDbDriver(url);
+    if (driver === "sqlite") {
       ensureLocalSqliteDir(url);
     }
-    return createClient(authToken ? { url, authToken } : { url });
+    return createTrackedClient(authToken ? { url, authToken, driver } : { url, driver });
   }
-  const config = resolveSyncDbConfig();
-  return createClient(config.authToken ? { url: config.url, authToken: config.authToken } : { url: config.url });
+  return createTrackedClient(resolveSyncDbConfig());
 }
 
 export function getDefaultSyncDb(): DefaultSyncDb {
@@ -142,9 +155,7 @@ export function getDefaultSyncDb(): DefaultSyncDb {
     return cachedDefaultSyncDb;
   }
   const config = resolveSyncDbConfig();
-  const client = createClient(
-    config.authToken ? { url: config.url, authToken: config.authToken } : { url: config.url },
-  );
+  const client = createTrackedClient(config);
   cachedDefaultSyncDb = {
     client,
     driver: config.driver,
@@ -160,16 +171,34 @@ export function closeSyncDbForTests(): void {
   }
 }
 
-export async function ensureSyncSchema(client: Client): Promise<void> {
-  let initPromise = initializedClients.get(client);
-  if (!initPromise) {
-    initPromise = (async () => {
+/**
+ * Applies the local SQLite pragmas at most once per client, shared by every schema initializer.
+ * Turso clients skip them: each one would be a wasted network round-trip.
+ */
+export function ensureLocalSqlitePragmas(client: Client): Promise<void> {
+  if (getSyncDbClientDriver(client) === "turso") {
+    return Promise.resolve();
+  }
+  let run = localPragmaRuns.get(client);
+  if (!run) {
+    run = (async () => {
       try {
         await client.execute("PRAGMA busy_timeout = 5000");
         await client.execute("PRAGMA journal_mode = WAL");
       } catch {
-        // Remote Turso / libSQL HTTP endpoints ignore or reject local SQLite pragmas.
+        // Best effort: untracked remote clients may reject local SQLite pragmas.
       }
+    })();
+    localPragmaRuns.set(client, run);
+  }
+  return run;
+}
+
+export async function ensureSyncSchema(client: Client): Promise<void> {
+  let initPromise = initializedClients.get(client);
+  if (!initPromise) {
+    initPromise = (async () => {
+      await ensureLocalSqlitePragmas(client);
       await client.batch(
         SCHEMA_STATEMENTS.map((sql) => ({ sql, args: [] })),
         "write",

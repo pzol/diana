@@ -74,9 +74,36 @@ const OAUTH_SCHEMA_STATEMENTS = [
     created_at TEXT NOT NULL
   )`,
   `CREATE INDEX IF NOT EXISTS idx_oauth_refresh_owner ON oauth_refresh_tokens (owner_id)`,
+  `CREATE INDEX IF NOT EXISTS idx_oauth_auth_requests_expires ON oauth_auth_requests (expires_at)`,
+  `CREATE INDEX IF NOT EXISTS idx_oauth_auth_codes_expires ON oauth_auth_codes (expires_at)`,
 ] as const;
 
 const initializedOAuthClients = new WeakMap<Client, Promise<void>>();
+
+async function hasBrowserTokenHashColumn(client: Client): Promise<boolean> {
+  try {
+    const info = await client.execute("PRAGMA table_info(oauth_auth_requests)");
+    return info.rows.some((row) => row.name === "browser_token_hash");
+  } catch {
+    // Column lookup unavailable: fall through to the ALTER, which tolerates an existing column.
+    return false;
+  }
+}
+
+/** Migrates older oauth_auth_requests tables created before browser_token_hash existed. */
+async function migrateBrowserTokenHashColumn(client: Client): Promise<void> {
+  if (await hasBrowserTokenHashColumn(client)) {
+    return;
+  }
+  try {
+    await client.execute(`ALTER TABLE oauth_auth_requests ADD COLUMN browser_token_hash TEXT NOT NULL DEFAULT ''`);
+  } catch (error) {
+    // Another instance may have added the column between the lookup and the ALTER.
+    if (!(error instanceof Error) || !/duplicate column/i.test(error.message)) {
+      throw error;
+    }
+  }
+}
 
 export async function ensureMcpOAuthSchema(client: Client): Promise<void> {
   await ensureAuthSchema(client);
@@ -87,12 +114,7 @@ export async function ensureMcpOAuthSchema(client: Client): Promise<void> {
         OAUTH_SCHEMA_STATEMENTS.map((sql) => ({ sql, args: [] })),
         "write",
       );
-      // Migrate older oauth_auth_requests tables if browser_token_hash was missing.
-      try {
-        await client.execute(`ALTER TABLE oauth_auth_requests ADD COLUMN browser_token_hash TEXT NOT NULL DEFAULT ''`);
-      } catch {
-        // Column already exists.
-      }
+      await migrateBrowserTokenHashColumn(client);
     })();
     initializedOAuthClients.set(client, initPromise);
     initPromise.catch(() => {
