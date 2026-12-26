@@ -2,6 +2,7 @@ import crypto from "node:crypto";
 import type { Client } from "@libsql/client";
 import type { AuthUser, GoogleAuthExchangeResponse } from "@diana/contracts";
 import type { VerifiedGoogleIdentity } from "./googleAuth";
+import { ensureLocalSqlitePragmas } from "./syncDb";
 
 export const SESSION_TOKEN_PREFIX = "diana_sess_";
 const SESSION_TTL_MS = 90 * 24 * 60 * 60 * 1000;
@@ -34,12 +35,8 @@ export async function ensureAuthSchema(client: Client): Promise<void> {
   let initPromise = initializedAuthClients.get(client);
   if (!initPromise) {
     initPromise = (async () => {
-      try {
-        await client.execute("PRAGMA busy_timeout = 5000");
-        await client.execute("PRAGMA journal_mode = WAL");
-      } catch {
-        // Remote Turso / libSQL HTTP endpoints ignore or reject local SQLite pragmas.
-      }
+      // Shared with ensureSyncSchema: runs at most once per client and is skipped on Turso.
+      await ensureLocalSqlitePragmas(client);
       await client.batch(
         AUTH_SCHEMA_STATEMENTS.map((sql) => ({ sql, args: [] })),
         "write",
