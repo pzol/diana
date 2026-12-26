@@ -1,0 +1,213 @@
+import assert from "node:assert/strict";
+import Module, { createRequire } from "node:module";
+import { beforeEach, test } from "node:test";
+import { toDateKey } from "@diana/contracts";
+import type * as WidgetSnapshotModule from "@/lib/widgetSnapshot";
+import type * as FoodLogStoreModule from "./foodLogStore";
+
+const STORAGE_KEY = "diana.foodlog.v1";
+const STORE_PATH = "./foodLogStore";
+const TODAY = toDateKey(new Date());
+
+const calls = { compute: 0, widget: 0, liveUpdate: 0, liveStart: 0, persist: 0, syncDiff: 0 };
+const native = { widgetOk: true, liveActive: true };
+const disk = new Map<string, string>();
+
+const storage = {
+  getItem: async (key: string) => disk.get(key) ?? null,
+  setItem: async (key: string, value: string) => {
+    if (key === STORAGE_KEY) calls.persist += 1;
+    disk.set(key, value);
+  },
+  removeItem: async (key: string) => {
+    disk.delete(key);
+  },
+  getAllKeys: async () => Array.from(disk.keys()),
+};
+
+/** The real client pushes queued records to the sync server, so tests must never load it. */
+const syncClientStub = {
+  enqueueStateDiff: () => {
+    calls.syncDiff += 1;
+  },
+};
+
+const stubs: Record<string, unknown> = {
+  "@react-native-async-storage/async-storage": { __esModule: true, default: storage },
+  "../../modules/diana-widget": {
+    syncWidgetSnapshot: () => {
+      calls.widget += 1;
+      return native.widgetOk;
+    },
+    updateLiveActivity: async () => {
+      calls.liveUpdate += 1;
+      return native.liveActive;
+    },
+    startLiveActivity: async () => {
+      calls.liveStart += 1;
+      native.liveActive = true;
+      return true;
+    },
+    endLiveActivity: async () => {
+      native.liveActive = false;
+      return true;
+    },
+  },
+};
+
+// The store imports native modules that cannot load in Node, so stub them at the CommonJS loader.
+type Loader = { _load: (this: unknown, id: string, ...rest: unknown[]) => unknown };
+const loader = Module as unknown as Loader;
+const originalLoad = loader._load;
+loader._load = function (id, ...rest) {
+  if (id in stubs) return stubs[id];
+  if (/lib\/sync\/syncClient(\.ts)?$/.test(id)) return syncClientStub;
+  const loaded = originalLoad.call(this, id, ...rest);
+  if (!/lib\/widgetSnapshot(\.ts)?$/.test(id)) return loaded;
+  const real = loaded as typeof WidgetSnapshotModule;
+  return {
+    ...real,
+    computeWidgetSnapshot: (input: Parameters<typeof real.computeWidgetSnapshot>[0]) => {
+      calls.compute += 1;
+      return real.computeWidgetSnapshot(input);
+    },
+  };
+};
+
+globalThis.fetch = () => Promise.reject(new Error("Network access is not allowed in this test"));
+
+const requireFresh = createRequire(__filename);
+let store: typeof FoodLogStoreModule;
+
+function resetCalls() {
+  Object.assign(calls, { compute: 0, widget: 0, liveUpdate: 0, liveStart: 0, persist: 0, syncDiff: 0 });
+}
+
+/** Lets the Live Activity promise chain drain. */
+const settle = () => new Promise<void>((resolve) => setImmediate(resolve));
+
+function loadFreshStore() {
+  delete requireFresh.cache[requireFresh.resolve(STORE_PATH)];
+  store = requireFresh(STORE_PATH) as typeof FoodLogStoreModule;
+  const lib = requireFresh("../lib/widgetSnapshot") as typeof WidgetSnapshotModule;
+  lib.resetWidgetPayloadCache();
+}
+
+beforeEach(async () => {
+  disk.clear();
+  Object.assign(native, { widgetOk: true, liveActive: true });
+  loadFreshStore();
+  await store.hydrateFoodLog();
+  await settle();
+  resetCalls();
+});
+
+function quickAdd(kcal: number, date = TODAY) {
+  store.foodLogActions.logQuickAdd({ date, hour: 8, kcal });
+}
+
+test("hydration computes and delivers the widget once", async () => {
+  loadFreshStore();
+  await store.hydrateFoodLog();
+  assert.equal(calls.compute, 1);
+  assert.equal(calls.widget, 1);
+});
+
+test("a no-op commit has no side effects", () => {
+  const before = store.getFoodLogStateSnapshot();
+  store.foodLogActions.setDayFlag(TODAY, null);
+  store.foodLogActions.deleteEntries([]);
+  assert.equal(store.getFoodLogStateSnapshot(), before);
+  assert.deepEqual(calls, { compute: 0, widget: 0, liveUpdate: 0, liveStart: 0, persist: 0, syncDiff: 0 });
+});
+
+test("a no-op commit before hydration does not discard the stored log", async () => {
+  quickAdd(400);
+  loadFreshStore();
+  store.foodLogActions.setDayFlag(TODAY, null);
+  await store.hydrateFoodLog();
+  assert.equal(store.getFoodLogStateSnapshot().entries.length, 1);
+});
+
+test("a widget-irrelevant commit before hydration still syncs the widget", async () => {
+  loadFreshStore();
+  store.foodLogActions.updateTimelinePrefs({ showAllHours: true });
+  await store.hydrateFoodLog();
+  assert.equal(calls.widget, 1);
+});
+
+test("widget-irrelevant mutations persist immediately but skip the widget", () => {
+  store.foodLogActions.updateTimelinePrefs({ showAllHours: true });
+  store.foodLogActions.updateTimelinePrefs({ onlineFoodDbEnabled: false });
+  store.foodLogActions.hideFrequentMeal("sig");
+  assert.equal(calls.persist, 3);
+  assert.equal(calls.syncDiff, 3);
+  assert.equal(calls.compute, 0);
+  assert.equal(calls.widget, 0);
+});
+
+test("every widget-relevant slice recomputes the widget", () => {
+  const { foodLogActions: actions } = store;
+  const mutations: Record<string, () => void> = {
+    entries: () => quickAdd(300),
+    targets: () => actions.updateTargets({ ...store.getFoodLogStateSnapshot().targets, kcal: 1777 }),
+    weightEntries: () => void actions.logManualWeight({ weightKg: 81 }),
+    dayFlags: () => actions.setDayFlag(TODAY, "fasting"),
+  };
+  for (const [slice, mutate] of Object.entries(mutations)) {
+    resetCalls();
+    mutate();
+    assert.equal(calls.compute, 1, slice);
+  }
+});
+
+test("an unchanged payload is not sent again, and a changed one is", () => {
+  const { targets } = store.getFoodLogStateSnapshot();
+  store.foodLogActions.updateTargets({ ...targets });
+  assert.equal(calls.compute, 1);
+  assert.equal(calls.widget, 0);
+  store.foodLogActions.updateTargets({ ...targets, kcal: targets.kcal + 100 });
+  assert.equal(calls.widget, 1);
+});
+
+test("a payload the native widget rejected is retried", () => {
+  native.widgetOk = false;
+  quickAdd(300);
+  native.widgetOk = true;
+  store.syncFoodLogWidget();
+  store.syncFoodLogWidget();
+  assert.equal(calls.widget, 2);
+});
+
+test("Live Activity skips identical payloads but receives changed ones", async () => {
+  await store.foodLogActions.setLiveActivityEnabled(true);
+  await settle();
+  assert.equal(calls.liveStart, 1);
+  assert.equal(calls.liveUpdate, 0);
+  store.foodLogActions.updateTargets({ ...store.getFoodLogStateSnapshot().targets });
+  await settle();
+  assert.equal(calls.liveUpdate, 0);
+  quickAdd(300);
+  await settle();
+  assert.equal(calls.liveUpdate, 1);
+});
+
+test("foregrounding restarts a dismissed Live Activity even when the payload is unchanged", async () => {
+  await store.foodLogActions.setLiveActivityEnabled(true);
+  await settle();
+  native.liveActive = false;
+  resetCalls();
+  store.syncFoodLogWidget();
+  await settle();
+  assert.equal(calls.liveStart, 1);
+  assert.equal(calls.widget, 0);
+});
+
+test("disabling and re-enabling Live Activity delivers the same payload again", async () => {
+  await store.foodLogActions.setLiveActivityEnabled(true);
+  await store.foodLogActions.setLiveActivityEnabled(false);
+  assert.equal(native.liveActive, false);
+  assert.equal(await store.foodLogActions.setLiveActivityEnabled(true), true);
+  assert.equal(calls.liveStart, 2);
+  assert.equal(native.liveActive, true);
+});
