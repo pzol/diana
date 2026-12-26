@@ -137,8 +137,9 @@ export function maybeInitialBackfill(getState: () => FoodLogState): Promise<void
 
 export function pullSyncIfNewer(
   applyRecords: (records: readonly SyncServerRecord[], pendingKeys: ReadonlySet<string>) => number,
+  opts?: { force?: boolean },
 ): Promise<{ pulled: number; serverSeq: number }> {
-  return getEngine().pullIfNewer(applyRecords);
+  return getEngine().pullIfNewer(applyRecords, opts);
 }
 
 export function triggerSyncNow(): Promise<void> {

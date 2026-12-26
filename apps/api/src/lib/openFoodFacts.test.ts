@@ -115,4 +115,107 @@ describe("Open Food Facts Poland adapter", () => {
     expect(res.item).toBeNull();
     expect(res.remoteStatus).toBe("ok");
   });
+
+  describe("in-flight request coalescing", () => {
+    const product = {
+      code: "5900512999999",
+      product_name_pl: "Skyr testowy",
+      nutriments: { "energy-kcal_100g": 64 },
+    };
+
+    function deferredFetch() {
+      const state = { calls: 0, status: 200, reject: false };
+      let release: () => void = () => undefined;
+      const gate = new Promise<void>((resolve) => {
+        release = resolve;
+      });
+      const fetchImpl: typeof fetch = async () => {
+        state.calls += 1;
+        await gate;
+        if (state.reject) throw new Error("network down");
+        return new Response(JSON.stringify({ hits: [product], status: 1, product }), { status: state.status });
+      };
+      return { state, fetchImpl, release };
+    }
+
+    const lookups = [
+      {
+        name: "searchPolishFoods",
+        run: async (options: { fetchImpl: typeof fetch; now?: number; timeoutMs?: number }) =>
+          (await searchPolishFoods("skyr", options)).sources.remoteStatus,
+      },
+      {
+        name: "lookupPolishBarcode",
+        run: async (options: { fetchImpl: typeof fetch; now?: number; timeoutMs?: number }) =>
+          (await lookupPolishBarcode("5900512999999", options)).remoteStatus,
+      },
+    ];
+
+    describe.each(lookups)("$name", ({ run }) => {
+      it("shares one upstream fetch between concurrent identical calls", async () => {
+        const { state, fetchImpl, release } = deferredFetch();
+        const pending = Promise.all(Array.from({ length: 5 }, () => run({ fetchImpl })));
+        release();
+        expect(await pending).toEqual(Array(5).fill("ok"));
+        expect(state.calls).toBe(1);
+      });
+
+      it.each([
+        { failure: "rejected fetch", reject: true, status: 200 },
+        { failure: "HTTP 503", reject: false, status: 503 },
+      ])("cleans up after a $failure so the next call retries", async ({ reject, status }) => {
+        const { state, fetchImpl, release } = deferredFetch();
+        Object.assign(state, { reject, status });
+        const pending = Promise.all(Array.from({ length: 5 }, () => run({ fetchImpl })));
+        release();
+        expect(await pending).toEqual(Array(5).fill("degraded"));
+        expect(state.calls).toBe(1);
+
+        Object.assign(state, { reject: false, status: 200 });
+        expect(await run({ fetchImpl })).toBe("ok");
+        expect(state.calls).toBe(2);
+      });
+
+      it("does not share between different fetch implementations, timeouts or injected clocks", async () => {
+        const a = deferredFetch();
+        const b = deferredFetch();
+        const pending = Promise.all([
+          run({ fetchImpl: a.fetchImpl }),
+          run({ fetchImpl: b.fetchImpl }),
+          run({ fetchImpl: b.fetchImpl, timeoutMs: 1000 }),
+          run({ fetchImpl: b.fetchImpl, now: 1000 }),
+        ]);
+        a.release();
+        b.release();
+        await pending;
+        expect(a.state.calls).toBe(1);
+        expect(b.state.calls).toBe(3);
+      });
+
+      it("forgets in-flight requests when the caches are cleared", async () => {
+        const { state, fetchImpl, release } = deferredFetch();
+        const first = run({ fetchImpl });
+        clearFoodCaches();
+        const second = run({ fetchImpl });
+        release();
+        await Promise.all([first, second]);
+        expect(state.calls).toBe(2);
+      });
+    });
+
+    it("keeps each caller's own query and limit when a search is shared", async () => {
+      const { state, fetchImpl, release } = deferredFetch();
+      const pending = Promise.all([
+        searchPolishFoods("SKYR", { fetchImpl, limit: 1 }),
+        searchPolishFoods("skyr", { fetchImpl, limit: 25 }),
+      ]);
+      release();
+      const [narrow, wide] = await pending;
+      expect(state.calls).toBe(1);
+      expect(narrow.query).toBe("SKYR");
+      expect(narrow.items).toHaveLength(1);
+      expect(wide.query).toBe("skyr");
+      expect(wide.items.some((item) => item.id === "off-5900512999999")).toBe(true);
+    });
+  });
 });

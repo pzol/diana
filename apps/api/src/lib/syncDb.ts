@@ -1,7 +1,7 @@
 import crypto from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
-import { createClient, type Client, type InValue, type Row } from "@libsql/client";
+import { createClient, type Client, type InStatement, type InValue, type Row } from "@libsql/client";
 import {
   SyncEntityTypeSchema,
   SyncOperationSchema,
@@ -39,6 +39,18 @@ export interface PullSyncOptions {
 const DEFAULT_PULL_LIMIT = 500;
 const MAX_PULL_LIMIT = 1000;
 const META_LAST_SERVER_SEQ_KEY = "last_server_seq";
+const PREFETCH_KEY_CHUNK_SIZE = 200;
+
+interface ExistingSyncRow {
+  clientUpdatedAt: string;
+  op: string;
+  dateKey: string | null;
+  payloadJson: string | null;
+}
+
+function syncRecordKey(entityType: string, recordId: string): string {
+  return `${entityType}\0${recordId}`;
+}
 
 const SCHEMA_STATEMENTS = [
   `CREATE TABLE IF NOT EXISTS sync_records (
@@ -73,6 +85,8 @@ const SCHEMA_STATEMENTS = [
 ] as const;
 
 const initializedClients = new WeakMap<Client, Promise<void>>();
+const clientDrivers = new WeakMap<Client, SyncDbDriver>();
+const localPragmaClients = new WeakMap<Client, Promise<void>>();
 let cachedDefaultSyncDb: DefaultSyncDb | null = null;
 
 export function detectSyncDbDriver(url: string): SyncDbDriver {
@@ -114,15 +128,55 @@ export function resolveSyncDbConfig(): SyncDbConfig {
   return authToken ? { url, authToken, driver } : { url, driver };
 }
 
+/** Records which backend a client talks to, so schema init can skip local-only SQLite PRAGMAs on Turso. */
+export function markSyncDbClientDriver(client: Client, driver: SyncDbDriver): void {
+  clientDrivers.set(client, driver);
+}
+
+/** Driver recorded for a client created by `createSyncDbClient` / `getDefaultSyncDb`, if known. */
+export function getSyncDbClientDriver(client: Client): SyncDbDriver | undefined {
+  return clientDrivers.get(client);
+}
+
+/**
+ * Applies local SQLite connection PRAGMAs (`busy_timeout`, WAL) at most once per client. Skipped for
+ * clients known to target Turso, where they are pointless remote round trips. Never rejects.
+ */
+export function ensureLocalSqlitePragmas(client: Client): Promise<void> {
+  if (clientDrivers.get(client) === "turso") {
+    return Promise.resolve();
+  }
+  let pragmaPromise = localPragmaClients.get(client);
+  if (!pragmaPromise) {
+    pragmaPromise = (async () => {
+      try {
+        await client.execute("PRAGMA busy_timeout = 5000");
+        await client.execute("PRAGMA journal_mode = WAL");
+      } catch {
+        // Remote libSQL HTTP endpoints of unknown driver may ignore or reject local SQLite pragmas.
+      }
+    })();
+    localPragmaClients.set(client, pragmaPromise);
+  }
+  return pragmaPromise;
+}
+
 export function createSyncDbClient(url?: string, authToken?: string): Client {
   if (url !== undefined) {
-    if (detectSyncDbDriver(url) === "sqlite") {
+    const driver = detectSyncDbDriver(url);
+    if (driver === "sqlite") {
       ensureLocalSqliteDir(url);
     }
-    return createClient(authToken ? { url, authToken } : { url });
+    const client = createClient(authToken ? { url, authToken } : { url });
+    markSyncDbClientDriver(client, driver);
+    return client;
   }
   const config = resolveSyncDbConfig();
-  return createClient(config.authToken ? { url: config.url, authToken: config.authToken } : { url: config.url });
+  const client = createClient(
+    config.authToken ? { url: config.url, authToken: config.authToken } : { url: config.url },
+  );
+  markSyncDbClientDriver(client, config.driver);
+  return client;
 }
 
 export function getDefaultSyncDb(): DefaultSyncDb {
@@ -133,6 +187,7 @@ export function getDefaultSyncDb(): DefaultSyncDb {
   const client = createClient(
     config.authToken ? { url: config.url, authToken: config.authToken } : { url: config.url },
   );
+  markSyncDbClientDriver(client, config.driver);
   cachedDefaultSyncDb = {
     client,
     driver: config.driver,
@@ -152,12 +207,7 @@ export async function ensureSyncSchema(client: Client): Promise<void> {
   let initPromise = initializedClients.get(client);
   if (!initPromise) {
     initPromise = (async () => {
-      try {
-        await client.execute("PRAGMA busy_timeout = 5000");
-        await client.execute("PRAGMA journal_mode = WAL");
-      } catch {
-        // Remote Turso / libSQL HTTP endpoints ignore or reject local SQLite pragmas.
-      }
+      await ensureLocalSqlitePragmas(client);
       await client.batch(
         SCHEMA_STATEMENTS.map((sql) => ({ sql, args: [] })),
         "write",
@@ -230,11 +280,44 @@ export async function applySyncPush(client: Client, req: SyncPushRequest): Promi
 
   const tx = await client.transaction("write");
   try {
-    const seqResult = await tx.execute({
-      sql: "SELECT value FROM sync_meta WHERE key = ?",
-      args: [META_LAST_SERVER_SEQ_KEY],
-    });
-    const seqRow = seqResult.rows[0];
+    // All reads (sync_meta seq + chunked prefetch of existing rows) go in one batch: 1 round-trip.
+    const readStatements: InStatement[] = [
+      {
+        sql: "SELECT value FROM sync_meta WHERE key = ?",
+        args: [META_LAST_SERVER_SEQ_KEY],
+      },
+    ];
+
+    if (req.records.length > 0) {
+      const uniqueKeys: Array<{ entityType: string; recordId: string }> = [];
+      const seenKeys = new Set<string>();
+      for (const record of req.records) {
+        const key = syncRecordKey(record.entityType, record.recordId);
+        if (!seenKeys.has(key)) {
+          seenKeys.add(key);
+          uniqueKeys.push({ entityType: record.entityType, recordId: record.recordId });
+        }
+      }
+
+      for (let offset = 0; offset < uniqueKeys.length; offset += PREFETCH_KEY_CHUNK_SIZE) {
+        const chunk = uniqueKeys.slice(offset, offset + PREFETCH_KEY_CHUNK_SIZE);
+        const valueTuples = chunk.map(() => "(?, ?)").join(", ");
+        const args: InValue[] = [req.ownerId];
+        for (const item of chunk) {
+          args.push(item.entityType, item.recordId);
+        }
+        readStatements.push({
+          sql: `SELECT entity_type, record_id, client_updated_at, op, date_key, payload_json
+                FROM sync_records
+                WHERE owner_id = ? AND (entity_type, record_id) IN (VALUES ${valueTuples})`,
+          args,
+        });
+      }
+    }
+
+    const [seqResult, ...prefetchResults] = await tx.batch(readStatements);
+
+    const seqRow = seqResult?.rows[0];
     let serverSeq = seqRow ? Number.parseInt(String(seqRow.value), 10) : 0;
     if (!Number.isFinite(serverSeq) || serverSeq < 0) {
       serverSeq = 0;
@@ -245,18 +328,28 @@ export async function applySyncPush(client: Client, req: SyncPushRequest): Promi
     let ignoredStale = 0;
     const ackedMutationIds: string[] = [];
 
+    const existingRows = new Map<string, ExistingSyncRow>();
+    for (const existingResult of prefetchResults) {
+      for (const row of existingResult.rows) {
+        existingRows.set(syncRecordKey(String(row.entity_type), String(row.record_id)), {
+          clientUpdatedAt: String(row.client_updated_at),
+          op: String(row.op),
+          dateKey: row.date_key == null ? null : String(row.date_key),
+          payloadJson: row.payload_json == null ? null : String(row.payload_json),
+        });
+      }
+    }
+
+    const writeStatements: InStatement[] = [];
+
     for (const record of req.records) {
-      const existingResult = await tx.execute({
-        sql: `SELECT client_updated_at, op, date_key, payload_json FROM sync_records
-              WHERE owner_id = ? AND entity_type = ? AND record_id = ?`,
-        args: [req.ownerId, record.entityType, record.recordId],
-      });
-      const existingRow = existingResult.rows[0];
+      const key = syncRecordKey(record.entityType, record.recordId);
+      const existingRow = existingRows.get(key);
       const payloadJson = record.op === "delete" ? null : JSON.stringify(record.payload ?? {});
       const dateKey = record.dateKey ?? null;
 
       if (existingRow) {
-        const cmp = compareTimestamps(String(existingRow.client_updated_at), record.updatedAt);
+        const cmp = compareTimestamps(existingRow.clientUpdatedAt, record.updatedAt);
         if (cmp > 0) {
           ignoredStale += 1;
           ackedMutationIds.push(record.mutationId);
@@ -264,9 +357,9 @@ export async function applySyncPush(client: Client, req: SyncPushRequest): Promi
         }
         if (
           cmp === 0 &&
-          String(existingRow.op) === record.op &&
-          (existingRow.date_key == null ? null : String(existingRow.date_key)) === dateKey &&
-          (existingRow.payload_json == null ? null : String(existingRow.payload_json)) === payloadJson
+          existingRow.op === record.op &&
+          existingRow.dateKey === dateKey &&
+          existingRow.payloadJson === payloadJson
         ) {
           // Exact duplicate retry: acknowledge idempotently without bumping server_seq.
           ackedMutationIds.push(record.mutationId);
@@ -276,7 +369,7 @@ export async function applySyncPush(client: Client, req: SyncPushRequest): Promi
 
       serverSeq += 1;
 
-      await tx.execute({
+      writeStatements.push({
         sql: `INSERT INTO sync_records (
                 owner_id, entity_type, record_id, op, date_key, payload_json,
                 client_updated_at, server_seq, device_id, updated_at
@@ -303,19 +396,26 @@ export async function applySyncPush(client: Client, req: SyncPushRequest): Promi
         ],
       });
 
+      existingRows.set(key, {
+        clientUpdatedAt: record.updatedAt,
+        op: record.op,
+        dateKey,
+        payloadJson,
+      });
+
       applied += 1;
       ackedMutationIds.push(record.mutationId);
     }
 
     if (applied > 0) {
-      await tx.execute({
+      writeStatements.push({
         sql: `INSERT INTO sync_meta (key, value) VALUES (?, ?)
               ON CONFLICT (key) DO UPDATE SET value = excluded.value`,
         args: [META_LAST_SERVER_SEQ_KEY, String(serverSeq)],
       });
     }
 
-    await tx.execute({
+    writeStatements.push({
       sql: `INSERT INTO sync_devices (
               owner_id, device_id, platform, app_version, build_number, last_sync_at, last_server_seq
             ) VALUES (?, ?, ?, ?, ?, ?, ?)
@@ -327,6 +427,8 @@ export async function applySyncPush(client: Client, req: SyncPushRequest): Promi
               last_server_seq = excluded.last_server_seq`,
       args: [req.ownerId, req.deviceId, req.platform, req.appVersion ?? null, req.build ?? null, serverTime, serverSeq],
     });
+
+    await tx.batch(writeStatements);
 
     await tx.commit();
 
@@ -406,50 +508,46 @@ export async function getSyncStatus(
 ): Promise<SyncStatusResponse> {
   await ensureSyncSchema(client);
 
-  const countsResult = ownerId
-    ? await client.execute({
-        sql: "SELECT entity_type, COUNT(*) AS cnt FROM sync_records WHERE owner_id = ? GROUP BY entity_type",
-        args: [ownerId],
-      })
-    : await client.execute("SELECT entity_type, COUNT(*) AS cnt FROM sync_records GROUP BY entity_type");
+  // The reads are independent, so one read batch costs a single round-trip on remote libSQL and sees one snapshot.
+  const [countsResult, seqResult, lastSyncResult] = await client.batch(
+    ownerId
+      ? [
+          {
+            sql: "SELECT entity_type, COUNT(*) AS cnt FROM sync_records WHERE owner_id = ? GROUP BY entity_type",
+            args: [ownerId],
+          },
+          {
+            sql: "SELECT COALESCE(MAX(server_seq), 0) AS seq FROM sync_records WHERE owner_id = ?",
+            args: [ownerId],
+          },
+          {
+            sql: "SELECT MAX(last_sync_at) AS last_sync_at FROM sync_devices WHERE owner_id = ?",
+            args: [ownerId],
+          },
+        ]
+      : [
+          "SELECT entity_type, COUNT(*) AS cnt FROM sync_records GROUP BY entity_type",
+          { sql: "SELECT value AS seq FROM sync_meta WHERE key = ?", args: [META_LAST_SERVER_SEQ_KEY] },
+          "SELECT MAX(last_sync_at) AS last_sync_at FROM sync_devices",
+        ],
+    "read",
+  );
 
   const countsByType: Record<string, number> = {};
   let totalRecords = 0;
-  for (const row of countsResult.rows) {
+  for (const row of countsResult?.rows ?? []) {
     const entityType = String(row.entity_type);
     const count = Number(row.cnt);
     countsByType[entityType] = count;
     totalRecords += count;
   }
 
-  let serverSeq = 0;
-  if (ownerId) {
-    const seqResult = await client.execute({
-      sql: "SELECT COALESCE(MAX(server_seq), 0) AS max_seq FROM sync_records WHERE owner_id = ?",
-      args: [ownerId],
-    });
-    const seqRow = seqResult.rows[0];
-    serverSeq = seqRow ? Number(seqRow.max_seq) : 0;
-  } else {
-    const metaResult = await client.execute({
-      sql: "SELECT value FROM sync_meta WHERE key = ?",
-      args: [META_LAST_SERVER_SEQ_KEY],
-    });
-    const metaRow = metaResult.rows[0];
-    if (metaRow) {
-      const parsed = Number.parseInt(String(metaRow.value), 10);
-      serverSeq = Number.isFinite(parsed) && parsed >= 0 ? parsed : 0;
-    }
-  }
+  // sync_meta has no row until the first push, and stores its value as text.
+  const parsedSeq = Number.parseInt(String(seqResult?.rows[0]?.seq ?? 0), 10);
+  const serverSeq = Number.isFinite(parsedSeq) && parsedSeq >= 0 ? parsedSeq : 0;
 
-  const lastSyncResult = ownerId
-    ? await client.execute({
-        sql: "SELECT MAX(last_sync_at) AS last_sync_at FROM sync_devices WHERE owner_id = ?",
-        args: [ownerId],
-      })
-    : await client.execute("SELECT MAX(last_sync_at) AS last_sync_at FROM sync_devices");
-  const lastSyncRow = lastSyncResult.rows[0];
-  const lastSyncAt = lastSyncRow && lastSyncRow.last_sync_at != null ? String(lastSyncRow.last_sync_at) : null;
+  const lastSyncValue = lastSyncResult?.rows[0]?.last_sync_at;
+  const lastSyncAt = lastSyncValue != null ? String(lastSyncValue) : null;
 
   return {
     ok: true,

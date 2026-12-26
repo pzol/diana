@@ -66,11 +66,12 @@ export function DashboardScreen() {
   const st = useSt();
   const { state, todayDate: todayKey } = useFoodLog();
   const [macroGapOpen, setMacroGapOpen] = useState(false);
-  const todayTotals = useMemo(() => dayMacros(state, todayKey), [state, todayKey]);
-  const emaLatestKcal = useMemo(
-    () => computeDailySeriesWithEma(state.entries, todayKey, 7, 7, state.dayFlags).latestEmaKcal,
+  const todayTotals = useMemo(() => dayMacros({ entries: state.entries }, todayKey), [state.entries, todayKey]);
+  const weekTrend = useMemo(
+    () => computeDailySeriesWithEma(state.entries, todayKey, 7, 7, state.dayFlags),
     [state.entries, todayKey, state.dayFlags],
   );
+  const emaLatestKcal = weekTrend.latestEmaKcal;
   const dynamicTdee = useMemo(
     () =>
       computeDynamicTdee({
@@ -277,6 +278,7 @@ export function DashboardScreen() {
           endDateKey={todayKey}
           targetKcal={state.targets.kcal}
           dayFlags={state.dayFlags}
+          weekTrend={weekTrend}
           onSelectDate={openFoodLogFor}
         />
 

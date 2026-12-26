@@ -247,7 +247,7 @@ export function SyncStatusCard() {
     setBusyAction("sync");
     try {
       await Promise.resolve(triggerSyncNow());
-      await Promise.resolve(pullSyncIfNewer(applyPulledSyncRecords));
+      await Promise.resolve(pullSyncIfNewer(applyPulledSyncRecords, { force: true }));
     } finally {
       if (mountedRef.current) setBusyAction(null);
     }

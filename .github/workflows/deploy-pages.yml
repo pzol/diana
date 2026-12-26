@@ -6,6 +6,7 @@ on:
     paths:
       - "apps/mobile/**"
       - "packages/contracts/**"
+      - "CHANGELOG.md"
       - "package.json"
       - "package-lock.json"
       - "build.json"
@@ -37,7 +38,18 @@ jobs:
           cache: npm
 
       - name: Install dependencies
-        run: npm ci
+        run: npm ci --prefer-offline --no-audit --no-fund
+
+      - name: Cache Expo & Metro transforms
+        uses: actions/cache@v4
+        with:
+          path: |
+            apps/mobile/.expo
+            /tmp/metro-cache
+          key: expo-web-${{ runner.os }}-${{ hashFiles('package-lock.json', 'apps/mobile/app.json', 'apps/mobile/app.config.ts') }}-${{ github.sha }}
+          restore-keys: |
+            expo-web-${{ runner.os }}-${{ hashFiles('package-lock.json', 'apps/mobile/app.json', 'apps/mobile/app.config.ts') }}-
+            expo-web-${{ runner.os }}-
 
       - name: Export Expo Web PWA
         working-directory: apps/mobile

@@ -13,7 +13,7 @@
     "typecheck": "node scripts/run-workspaces.mjs typecheck",
     "lint": "node scripts/run-workspaces.mjs lint",
     "lint:nocache": "node scripts/run-workspaces.mjs lint:nocache",
-    "test": "node scripts/run-workspaces.mjs test",
+    "test": "node scripts/run-tests.mjs",
     "check": "node scripts/check.mjs",
     "check:changed": "node scripts/check.mjs --changed",
     "format": "prettier --write --cache --cache-location .cache/prettier \"**/*.{ts,tsx,js,mjs,cjs}\"",

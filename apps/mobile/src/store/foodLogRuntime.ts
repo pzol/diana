@@ -9,6 +9,7 @@ export type FoodLogRuntimeDeps<S, R> = {
     pendingKeys: ReadonlySet<string>,
   ) => { state: S; appliedCount: number };
   syncWidget: (state: S) => void;
+  shouldSyncWidget?: (prev: S, next: S) => boolean;
   enqueueStateDiff: (prev: S, next: S) => void;
   getState: () => S;
   setState: (state: S, options?: { loading?: boolean }) => void;
@@ -135,9 +136,10 @@ export function createFoodLogRuntime<S, R>(deps: FoodLogRuntimeDeps<S, R>) {
   }
 
   function commit(updater: (prev: S) => S, replayUpdater: (prev: S) => S = updater): void {
+    const prevState = deps.getState();
+    const nextState = updater(prevState);
+    if (nextState === prevState) return;
     if (!hydrated) {
-      const prevState = deps.getState();
-      const nextState = updater(prevState);
       pendingPreHydrationMutations.push({
         kind: "commit",
         replayUpdater,
@@ -148,11 +150,11 @@ export function createFoodLogRuntime<S, R>(deps: FoodLogRuntimeDeps<S, R>) {
       void hydrate();
       return;
     }
-    const prevState = deps.getState();
-    const nextState = updater(prevState);
     deps.setState(nextState, { loading: false });
     persist(nextState);
-    deps.syncWidget(nextState);
+    if (!deps.shouldSyncWidget || deps.shouldSyncWidget(prevState, nextState)) {
+      deps.syncWidget(nextState);
+    }
     deps.enqueueStateDiff(prevState, nextState);
   }
 

@@ -1,7 +1,7 @@
 import crypto from "node:crypto";
-import type { Client } from "@libsql/client";
+import type { Client, TransactionMode } from "@libsql/client";
 import { SYNC_SCHEMA_VERSION } from "@diana/contracts";
-import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { GET as getAuthServerMeta } from "@/app/.well-known/oauth-authorization-server/route";
 import { GET as getProtectedResourceMeta } from "@/app/.well-known/oauth-protected-resource/route";
 import { POST as postMcp } from "@/app/api/mcp/route";
@@ -10,17 +10,19 @@ import { POST as postRegister } from "@/app/api/oauth/register/route";
 import { POST as postRevoke } from "@/app/api/oauth/revoke/route";
 import { POST as postToken } from "@/app/api/oauth/token/route";
 import { GET as getSyncStatus } from "@/app/api/sync/status/route";
-import { bindGoogleAccountAndCreateSession } from "./authDb";
+import { bindGoogleAccountAndCreateSession, hashSessionToken } from "./authDb";
 import { resetGoogleJwksCacheForTests, setGoogleTokenVerifierForTests } from "./googleAuth";
 import {
   completeConsentAndBuildGoogleUrl,
   exchangeOAuthToken,
   handleGoogleOAuthCallback,
   isValidRedirectUri,
+  MCP_OAUTH_SCOPE,
   OAUTH_BIND_COOKIE_NAME,
   OAuthError,
   prepareGoogleOAuthConsent,
   registerOAuthClient,
+  type TokenRequestParams,
 } from "./mcpOAuth";
 import { resetRateLimiterForTests } from "./rateLimit";
 import { applySyncPush, closeSyncDbForTests, getDefaultSyncDb } from "./syncDb";
@@ -72,6 +74,7 @@ describe("MCP Google OAuth 2.1 + PKCE", () => {
   });
 
   afterEach(() => {
+    vi.restoreAllMocks();
     closeSyncDbForTests();
     setGoogleTokenVerifierForTests(null);
     resetGoogleJwksCacheForTests();
@@ -79,6 +82,122 @@ describe("MCP Google OAuth 2.1 + PKCE", () => {
       if (v === undefined) delete process.env[k];
       else process.env[k] = v;
     }
+  });
+
+  const codeExpiresAt = "2026-01-01T00:05:00.000Z";
+
+  async function seedAuthorizationCode() {
+    const redirectUri = "https://example.test/callback";
+    const { client_id: clientId } = await registerOAuthClient(db, { redirect_uris: [redirectUri] });
+    const code = "diana_code_test";
+    const { challenge, verifier: codeVerifier } = makePkcePair();
+    const now = new Date("2026-01-01T00:00:00.000Z");
+    await db.execute({
+      sql: `INSERT INTO oauth_auth_codes (
+              code_hash, client_id, redirect_uri, code_challenge, owner_id, google_sub, scope, expires_at, created_at
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+      args: [
+        hashSessionToken(code),
+        clientId,
+        redirectUri,
+        challenge,
+        "test-owner",
+        "test-google-sub",
+        MCP_OAUTH_SCOPE,
+        codeExpiresAt,
+        now.toISOString(),
+      ],
+    });
+    return { grantType: "authorization_code", clientId, code, redirectUri, codeVerifier, now };
+  }
+
+  it("uses one execute and one batch for each successful token exchange", async () => {
+    const params = await seedAuthorizationCode();
+    const calls: string[] = [];
+    const transaction = db.transaction.bind(db);
+    vi.spyOn(db, "transaction").mockImplementation(async (mode?: TransactionMode) => {
+      const tx = await transaction(mode);
+      const execute = tx.execute.bind(tx);
+      const batch = tx.batch.bind(tx);
+      vi.spyOn(tx, "execute").mockImplementation((...args) => {
+        calls.push("execute");
+        return execute(...args);
+      });
+      vi.spyOn(tx, "batch").mockImplementation((...args) => {
+        calls.push("batch");
+        return batch(...args);
+      });
+      return tx;
+    });
+
+    const tokens = await exchangeOAuthToken(db, params);
+    expect(calls).toEqual(["execute", "batch"]);
+    calls.length = 0;
+
+    const refreshed = await exchangeOAuthToken(db, {
+      grantType: "refresh_token",
+      clientId: params.clientId,
+      refreshToken: tokens.refresh_token,
+      now: params.now,
+    });
+    expect(calls).toEqual(["execute", "batch"]);
+    expect(refreshed.refresh_token).not.toBe(tokens.refresh_token);
+  });
+
+  it.each([
+    ["expired", { now: new Date(codeExpiresAt) }, "Authorization code has expired"],
+    ["bad PKCE", { codeVerifier: "x".repeat(43) }, "Invalid PKCE code_verifier"],
+    ["wrong redirect", { redirectUri: "https://example.test/other" }, "redirect_uri mismatch"],
+    ["wrong client", {}, "Authorization code was not issued to this client"],
+  ] satisfies [string, Partial<TokenRequestParams>, string][])(
+    "consumes an authorization code after %s validation failure",
+    async (failure, override, message) => {
+      const params = await seedAuthorizationCode();
+      if (failure === "wrong client") {
+        const otherClient = await registerOAuthClient(db, { redirect_uris: [params.redirectUri] });
+        override = { clientId: otherClient.client_id };
+      }
+
+      await expect(exchangeOAuthToken(db, { ...params, ...override })).rejects.toMatchObject({
+        code: "invalid_grant",
+        message,
+      });
+      await expect(exchangeOAuthToken(db, params)).rejects.toThrow("Invalid or already-used authorization code");
+    },
+  );
+
+  it("consumes an expired refresh token", async () => {
+    const codeParams = await seedAuthorizationCode();
+    const tokens = await exchangeOAuthToken(db, codeParams);
+    const params = {
+      grantType: "refresh_token",
+      clientId: codeParams.clientId,
+      refreshToken: tokens.refresh_token,
+      now: codeParams.now,
+    };
+
+    await expect(exchangeOAuthToken(db, { ...params, now: new Date("2027-01-01T00:00:00.000Z") })).rejects.toThrow(
+      "refresh_token has expired",
+    );
+    await expect(exchangeOAuthToken(db, params)).rejects.toThrow("Invalid or revoked refresh_token");
+  });
+
+  it("lets the issuing client redeem a refresh token after another client is rejected", async () => {
+    const codeParams = await seedAuthorizationCode();
+    const tokens = await exchangeOAuthToken(db, codeParams);
+    const otherClient = await registerOAuthClient(db, { redirect_uris: [codeParams.redirectUri] });
+    const params = {
+      grantType: "refresh_token",
+      clientId: codeParams.clientId,
+      refreshToken: tokens.refresh_token,
+      now: codeParams.now,
+    };
+
+    await expect(exchangeOAuthToken(db, { ...params, clientId: otherClient.client_id })).rejects.toThrow(
+      "refresh_token was not issued to this client",
+    );
+    const refreshed = await exchangeOAuthToken(db, params);
+    expect(refreshed.refresh_token).not.toBe(tokens.refresh_token);
   });
 
   it("validates redirect URIs per OAuth 2.1 rules", () => {

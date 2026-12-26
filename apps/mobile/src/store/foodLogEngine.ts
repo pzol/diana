@@ -53,6 +53,8 @@ export type FoodLogState = {
   liveActivityEnabled: boolean;
 };
 
+type EntriesSlice = Pick<FoodLogState, "entries">;
+
 export const MAX_RECENTS = 100;
 
 export function createInitialFoodLogState(): FoodLogState {
@@ -106,6 +108,45 @@ function upsertRecent(
         };
   const rest = recents.filter((r) => r.food.id !== food.id);
   return [nextItem, ...rest].sort((a, b) => b.lastUsedAt.localeCompare(a.lastUsedAt)).slice(0, MAX_RECENTS);
+}
+
+type RecentTouch = { food: FoodItem; servingId: string; amount: number; nowIso: string };
+
+/**
+ * Applies many recents upserts at once: one Map pass plus a single sort/slice, instead of
+ * `upsertRecent`'s find/filter/sort per touch. Ordering matches sequential `upsertRecent` calls:
+ * newest `lastUsedAt` first; on ties the most recently touched item wins, and untouched items keep
+ * their prior relative order. The only divergence is that a food touched again after it would have
+ * been pushed past `MAX_RECENTS` mid-batch keeps accumulating `useCount` instead of restarting at 1.
+ */
+function upsertRecentsBatch(recents: readonly RecentFood[], touches: readonly RecentTouch[]): RecentFood[] {
+  if (touches.length === 0) return [...recents];
+  const firstExisting = new Map<string, RecentFood>();
+  for (const r of recents) {
+    if (!firstExisting.has(r.food.id)) firstExisting.set(r.food.id, r);
+  }
+  const touched = new Map<string, { item: RecentFood; seq: number }>();
+  touches.forEach((t, seq) => {
+    const existing = touched.get(t.food.id)?.item ?? firstExisting.get(t.food.id);
+    const keepExistingDetails = existing ? existing.lastUsedAt.localeCompare(t.nowIso) > 0 : false;
+    const item: RecentFood =
+      keepExistingDetails && existing
+        ? { ...existing, useCount: existing.useCount + 1 }
+        : {
+            food: t.food,
+            lastServingId: t.servingId,
+            lastAmount: t.amount,
+            lastUsedAt: t.nowIso,
+            useCount: (existing?.useCount ?? 0) + 1,
+          };
+    touched.set(t.food.id, { item, seq });
+  });
+  const ranked = Array.from(touched.values());
+  recents.forEach((r, idx) => {
+    if (!touched.has(r.food.id)) ranked.push({ item: r, seq: -1 - idx });
+  });
+  ranked.sort((a, b) => b.item.lastUsedAt.localeCompare(a.item.lastUsedAt) || b.seq - a.seq);
+  return ranked.slice(0, MAX_RECENTS).map((r) => r.item);
 }
 
 export function logFoodItem(
@@ -251,44 +292,51 @@ export function logMealBatch(
   const mealLabel = input.mealLabel?.trim() || undefined;
   const baseMs = input.nowIso ? Date.parse(input.nowIso) : Date.now();
 
-  let next = state;
+  // Build every entry against an empty scratch state (so logFoodItem/logQuickAdd stay the single
+  // source of entry shape), then append to `entries` and fold recents exactly once.
+  const scratch: FoodLogState = { ...state, entries: [], recents: [] };
   const created: FoodEntry[] = [];
+  const touches: RecentTouch[] = [];
 
   input.items.forEach((item, index) => {
     const nowIso = new Date(baseMs + index).toISOString();
-    const res =
-      item.kind === "food"
-        ? logFoodItem(next, {
-            food: item.food,
-            date: input.date,
-            hour: input.hour,
-            servingId: item.servingId,
-            amount: item.amount,
-            nowIso,
-          })
-        : logQuickAdd(next, {
-            date: input.date,
-            hour: input.hour,
-            kcal: item.kcal,
-            protein: item.protein,
-            fat: item.fat,
-            carbs: item.carbs,
-            name: item.name,
-            nowIso,
-          });
-    const tagged: FoodEntry = {
-      ...res.entry,
-      mealId,
-      ...(mealLabel ? { mealLabel } : {}),
-    };
-    next = {
-      ...res.state,
-      entries: res.state.entries.map((e) => (e.id === res.entry.id ? tagged : e)),
-    };
-    created.push(tagged);
+    let entry: FoodEntry;
+    if (item.kind === "food") {
+      entry = logFoodItem(scratch, {
+        food: item.food,
+        date: input.date,
+        hour: input.hour,
+        servingId: item.servingId,
+        amount: item.amount,
+        nowIso,
+      }).entry;
+      touches.push({ food: item.food, servingId: entry.servingId, amount: entry.amount, nowIso });
+    } else {
+      const res = logQuickAdd(scratch, {
+        date: input.date,
+        hour: input.hour,
+        kcal: item.kcal,
+        protein: item.protein,
+        fat: item.fat,
+        carbs: item.carbs,
+        name: item.name,
+        nowIso,
+      });
+      entry = res.entry;
+      const syntheticFood = res.state.recents[0]?.food;
+      if (syntheticFood) touches.push({ food: syntheticFood, servingId: "porcja", amount: 1, nowIso });
+    }
+    created.push({ ...entry, mealId, ...(mealLabel ? { mealLabel } : {}) });
   });
 
-  return { state: next, entries: created };
+  return {
+    state: {
+      ...state,
+      entries: [...state.entries, ...created],
+      recents: upsertRecentsBatch(state.recents, touches),
+    },
+    entries: created,
+  };
 }
 
 export function updateEntry(
@@ -550,7 +598,7 @@ export type RepeatDayOption = {
  * 2) The same weekday one week earlier (`targetDate - 7d`, e.g. "Repeat Last Monday")
  * Only candidates with at least one logged entry are returned.
  */
-export function getRepeatDayOptions(state: FoodLogState, targetDate: DateKey, todayDate: DateKey): RepeatDayOption[] {
+export function getRepeatDayOptions(state: EntriesSlice, targetDate: DateKey, todayDate: DateKey): RepeatDayOption[] {
   const options: RepeatDayOption[] = [];
 
   const prevDate = shiftDateKey(targetDate, -1);
@@ -749,15 +797,18 @@ export function updateTimelinePrefs(
   return { ...state, ...prefs };
 }
 
-export function entriesForDate(state: FoodLogState, date: DateKey): FoodEntry[] {
-  return state.entries
-    .filter((entry) => entry.date === date)
-    .sort((a, b) => a.hour - b.hour || a.loggedAt.localeCompare(b.loggedAt));
+function compareTimelineOrder(a: FoodEntry, b: FoodEntry): number {
+  return a.hour - b.hour || a.loggedAt.localeCompare(b.loggedAt);
 }
 
-export function entriesByHour(state: FoodLogState, date: DateKey): Map<Hour, FoodEntry[]> {
+export function entriesForDate(state: EntriesSlice, date: DateKey): FoodEntry[] {
+  return state.entries.filter((entry) => entry.date === date).sort(compareTimelineOrder);
+}
+
+/** Groups one day's entries (already in `entriesForDate` order) by hour. */
+export function groupEntriesByHour(dayEntries: readonly FoodEntry[]): Map<Hour, FoodEntry[]> {
   const map = new Map<Hour, FoodEntry[]>();
-  for (const entry of entriesForDate(state, date)) {
+  for (const entry of dayEntries) {
     const bucket = map.get(entry.hour);
     if (bucket) bucket.push(entry);
     else map.set(entry.hour, [entry]);
@@ -765,12 +816,62 @@ export function entriesByHour(state: FoodLogState, date: DateKey): Map<Hour, Foo
   return map;
 }
 
-export function dayMacros(state: FoodLogState, date: DateKey): Macros {
-  return sumMacros(entriesForDate(state, date).filter((e) => e.status !== "planned"));
+/** Eaten macros of one day's entries (already in `entriesForDate` order). */
+export function eatenMacros(dayEntries: readonly FoodEntry[]): Macros {
+  return sumMacros(dayEntries.filter((e) => e.status !== "planned"));
 }
 
-export function dayPlannedMacros(state: FoodLogState, date: DateKey): Macros {
-  return sumMacros(entriesForDate(state, date).filter((e) => e.status === "planned"));
+/** Planned macros of one day's entries (already in `entriesForDate` order). */
+export function plannedMacros(dayEntries: readonly FoodEntry[]): Macros {
+  return sumMacros(dayEntries.filter((e) => e.status === "planned"));
+}
+
+export function entriesByHour(state: EntriesSlice, date: DateKey): Map<Hour, FoodEntry[]> {
+  return groupEntriesByHour(entriesForDate(state, date));
+}
+
+export function dayMacros(state: EntriesSlice, date: DateKey): Macros {
+  return eatenMacros(entriesForDate(state, date));
+}
+
+export function dayPlannedMacros(state: EntriesSlice, date: DateKey): Macros {
+  return plannedMacros(entriesForDate(state, date));
+}
+
+export type DayKcal = { eatenKcal: number; plannedKcal: number };
+
+/**
+ * Eaten and planned kcal for each of `dateKeys` in one pass over `entries`.
+ * Matches `dayMacros().kcal` and `dayPlannedMacros().kcal`; days without entries are 0.
+ */
+export function weekStripDayKcalMap(
+  entries: readonly FoodEntry[],
+  dateKeys: readonly DateKey[],
+): Map<DateKey, DayKcal> {
+  const byDate = new Map<DateKey, FoodEntry[]>(dateKeys.map((date) => [date, []]));
+  for (const entry of entries) byDate.get(entry.date)?.push(entry);
+
+  const totals = new Map<DateKey, DayKcal>();
+  for (const [date, dayEntries] of byDate) {
+    // Same summation order as `entriesForDate`, so fractional kcal round identically.
+    dayEntries.sort(compareTimelineOrder);
+    totals.set(date, { eatenKcal: eatenMacros(dayEntries).kcal, plannedKcal: plannedMacros(dayEntries).kcal });
+  }
+  return totals;
+}
+
+/** `dayCaloriesMap` (eaten) and `dayPlannedCaloriesMap` (planned) in one pass over `entries`. */
+export function dayCaloriesAndPlannedMaps(entries: readonly FoodEntry[]): {
+  eaten: Record<DateKey, number>;
+  planned: Record<DateKey, number>;
+} {
+  const eaten: Record<DateKey, number> = {};
+  const planned: Record<DateKey, number> = {};
+  for (const entry of entries) {
+    const totals = entry.status === "planned" ? planned : eaten;
+    totals[entry.date] = roundKcal((totals[entry.date] ?? 0) + entry.kcal);
+  }
+  return { eaten, planned };
 }
 
 export function dayCaloriesMap(state: FoodLogState): Record<DateKey, number> {
@@ -920,7 +1021,10 @@ export function buildMealBundleFromEntries(
  * (multi-item meals grouped by `mealId` or `(date, hour)`).
  * Saved meals override matching auto-detected bundles while preserving their use count.
  */
-export function extractFrequentMeals(state: FoodLogState, limit = 6): FrequentMealBundle[] {
+export function extractFrequentMeals(
+  state: Pick<FoodLogState, "entries" | "savedMeals" | "hiddenMealSignatures">,
+  limit = 6,
+): FrequentMealBundle[] {
   const groups = new Map<string, FoodEntry[]>();
   for (const entry of state.entries) {
     if (entry.status === "planned") continue;
@@ -1264,6 +1368,7 @@ export function importMacroFactorRows(
   }
 
   const importedEntries: FoodEntry[] = [];
+  const recentTouches: RecentTouch[] = [];
   for (let i = 0; i < sortedRows.length; i += 1) {
     const row = sortedRows[i]!;
     const foodId = makeImportedFoodId(row.name);
@@ -1337,8 +1442,9 @@ export function importMacroFactorRows(
       loggedAt,
     });
 
-    recents = upsertRecent(recents, food, servingId, row.amount, loggedAt);
+    recentTouches.push({ food, servingId, amount: row.amount, nowIso: loggedAt });
   }
+  if (recentTouches.length > 0) recents = upsertRecentsBatch(recents, recentTouches);
 
   return {
     state: {

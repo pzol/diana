@@ -183,7 +183,7 @@ export async function exchangeGoogleIdToken(idToken: string): Promise<AuthUser> 
   });
 
   await applyAuthSessionToSync(session.user.ownerId, session.sessionToken);
-  await pullSyncIfNewer(applyPulledSyncRecords);
+  await pullSyncIfNewer(applyPulledSyncRecords, { force: true });
   await triggerSyncNow();
 
   return session.user;

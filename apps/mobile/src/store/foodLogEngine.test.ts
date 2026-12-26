@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { describe, test } from "node:test";
 import * as fc from "fast-check";
-import { parseMacroFactorCsv, POLISH_FOOD_STAPLES, type Hour } from "@diana/contracts";
+import { parseMacroFactorCsv, POLISH_FOOD_STAPLES, type FoodEntry, type Hour } from "@diana/contracts";
 import {
   applyGoalPlan,
   buildMealBundleFromEntries,
@@ -12,16 +12,20 @@ import {
   copyEntriesWithIds,
   copyHour,
   createInitialFoodLogState,
+  dayCaloriesAndPlannedMaps,
   dayCaloriesMap,
   dayMacros,
   dayPlannedCaloriesMap,
   dayPlannedMacros,
   deleteEntries,
   deleteSavedMeal,
+  eatenMacros,
   entriesByHour,
+  entriesForDate,
   extractFrequentMeals,
   extractSimilarTimeMealBundles,
   getRepeatDayOptions,
+  groupEntriesByHour,
   hideFrequentMeal,
   importMacroFactorRows,
   logFoodItem,
@@ -33,6 +37,7 @@ import {
   planMealBundle,
   planMealBundleForDates,
   planRoutineForDates,
+  plannedMacros,
   restoreEntries,
   saveMeal,
   setDayFlag,
@@ -41,6 +46,7 @@ import {
   unhideFrequentMeal,
   updateEntry,
   updateTargets,
+  weekStripDayKcalMap,
 } from "./foodLogEngine";
 
 describe("foodLogEngine", () => {
@@ -637,5 +643,67 @@ describe("foodLogEngine", () => {
         },
       ),
     );
+  });
+
+  describe("single-pass day helpers", () => {
+    const week = Array.from({ length: 7 }, (_, i) => `2026-12-${20 + i}`);
+    const base = logQuickAdd(createInitialFoodLogState(), { date: week[0]!, hour: 8, kcal: 100 }).entry;
+    // Spans 18-29 Dec so some entries fall outside the week; kcal is fractional to exercise rounding.
+    const entriesArb: fc.Arbitrary<FoodEntry[]> = fc.array(
+      fc
+        .record({
+          day: fc.integer({ min: 18, max: 29 }),
+          hour: fc.integer({ min: 0, max: 23 }),
+          minute: fc.integer({ min: 10, max: 59 }),
+          kcal: fc.integer({ min: 0, max: 12000 }).map((n) => n / 10),
+          status: fc.constantFrom<FoodEntry["status"]>(undefined, "eaten", "planned"),
+        })
+        .map(({ day, hour, minute, kcal, status }) => {
+          const { status: _status, ...rest } = base;
+          const date = `2026-12-${day}`;
+          return {
+            ...rest,
+            date,
+            hour: hour as Hour,
+            loggedAt: `${date}T12:${minute}:00.000Z`,
+            kcal,
+            ...(status ? { status } : {}),
+          };
+        }),
+      { maxLength: 60 },
+    );
+
+    test("reports zero for requested days without entries", () => {
+      assert.deepEqual(
+        weekStripDayKcalMap([], week),
+        new Map(week.map((date) => [date, { eatenKcal: 0, plannedKcal: 0 }])),
+      );
+      assert.deepEqual(dayCaloriesAndPlannedMaps([]), { eaten: {}, planned: {} });
+    });
+
+    test("property: match the per-day helpers exactly", () => {
+      fc.assert(
+        fc.property(entriesArb, (entries) => {
+          const state = { ...createInitialFoodLogState(), entries };
+
+          const strip = weekStripDayKcalMap(entries, week);
+          assert.deepEqual([...strip.keys()], week);
+          const maps = dayCaloriesAndPlannedMaps(entries);
+          assert.deepEqual(maps.eaten, dayCaloriesMap(state));
+          assert.deepEqual(maps.planned, dayPlannedCaloriesMap(state));
+
+          for (const date of week) {
+            assert.deepEqual(strip.get(date), {
+              eatenKcal: dayMacros(state, date).kcal,
+              plannedKcal: dayPlannedMacros(state, date).kcal,
+            });
+            const dayEntries = entriesForDate(state, date);
+            assert.deepEqual(eatenMacros(dayEntries), dayMacros(state, date));
+            assert.deepEqual(plannedMacros(dayEntries), dayPlannedMacros(state, date));
+            assert.deepEqual(groupEntriesByHour(dayEntries), entriesByHour(state, date));
+          }
+        }),
+      );
+    });
   });
 });

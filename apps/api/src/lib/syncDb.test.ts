@@ -1,11 +1,11 @@
-import { afterEach, beforeEach, describe, expect, it } from "vitest";
-import type { Client } from "@libsql/client";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import type { Client, Transaction } from "@libsql/client";
 import { SYNC_SCHEMA_VERSION, type SyncPushRequest } from "@diana/contracts";
 import {
   applySyncPush,
   closeSyncDbForTests,
   createSyncDbClient,
-  detectSyncDbDriver,
+  ensureSyncSchema,
   getSyncStatus,
   pullSyncRecords,
   verifySyncAuth,
@@ -54,13 +54,6 @@ describe("syncDb", () => {
     } else {
       process.env.DIANA_SYNC_DB_URL = originalDbUrl;
     }
-  });
-
-  it("detects sqlite vs turso driver from URL", () => {
-    expect(detectSyncDbDriver("file:data/diana-sync.sqlite")).toBe("sqlite");
-    expect(detectSyncDbDriver(":memory:")).toBe("sqlite");
-    expect(detectSyncDbDriver("libsql://diana-prod.turso.io")).toBe("turso");
-    expect(detectSyncDbDriver("https://diana-prod.turso.io")).toBe("turso");
   });
 
   it("applies pushes idempotently without creating duplicate rows", async () => {
@@ -263,6 +256,70 @@ describe("syncDb", () => {
     expect(statusAll.serverSeq).toBe(3);
   });
 
+  it("reads sync status in a single read batch with and without an owner", async () => {
+    const record = (ownerId: string, recordId: string, entityType: "food_entry" | "weight_entry") => ({
+      mutationId: `${ownerId}-${recordId}`,
+      ownerId,
+      entityType,
+      recordId,
+      op: "upsert" as const,
+      updatedAt: "2026-12-25T08:00:00.000Z",
+      dateKey: "2026-12-25",
+      payload: { recordId },
+    });
+    await applySyncPush(
+      client,
+      makePushRequest("owner-a", [record("owner-a", "f-1", "food_entry"), record("owner-a", "w-1", "weight_entry")]),
+    );
+    await applySyncPush(client, makePushRequest("owner-b", [record("owner-b", "f-1", "food_entry")]));
+    // Distinct timestamps prove which owner's devices lastSyncAt was read from.
+    await client.execute(
+      "UPDATE sync_devices SET last_sync_at = '2026-12-25T09:00:00.000Z' WHERE owner_id = 'owner-a'",
+    );
+    await client.execute(
+      "UPDATE sync_devices SET last_sync_at = '2026-12-25T10:00:00.000Z' WHERE owner_id = 'owner-b'",
+    );
+
+    const executeSpy = vi.spyOn(client, "execute");
+    const batchSpy = vi.spyOn(client, "batch");
+    const expectSingleReadBatch = () => {
+      expect(executeSpy).not.toHaveBeenCalled();
+      expect(batchSpy).toHaveBeenCalledTimes(1);
+      expect(batchSpy.mock.calls[0]?.[0]).toHaveLength(3);
+      expect(batchSpy.mock.calls[0]?.[1]).toBe("read");
+      batchSpy.mockClear();
+    };
+
+    expect(await getSyncStatus(client, "sqlite", "owner-a")).toStrictEqual({
+      ok: true,
+      driver: "sqlite",
+      ownerId: "owner-a",
+      serverSeq: 2,
+      totalRecords: 2,
+      countsByType: { food_entry: 1, weight_entry: 1 },
+      lastSyncAt: "2026-12-25T09:00:00.000Z",
+    });
+    expectSingleReadBatch();
+
+    expect(await getSyncStatus(client, "sqlite")).toStrictEqual({
+      ok: true,
+      driver: "sqlite",
+      serverSeq: 3,
+      totalRecords: 3,
+      countsByType: { food_entry: 2, weight_entry: 1 },
+      lastSyncAt: "2026-12-25T10:00:00.000Z",
+    });
+    expectSingleReadBatch();
+  });
+
+  it("returns zeroed sync status when the tables are empty", async () => {
+    await ensureSyncSchema(client);
+    const empty = { ok: true, driver: "sqlite", serverSeq: 0, totalRecords: 0, countsByType: {}, lastSyncAt: null };
+
+    expect(await getSyncStatus(client, "sqlite")).toStrictEqual(empty);
+    expect(await getSyncStatus(client, "sqlite", "owner-none")).toStrictEqual({ ...empty, ownerId: "owner-none" });
+  });
+
   it("supports sinceSeq pagination and entityType/dateFrom/dateTo filters", async () => {
     await applySyncPush(
       client,
@@ -426,5 +483,211 @@ describe("syncDb", () => {
     expect(statusBody.driver).toBe("sqlite");
     expect(statusBody.totalRecords).toBe(1);
     delete process.env.DIANA_REQUIRE_AUTH;
+  });
+
+  it("handles intra-batch duplicate keys with LWW, stale rejection, and exact-duplicate idempotency", async () => {
+    // Seed an existing record so we verify both DB-backed and in-batch state transitions.
+    await applySyncPush(
+      client,
+      makePushRequest("owner-dup", [
+        {
+          mutationId: "seed-1",
+          ownerId: "owner-dup",
+          entityType: "food_entry",
+          recordId: "item-seeded",
+          op: "upsert",
+          updatedAt: "2026-12-25T09:00:00.000Z",
+          dateKey: "2026-12-25",
+          payload: { name: "Seeded", kcal: 200 },
+        },
+      ]),
+    );
+
+    const res = await applySyncPush(
+      client,
+      makePushRequest("owner-dup", [
+        // 1. Newer overwrites older within the same batch
+        {
+          mutationId: "m-new-1",
+          ownerId: "owner-dup",
+          entityType: "food_entry",
+          recordId: "item-a",
+          op: "upsert",
+          updatedAt: "2026-12-25T10:00:00.000Z",
+          dateKey: "2026-12-25",
+          payload: { name: "V1", kcal: 300 },
+        },
+        {
+          mutationId: "m-new-2",
+          ownerId: "owner-dup",
+          entityType: "food_entry",
+          recordId: "item-a",
+          op: "upsert",
+          updatedAt: "2026-12-25T11:00:00.000Z",
+          dateKey: "2026-12-25",
+          payload: { name: "V2", kcal: 450 },
+        },
+        // 2. Older after newer within the same batch is ignored as stale
+        {
+          mutationId: "m-stale-after-new",
+          ownerId: "owner-dup",
+          entityType: "food_entry",
+          recordId: "item-a",
+          op: "upsert",
+          updatedAt: "2026-12-25T10:30:00.000Z",
+          dateKey: "2026-12-25",
+          payload: { name: "Stale", kcal: 999 },
+        },
+        // 3. Exact duplicate within the same batch is acknowledged idempotently without bumping serverSeq
+        {
+          mutationId: "m-exact-dup",
+          ownerId: "owner-dup",
+          entityType: "food_entry",
+          recordId: "item-a",
+          op: "upsert",
+          updatedAt: "2026-12-25T11:00:00.000Z",
+          dateKey: "2026-12-25",
+          payload: { name: "V2", kcal: 450 },
+        },
+        // 4. Seeded key updated then followed by stale mutation in same batch
+        {
+          mutationId: "m-seeded-update",
+          ownerId: "owner-dup",
+          entityType: "food_entry",
+          recordId: "item-seeded",
+          op: "upsert",
+          updatedAt: "2026-12-25T12:00:00.000Z",
+          dateKey: "2026-12-25",
+          payload: { name: "Seeded V2", kcal: 250 },
+        },
+        {
+          mutationId: "m-seeded-stale",
+          ownerId: "owner-dup",
+          entityType: "food_entry",
+          recordId: "item-seeded",
+          op: "upsert",
+          updatedAt: "2026-12-25T11:30:00.000Z",
+          dateKey: "2026-12-25",
+          payload: { name: "Seeded Stale", kcal: 111 },
+        },
+      ]),
+    );
+
+    // Applied: m-new-1 (seq 2), m-new-2 (seq 3), m-seeded-update (seq 4)
+    // Ignored stale: m-stale-after-new, m-seeded-stale
+    // Exact duplicate: m-exact-dup (acked, neither applied nor ignoredStale)
+    expect(res.applied).toBe(3);
+    expect(res.ignoredStale).toBe(2);
+    expect(res.serverSeq).toBe(4);
+    expect(res.ackedMutationIds).toEqual([
+      "m-new-1",
+      "m-new-2",
+      "m-stale-after-new",
+      "m-exact-dup",
+      "m-seeded-update",
+      "m-seeded-stale",
+    ]);
+
+    const pulled = await pullSyncRecords(client, { ownerId: "owner-dup" });
+    expect(pulled.records).toHaveLength(2);
+    const byId = new Map(pulled.records.map((r) => [r.recordId, r]));
+    expect(byId.get("item-a")?.payload).toEqual({ name: "V2", kcal: 450 });
+    expect(byId.get("item-a")?.serverSeq).toBe(3);
+    expect(byId.get("item-seeded")?.payload).toEqual({ name: "Seeded V2", kcal: 250 });
+    expect(byId.get("item-seeded")?.serverSeq).toBe(4);
+  });
+
+  it("batches pushes into 2 DB round-trips (1 read batch + 1 write batch), incl. multi-chunk prefetch", async () => {
+    await ensureSyncSchema(client);
+
+    let txExecuteCalls = 0;
+    let txBatchCalls = 0;
+    let batchSizes: number[] = [];
+
+    const spiedClient = new Proxy(client, {
+      get(target, prop, receiver) {
+        if (prop === "transaction") {
+          return async (...args: Parameters<Client["transaction"]>) => {
+            const tx = await target.transaction(...args);
+            return new Proxy(tx, {
+              get(txTarget, txProp, txReceiver) {
+                if (txProp === "execute") {
+                  return (...execArgs: Parameters<Transaction["execute"]>) => {
+                    txExecuteCalls += 1;
+                    return txTarget.execute(...execArgs);
+                  };
+                }
+                if (txProp === "batch") {
+                  return (stmts: Parameters<Transaction["batch"]>[0]) => {
+                    txBatchCalls += 1;
+                    batchSizes.push(stmts.length);
+                    return txTarget.batch(stmts);
+                  };
+                }
+                const val: unknown = Reflect.get(txTarget, txProp, txReceiver);
+                return typeof val === "function" ? (val as (...a: unknown[]) => unknown).bind(txTarget) : val;
+              },
+            });
+          };
+        }
+        const val: unknown = Reflect.get(target, prop, receiver);
+        return typeof val === "function" ? (val as (...a: unknown[]) => unknown).bind(target) : val;
+      },
+    });
+
+    const resetCounters = () => {
+      txExecuteCalls = 0;
+      txBatchCalls = 0;
+      batchSizes = [];
+    };
+
+    const makeRecords = (count: number, prefix: string) =>
+      Array.from({ length: count }, (_, i) => ({
+        mutationId: `mut-${prefix}-${i}`,
+        ownerId: "owner-batch",
+        entityType: "food_entry" as const,
+        recordId: `${prefix}-${i}`,
+        op: "upsert" as const,
+        updatedAt: "2026-12-25T10:00:00.000Z",
+        dateKey: "2026-12-25",
+        payload: { name: `Food ${i}`, kcal: 100 + i },
+      }));
+
+    // Warm ensureSyncSchema cache for the proxy wrapper before counting.
+    await ensureSyncSchema(spiedClient);
+
+    // 1. 100-record batch: 1 read batch (sync_meta + 1 prefetch chunk) + 1 write batch (100 upserts + sync_meta + sync_devices)
+    const pushRes = await applySyncPush(spiedClient, makePushRequest("owner-batch", makeRecords(100, "food")));
+    expect(pushRes.applied).toBe(100);
+    expect(pushRes.ignoredStale).toBe(0);
+    expect(pushRes.serverSeq).toBe(100);
+    expect(txExecuteCalls).toBe(0);
+    expect(txBatchCalls).toBe(2);
+    expect(batchSizes).toEqual([2, 102]);
+
+    // 2. 250-record batch spans 2 prefetch chunks (200 + 50), still 2 round-trips.
+    //    The 100 already-stored records are re-pushed with an older timestamp at positions 150-249, so they
+    //    straddle both prefetch chunks; all must be detected as stale via the batched prefetch results.
+    resetCounters();
+    const staleRecords = makeRecords(100, "food").map((r) => ({ ...r, updatedAt: "2026-12-24T10:00:00.000Z" }));
+    const records250 = [...makeRecords(150, "food-more"), ...staleRecords];
+    const multiRes = await applySyncPush(spiedClient, makePushRequest("owner-batch", records250));
+    expect(multiRes.applied).toBe(150);
+    expect(multiRes.ignoredStale).toBe(100);
+    expect(multiRes.serverSeq).toBe(250);
+    expect(txExecuteCalls).toBe(0);
+    expect(txBatchCalls).toBe(2);
+    expect(batchSizes).toEqual([3, 152]);
+
+    // 3. Empty batch: read batch holds only the sync_meta SELECT (prefetch skipped) + write batch (sync_devices only)
+    resetCounters();
+    const emptyRes = await applySyncPush(spiedClient, makePushRequest("owner-batch", []));
+    expect(emptyRes.applied).toBe(0);
+    expect(emptyRes.serverSeq).toBe(250);
+    expect(txExecuteCalls).toBe(0);
+    expect(txBatchCalls).toBe(2);
+    const [readBatchSize, writeBatchSize] = batchSizes;
+    expect(readBatchSize).toBe(1);
+    expect(writeBatchSize).toBe(1);
   });
 });

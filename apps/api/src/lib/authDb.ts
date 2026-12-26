@@ -1,7 +1,8 @@
 import crypto from "node:crypto";
-import type { Client } from "@libsql/client";
+import type { Client, InStatement } from "@libsql/client";
 import type { AuthUser, GoogleAuthExchangeResponse } from "@diana/contracts";
 import type { VerifiedGoogleIdentity } from "./googleAuth";
+import { ensureLocalSqlitePragmas } from "./syncDb";
 
 export const SESSION_TOKEN_PREFIX = "diana_sess_";
 const SESSION_TTL_MS = 90 * 24 * 60 * 60 * 1000;
@@ -34,12 +35,8 @@ export async function ensureAuthSchema(client: Client): Promise<void> {
   let initPromise = initializedAuthClients.get(client);
   if (!initPromise) {
     initPromise = (async () => {
-      try {
-        await client.execute("PRAGMA busy_timeout = 5000");
-        await client.execute("PRAGMA journal_mode = WAL");
-      } catch {
-        // Remote Turso / libSQL HTTP endpoints ignore or reject local SQLite pragmas.
-      }
+      // Shared with ensureSyncSchema: runs at most once per client and is skipped on Turso.
+      await ensureLocalSqlitePragmas(client);
       await client.batch(
         AUTH_SCHEMA_STATEMENTS.map((sql) => ({ sql, args: [] })),
         "write",
@@ -91,39 +88,33 @@ export async function bindGoogleAccountAndCreateSession(
 
   const tx = await client.transaction("write");
   try {
-    const existingResult = await tx.execute({
-      sql: `SELECT google_sub, owner_id, created_at FROM owner_accounts WHERE google_sub = ?`,
-      args: [identity.sub],
+    const candidateOwnerId = opts?.currentOwnerId?.trim();
+    const { rows } = await tx.execute({
+      sql: `SELECT owner_id, google_sub, email, name AS display_name, picture AS avatar_url, created_at
+            FROM owner_accounts WHERE google_sub = ?${candidateOwnerId ? " OR owner_id = ?" : ""}`,
+      args: candidateOwnerId ? [identity.sub, candidateOwnerId] : [identity.sub],
     });
-    const existingRow = existingResult.rows[0];
+    const existingRow = rows.find((row) => String(row.google_sub) === identity.sub);
+    const candidateTaken = rows.some((row) => String(row.owner_id) === candidateOwnerId);
 
     let ownerId: string;
     let boundAt: string;
     let adoptedExistingOwner: boolean;
+    let accountWrite: InStatement;
 
     if (existingRow) {
       ownerId = String(existingRow.owner_id);
       boundAt = String(existingRow.created_at);
       adoptedExistingOwner = false;
 
-      await tx.execute({
+      accountWrite = {
         sql: `UPDATE owner_accounts
               SET email = ?, name = ?, picture = ?, updated_at = ?
               WHERE google_sub = ?`,
         args: [identity.email, identity.name ?? null, identity.picture ?? null, nowIso, identity.sub],
-      });
+      };
     } else {
-      const candidateOwnerId = opts?.currentOwnerId?.trim();
-      let canAdoptCandidate = false;
-      if (candidateOwnerId && candidateOwnerId.length > 0) {
-        const ownerCheck = await tx.execute({
-          sql: `SELECT google_sub FROM owner_accounts WHERE owner_id = ? LIMIT 1`,
-          args: [candidateOwnerId],
-        });
-        canAdoptCandidate = ownerCheck.rows.length === 0;
-      }
-
-      if (canAdoptCandidate && candidateOwnerId) {
+      if (candidateOwnerId && !candidateTaken) {
         ownerId = candidateOwnerId;
         adoptedExistingOwner = true;
       } else {
@@ -132,20 +123,23 @@ export async function bindGoogleAccountAndCreateSession(
       }
       boundAt = nowIso;
 
-      await tx.execute({
+      accountWrite = {
         sql: `INSERT INTO owner_accounts (
                 google_sub, owner_id, email, name, picture, created_at, updated_at
               ) VALUES (?, ?, ?, ?, ?, ?, ?)`,
         args: [identity.sub, ownerId, identity.email, identity.name ?? null, identity.picture ?? null, boundAt, nowIso],
-      });
+      };
     }
 
-    await tx.execute({
-      sql: `INSERT INTO auth_sessions (
-              token_hash, owner_id, google_sub, device_id, expires_at, created_at, last_used_at
-            ) VALUES (?, ?, ?, ?, ?, ?, ?)`,
-      args: [tokenHash, ownerId, identity.sub, opts?.deviceId ?? null, expiresAt, nowIso, nowIso],
-    });
+    await tx.batch([
+      accountWrite,
+      {
+        sql: `INSERT INTO auth_sessions (
+                token_hash, owner_id, google_sub, device_id, expires_at, created_at, last_used_at
+              ) VALUES (?, ?, ?, ?, ?, ?, ?)`,
+        args: [tokenHash, ownerId, identity.sub, opts?.deviceId ?? null, expiresAt, nowIso, nowIso],
+      },
+    ]);
 
     await tx.commit();
 
@@ -171,7 +165,23 @@ export async function bindGoogleAccountAndCreateSession(
   }
 }
 
-export async function getAuthSessionByToken(client: Client, rawToken: string, now?: Date): Promise<AuthUser | null> {
+/**
+ * Minimum age of `auth_sessions.last_used_at` before a successful lookup refreshes it. Keeps read-only
+ * authenticated requests from turning into a DB write on every call.
+ */
+export const SESSION_LAST_USED_THROTTLE_MS = 5 * 60_000;
+
+export interface GetAuthSessionOptions {
+  /** Override the `last_used_at` refresh window (defaults to {@link SESSION_LAST_USED_THROTTLE_MS}). */
+  lastUsedThrottleMs?: number;
+}
+
+export async function getAuthSessionByToken(
+  client: Client,
+  rawToken: string,
+  now?: Date,
+  opts?: GetAuthSessionOptions,
+): Promise<AuthUser | null> {
   await ensureAuthSchema(client);
 
   if (!rawToken.startsWith(SESSION_TOKEN_PREFIX)) {
@@ -180,7 +190,7 @@ export async function getAuthSessionByToken(client: Client, rawToken: string, no
 
   const tokenHash = hashSessionToken(rawToken);
   const result = await client.execute({
-    sql: `SELECT s.owner_id, s.google_sub, s.expires_at,
+    sql: `SELECT s.owner_id, s.google_sub, s.expires_at, s.last_used_at,
                  a.email, a.name, a.picture, a.created_at AS bound_at
           FROM auth_sessions s
           INNER JOIN owner_accounts a ON a.google_sub = s.google_sub
@@ -200,10 +210,14 @@ export async function getAuthSessionByToken(client: Client, rawToken: string, no
     return null;
   }
 
-  await client.execute({
-    sql: `UPDATE auth_sessions SET last_used_at = ? WHERE token_hash = ?`,
-    args: [nowDate.toISOString(), tokenHash],
-  });
+  const throttleMs = opts?.lastUsedThrottleMs ?? SESSION_LAST_USED_THROTTLE_MS;
+  const lastUsedMs = row.last_used_at == null ? Number.NaN : Date.parse(String(row.last_used_at));
+  if (Number.isNaN(lastUsedMs) || nowDate.getTime() - lastUsedMs >= throttleMs) {
+    await client.execute({
+      sql: `UPDATE auth_sessions SET last_used_at = ? WHERE token_hash = ?`,
+      args: [nowDate.toISOString(), tokenHash],
+    });
+  }
 
   const name = row.name == null ? undefined : String(row.name);
   const picture = row.picture == null ? undefined : String(row.picture);

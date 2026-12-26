@@ -20,7 +20,6 @@ function resolveAndroidAbis(env = process.env) {
   const raw = (env.DIANA_ANDROID_ABIS ?? env.DIANA_ANDROID_ARCHS ?? "").trim();
   return raw.length > 0 ? raw : DEFAULT_ANDROID_ABIS;
 }
-
 /**
  * Expo config plugin that tunes Android Gradle properties for faster local & CI builds:
  * - Enables Gradle build cache and parallel project execution.
@@ -43,5 +42,4 @@ withFastAndroidBuild.upsertProperty = upsertProperty;
 withFastAndroidBuild.resolveAndroidAbis = resolveAndroidAbis;
 withFastAndroidBuild.DEFAULT_ANDROID_ABIS = DEFAULT_ANDROID_ABIS;
 withFastAndroidBuild.DEFAULT_JVM_ARGS = DEFAULT_JVM_ARGS;
-
 module.exports = withFastAndroidBuild;

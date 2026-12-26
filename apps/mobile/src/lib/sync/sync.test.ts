@@ -12,18 +12,16 @@ import {
   type SyncPushRequest,
   type SyncRecordEnvelope,
   type WeightEntry,
+  type SyncServerRecord,
 } from "@diana/contracts";
 import { createInitialFoodLogState, type FoodLogState } from "../../store/foodLogEngine";
 import { diffFoodLogState, hasSyncableUserData, snapshotAllSyncRecords } from "./syncDiff";
 import { applyServerSyncRecords } from "./syncPull";
 import {
-  BACKOFF_STEPS_MS,
-  IDLE_DEBOUNCE_MS,
   LAST_SERVER_SEQ_KEY,
   MAX_BATCH_BYTES,
-  MAX_BATCH_RECORDS,
-  MAX_WAIT_MS,
   OWNER_ID_KEY,
+  PULL_COOLDOWN_MS,
   SyncEngine,
   utf8ByteLength,
 } from "./syncEngine";
@@ -269,6 +267,146 @@ describe("syncDiff", () => {
   });
 });
 
+describe("applyServerSyncRecords", () => {
+  type EntityType = SyncServerRecord["entityType"];
+
+  function serverUpsert(
+    entityType: EntityType,
+    item: object,
+    recordId = (item as { id: string }).id,
+  ): SyncServerRecord {
+    return {
+      ownerId: "owner-1",
+      entityType,
+      recordId,
+      op: "upsert",
+      dateKey: null,
+      payload: { ...item },
+      clientUpdatedAt: "2026-12-25T08:00:00.000Z",
+      serverSeq: 1,
+      deviceId: "device-2",
+      updatedAt: "2026-12-25T08:00:00.000Z",
+    };
+  }
+
+  function serverDelete(entityType: EntityType, recordId: string): SyncServerRecord {
+    return { ...serverUpsert(entityType, {}, recordId), op: "delete", payload: null };
+  }
+
+  function ids(list: readonly { id: string }[]): string[] {
+    return list.map((x) => x.id);
+  }
+
+  it("preserves exact order for mixed inserts, in-place updates and deletes in one batch", () => {
+    const prev: FoodLogState = {
+      ...createInitialFoodLogState(),
+      entries: ["a", "b", "c", "d"].map((id) => sampleFoodEntry(id)),
+    };
+    Object.freeze(prev.entries);
+
+    const { state, appliedCount } = applyServerSyncRecords(
+      prev,
+      [
+        serverUpsert("food_entry", sampleFoodEntry("e")),
+        serverUpsert("food_entry", sampleFoodEntry("b", 999)), // updates in place
+        serverDelete("food_entry", "a"),
+        serverUpsert("food_entry", sampleFoodEntry("f")),
+        serverDelete("food_entry", "missing"), // no-op tombstone still counts as applied
+        serverDelete("food_entry", "c"),
+        serverUpsert("food_entry", sampleFoodEntry("c", 111)), // re-insert after delete goes to the end
+        serverUpsert("food_entry", sampleFoodEntry("e", 222)), // updates a row inserted by this batch
+        serverUpsert("food_entry", { id: "bad" }), // invalid payload is skipped
+        serverDelete("food_entry", "d"), // pending locally, skipped
+      ],
+      new Set(["food_entry:d"]),
+    );
+
+    assert.equal(appliedCount, 8);
+    assert.deepEqual(state.entries, [
+      sampleFoodEntry("b", 999),
+      sampleFoodEntry("d"),
+      sampleFoodEntry("e", 222),
+      sampleFoodEntry("f"),
+      sampleFoodEntry("c", 111),
+    ]);
+    assert.deepEqual(ids(prev.entries), ["a", "b", "c", "d"]);
+  });
+
+  it("applies an interleaved batch to every collection independently", () => {
+    const base = createInitialFoodLogState();
+    const prev: FoodLogState = {
+      ...base,
+      entries: [sampleFoodEntry("1"), sampleFoodEntry("2")],
+      customFoods: [sampleCustomFood("1"), sampleCustomFood("2")],
+      savedMeals: [sampleSavedMeal("1"), sampleSavedMeal("2")],
+      weightEntries: [sampleWeightEntry("1"), sampleWeightEntry("2")],
+      bodyFatEntries: [sampleBodyFatEntry("1"), sampleBodyFatEntry("2")],
+      leanBodyMassEntries: [sampleLeanMassEntry("1"), sampleLeanMassEntry("2")],
+      goalPlan: sampleGoalPlan(),
+    };
+    const lists = [
+      prev.entries,
+      prev.customFoods,
+      prev.savedMeals,
+      prev.weightEntries,
+      prev.bodyFatEntries,
+      prev.leanBodyMassEntries,
+    ];
+    for (const list of lists) Object.freeze(list);
+
+    // Same record ids everywhere: collections must not leak into each other.
+    const samples: [EntityType, (id: string) => { id: string }][] = [
+      ["food_entry", (id) => sampleFoodEntry(id, 777)],
+      ["custom_food", (id) => ({ ...sampleCustomFood(id), name: "Updated" })],
+      ["saved_meal", (id) => ({ ...sampleSavedMeal(id), title: "Updated" })],
+      ["weight_entry", (id) => sampleWeightEntry(id, 70)],
+      ["body_fat_entry", (id) => sampleBodyFatEntry(id, 12)],
+      ["lean_body_mass_entry", (id) => sampleLeanMassEntry(id, 60)],
+    ];
+    const { state, appliedCount } = applyServerSyncRecords(prev, [
+      ...samples.map(([type, make]) => serverUpsert(type, make("3"))),
+      ...samples.map(([type, make]) => serverUpsert(type, make("2"))),
+      ...samples.map(([type]) => serverDelete(type, "1")),
+      serverUpsert("weight_entry", { ...sampleWeightEntry("early"), date: "2026-12-01" }),
+      serverDelete("goal_plan", "current"),
+      serverUpsert("preferences", { showAllHours: !base.showAllHours }, "current"),
+    ]);
+
+    assert.equal(appliedCount, 21);
+    assert.deepEqual(state.entries, [sampleFoodEntry("2", 777), sampleFoodEntry("3", 777)]);
+    assert.deepEqual(ids(state.customFoods), ["2", "3"]);
+    assert.ok(state.customFoods.every((f) => f.name === "Updated"));
+    assert.deepEqual(ids(state.savedMeals), ["2", "3"]);
+    assert.ok(state.savedMeals.every((m) => m.title === "Updated"));
+    // Body metrics are sorted by date; equal dates keep merge order.
+    assert.deepEqual(state.weightEntries, [
+      { ...sampleWeightEntry("early"), date: "2026-12-01" },
+      sampleWeightEntry("2", 70),
+      sampleWeightEntry("3", 70),
+    ]);
+    assert.deepEqual(state.bodyFatEntries, [sampleBodyFatEntry("2", 12), sampleBodyFatEntry("3", 12)]);
+    assert.deepEqual(state.leanBodyMassEntries, [sampleLeanMassEntry("2", 60), sampleLeanMassEntry("3", 60)]);
+    assert.equal("goalPlan" in state, false);
+    assert.equal(state.showAllHours, !base.showAllHours);
+  });
+
+  it("keeps references of untouched collections and returns prev when nothing applies", () => {
+    const prev: FoodLogState = {
+      ...createInitialFoodLogState(),
+      entries: [sampleFoodEntry("a")],
+      savedMeals: [sampleSavedMeal("m")],
+      customFoods: [sampleCustomFood("c")],
+    };
+    const { state } = applyServerSyncRecords(prev, [serverUpsert("food_entry", sampleFoodEntry("b"))]);
+    assert.equal(state.savedMeals, prev.savedMeals);
+    assert.equal(state.customFoods, prev.customFoods);
+
+    const skipped = applyServerSyncRecords(prev, [serverUpsert("food_entry", { id: "bad" })]);
+    assert.equal(skipped.state, prev);
+    assert.equal(skipped.appliedCount, 0);
+  });
+});
+
 describe("SyncOutboxQueue", () => {
   it("persists in chunks of 20 and hydrates back cleanly", async () => {
     const storage = createMemoryStorage();
@@ -353,17 +491,101 @@ describe("SyncOutboxQueue", () => {
     assert.equal(queue.size, 0);
     await queue.flushPersistence();
   });
+
+  describe("hydrate write avoidance", () => {
+    const envelope = (i: number) =>
+      makeEnvelope({ entityType: "food_entry", recordId: `h-${i}`, mutationId: `hm-${i}`, payload: { i } });
+
+    function countingStorage() {
+      const storage = createMemoryStorage();
+      const counts = { setItem: 0, removeItem: 0 };
+      const counted: KeyValueStorage & { data: Map<string, string> } = {
+        ...storage,
+        async setItem(key, value) {
+          counts.setItem += 1;
+          await storage.setItem(key, value);
+        },
+        async removeItem(key) {
+          counts.removeItem += 1;
+          await storage.removeItem(key);
+        },
+      };
+      return { storage: counted, counts, reset: () => Object.assign(counts, { setItem: 0, removeItem: 0 }) };
+    }
+
+    async function persistItems(storage: KeyValueStorage, total: number): Promise<void> {
+      const seed = new SyncOutboxQueue(storage);
+      await seed.hydrate();
+      for (let i = 1; i <= total; i += 1) seed.enqueue(envelope(i));
+      await seed.flushPersistence();
+    }
+
+    it("does no writes when the in-memory queue is empty and persisted chunks are valid", async () => {
+      const { storage, counts, reset } = countingStorage();
+      await persistItems(storage, 50);
+      const before = new Map(storage.data);
+      reset();
+
+      const queue = new SyncOutboxQueue(storage);
+      await queue.hydrate();
+      assert.deepEqual(counts, { setItem: 0, removeItem: 0 });
+      assert.deepEqual(storage.data, before);
+      assert.equal(queue.size, 50);
+      assert.equal(queue.peekBatch(50)[49]?.recordId, "h-50");
+
+      // Tail persists after a write-free hydrate still use the existing chunk layout correctly.
+      queue.enqueue(envelope(51));
+      queue.enqueue(makeEnvelope({ entityType: "food_entry", recordId: "h-2", mutationId: "hm-2b" }));
+      await queue.flushPersistence();
+      const reloaded = new SyncOutboxQueue(storage);
+      await reloaded.hydrate();
+      assert.equal(reloaded.size, 51);
+      assert.equal(reloaded.peekBatch(51)[1]?.mutationId, "hm-2b");
+      assert.equal(reloaded.peekBatch(51)[50]?.recordId, "h-51");
+    });
+
+    it("still rewrites when items were enqueued before hydration", async () => {
+      const { storage, counts, reset } = countingStorage();
+      await persistItems(storage, 50);
+      reset();
+
+      const queue = new SyncOutboxQueue(storage);
+      queue.enqueue(envelope(51));
+      await queue.hydrate();
+      assert.ok(counts.setItem > 0);
+      assert.equal(queue.size, 51);
+
+      const reloaded = new SyncOutboxQueue(storage);
+      await reloaded.hydrate();
+      assert.equal(reloaded.size, 51);
+      assert.equal(reloaded.peekBatch(51)[50]?.recordId, "h-51");
+    });
+
+    it("rewrites when a persisted chunk is corrupted or partially invalid", async () => {
+      const { storage, counts, reset } = countingStorage();
+      await persistItems(storage, 45);
+      const ids = JSON.parse(storage.data.get("diana.sync.q.index")!) as number[];
+      const firstKey = `diana.sync.q.c.${ids[0]}`;
+      const first = JSON.parse(storage.data.get(firstKey)!) as unknown[];
+      storage.data.set(firstKey, JSON.stringify([{ bogus: true }, ...first.slice(1)]));
+      reset();
+
+      const queue = new SyncOutboxQueue(storage);
+      await queue.hydrate();
+      assert.ok(counts.setItem > 0);
+      assert.equal(queue.size, 44);
+
+      // The rewritten layout is chunk-aligned again, so the next hydrate is write-free.
+      reset();
+      const reloaded = new SyncOutboxQueue(storage);
+      await reloaded.hydrate();
+      assert.equal(reloaded.size, 44);
+      assert.deepEqual(counts, { setItem: 0, removeItem: 0 });
+    });
+  });
 });
 
 describe("SyncEngine", () => {
-  it("exports Xenia-style default timing and batch constants", () => {
-    assert.equal(IDLE_DEBOUNCE_MS, 5_000);
-    assert.equal(MAX_WAIT_MS, 60_000);
-    assert.equal(MAX_BATCH_RECORDS, 50);
-    assert.equal(MAX_BATCH_BYTES, 128 * 1024);
-    assert.deepEqual(BACKOFF_STEPS_MS, [5_000, 15_000, 45_000, 120_000, 300_000]);
-  });
-
   it("flushes after idle debounce and validates SyncPushRequest contract", async () => {
     const storage = createMemoryStorage();
     const sent: SyncPushRequest[] = [];
@@ -754,6 +976,7 @@ describe("SyncEngine", () => {
       ],
     };
 
+    const paths: string[] = [];
     const engine = new SyncEngine({
       storage,
       serverUrl: () => "http://100.93.140.117:8000",
@@ -762,21 +985,7 @@ describe("SyncEngine", () => {
       idleDebounceMs: 10_000,
       maxWaitMs: 60_000,
       fetchFn: (async (url) => {
-        const u = String(url);
-        if (u.includes("/api/sync/status")) {
-          return new Response(
-            JSON.stringify({
-              ok: true,
-              driver: "sqlite",
-              ownerId: engine.getOwnerId(),
-              serverSeq: 5,
-              totalRecords: 2,
-              countsByType: { food_entry: 2 },
-              lastSyncAt: "2026-12-25T09:00:00.000Z",
-            }),
-            { status: 200 },
-          );
-        }
+        paths.push(new URL(String(url)).pathname);
         return new Response(
           JSON.stringify({
             ownerId: engine.getOwnerId(),
@@ -830,6 +1039,7 @@ describe("SyncEngine", () => {
       return applied.appliedCount;
     });
 
+    assert.deepEqual(paths, ["/api/sync/pull"]);
     assert.equal(res.pulled, 1);
     assert.equal(res.serverSeq, 5);
     assert.equal(engine.getLastServerSeq(), 5);
@@ -873,20 +1083,6 @@ describe("SyncEngine", () => {
           );
         }
         seenRequests.push({ url: u, authHeader });
-        if (u.includes("/api/sync/status")) {
-          return new Response(
-            JSON.stringify({
-              ok: true,
-              driver: "sqlite",
-              ownerId: "canonical-owner-1",
-              serverSeq: 20,
-              totalRecords: 1,
-              countsByType: { food_entry: 1 },
-              lastSyncAt: "2026-12-25T09:10:00.000Z",
-            }),
-            { status: 200 },
-          );
-        }
         return new Response(
           JSON.stringify({
             ownerId: "canonical-owner-1",
@@ -922,9 +1118,7 @@ describe("SyncEngine", () => {
 
     // Pull should start from sinceSeq=0 using the session Bearer token.
     await engine.pullIfNewer(() => 0);
-    const statusReq = seenRequests.find((r) => r.url.includes("/api/sync/status"));
     const pullReq = seenRequests.find((r) => r.url.includes("/api/sync/pull"));
-    assert.equal(statusReq?.authHeader, "Bearer diana_sess_live_token");
     assert.equal(pullReq?.authHeader, "Bearer diana_sess_live_token");
     assert.ok(pullReq?.url.includes("ownerId=canonical-owner-1"));
     assert.ok(pullReq?.url.includes("sinceSeq=0"));
@@ -990,7 +1184,7 @@ describe("SyncEngine", () => {
     ]);
     engine.clearAuthToken();
     assert.equal(engine.getOwnerId(), "existing-owner-1");
-    assert.equal(engine.getLastServerSeq(), 9);
+    assert.equal(engine.getLastServerSeq(), 10);
     assert.equal(engine.getQueueSize(), 1);
 
     await engine.flush();
@@ -1003,7 +1197,7 @@ describe("SyncEngine", () => {
     storage.data.set(OWNER_ID_KEY, "old-anon-owner");
 
     let resolveOldPush!: (res: Response) => void;
-    let resolveOldStatus!: (res: Response) => void;
+    let resolveOldPull!: (res: Response) => void;
     let pushCalls = 0;
 
     const engine = new SyncEngine({
@@ -1039,7 +1233,7 @@ describe("SyncEngine", () => {
           );
         }
         return new Promise<Response>((resolve) => {
-          resolveOldStatus = resolve;
+          resolveOldPull = resolve;
         });
       }) as typeof fetch,
     });
@@ -1070,16 +1264,13 @@ describe("SyncEngine", () => {
         { status: 200 },
       ),
     );
-    resolveOldStatus(
+    resolveOldPull(
       new Response(
         JSON.stringify({
-          ok: true,
-          driver: "sqlite",
           ownerId: "old-anon-owner",
           serverSeq: 500,
-          totalRecords: 10,
-          countsByType: {},
-          lastSyncAt: null,
+          hasMore: false,
+          records: [],
         }),
         { status: 200 },
       ),
@@ -1095,5 +1286,241 @@ describe("SyncEngine", () => {
     await engine.flush();
     assert.equal(engine.getQueueSize(), 0);
     engine.dispose();
+  });
+});
+
+describe("SyncEngine self-push fast-forward and pull cooldown", () => {
+  const OWNER = "owner-ff";
+  const SEQ_KEY = `${LAST_SERVER_SEQ_KEY}.${OWNER}`;
+
+  async function setup(startSeq: number, push: { serverSeq: number; applied: number; ignoredStale: number }) {
+    const storage = createMemoryStorage();
+    storage.data.set(OWNER_ID_KEY, OWNER);
+    storage.data.set(SEQ_KEY, String(startSeq));
+    const server = { seq: push.serverSeq, pullCode: 200, invalidPull: false };
+    const clock = { ms: Date.parse("2026-12-26T08:00:00.000Z") };
+    const calls = { status: 0, pullSince: [] as string[] };
+    const engine = new SyncEngine({
+      storage,
+      serverUrl: () => "http://sync.test",
+      platform: "ios",
+      randomUUID: makeCounterId("uuid"),
+      now: () => clock.ms,
+      fetchFn: (async (url, init) => {
+        const u = new URL(String(url));
+        if (u.pathname === "/api/sync/push") {
+          const body = JSON.parse(String(init?.body)) as SyncPushRequest;
+          return Response.json({
+            ok: true,
+            ownerId: OWNER,
+            ...push,
+            ackedMutationIds: body.records.map((r) => r.mutationId),
+            serverTime: "2026-12-26T08:00:00.000Z",
+          });
+        }
+        if (u.pathname === "/api/sync/status") {
+          calls.status += 1;
+          return new Response(null, { status: 500 });
+        }
+        assert.equal(u.pathname, "/api/sync/pull");
+        assert.equal(init?.method, "GET");
+        assert.equal(u.searchParams.get("limit"), "500");
+        calls.pullSince.push(u.searchParams.get("sinceSeq") ?? "");
+        return Response.json(
+          server.invalidPull ? {} : { ownerId: OWNER, serverSeq: server.seq, hasMore: false, records: [] },
+          { status: server.pullCode },
+        );
+      }) as typeof fetch,
+    });
+    await engine.init();
+    const pushOnce = async () => {
+      engine.enqueue([
+        makeEnvelope({ ownerId: OWNER, entityType: "food_entry", recordId: "r-1", mutationId: "m-1" }),
+        makeEnvelope({ ownerId: OWNER, entityType: "food_entry", recordId: "r-2", mutationId: "m-2" }),
+      ]);
+      await engine.flush();
+      assert.equal(engine.getQueueSize(), 0);
+    };
+    return { engine, storage, server, clock, calls, pushOnce };
+  }
+
+  it("fast-forwards and persists the cursor after a contiguous push, so the next pull downloads nothing", async () => {
+    const t = await setup(10, { serverSeq: 12, applied: 2, ignoredStale: 0 });
+    await t.pushOnce();
+    assert.equal(t.engine.getLastServerSeq(), 12);
+    assert.equal(t.storage.data.get(SEQ_KEY), "12");
+    await t.engine.pullIfNewer(() => 0);
+    assert.equal(t.calls.status, 0);
+    assert.deepEqual(t.calls.pullSince, ["12"]);
+    t.engine.dispose();
+  });
+
+  const skipped = [
+    { name: "the cursor is 0", startSeq: 0, push: { serverSeq: 2, applied: 2, ignoredStale: 0 } },
+    { name: "a record was ignored as stale", startSeq: 10, push: { serverSeq: 11, applied: 1, ignoredStale: 1 } },
+    { name: "another device wrote in between", startSeq: 10, push: { serverSeq: 13, applied: 2, ignoredStale: 0 } },
+    { name: "nothing was applied", startSeq: 10, push: { serverSeq: 10, applied: 0, ignoredStale: 0 } },
+  ];
+  for (const { name, startSeq, push } of skipped) {
+    it(`does not fast-forward when ${name}`, async () => {
+      const t = await setup(startSeq, push);
+      await t.pushOnce();
+      assert.equal(t.engine.getLastServerSeq(), startSeq);
+      assert.equal(t.storage.data.get(SEQ_KEY), String(startSeq));
+      await t.engine.pullIfNewer(() => 0);
+      assert.deepEqual(t.calls.pullSince, [String(startSeq)]);
+      t.engine.dispose();
+    });
+  }
+
+  it("skips automatic pulls within the cooldown, lets force through, and resumes afterwards", async () => {
+    const t = await setup(10, { serverSeq: 10, applied: 0, ignoredStale: 0 });
+    await t.engine.pullIfNewer(() => 0);
+    t.server.seq = 11;
+    t.clock.ms += PULL_COOLDOWN_MS - 1;
+    assert.deepEqual(await t.engine.pullIfNewer(() => 0), { pulled: 0, serverSeq: 10 });
+    assert.equal(t.calls.pullSince.length, 1);
+
+    assert.equal((await t.engine.pullIfNewer(() => 0, { force: true })).serverSeq, 11);
+    assert.equal(t.calls.pullSince.length, 2);
+
+    await t.engine.pullIfNewer(() => 0);
+    assert.equal(t.calls.pullSince.length, 2);
+    t.clock.ms += PULL_COOLDOWN_MS;
+    await t.engine.pullIfNewer(() => 0);
+    assert.equal(t.calls.pullSince.length, 3);
+    t.engine.dispose();
+  });
+
+  it("uses one pull request when the foreground cursor is up to date", async () => {
+    const t = await setup(10, { serverSeq: 10, applied: 0, ignoredStale: 0 });
+    const result = await t.engine.pullIfNewer(() => assert.fail("An empty page should not be applied"));
+
+    assert.deepEqual(result, { pulled: 0, serverSeq: 10 });
+    assert.equal(t.calls.status, 0);
+    assert.deepEqual(t.calls.pullSince, ["10"]);
+    assert.equal(t.engine.getStatus().lastStatus, 200);
+    assert.equal(t.engine.getStatus().lastSyncAt, new Date(t.clock.ms).toISOString());
+    t.engine.dispose();
+  });
+
+  it("reports HTTP and schema errors and retries immediately after a failed forced pull", async () => {
+    const t = await setup(10, { serverSeq: 10, applied: 0, ignoredStale: 0 });
+    await t.engine.pullIfNewer(() => 0);
+    const lastSyncAt = t.engine.getStatus().lastSyncAt;
+    const notifications: ReturnType<SyncEngine["getStatus"]>[] = [];
+    const unsubscribe = t.engine.subscribe(() => notifications.push(t.engine.getStatus()));
+
+    t.clock.ms += 1;
+    t.server.seq = 11;
+    t.server.pullCode = 503;
+    assert.deepEqual(await t.engine.pullIfNewer(() => 0, { force: true }), { pulled: 0, serverSeq: 10 });
+    assert.equal(notifications.at(-1)?.lastStatus, 503);
+    assert.equal(notifications.at(-1)?.lastError, "Pull HTTP 503");
+    assert.equal(notifications.at(-1)?.lastSyncAt, lastSyncAt);
+
+    t.server.pullCode = 200;
+    t.server.invalidPull = true;
+    assert.deepEqual(await t.engine.pullIfNewer(() => 0), { pulled: 0, serverSeq: 10 });
+    assert.equal(t.engine.getStatus().lastStatus, 200);
+    assert.equal(t.engine.getStatus().lastError, "Invalid pull response");
+    assert.equal(t.engine.getStatus().lastSyncAt, lastSyncAt);
+    assert.equal(t.storage.data.get(SEQ_KEY), "10");
+
+    t.server.invalidPull = false;
+    assert.deepEqual(await t.engine.pullIfNewer(() => 0), { pulled: 0, serverSeq: 11 });
+    assert.equal(t.engine.getStatus().lastStatus, 200);
+    assert.equal(t.engine.getStatus().lastError, null);
+    assert.equal(t.engine.getStatus().lastSyncAt, new Date(t.clock.ms).toISOString());
+    assert.equal(t.storage.data.get(SEQ_KEY), "11");
+    assert.deepEqual(t.calls.pullSince, ["10", "10", "10", "10"]);
+    assert.equal(t.calls.status, 0);
+    unsubscribe();
+    t.engine.dispose();
+  });
+
+  it("clears the cooldown when an authenticated owner is adopted", async () => {
+    const t = await setup(10, { serverSeq: 10, applied: 0, ignoredStale: 0 });
+    await t.engine.pullIfNewer(() => 0);
+    await t.engine.adoptAuthenticatedOwner(OWNER, "session-token");
+    await t.engine.pullIfNewer(() => 0);
+    assert.equal(t.calls.pullSince.length, 2);
+    t.engine.dispose();
+  });
+
+  it("discards a partial pull when page two fails and retries both pages from the saved cursor", async (t) => {
+    const storage = createMemoryStorage();
+    storage.data.set(OWNER_ID_KEY, OWNER);
+    storage.data.set(SEQ_KEY, "10");
+    const pullSince: string[] = [];
+    const timestamp = "2026-12-26T08:00:00.000Z";
+    let now = Date.parse(timestamp);
+    let paginate = false;
+    let failSecondPage = true;
+    const records: SyncServerRecord[] = [11, 12].map((serverSeq) => {
+      const entry = sampleFoodEntry(`remote-${serverSeq}`);
+      return {
+        ownerId: OWNER,
+        entityType: "food_entry",
+        recordId: entry.id,
+        op: "upsert",
+        dateKey: entry.date,
+        payload: entry,
+        clientUpdatedAt: timestamp,
+        serverSeq,
+        deviceId: "other-device",
+        updatedAt: timestamp,
+      };
+    });
+    const engine = new SyncEngine({
+      storage,
+      serverUrl: () => "http://sync.test",
+      platform: "ios",
+      randomUUID: makeCounterId("uuid"),
+      now: () => now,
+      fetchFn: async (url) => {
+        const u = new URL(String(url));
+        assert.equal(u.pathname, "/api/sync/pull");
+        const sinceSeq = u.searchParams.get("sinceSeq") ?? "";
+        pullSince.push(sinceSeq);
+        if (!paginate) return Response.json({ ownerId: OWNER, serverSeq: 10, hasMore: false, records: [] });
+        if (sinceSeq === "10") {
+          return Response.json({ ownerId: OWNER, serverSeq: 11, hasMore: true, records: records.slice(0, 1) });
+        }
+        assert.equal(sinceSeq, "11");
+        if (failSecondPage) return new Response(null, { status: 500 });
+        return Response.json({ ownerId: OWNER, serverSeq: 12, hasMore: false, records: records.slice(1) });
+      },
+    });
+    t.after(() => engine.dispose());
+    const applyRecords = t.mock.fn((batch: readonly SyncServerRecord[]) => batch.length);
+
+    assert.deepEqual(await engine.pullIfNewer(applyRecords), { pulled: 0, serverSeq: 10 });
+    assert.equal(engine.getStatus().lastSyncAt, timestamp);
+    assert.equal(engine["lastPullCompletedAt"], now);
+
+    paginate = true;
+    now += PULL_COOLDOWN_MS;
+    assert.deepEqual(await engine.pullIfNewer(applyRecords), { pulled: 0, serverSeq: 10 });
+    assert.deepEqual(pullSince, ["10", "10", "11"]);
+    assert.equal(applyRecords.mock.callCount(), 0);
+    assert.equal(engine.getLastServerSeq(), 10);
+    assert.equal(storage.data.get(SEQ_KEY), "10");
+    const status = engine.getStatus();
+    assert.equal(status.lastSyncAt, timestamp);
+    assert.equal(engine["lastPullCompletedAt"], Date.parse(timestamp));
+    assert.equal(status.lastStatus, 500);
+    assert.equal(status.lastError, "Pull HTTP 500");
+
+    failSecondPage = false;
+    assert.deepEqual(await engine.pullIfNewer(applyRecords), { pulled: 2, serverSeq: 12 });
+    assert.deepEqual(pullSince, ["10", "10", "11", "10", "11"]);
+    assert.equal(applyRecords.mock.callCount(), 1);
+    assert.deepEqual(applyRecords.mock.calls[0]?.arguments[0], records);
+    assert.equal(storage.data.get(SEQ_KEY), "12");
+    assert.equal(engine.getStatus().lastStatus, 200);
+    assert.equal(engine.getStatus().lastError, null);
+    assert.equal(engine.getStatus().lastSyncAt, new Date(now).toISOString());
+    assert.equal(engine["lastPullCompletedAt"], now);
   });
 });

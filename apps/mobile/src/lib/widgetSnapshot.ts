@@ -142,6 +142,40 @@ export function serializeWidgetSnapshot(snapshot: WidgetSnapshot): string {
   return JSON.stringify(snapshot);
 }
 
+export type WidgetPayload = {
+  /** Full JSON handed to the native bridge. */
+  json: string;
+  /** The same payload without `updatedAt`, which differs on every build and is not displayed. */
+  dedupeKey: string;
+};
+
+export function buildWidgetPayload(snapshot: WidgetSnapshot): WidgetPayload {
+  return {
+    json: serializeWidgetSnapshot(snapshot),
+    dedupeKey: JSON.stringify({ ...snapshot, updatedAt: undefined }),
+  };
+}
+
+/** The home-screen widget and the Live Activity are delivered separately, so each has its own last payload. */
+export type WidgetChannel = "widget" | "liveActivity";
+
+const lastDelivered = new Map<WidgetChannel, string>();
+
+export function isWidgetPayloadDelivered(channel: WidgetChannel, payload: WidgetPayload): boolean {
+  return lastDelivered.get(channel) === payload.dedupeKey;
+}
+
+/** Call only after the native bridge accepted the payload, so failed deliveries are retried. */
+export function markWidgetPayloadDelivered(channel: WidgetChannel, payload: WidgetPayload): void {
+  lastDelivered.set(channel, payload.dedupeKey);
+}
+
+/** Forgets the last delivered payload for one channel, or for all of them (tests). */
+export function resetWidgetPayloadCache(channel?: WidgetChannel): void {
+  if (channel) lastDelivered.delete(channel);
+  else lastDelivered.clear();
+}
+
 export function parseWidgetScanParam(scan: string | string[] | undefined): boolean {
   const raw = Array.isArray(scan) ? scan[0] : scan;
   if (!raw) return false;
