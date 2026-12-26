@@ -1,8 +1,22 @@
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
-import type { Client } from "@libsql/client";
+import type { Client, InStatement, ResultSet, TransactionMode } from "@libsql/client";
+import {
+  computeDynamicTdee,
+  computeDynamicTdeeHistory,
+  computeMacroCompliance,
+  shiftDateKey,
+  sumMacros,
+  SYNC_SCHEMA_VERSION,
+  type BodyFatEntry,
+  type DailyTargets,
+  type FoodEntry,
+  type GoalPlan,
+  type LeanBodyMassEntry,
+  type WeightEntry,
+} from "@diana/contracts";
 import { bindGoogleAccountAndCreateSession } from "./authDb";
 import { handleMcpRpc, MCP_TOOLS } from "./mcpServer";
-import { createSyncDbClient } from "./syncDb";
+import { applySyncPush, createSyncDbClient, ensureSyncSchema } from "./syncDb";
 
 describe("Diana MCP server", () => {
   let client: Client;
@@ -213,5 +227,388 @@ describe("Diana MCP server", () => {
       { mode: "session", ownerId: "bound-owner-1" },
     );
     expect((crossSessionRes?.result as { isError: boolean }).isError).toBe(true);
+  });
+
+  it("produces exact parity with full-dataset analytics and dramatically reduces rows read and DB round-trips", async () => {
+    const ownerId = "parity-owner";
+    const todayKey = "2026-12-25";
+    const nowIso = "2026-12-25T10:30:00.000Z";
+    const auth = { mode: "session" as const, ownerId };
+
+    // Build a realistic multi-month dataset (200 days: 600 food entries, 100 weight entries,
+    // body fat, lean mass, settings, preferences with dayFlags, plus tombstones and a NULL date_key row).
+    const allFoodEntries: FoodEntry[] = [];
+    const allWeightEntries: WeightEntry[] = [];
+    const allBodyFatEntries: BodyFatEntry[] = [];
+    const allLeanMassEntries: LeanBodyMassEntry[] = [];
+
+    type PushRecord = Parameters<typeof applySyncPush>[1]["records"][number];
+    const pushRecords: PushRecord[] = [];
+
+    for (let dayOffset = -199; dayOffset <= 0; dayOffset += 1) {
+      const date = shiftDateKey(todayKey, dayOffset);
+      for (let meal = 0; meal < 3; meal += 1) {
+        const id = `food-${dayOffset}-${meal}`;
+        const hour = (8 + meal * 5) as FoodEntry["hour"];
+        const entry: FoodEntry = {
+          id,
+          date,
+          hour,
+          foodId: `staple-${meal}`,
+          name: `Meal ${meal}`,
+          source: "polish-staples",
+          servingId: "g100",
+          servingLabel: "100 g",
+          servingGrams: 100,
+          amount: 1,
+          totalGrams: 100,
+          kcal: 650 + meal * 100,
+          protein: 45 + meal * 5,
+          fat: 20 + meal * 2,
+          carbs: 70 + meal * 10,
+          status: dayOffset === 0 && meal === 2 ? "planned" : "eaten",
+          loggedAt: `${date}T${String(hour).padStart(2, "0")}:00:00.000Z`,
+        };
+        allFoodEntries.push(entry);
+        pushRecords.push({
+          mutationId: `mut-${id}`,
+          ownerId,
+          entityType: "food_entry",
+          recordId: id,
+          op: "upsert",
+          updatedAt: nowIso,
+          // Deliberately leave dateKey omitted on one today entry to test `date_key IS NULL` fallback
+          ...(dayOffset === 0 && meal === 0 ? {} : { dateKey: date }),
+          payload: entry as unknown as Record<string, unknown>,
+        });
+      }
+    }
+
+    // Add a food entry on today that is subsequently deleted (tombstone must not reappear)
+    const deletedFoodId = "food-deleted-today";
+    const deletedFood: FoodEntry = {
+      id: deletedFoodId,
+      date: todayKey,
+      hour: 12,
+      foodId: "staple-del",
+      name: "Deleted Meal",
+      source: "quick-add",
+      servingId: "serving",
+      servingLabel: "Quick Add",
+      servingGrams: 1,
+      amount: 1,
+      totalGrams: 1,
+      kcal: 999,
+      protein: 50,
+      fat: 30,
+      carbs: 100,
+      status: "eaten",
+      loggedAt: `${todayKey}T12:00:00.000Z`,
+    };
+    pushRecords.push({
+      mutationId: "mut-del-upsert",
+      ownerId,
+      entityType: "food_entry",
+      recordId: deletedFoodId,
+      op: "upsert",
+      updatedAt: "2026-12-25T09:00:00.000Z",
+      dateKey: todayKey,
+      payload: deletedFood as unknown as Record<string, unknown>,
+    });
+
+    // 100 weight entries spanning 200 days (every 2 days) so 7d EMA warmup depends on early history
+    for (let i = 0; i < 100; i += 1) {
+      const dayOffset = -(198 - i * 2);
+      const date = shiftDateKey(todayKey, dayOffset);
+      const id = `weight-${i}`;
+      const entry: WeightEntry = {
+        id,
+        date,
+        recordedAt: `${date}T07:00:00.000Z`,
+        weightKg: Math.round((86 - i * 0.05 + Math.sin(i) * 0.25) * 100) / 100,
+        source: "manual",
+      };
+      allWeightEntries.push(entry);
+      pushRecords.push({
+        mutationId: `mut-${id}`,
+        ownerId,
+        entityType: "weight_entry",
+        recordId: id,
+        op: "upsert",
+        updatedAt: nowIso,
+        dateKey: date,
+        payload: entry as unknown as Record<string, unknown>,
+      });
+    }
+
+    // Body fat and lean body mass entries
+    for (let i = 0; i < 10; i += 1) {
+      const date = shiftDateKey(todayKey, -i * 5);
+      const bf: BodyFatEntry = {
+        id: `bf-${i}`,
+        date,
+        recordedAt: `${date}T07:05:00.000Z`,
+        percentage: 18 - i * 0.1,
+        source: "health-connect",
+      };
+      const lbm: LeanBodyMassEntry = {
+        id: `lbm-${i}`,
+        date,
+        recordedAt: `${date}T07:05:00.000Z`,
+        massKg: 66 + i * 0.05,
+        source: "health-connect",
+      };
+      allBodyFatEntries.push(bf);
+      allLeanMassEntries.push(lbm);
+      pushRecords.push(
+        {
+          mutationId: `mut-${bf.id}`,
+          ownerId,
+          entityType: "body_fat_entry",
+          recordId: bf.id,
+          op: "upsert",
+          updatedAt: nowIso,
+          dateKey: date,
+          payload: bf as unknown as Record<string, unknown>,
+        },
+        {
+          mutationId: `mut-${lbm.id}`,
+          ownerId,
+          entityType: "lean_body_mass_entry",
+          recordId: lbm.id,
+          op: "upsert",
+          updatedAt: nowIso,
+          dateKey: date,
+          payload: lbm as unknown as Record<string, unknown>,
+        },
+      );
+    }
+
+    const targets: DailyTargets = { kcal: 2300, protein: 165, fat: 70, carbs: 245 };
+    const goalPlan: GoalPlan = {
+      currentWeightKg: 81.0,
+      targetWeightKg: 77.0,
+      targetDate: shiftDateKey(todayKey, 80),
+      priority: "high-protein",
+      activityLevel: "moderate",
+      estimatedMaintenanceKcal: 2650,
+      weeklyRateKg: -0.35,
+      dailyDeltaKcal: -385,
+      plannedTargets: targets,
+      updatedAt: nowIso,
+    };
+
+    pushRecords.push(
+      {
+        mutationId: "mut-targets",
+        ownerId,
+        entityType: "daily_targets",
+        recordId: "singleton",
+        op: "upsert",
+        updatedAt: nowIso,
+        payload: targets as unknown as Record<string, unknown>,
+      },
+      {
+        mutationId: "mut-goal",
+        ownerId,
+        entityType: "goal_plan",
+        recordId: "singleton",
+        op: "upsert",
+        updatedAt: nowIso,
+        payload: goalPlan as unknown as Record<string, unknown>,
+      },
+      {
+        mutationId: "mut-prefs",
+        ownerId,
+        entityType: "preferences",
+        recordId: "singleton",
+        op: "upsert",
+        updatedAt: nowIso,
+        payload: {
+          timelineStartHour: 6,
+          timelineEndHour: 22,
+          dayFlags: { [shiftDateKey(todayKey, -1)]: "partial" },
+        },
+      },
+    );
+
+    for (let i = 0; i < pushRecords.length; i += 100) {
+      await applySyncPush(client, {
+        schemaVersion: SYNC_SCHEMA_VERSION,
+        ownerId,
+        deviceId: "test-device",
+        platform: "ios",
+        records: pushRecords.slice(i, i + 100),
+      });
+    }
+
+    // Delete the tombstone record in a subsequent push
+    await applySyncPush(client, {
+      schemaVersion: SYNC_SCHEMA_VERSION,
+      ownerId,
+      deviceId: "test-device",
+      platform: "ios",
+      records: [
+        {
+          mutationId: "mut-del-tombstone",
+          ownerId,
+          entityType: "food_entry",
+          recordId: deletedFoodId,
+          op: "delete",
+          updatedAt: "2026-12-25T10:00:00.000Z",
+        },
+      ],
+    });
+
+    // Sort reference arrays identically to the old full-dataset loader
+    allFoodEntries.sort(
+      (a, b) => a.date.localeCompare(b.date) || a.hour - b.hour || a.loggedAt.localeCompare(b.loggedAt),
+    );
+    allWeightEntries.sort((a, b) => a.date.localeCompare(b.date));
+    allBodyFatEntries.sort((a, b) => a.date.localeCompare(b.date));
+    allLeanMassEntries.sort((a, b) => a.date.localeCompare(b.date));
+
+    // Instrument client to measure DB round-trips and rows read per tool
+    const metrics = { roundTrips: 0, rowsRead: 0 };
+    const meteredClient = new Proxy(client, {
+      get(target, prop, receiver) {
+        if (prop === "execute") {
+          return async (stmt: InStatement): Promise<ResultSet> => {
+            const res = await target.execute(stmt);
+            metrics.roundTrips += 1;
+            metrics.rowsRead += res.rows.length;
+            return res;
+          };
+        }
+        if (prop === "batch") {
+          return async (stmts: InStatement[], mode?: TransactionMode): Promise<ResultSet[]> => {
+            const results = await target.batch(stmts, mode);
+            metrics.roundTrips += 1;
+            for (const r of results) metrics.rowsRead += r.rows.length;
+            return results;
+          };
+        }
+        const value = Reflect.get(target, prop, receiver);
+        return typeof value === "function" ? value.bind(target) : value;
+      },
+    });
+    await ensureSyncSchema(meteredClient);
+
+    const callTool = async <T>(name: string, args: Record<string, unknown>) => {
+      metrics.roundTrips = 0;
+      metrics.rowsRead = 0;
+      const res = await handleMcpRpc(
+        meteredClient,
+        "sqlite",
+        { jsonrpc: "2.0", id: 1, method: "tools/call", params: { name, arguments: args } },
+        fixedNow,
+        auth,
+      );
+      const result = res?.result as { isError: boolean; structuredContent: T };
+      expect(result.isError).toBe(false);
+      return {
+        data: result.structuredContent,
+        roundTrips: metrics.roundTrips,
+        rowsRead: metrics.rowsRead,
+      };
+    };
+
+    // 1. get_goal_plan: 1 round-trip, 2 rows (daily_targets + goal_plan)
+    const goalRes = await callTool<{ ownerId: string; targets: DailyTargets; goalPlan: GoalPlan | null }>(
+      "get_goal_plan",
+      {},
+    );
+    expect(goalRes.roundTrips).toBe(1);
+    expect(goalRes.rowsRead).toBe(2);
+    expect(goalRes.data).toEqual({ ownerId, targets, goalPlan });
+
+    // 2. get_day_summary: 1 round-trip, only today's 3 entries (incl. NULL date_key) + daily_targets, no tombstone
+    const todayEntries = allFoodEntries.filter((e) => e.date === todayKey);
+    const dayRes = await callTool<{
+      ownerId: string;
+      date: string;
+      targets: DailyTargets;
+      eaten: ReturnType<typeof sumMacros>;
+      planned: ReturnType<typeof sumMacros>;
+      remainingKcal: number;
+      entryCount: number;
+      entries: Array<{ id: string }>;
+    }>("get_day_summary", { date: todayKey });
+    expect(dayRes.roundTrips).toBe(1);
+    expect(dayRes.rowsRead).toBe(4); // 3 today food entries + 1 daily_targets
+    expect(dayRes.data.entryCount).toBe(3);
+    expect(dayRes.data.entries.map((e) => e.id)).toEqual(todayEntries.map((e) => e.id));
+    expect(dayRes.data.eaten).toEqual(sumMacros(todayEntries.filter((e) => e.status !== "planned")));
+    expect(dayRes.data.planned).toEqual(sumMacros(todayEntries.filter((e) => e.status === "planned")));
+
+    // 3. get_food_log (7d): 1 round-trip, only 21 food rows (7 days * 3 meals)
+    const dateFrom7 = shiftDateKey(todayKey, -6);
+    const logRes = await callTool<{
+      ownerId: string;
+      dateFrom: string;
+      dateTo: string;
+      count: number;
+      entries: FoodEntry[];
+    }>("get_food_log", { dateFrom: dateFrom7, dateTo: todayKey });
+    const expectedLog = allFoodEntries.filter((e) => e.date >= dateFrom7 && e.date <= todayKey);
+    expect(logRes.roundTrips).toBe(1);
+    expect(logRes.rowsRead).toBe(expectedLog.length);
+    expect(logRes.data.entries).toEqual(expectedLog);
+
+    // 4. get_macro_compliance (7d): 1 round-trip, exact parity with full-dataset computeMacroCompliance
+    const comp7Res = await callTool<{
+      ownerId: string;
+      date: string;
+      compliance: ReturnType<typeof computeMacroCompliance>;
+    }>("get_macro_compliance", { windowDays: 7, date: todayKey });
+    expect(comp7Res.roundTrips).toBe(1);
+    expect(comp7Res.rowsRead).toBeLessThan(40); // ~10 days * 3 meals + 1 daily_targets
+    expect(comp7Res.data.compliance).toEqual(computeMacroCompliance(allFoodEntries, targets, todayKey, 7));
+
+    // 5. get_weight_and_body_composition (30d): 1 round-trip, skips all 600 food entries
+    const cutoff30 = shiftDateKey(todayKey, -29);
+    const bodyRes = await callTool<{
+      ownerId: string;
+      days: number;
+      latestWeight: WeightEntry | null;
+      latestBodyFat: BodyFatEntry | null;
+      latestLeanBodyMass: LeanBodyMassEntry | null;
+      weightEntries: WeightEntry[];
+      bodyFatEntries: BodyFatEntry[];
+      leanBodyMassEntries: LeanBodyMassEntry[];
+    }>("get_weight_and_body_composition", { days: 30 });
+    expect(bodyRes.roundTrips).toBe(1);
+    expect(bodyRes.rowsRead).toBe(allWeightEntries.length + allBodyFatEntries.length + allLeanMassEntries.length);
+    expect(bodyRes.data.weightEntries).toEqual(allWeightEntries.filter((w) => w.date >= cutoff30));
+    expect(bodyRes.data.bodyFatEntries).toEqual(allBodyFatEntries.filter((b) => b.date >= cutoff30));
+    expect(bodyRes.data.leanBodyMassEntries).toEqual(allLeanMassEntries.filter((m) => m.date >= cutoff30));
+
+    // 6. get_dynamic_tdee: 1 round-trip, exact EMA warmup & history parity with full-dataset computation
+    const tdeeRes = await callTool<{
+      ownerId: string;
+      date: string;
+      estimate: ReturnType<typeof computeDynamicTdee>;
+      history: ReturnType<typeof computeDynamicTdeeHistory>;
+    }>("get_dynamic_tdee", { date: todayKey });
+    const expectedEstimate = computeDynamicTdee({
+      entries: allFoodEntries,
+      weightEntries: allWeightEntries,
+      todayKey,
+      goalPlan,
+      targets,
+    });
+    const expectedHistory = computeDynamicTdeeHistory({
+      entries: allFoodEntries,
+      weightEntries: allWeightEntries,
+      todayKey,
+      goalPlan,
+      targets,
+      maxDays: 90,
+    });
+    expect(tdeeRes.roundTrips).toBe(1);
+    // 126 days * 3 food entries (378) + 100 weights + 2 settings = 480 << 724 total rows
+    expect(tdeeRes.rowsRead).toBeLessThan(allFoodEntries.length);
+    expect(tdeeRes.data.estimate).toEqual(expectedEstimate);
+    expect(tdeeRes.data.history).toEqual(expectedHistory);
   });
 });

@@ -1,5 +1,5 @@
 import crypto from "node:crypto";
-import type { Client } from "@libsql/client";
+import type { Client, InStatement, InValue } from "@libsql/client";
 import {
   BodyFatEntrySchema,
   computeDynamicTdee,
@@ -26,11 +26,12 @@ import {
   type GoalPlan,
   type Hour,
   type LeanBodyMassEntry,
+  type SyncEntityType,
   type WeightEntry,
 } from "@diana/contracts";
 import { isOwnerBound } from "./authDb";
 import { searchSqliteFoods } from "./sqliteFoods";
-import { applySyncPush, ensureSyncSchema, getSyncStatus, pullSyncRecords, type SyncDbDriver } from "./syncDb";
+import { applySyncPush, ensureSyncSchema, getSyncStatus, type SyncDbDriver } from "./syncDb";
 
 const MCP_PROTOCOL_VERSION = "2025-03-26";
 const SERVER_INFO = {
@@ -296,9 +297,68 @@ async function resolveOwnerId(client: Client, explicit: unknown, auth: McpAuthCo
   return resolved;
 }
 
-async function loadOwnerDataset(client: Client, ownerId: string): Promise<OwnerDataset> {
-  let sinceSeq = 0;
-  let hasMore = true;
+type EntityQuerySpec = {
+  entityType: SyncEntityType;
+  /** Exact date match: `(date_key = ? OR date_key IS NULL)`. */
+  dateEquals?: DateKey;
+  /** Inclusive lower bound on `date_key` (always includes `date_key IS NULL`). */
+  dateFrom?: DateKey;
+  /** Inclusive upper bound on `date_key` (always includes `date_key IS NULL`). */
+  dateTo?: DateKey;
+  /** Preserve `server_seq ASC` ordering so later upserts win for singleton records. */
+  orderByServerSeq?: boolean;
+};
+
+function buildTargetedEntityStatement(ownerId: string, spec: EntityQuerySpec): InStatement {
+  const conditions: string[] = ["owner_id = ?", "entity_type = ?", "op = 'upsert'", "payload_json IS NOT NULL"];
+  const args: InValue[] = [ownerId, spec.entityType];
+
+  if (spec.dateEquals !== undefined) {
+    conditions.push("(date_key = ? OR date_key IS NULL)");
+    args.push(spec.dateEquals);
+  } else if (spec.dateFrom !== undefined && spec.dateTo !== undefined) {
+    conditions.push("(date_key IS NULL OR (date_key >= ? AND date_key <= ?))");
+    args.push(spec.dateFrom, spec.dateTo);
+  } else if (spec.dateFrom !== undefined) {
+    conditions.push("(date_key IS NULL OR date_key >= ?)");
+    args.push(spec.dateFrom);
+  } else if (spec.dateTo !== undefined) {
+    conditions.push("(date_key IS NULL OR date_key <= ?)");
+    args.push(spec.dateTo);
+  }
+
+  const orderClause = spec.orderByServerSeq ? " ORDER BY server_seq ASC" : "";
+  return {
+    sql: `SELECT entity_type, payload_json FROM sync_records WHERE ${conditions.join(" AND ")}${orderClause}`,
+    args,
+  };
+}
+
+function parsePayloadJson(raw: unknown): Record<string, unknown> | null {
+  if (typeof raw !== "string") return null;
+  try {
+    const parsed: unknown = JSON.parse(raw);
+    if (parsed !== null && typeof parsed === "object" && !Array.isArray(parsed)) {
+      return parsed as Record<string, unknown>;
+    }
+    return null;
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * Loads only the requested entity slices for an owner in a single read-only batch round-trip.
+ * Safe against tombstones because `sync_records` stores one latest row per `(owner_id, entity_type, record_id)`
+ * where deletes overwrite upserts in place with `op = 'delete'`.
+ */
+async function loadTargetedOwnerData(
+  client: Client,
+  ownerId: string,
+  specs: readonly EntityQuerySpec[],
+): Promise<OwnerDataset> {
+  await ensureSyncSchema(client);
+
   const entries: FoodEntry[] = [];
   const weightEntries: WeightEntry[] = [];
   const bodyFatEntries: BodyFatEntry[] = [];
@@ -306,52 +366,51 @@ async function loadOwnerDataset(client: Client, ownerId: string): Promise<OwnerD
   let targets: DailyTargets = { ...DEFAULT_DAILY_TARGETS };
   let goalPlan: GoalPlan | undefined;
 
-  while (hasMore) {
-    const page = await pullSyncRecords(client, { ownerId, sinceSeq, limit: 1000 });
-    for (const rec of page.records) {
-      if (rec.op === "delete" || !rec.payload) continue;
-      switch (rec.entityType) {
-        case "food_entry": {
-          const parsed = FoodEntrySchema.safeParse(rec.payload);
-          if (parsed.success) entries.push(parsed.data);
-          break;
+  if (specs.length > 0) {
+    const statements = specs.map((spec) => buildTargetedEntityStatement(ownerId, spec));
+    const results = await client.batch(statements, "read");
+
+    for (const res of results) {
+      for (const row of res.rows) {
+        const entityType = String(row.entity_type);
+        const payload = parsePayloadJson(row.payload_json);
+        if (!payload) continue;
+
+        switch (entityType) {
+          case "food_entry": {
+            const parsed = FoodEntrySchema.safeParse(payload);
+            if (parsed.success) entries.push(parsed.data);
+            break;
+          }
+          case "weight_entry": {
+            const parsed = WeightEntrySchema.safeParse(payload);
+            if (parsed.success) weightEntries.push(parsed.data);
+            break;
+          }
+          case "body_fat_entry": {
+            const parsed = BodyFatEntrySchema.safeParse(payload);
+            if (parsed.success) bodyFatEntries.push(parsed.data);
+            break;
+          }
+          case "lean_body_mass_entry": {
+            const parsed = LeanBodyMassEntrySchema.safeParse(payload);
+            if (parsed.success) leanBodyMassEntries.push(parsed.data);
+            break;
+          }
+          case "daily_targets": {
+            const parsed = DailyTargetsSchema.safeParse(payload);
+            if (parsed.success) targets = parsed.data;
+            break;
+          }
+          case "goal_plan": {
+            const parsed = GoalPlanSchema.safeParse(payload);
+            if (parsed.success) goalPlan = parsed.data;
+            break;
+          }
+          default:
+            break;
         }
-        case "weight_entry": {
-          const parsed = WeightEntrySchema.safeParse(rec.payload);
-          if (parsed.success) weightEntries.push(parsed.data);
-          break;
-        }
-        case "body_fat_entry": {
-          const parsed = BodyFatEntrySchema.safeParse(rec.payload);
-          if (parsed.success) bodyFatEntries.push(parsed.data);
-          break;
-        }
-        case "lean_body_mass_entry": {
-          const parsed = LeanBodyMassEntrySchema.safeParse(rec.payload);
-          if (parsed.success) leanBodyMassEntries.push(parsed.data);
-          break;
-        }
-        case "daily_targets": {
-          const parsed = DailyTargetsSchema.safeParse(rec.payload);
-          if (parsed.success) targets = parsed.data;
-          break;
-        }
-        case "goal_plan": {
-          const parsed = GoalPlanSchema.safeParse(rec.payload);
-          if (parsed.success) goalPlan = parsed.data;
-          break;
-        }
-        case "saved_meal":
-        case "custom_food":
-        case "preferences":
-          break;
       }
-    }
-    const lastRec = page.records[page.records.length - 1];
-    if (!page.hasMore || !lastRec || lastRec.serverSeq <= sinceSeq) {
-      hasMore = false;
-    } else {
-      sinceSeq = lastRec.serverSeq;
     }
   }
 
@@ -427,7 +486,10 @@ async function executeTool(
     case "get_day_summary": {
       const ownerId = await resolveOwnerId(client, args.ownerId, auth);
       const date = asDateKey(args.date, todayKey);
-      const data = await loadOwnerDataset(client, ownerId);
+      const data = await loadTargetedOwnerData(client, ownerId, [
+        { entityType: "food_entry", dateEquals: date },
+        { entityType: "daily_targets", orderByServerSeq: true },
+      ]);
       const dayEntries = data.entries.filter((e) => e.date === date);
       const eatenEntries = dayEntries.filter((e) => e.status !== "planned");
       const plannedEntries = dayEntries.filter((e) => e.status === "planned");
@@ -460,7 +522,7 @@ async function executeTool(
       const ownerId = await resolveOwnerId(client, args.ownerId, auth);
       const dateTo = asDateKey(args.dateTo, todayKey);
       const dateFrom = asDateKey(args.dateFrom, shiftDateKey(dateTo, -6));
-      const data = await loadOwnerDataset(client, ownerId);
+      const data = await loadTargetedOwnerData(client, ownerId, [{ entityType: "food_entry", dateFrom, dateTo }]);
       const filtered = data.entries.filter((e) => e.date >= dateFrom && e.date <= dateTo);
       return {
         ownerId,
@@ -475,7 +537,11 @@ async function executeTool(
       const ownerId = await resolveOwnerId(client, args.ownerId, auth);
       const days = Math.max(1, Math.min(365, Math.floor(asNonNegNumber(args.days, 30)) || 30));
       const cutoff = shiftDateKey(todayKey, -(days - 1));
-      const data = await loadOwnerDataset(client, ownerId);
+      const data = await loadTargetedOwnerData(client, ownerId, [
+        { entityType: "weight_entry" },
+        { entityType: "body_fat_entry" },
+        { entityType: "lean_body_mass_entry" },
+      ]);
       const weights = data.weightEntries.filter((w) => w.date >= cutoff);
       const bodyFat = data.bodyFatEntries.filter((b) => b.date >= cutoff);
       const leanMass = data.leanBodyMassEntries.filter((m) => m.date >= cutoff);
@@ -494,7 +560,13 @@ async function executeTool(
     case "get_dynamic_tdee": {
       const ownerId = await resolveOwnerId(client, args.ownerId, auth);
       const date = asDateKey(args.date, todayKey);
-      const data = await loadOwnerDataset(client, ownerId);
+      const foodFrom = shiftDateKey(date, -125);
+      const data = await loadTargetedOwnerData(client, ownerId, [
+        { entityType: "food_entry", dateFrom: foodFrom, dateTo: date },
+        { entityType: "weight_entry", dateTo: date },
+        { entityType: "goal_plan", orderByServerSeq: true },
+        { entityType: "daily_targets", orderByServerSeq: true },
+      ]);
       const estimate = computeDynamicTdee({
         entries: data.entries,
         weightEntries: data.weightEntries,
@@ -517,7 +589,11 @@ async function executeTool(
       const ownerId = await resolveOwnerId(client, args.ownerId, auth);
       const date = asDateKey(args.date, todayKey);
       const windowDays: 7 | 30 = args.windowDays === 30 ? 30 : 7;
-      const data = await loadOwnerDataset(client, ownerId);
+      const foodFrom = shiftDateKey(date, -(windowDays + 2));
+      const data = await loadTargetedOwnerData(client, ownerId, [
+        { entityType: "food_entry", dateFrom: foodFrom, dateTo: date },
+        { entityType: "daily_targets", orderByServerSeq: true },
+      ]);
       return {
         ownerId,
         date,
@@ -527,7 +603,10 @@ async function executeTool(
 
     case "get_goal_plan": {
       const ownerId = await resolveOwnerId(client, args.ownerId, auth);
-      const data = await loadOwnerDataset(client, ownerId);
+      const data = await loadTargetedOwnerData(client, ownerId, [
+        { entityType: "daily_targets", orderByServerSeq: true },
+        { entityType: "goal_plan", orderByServerSeq: true },
+      ]);
       return {
         ownerId,
         targets: data.targets,
