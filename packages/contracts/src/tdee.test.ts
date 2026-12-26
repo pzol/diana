@@ -1,9 +1,10 @@
 import assert from "node:assert/strict";
 import { describe, test } from "node:test";
-import { computeGoalPlan } from "./goalPlanner";
+import * as fc from "fast-check";
+import { computeGoalPlan, daysBetweenDateKeys } from "./goalPlanner";
 import { shiftDateKey } from "./nutrition";
-import type { DateKey, FoodEntry, WeightEntry } from "./schemas";
-import { computeDynamicTdee, computeDynamicTdeeHistory } from "./tdee";
+import type { DateKey, DayLogFlag, FoodEntry, GoalPlan, WeightEntry } from "./schemas";
+import { computeDynamicTdee, computeDynamicTdeeHistory, type DynamicTdeeHistory } from "./tdee";
 
 function makeEntry(date: DateKey, kcal: number, status: "eaten" | "planned" = "eaten"): FoodEntry {
   return {
@@ -238,5 +239,168 @@ describe("computeDynamicTdee", () => {
     assert.equal(withFlags.excludedPartialDays, 1);
     assert.equal(withFlags.fastingDays, 1);
     assert.equal(withFlags.avgIntakeKcal, Math.round((12 * 2400) / 13));
+  });
+});
+
+type HistoryInput = Parameters<typeof computeDynamicTdeeHistory>[0];
+
+/**
+ * Reference history: re-estimates every day from the raw entries, then applies the same dedupe, EMA and
+ * summary steps. Days before the first possible window are never "ready", so it can scan all `maxDays`.
+ */
+function referenceHistory(input: HistoryInput): DynamicTdeeHistory {
+  const { todayKey, maxDays = 180 } = input;
+  const points: DynamicTdeeHistory["points"] = [];
+  let signature = "";
+  let ema = 0;
+  for (let offset = -(maxDays - 1); offset <= 0; offset += 1) {
+    const date = shiftDateKey(todayKey, offset);
+    const est = computeDynamicTdee({ ...input, todayKey: date });
+    if (est.status !== "ready") continue;
+    const next = [est.windowStartDate, est.windowEndDate, est.estimatedTdeeKcal, est.avgIntakeKcal].join("|");
+    if (next === signature && date !== todayKey) continue;
+    signature = next;
+    const prev = points.at(-1);
+    if (prev) {
+      const alpha = 1 - Math.pow(1 - 2 / 8, daysBetweenDateKeys(prev.date, date));
+      ema = alpha * est.estimatedTdeeKcal + (1 - alpha) * ema;
+    } else {
+      ema = est.estimatedTdeeKcal;
+    }
+    points.push({
+      date,
+      estimatedTdeeKcal: est.estimatedTdeeKcal,
+      avgIntakeKcal: est.avgIntakeKcal,
+      impliedDailyBalanceKcal: est.impliedDailyBalanceKcal,
+      confidence: est.confidence,
+      trendTdeeKcal: Math.round(ema),
+    });
+  }
+
+  const latest = points.at(-1);
+  if (!latest) {
+    return {
+      points: [],
+      latestTdeeKcal: null,
+      latestTrendKcal: null,
+      delta7dKcal: null,
+      minTdeeKcal: null,
+      maxTdeeKcal: null,
+      avgTdeeKcal: null,
+    };
+  }
+  // Closest point to 7 days before the latest, within 3-10 days; ties go to the more recent one.
+  const [ref] = points
+    .map((point) => ({ point, daysAgo: daysBetweenDateKeys(point.date, latest.date) }))
+    .filter(({ daysAgo }) => daysAgo >= 3 && daysAgo <= 10)
+    .sort((a, b) => Math.abs(a.daysAgo - 7) - Math.abs(b.daysAgo - 7) || a.daysAgo - b.daysAgo);
+  const tdees = points.map((point) => point.estimatedTdeeKcal);
+  return {
+    points,
+    latestTdeeKcal: latest.estimatedTdeeKcal,
+    latestTrendKcal: latest.trendTdeeKcal,
+    delta7dKcal: ref ? latest.trendTdeeKcal - ref.point.trendTdeeKcal : null,
+    minTdeeKcal: Math.min(...tdees),
+    maxTdeeKcal: Math.max(...tdees),
+    avgTdeeKcal: Math.round(tdees.reduce((sum, kcal) => sum + kcal, 0) / tdees.length),
+  };
+}
+
+function makeGoalPlan(todayKey: DateKey, targetDate: DateKey): GoalPlan {
+  const plan = computeGoalPlan({
+    currentWeightKg: 82,
+    targetWeightKg: 76,
+    targetDate: shiftDateKey(todayKey, 60),
+    todayKey,
+    priority: "high-protein",
+    activityLevel: "moderate",
+  });
+  return { ...plan, targetDate };
+}
+
+describe("computeDynamicTdeeHistory matches day-by-day recomputation", () => {
+  const start: DateKey = "2026-07-01";
+
+  test("on a five-month log with sparse weigh-ins, a long gap, day flags and a goal plan", () => {
+    const todayKey = shiftDateKey(start, 150);
+    const entries: FoodEntry[] = [];
+    const weightEntries: WeightEntry[] = [];
+    const dayFlags: Record<string, DayLogFlag> = {};
+    for (let i = 0; i <= 150; i += 1) {
+      const date = shiftDateKey(start, i);
+      entries.push(makeEntry(date, 900 + (i % 5) * 40), makeEntry(date, 1100 + (i % 7) * 30));
+      if (i % 4 === 0 && (i < 60 || i > 100)) weightEntries.push(makeWeight(date, 84 - i * 0.03 + (i % 3) * 0.2));
+      if (i % 17 === 0) dayFlags[date] = "partial";
+      if (i % 23 === 0) dayFlags[date] = "fasting";
+    }
+    const input = { entries, weightEntries, todayKey, dayFlags, goalPlan: makeGoalPlan(todayKey, "2027-02-01") };
+
+    const history = computeDynamicTdeeHistory(input);
+
+    assert.ok(history.points.length > 15);
+    assert.deepStrictEqual(history, referenceHistory(input));
+  });
+
+  test("on generated multi-month logs", () => {
+    const dayArb = fc.record({
+      meals: fc.array(
+        fc.record({
+          kcal: fc.integer({ min: 0, max: 1800 }),
+          status: fc.constantFrom("eaten" as const, "eaten" as const, "eaten" as const, "planned" as const),
+        }),
+        { maxLength: 4 },
+      ),
+      weighsIn: fc.integer({ min: 0, max: 99 }),
+      // Values outside 20-400 kg are rejected by the trend series.
+      weights: fc.array(
+        fc.record({
+          kg: fc.oneof(
+            { weight: 12, arbitrary: fc.double({ min: 75, max: 85, noNaN: true }) },
+            { weight: 1, arbitrary: fc.constantFrom(5, 500) },
+          ),
+          hour: fc.integer({ min: 10, max: 20 }),
+        }),
+        { minLength: 1, maxLength: 2 },
+      ),
+      flag: fc.option(fc.constantFrom<DayLogFlag>("partial", "fasting"), { freq: 6 }),
+    });
+    let nonEmpty = 0;
+
+    fc.assert(
+      fc.property(
+        fc.array(dayArb, { minLength: 60, maxLength: 120 }),
+        fc.constantFrom(3, 10, 40, 100),
+        fc.integer({ min: 0, max: 10 }),
+        fc.integer({ min: 7, max: 150 }),
+        fc.option(fc.integer({ min: -30, max: 120 })),
+        (days, weighInPercent, futureDays, maxDays, goalOffset) => {
+          // The last `futureDays` days lie after today and must not affect any estimate.
+          const todayKey = shiftDateKey(start, days.length - 1 - futureDays);
+          const entries: FoodEntry[] = [];
+          const weightEntries: WeightEntry[] = [];
+          const dayFlags: Record<string, DayLogFlag> = {};
+          days.forEach((day, i) => {
+            const date = shiftDateKey(start, i);
+            for (const meal of day.meals) entries.push(makeEntry(date, meal.kcal, meal.status));
+            if (day.weighsIn < weighInPercent) {
+              for (const { kg, hour } of day.weights) {
+                weightEntries.push({ ...makeWeight(date, kg), recordedAt: `${date}T${hour}:00:00.000Z` });
+              }
+            }
+            if (day.flag) dayFlags[date] = day.flag;
+          });
+          const goalPlan = goalOffset === null ? undefined : makeGoalPlan(todayKey, shiftDateKey(todayKey, goalOffset));
+          // Storage order is not guaranteed to be chronological.
+          const input = { entries, weightEntries: weightEntries.reverse(), todayKey, dayFlags, goalPlan, maxDays };
+
+          const history = computeDynamicTdeeHistory(input);
+
+          if (history.points.length > 0) nonEmpty += 1;
+          assert.deepStrictEqual(history, referenceHistory(input));
+        },
+      ),
+      { numRuns: 40 },
+    );
+    assert.ok(nonEmpty > 0);
   });
 });
