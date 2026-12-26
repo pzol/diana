@@ -3,22 +3,22 @@
  * Parallel and diff-scoped quality gate runner for Diana.
  *
  * Replaces slow sequential `npm run format:check && npm run typecheck && npm run lint && npm run test`
- * chains by running independent workspace tasks concurrently and invoking local binaries directly
- * (avoiding repeated `npm` / `npx` process startup overhead).
+ * chains by running independent workspace tasks concurrently and invoking workspace-local binaries
+ * (falling back to root `node_modules/.bin`).
  *
  * Usage:
  *   npm run check                      # Full monorepo checks in parallel
- *   npm run check:changed              # Only touched files/workspaces in parallel
+ *   npm run check:changed              # Touched workspaces in parallel (uncommitted or branch diff vs origin/main)
  *   npm run check:changed -- --fix     # Format changed files first, then run changed checks
  */
 import { execFileSync, spawn } from "node:child_process";
 import { existsSync } from "node:fs";
-import { join, relative, resolve } from "node:path";
+import { join, resolve } from "node:path";
+import { pathToFileURL } from "node:url";
 
 const ROOT = resolve(import.meta.dirname, "..");
-const BIN = join(ROOT, "node_modules/.bin");
 const IS_WIN = process.platform === "win32";
-const WORKSPACES = [
+export const WORKSPACES = [
   {
     name: "@diana/contracts",
     dir: "packages/contracts",
@@ -29,11 +29,17 @@ const WORKSPACES = [
   { name: "@diana/mobile", dir: "apps/mobile", key: "mobile", testCmd: ["tsx", "--test", "src/**/*.test.ts"] },
 ];
 const FORMAT_EXT_RE = /\.(ts|tsx|js|mjs|cjs)$/i;
-const LINT_EXT_RE = /\.(ts|tsx|js|mjs|cjs)$/i;
-const WS_CONFIG_RE = /^(eslint\.config\.[^/]+|tsconfig\.json|package\.json)$/;
 
-function localBin(name) {
-  return join(BIN, IS_WIN ? `${name}.cmd` : name);
+/**
+ * Resolves a CLI binary from `<cwd>/node_modules/.bin` first so workspace-specific versions
+ * (e.g. TypeScript 6 in `@diana/mobile`, ESLint 10 in `@diana/api`) match `npm run --workspace`,
+ * falling back to root `node_modules/.bin`.
+ */
+export function localBin(name, cwd = ROOT, rootDir = ROOT, isWin = IS_WIN) {
+  const binName = isWin ? `${name}.cmd` : name;
+  const wsBin = join(cwd, "node_modules", ".bin", binName);
+  if (existsSync(wsBin)) return wsBin;
+  return join(rootDir, "node_modules", ".bin", binName);
 }
 
 function parseArgs(argv) {
@@ -43,14 +49,10 @@ function parseArgs(argv) {
   };
 }
 
-function listChangedFiles() {
-  const status = execFileSync("git", ["status", "--porcelain", "-z", "--untracked-files=all"], {
-    cwd: ROOT,
-    encoding: "utf8",
-  });
+export function parseGitStatusPorcelainZ(statusOutput, rootDir = ROOT) {
   const affectedPaths = new Set();
   const existingFiles = new Set();
-  const entries = status.split("\0");
+  const entries = statusOutput.split("\0");
   for (let i = 0; i < entries.length; i += 1) {
     const entry = entries[i];
     if (!entry || entry.length < 4) continue;
@@ -61,7 +63,7 @@ function listChangedFiles() {
       const oldPath = entries[++i];
       if (oldPath) affectedPaths.add(oldPath);
     }
-    if (!code.includes("D") && existsSync(join(ROOT, filePath))) {
+    if (!code.includes("D") && existsSync(join(rootDir, filePath))) {
       existingFiles.add(filePath);
     }
   }
@@ -69,6 +71,63 @@ function listChangedFiles() {
     affectedPaths: [...affectedPaths].sort(),
     existingFiles: [...existingFiles].sort(),
   };
+}
+
+export function parseGitDiffNameStatusZ(diffOutput, rootDir = ROOT) {
+  const affectedPaths = new Set();
+  const existingFiles = new Set();
+  const tokens = diffOutput.split("\0").filter((t) => t.length > 0);
+  for (let i = 0; i < tokens.length; i += 1) {
+    const status = tokens[i];
+    if (!status) continue;
+    const kind = status[0];
+    if (kind === "R" || kind === "C") {
+      const oldPath = tokens[++i];
+      const newPath = tokens[++i];
+      if (oldPath) affectedPaths.add(oldPath);
+      if (newPath) {
+        affectedPaths.add(newPath);
+        if (existsSync(join(rootDir, newPath))) existingFiles.add(newPath);
+      }
+    } else {
+      const filePath = tokens[++i];
+      if (!filePath) continue;
+      affectedPaths.add(filePath);
+      if (kind !== "D" && existsSync(join(rootDir, filePath))) {
+        existingFiles.add(filePath);
+      }
+    }
+  }
+  return {
+    affectedPaths: [...affectedPaths].sort(),
+    existingFiles: [...existingFiles].sort(),
+  };
+}
+
+function listChangedFiles() {
+  const status = execFileSync("git", ["status", "--porcelain", "-z", "--untracked-files=all"], {
+    cwd: ROOT,
+    encoding: "utf8",
+  });
+  const working = parseGitStatusPorcelainZ(status, ROOT);
+  if (working.affectedPaths.length > 0) return working;
+
+  // Clean working tree: fall back to committed changes on the current branch vs origin/main.
+  try {
+    const base = execFileSync("git", ["merge-base", "origin/main", "HEAD"], {
+      cwd: ROOT,
+      encoding: "utf8",
+      stdio: ["ignore", "pipe", "ignore"],
+    }).trim();
+    if (!base) return working;
+    const diff = execFileSync("git", ["diff", "--name-status", "-z", `${base}...HEAD`], {
+      cwd: ROOT,
+      encoding: "utf8",
+    });
+    return parseGitDiffNameStatusZ(diff, ROOT);
+  } catch {
+    return working;
+  }
 }
 
 function runTask(label, command, args, cwd = ROOT) {
@@ -104,19 +163,14 @@ function runTask(label, command, args, cwd = ROOT) {
   });
 }
 
-function determineScope(affectedPaths) {
+export function determineScope(affectedPaths) {
   const touchedWorkspaces = new Set();
-  const fullLintWorkspaces = new Set();
   let rootConfigChanged = false;
 
   for (const file of affectedPaths) {
     const ws = WORKSPACES.find((w) => file.startsWith(`${w.dir}/`));
     if (ws) {
       touchedWorkspaces.add(ws.key);
-      const rel = relative(ws.dir, file);
-      if (WS_CONFIG_RE.test(rel)) {
-        fullLintWorkspaces.add(ws.key);
-      }
     } else if (/^(package\.json|package-lock\.json|\.prettierrc|\.prettierignore)/.test(file)) {
       rootConfigChanged = true;
     }
@@ -125,7 +179,6 @@ function determineScope(affectedPaths) {
   if (rootConfigChanged) {
     for (const ws of WORKSPACES) {
       touchedWorkspaces.add(ws.key);
-      fullLintWorkspaces.add(ws.key);
     }
   } else if (touchedWorkspaces.has("contracts")) {
     // Both api and mobile import @diana/contracts directly.
@@ -133,7 +186,7 @@ function determineScope(affectedPaths) {
     touchedWorkspaces.add("mobile");
   }
 
-  return { touchedWorkspaces, fullLintWorkspaces, rootConfigChanged };
+  return { touchedWorkspaces, rootConfigChanged };
 }
 
 async function main() {
@@ -142,20 +195,17 @@ async function main() {
   const { affectedPaths, existingFiles } = changedOnly ? listChangedFiles() : { affectedPaths: [], existingFiles: [] };
 
   if (changedOnly && affectedPaths.length === 0) {
-    console.log("No changed files detected; skipping checks.");
+    console.log("No changed files detected (working tree or branch vs origin/main); skipping checks.");
     process.exit(0);
   }
 
-  const { touchedWorkspaces, fullLintWorkspaces } = changedOnly
+  const { touchedWorkspaces } = changedOnly
     ? determineScope(affectedPaths)
-    : {
-        touchedWorkspaces: new Set(WORKSPACES.map((w) => w.key)),
-        fullLintWorkspaces: new Set(WORKSPACES.map((w) => w.key)),
-      };
+    : { touchedWorkspaces: new Set(WORKSPACES.map((w) => w.key)) };
 
   const formatTargets = changedOnly ? existingFiles.filter((f) => FORMAT_EXT_RE.test(f)) : ["**/*.{ts,tsx,js,mjs,cjs}"];
 
-  const prettierBin = localBin("prettier");
+  const prettierBin = localBin("prettier", ROOT);
   if (fix && formatTargets.length > 0) {
     const fmt = await runTask("format (write)", prettierBin, ["--write", "--ignore-unknown", ...formatTargets]);
     console.log(`${fmt.ok ? "PASS" : "FAIL"}  ${fmt.label.padEnd(24)} ${(fmt.ms / 1000).toFixed(2)}s`);
@@ -175,21 +225,14 @@ async function main() {
     if (!touchedWorkspaces.has(ws.key)) continue;
     const wsCwd = join(ROOT, ws.dir);
 
-    tasks.push(runTask(`typecheck:${ws.key}`, localBin("tsc"), ["--noEmit"], wsCwd));
+    tasks.push(runTask(`typecheck:${ws.key}`, localBin("tsc", wsCwd), ["--noEmit"], wsCwd));
 
     const [testBin, ...testArgs] = ws.testCmd;
-    tasks.push(runTask(`test:${ws.key}`, localBin(testBin), testArgs, wsCwd));
+    tasks.push(runTask(`test:${ws.key}`, localBin(testBin, wsCwd), testArgs, wsCwd));
 
-    if (changedOnly && !fullLintWorkspaces.has(ws.key)) {
-      const wsLintFiles = existingFiles
-        .filter((f) => f.startsWith(`${ws.dir}/`) && LINT_EXT_RE.test(f))
-        .map((f) => relative(ws.dir, f));
-      if (wsLintFiles.length > 0) {
-        tasks.push(runTask(`lint:${ws.key} (${wsLintFiles.length}f)`, localBin("eslint"), wsLintFiles, wsCwd));
-      }
-    } else {
-      tasks.push(runTask(`lint:${ws.key}`, localBin("eslint"), ["."], wsCwd));
-    }
+    // Lint each affected workspace in full so cross-file type-aware rules
+    // (no-floating-promises, no-misused-promises, switch-exhaustiveness-check) are never missed.
+    tasks.push(runTask(`lint:${ws.key}`, localBin("eslint", wsCwd), ["."], wsCwd));
   }
 
   if (tasks.length === 0) {
@@ -215,4 +258,6 @@ async function main() {
   }
 }
 
-await main();
+if (process.argv[1] && import.meta.url === pathToFileURL(resolve(process.argv[1])).href) {
+  await main();
+}

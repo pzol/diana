@@ -12,7 +12,7 @@
     "android:apk:universal": "node scripts/build-android.mjs --universal",
     "typecheck": "node scripts/run-workspaces.mjs typecheck",
     "lint": "node scripts/run-workspaces.mjs lint",
-    "lint:nocache": "node scripts/run-workspaces.mjs lint:nocache",
+    "lint:cached": "node scripts/run-workspaces.mjs lint:cached",
     "test": "node scripts/run-tests.mjs",
     "check": "node scripts/check.mjs",
     "check:changed": "node scripts/check.mjs --changed",
