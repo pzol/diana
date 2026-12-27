@@ -12,6 +12,14 @@ export type FoodSource = z.infer<typeof FoodSourceSchema>;
 export const EntryStatusSchema = z.enum(["eaten", "planned"]);
 export type EntryStatus = z.infer<typeof EntryStatusSchema>;
 
+export const NutriScoreGradeSchema = z.enum(["A", "B", "C", "D", "E"]);
+export type NutriScoreGrade = z.infer<typeof NutriScoreGradeSchema>;
+
+export const NutriScoreSystemSchema = z.enum(["satiety", "nutriscore-2023", "off"]);
+export type NutriScoreSystem = z.infer<typeof NutriScoreSystemSchema>;
+
+export const DEFAULT_NUTRI_SCORE_SYSTEM: NutriScoreSystem = "satiety";
+
 export const DayLogFlagSchema = z.enum(["partial", "fasting"]);
 export type DayLogFlag = z.infer<typeof DayLogFlagSchema>;
 
@@ -30,6 +38,10 @@ export const MacrosSchema = z.object({
   protein: z.number().min(0),
   fat: z.number().min(0),
   carbs: z.number().min(0),
+  fiber: z.number().min(0).optional(),
+  sugars: z.number().min(0).optional(),
+  saturatedFat: z.number().min(0).optional(),
+  salt: z.number().min(0).optional(),
 });
 export type Macros = z.infer<typeof MacrosSchema>;
 
@@ -68,6 +80,10 @@ export const FoodEntrySchema = z.object({
   protein: z.number().min(0),
   fat: z.number().min(0),
   carbs: z.number().min(0),
+  fiber: z.number().min(0).optional(),
+  sugars: z.number().min(0).optional(),
+  saturatedFat: z.number().min(0).optional(),
+  salt: z.number().min(0).optional(),
   loggedAt: z.string().min(1),
 });
 export type FoodEntry = z.infer<typeof FoodEntrySchema>;
@@ -96,6 +112,10 @@ export const SavedMealItemSchema = z.object({
   protein: z.number().min(0),
   fat: z.number().min(0),
   carbs: z.number().min(0),
+  fiber: z.number().min(0).optional(),
+  sugars: z.number().min(0).optional(),
+  saturatedFat: z.number().min(0).optional(),
+  salt: z.number().min(0).optional(),
 });
 export type SavedMealItem = z.infer<typeof SavedMealItemSchema>;
 

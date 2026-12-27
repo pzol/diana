@@ -5,6 +5,7 @@ import {
   ShareIdSchema,
   SharedMealPayloadSchema,
   formatKcal,
+  pickExtendedNutrients,
   sumMacros,
   type SharedMealPayload,
 } from "@diana/contracts";
@@ -32,6 +33,7 @@ export function bundleToSharedMealPayload(bundle: FrequentMealBundle): SharedMea
       protein: item.protein,
       fat: item.fat,
       carbs: item.carbs,
+      ...pickExtendedNutrients(item),
     })),
   });
 }

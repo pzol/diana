@@ -1,9 +1,33 @@
 import { useEffect, useRef, useState } from "react";
 import { Switch, View } from "react-native";
-import { formatKcal, POLISH_FOOD_STAPLES } from "@diana/contracts";
+import { formatKcal, POLISH_FOOD_STAPLES, type NutriScoreSystem } from "@diana/contracts";
 import { getPolishFoodDatabaseStats, resolveApiBaseUrl, type FoodDatabaseStatus } from "@/lib/foodSearch";
 import { foodLogActions, useFoodLog } from "@/store/foodLogStore";
-import { Badge, Button, Card, Heading, Text, radius, space, themedStyles, useColors } from "@/ui";
+import { Badge, Button, Card, Heading, Icon, Tappable, Text, radius, space, themedStyles, useColors } from "@/ui";
+
+const NUTRI_SCORE_OPTIONS: readonly {
+  value: NutriScoreSystem;
+  title: string;
+  isDefault?: boolean;
+  description: string;
+}[] = [
+  {
+    value: "satiety",
+    title: "Satiety / Macro-NRF",
+    isDefault: true,
+    description: "Rewards high protein, high fiber, low calorie density, and balanced macros.",
+  },
+  {
+    value: "nutriscore-2023",
+    title: "Nutri-Score 2023 (EU)",
+    description: "Official EU per-100g point table weighing energy, sat. fat, sugars, salt, fiber, and protein.",
+  },
+  {
+    value: "off",
+    title: "Off",
+    description: "Hide Nutri-Score badges on meals.",
+  },
+];
 
 const useSt = themedStyles((c) => ({
   sectionCard: {
@@ -30,6 +54,33 @@ const useSt = themedStyles((c) => ({
   dbStatCol: {
     flex: 1,
     gap: 2,
+  },
+  scoreOptionList: {
+    gap: space.xs,
+  },
+  scoreOption: {
+    flexDirection: "row",
+    alignItems: "flex-start",
+    gap: space.sm,
+    padding: space.md,
+    borderRadius: radius.md,
+    borderWidth: 1,
+    borderColor: c.border,
+    backgroundColor: c.surfaceMuted,
+  },
+  scoreOptionActive: {
+    borderColor: c.primary,
+    backgroundColor: c.primarySoft,
+  },
+  scoreOptionBody: {
+    flex: 1,
+    gap: 2,
+  },
+  scoreOptionTitleRow: {
+    flexDirection: "row",
+    alignItems: "center",
+    gap: space.xs,
+    flexWrap: "wrap",
   },
 }));
 
@@ -110,69 +161,114 @@ export function FoodDatabaseSettingsCard() {
     : "…";
 
   return (
-    <Card style={st.sectionCard}>
-      <View style={st.rowBetween}>
-        <Heading level={3}>Polish Food Database</Heading>
-        <Badge
-          label={dbStatus ? `${formatKcal(totalDbCount)}${dbStatus.isCountExact ? "" : "+"} foods` : "Checking…"}
-          tone={dbStatus?.onlineReachable ? "primary" : "neutral"}
-        />
-      </View>
-
-      <View style={st.dbStatsBox}>
-        <View style={st.dbStatsGrid}>
-          <View style={st.dbStatCol}>
-            <Text variant="caption" color="textMuted">
-              POLISH CATALOG
-            </Text>
-            <Text variant="bodyStrong" tabular>
-              {catalogCountLabel} products
-            </Text>
-            <Text variant="caption" color="textSubtle">
-              {dbStatus ? dbSourceLabel(dbStatus.source) : "Loading database…"}
-            </Text>
-          </View>
-          <View style={st.dbStatCol}>
-            <Text variant="caption" color="textMuted">
-              LAST UPDATED
-            </Text>
-            <Text variant="bodyStrong" tabular>
-              {dbStatus ? formatDbTimestamp(dbStatus.updatedAt ?? dbStatus.checkedAt) : "Checking…"}
-            </Text>
-            <Text variant="caption" color="textSubtle">
-              +{POLISH_FOOD_STAPLES.length} PL staples · {state.customFoods.length} custom
-            </Text>
-          </View>
+    <>
+      <Card style={st.sectionCard}>
+        <View style={st.rowBetween}>
+          <Heading level={3}>Polish Food Database</Heading>
+          <Badge
+            label={dbStatus ? `${formatKcal(totalDbCount)}${dbStatus.isCountExact ? "" : "+"} foods` : "Checking…"}
+            tone={dbStatus?.onlineReachable ? "primary" : "neutral"}
+          />
         </View>
 
-        <Button
-          title={dbRefreshing ? "Updating Database…" : "Update Food Database"}
-          icon="refresh"
-          variant="secondary"
-          size="sm"
-          loading={dbRefreshing}
-          onPress={() => void handleRefreshFoodDb()}
-        />
-      </View>
+        <View style={st.dbStatsBox}>
+          <View style={st.dbStatsGrid}>
+            <View style={st.dbStatCol}>
+              <Text variant="caption" color="textMuted">
+                POLISH CATALOG
+              </Text>
+              <Text variant="bodyStrong" tabular>
+                {catalogCountLabel} products
+              </Text>
+              <Text variant="caption" color="textSubtle">
+                {dbStatus ? dbSourceLabel(dbStatus.source) : "Loading database…"}
+              </Text>
+            </View>
+            <View style={st.dbStatCol}>
+              <Text variant="caption" color="textMuted">
+                LAST UPDATED
+              </Text>
+              <Text variant="bodyStrong" tabular>
+                {dbStatus ? formatDbTimestamp(dbStatus.updatedAt ?? dbStatus.checkedAt) : "Checking…"}
+              </Text>
+              <Text variant="caption" color="textSubtle">
+                +{POLISH_FOOD_STAPLES.length} PL staples · {state.customFoods.length} custom
+              </Text>
+            </View>
+          </View>
 
-      <View style={st.rowBetween}>
-        <View style={{ flex: 1 }}>
-          <Text variant="bodyStrong">Open Food Facts Poland (online)</Text>
+          <Button
+            title={dbRefreshing ? "Updating Database…" : "Update Food Database"}
+            icon="refresh"
+            variant="secondary"
+            size="sm"
+            loading={dbRefreshing}
+            onPress={() => void handleRefreshFoodDb()}
+          />
+        </View>
+
+        <View style={st.rowBetween}>
+          <View style={{ flex: 1 }}>
+            <Text variant="bodyStrong">Open Food Facts Poland (online)</Text>
+            <Text variant="small" color="textMuted">
+              Searches pl.openfoodfacts.org for Polish supermarket products & EAN barcodes.
+            </Text>
+          </View>
+          <Switch
+            value={state.onlineFoodDbEnabled}
+            onValueChange={(value) => foodLogActions.updateTimelinePrefs({ onlineFoodDbEnabled: value })}
+            trackColor={{ false: c.borderStrong, true: c.primary }}
+          />
+        </View>
+
+        <Text variant="caption" color="textSubtle">
+          {dbStatus?.source === "bff-sqlite" ? `BFF API: ${resolveApiBaseUrl()} · ` : ""}
+          Recents: {state.recents.length} · Custom foods: {state.customFoods.length}
+        </Text>
+      </Card>
+
+      <Card style={st.sectionCard}>
+        <View style={{ gap: 2 }}>
+          <Heading level={3}>Meal Nutri-Score</Heading>
           <Text variant="small" color="textMuted">
-            Searches pl.openfoodfacts.org for Polish supermarket products & EAN barcodes.
+            Choose how Diana grades meals on your Food Log and Plan.
           </Text>
         </View>
-        <Switch
-          value={state.onlineFoodDbEnabled}
-          onValueChange={(value) => foodLogActions.updateTimelinePrefs({ onlineFoodDbEnabled: value })}
-          trackColor={{ false: c.borderStrong, true: c.primary }}
-        />
-      </View>
 
-      <Text variant="caption" color="textSubtle">
-        {dbStatus?.source === "bff-sqlite" ? `BFF API: ${resolveApiBaseUrl()} · ` : ""}
-        Recents: {state.recents.length} · Custom foods: {state.customFoods.length}
-      </Text>
-    </Card>
+        <View style={st.scoreOptionList}>
+          {NUTRI_SCORE_OPTIONS.map((opt) => {
+            const active = state.nutriScoreSystem === opt.value;
+            return (
+              <Tappable
+                key={opt.value}
+                role="radio"
+                label={`${opt.title}: ${opt.description}`}
+                selected={active}
+                onPress={() => foodLogActions.setNutriScoreSystem(opt.value)}
+                style={[st.scoreOption, active ? st.scoreOptionActive : null]}
+              >
+                <Icon
+                  name={active ? "checkCircle" : "circleOutline"}
+                  size={20}
+                  color={active ? "primary" : "textSubtle"}
+                  style={{ marginTop: 1 }}
+                />
+                <View style={st.scoreOptionBody}>
+                  <View style={st.scoreOptionTitleRow}>
+                    <Text variant="bodyStrong" color={active ? "primary" : "text"}>
+                      {opt.title}
+                    </Text>
+                    {opt.isDefault ? <Badge label="Default" tone="primary" /> : null}
+                  </View>
+                  <Text variant="small" color="textMuted">
+                    {opt.description}
+                  </Text>
+                </View>
+              </Tappable>
+            );
+          })}
+        </View>
+      </Card>
+    </>
   );
 }

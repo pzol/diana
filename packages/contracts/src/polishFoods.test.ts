@@ -15,6 +15,21 @@ describe("Polish food catalog & search", () => {
     }
   });
 
+  test("every bundled Polish staple includes valid extended nutrients (fiber, sugars, saturatedFat, salt)", () => {
+    for (const item of POLISH_FOOD_STAPLES) {
+      const { carbs, fat, fiber, sugars, saturatedFat, salt } = item.per100g;
+      assert.ok(fiber !== undefined && fiber >= 0 && Number.isFinite(fiber), `${item.id} invalid fiber: ${fiber}`);
+      assert.ok(sugars !== undefined && sugars >= 0 && Number.isFinite(sugars), `${item.id} invalid sugars: ${sugars}`);
+      assert.ok(
+        saturatedFat !== undefined && saturatedFat >= 0 && Number.isFinite(saturatedFat),
+        `${item.id} invalid saturatedFat: ${saturatedFat}`,
+      );
+      assert.ok(salt !== undefined && salt >= 0 && Number.isFinite(salt), `${item.id} invalid salt: ${salt}`);
+      assert.ok(sugars <= carbs, `${item.id} sugars (${sugars}) > carbs (${carbs})`);
+      assert.ok(saturatedFat <= fat, `${item.id} saturatedFat (${saturatedFat}) > fat (${fat})`);
+    }
+  });
+
   test("normalizes Polish diacritics accurately", () => {
     assert.equal(normalizePolish("Twaróg półtłusty"), "twarog poltlusty");
     assert.equal(normalizePolish("Żurek z jajkiem i kiełbasą"), "zurek z jajkiem i kielbasa");

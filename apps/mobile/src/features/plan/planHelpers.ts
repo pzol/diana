@@ -1,5 +1,17 @@
-import { normalizePolish } from "@diana/contracts";
-import type { FrequentMealBundle } from "@/store/foodLogEngine";
+import {
+  computeEntryNutrition,
+  computeTotalGrams,
+  normalizePolish,
+  pickExtendedNutrients,
+  resolveServing,
+  roundKcal,
+  roundMacro,
+  scaleExtendedNutrients,
+  type FoodItem,
+  type SavedMealItem,
+  type ServingOption,
+} from "@diana/contracts";
+import { generateId, type FrequentMealBundle, type FrequentMealItemSnapshot } from "@/store/foodLogEngine";
 
 export type FrequentMealSortMode = "hour-frequency" | "frequency";
 
@@ -167,4 +179,95 @@ export function describeBulkRemoveUndoLabel(savedCount: number, hiddenCount: num
     return `Hidden ${hiddenCount} frequent ${hiddenCount === 1 ? "meal" : "meals"}`;
   }
   return `Removed ${total} meals (${savedCount} deleted, ${hiddenCount} hidden)`;
+}
+
+export function bundleItemsToSavedMealItems(items: readonly FrequentMealItemSnapshot[]): SavedMealItem[] {
+  return items.map((item) => ({
+    id: generateId("smi"),
+    foodId: item.foodId,
+    name: item.name,
+    ...(item.brand ? { brand: item.brand } : {}),
+    source: item.source,
+    servingId: item.servingId,
+    servingLabel: item.servingLabel,
+    servingGrams: item.servingGrams,
+    amount: item.amount,
+    totalGrams: item.totalGrams,
+    kcal: item.kcal,
+    protein: item.protein,
+    fat: item.fat,
+    carbs: item.carbs,
+    ...pickExtendedNutrients(item),
+  }));
+}
+
+export function foodToSavedMealItem(food: FoodItem, servingId?: string, amountOverride?: number): SavedMealItem {
+  const serving = resolveServing(food, servingId ?? food.defaultServingId);
+  const amount = Math.max(0.1, amountOverride ?? food.defaultAmount);
+  const totalGrams = computeTotalGrams(serving.grams, amount);
+  const macros = computeEntryNutrition(food.per100g, totalGrams);
+  return {
+    id: generateId("smi"),
+    foodId: food.id,
+    name: food.name,
+    ...(food.brand ? { brand: food.brand } : {}),
+    source: food.source,
+    servingId: serving.id,
+    servingLabel: serving.label,
+    servingGrams: serving.grams,
+    amount,
+    totalGrams,
+    kcal: macros.kcal,
+    protein: macros.protein,
+    fat: macros.fat,
+    carbs: macros.carbs,
+    ...pickExtendedNutrients(macros),
+  };
+}
+
+export function stepSavedMealItem(item: SavedMealItem, direction: -1 | 1): SavedMealItem {
+  const step = item.servingId === "g" ? 25 : 0.5;
+  const minAmount = item.servingId === "g" ? 1 : 0.1;
+  const rawNext = Math.round((item.amount + direction * step) * 10) / 10;
+  const nextAmount = direction < 0 ? Math.min(item.amount, Math.max(minAmount, rawNext)) : Math.max(minAmount, rawNext);
+  const nextTotalGrams = Math.max(0.1, computeTotalGrams(item.servingGrams, nextAmount));
+  const ratio = item.totalGrams > 0 ? nextTotalGrams / item.totalGrams : item.amount > 0 ? nextAmount / item.amount : 1;
+  return {
+    ...item,
+    amount: nextAmount,
+    totalGrams: nextTotalGrams,
+    kcal: roundKcal(item.kcal * ratio),
+    protein: roundMacro(item.protein * ratio),
+    fat: roundMacro(item.fat * ratio),
+    carbs: roundMacro(item.carbs * ratio),
+    ...scaleExtendedNutrients(item, ratio),
+  };
+}
+
+export function cycleSavedMealItemUnit(item: SavedMealItem, options: readonly ServingOption[]): SavedMealItem {
+  if (item.source === "quick-add" || options.length <= 1) return item;
+  const currentIdx = options.findIndex((o) => o.id === item.servingId);
+  const nextOpt = options[(currentIdx + 1) % options.length];
+  if (!nextOpt) return item;
+  const converted = nextOpt.grams > 0 ? item.totalGrams / nextOpt.grams : item.amount;
+  const nextAmount =
+    nextOpt.id === "g" || nextOpt.label === "g"
+      ? Math.max(1, Math.round(converted))
+      : Math.max(0.1, Math.round(converted * 10) / 10);
+  const nextTotalGrams = Math.max(0.1, computeTotalGrams(nextOpt.grams, nextAmount));
+  const ratio = item.totalGrams > 0 ? nextTotalGrams / item.totalGrams : 1;
+
+  return {
+    ...item,
+    servingId: nextOpt.id,
+    servingLabel: nextOpt.label,
+    servingGrams: nextOpt.grams,
+    amount: nextAmount,
+    totalGrams: nextTotalGrams,
+    kcal: roundKcal(item.kcal * ratio),
+    protein: roundMacro(item.protein * ratio),
+    fat: roundMacro(item.fat * ratio),
+    carbs: roundMacro(item.carbs * ratio),
+    ...scaleExtendedNutrients(item, ratio),
+  };
 }

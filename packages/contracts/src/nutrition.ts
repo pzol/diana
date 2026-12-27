@@ -1,7 +1,44 @@
 import type { DateKey, FoodItem, Hour, Macros, ServingOption } from "./schemas";
 
+export const EXTENDED_NUTRIENT_KEYS = ["fiber", "sugars", "saturatedFat", "salt"] as const;
+export type ExtendedNutrientKey = (typeof EXTENDED_NUTRIENT_KEYS)[number];
+export type ExtendedNutrients = {
+  fiber?: number;
+  sugars?: number;
+  saturatedFat?: number;
+  salt?: number;
+};
+
 export function roundMacro(value: number): number {
   return Math.round(Math.max(0, value) * 10) / 10;
+}
+
+export function roundSalt(value: number): number {
+  if (!Number.isFinite(value) || value <= 0) return 0;
+  return Math.round(value * 100) / 100;
+}
+
+export function pickExtendedNutrients(source: ExtendedNutrients): ExtendedNutrients {
+  const result: ExtendedNutrients = {};
+  for (const key of EXTENDED_NUTRIENT_KEYS) {
+    const value = source[key];
+    if (value !== undefined && Number.isFinite(value) && value >= 0) {
+      result[key] = value;
+    }
+  }
+  return result;
+}
+
+export function scaleExtendedNutrients(source: ExtendedNutrients, factor: number): ExtendedNutrients {
+  const safeFactor = Number.isFinite(factor) ? Math.max(0, factor) : 0;
+  const result: ExtendedNutrients = {};
+  for (const key of EXTENDED_NUTRIENT_KEYS) {
+    const value = source[key];
+    if (value !== undefined && Number.isFinite(value) && value >= 0) {
+      result[key] = key === "salt" ? roundSalt(value * safeFactor) : roundMacro(value * safeFactor);
+    }
+  }
+  return result;
 }
 
 /** Rounds a macro/gram display value up to the next whole integer (no decimals), guarding float noise. */
@@ -25,6 +62,7 @@ export function computeEntryNutrition(per100g: Macros, totalGrams: number): Macr
     protein: roundMacro(per100g.protein * factor),
     fat: roundMacro(per100g.fat * factor),
     carbs: roundMacro(per100g.carbs * factor),
+    ...scaleExtendedNutrients(per100g, factor),
   };
 }
 
@@ -41,18 +79,55 @@ export function sumMacros(items: ReadonlyArray<Macros>): Macros {
   let protein = 0;
   let fat = 0;
   let carbs = 0;
+  let fiber = 0;
+  let sugars = 0;
+  let saturatedFat = 0;
+  let salt = 0;
+  let hasFiber = false;
+  let hasSugars = false;
+  let hasSaturatedFat = false;
+  let hasSalt = false;
   for (const item of items) {
     kcal += item.kcal;
     protein += item.protein;
     fat += item.fat;
     carbs += item.carbs;
+    if (item.fiber !== undefined) {
+      fiber += item.fiber;
+      hasFiber = true;
+    }
+    if (item.sugars !== undefined) {
+      sugars += item.sugars;
+      hasSugars = true;
+    }
+    if (item.saturatedFat !== undefined) {
+      saturatedFat += item.saturatedFat;
+      hasSaturatedFat = true;
+    }
+    if (item.salt !== undefined) {
+      salt += item.salt;
+      hasSalt = true;
+    }
   }
-  return {
+  const result: Macros = {
     kcal: roundKcal(kcal),
     protein: roundMacro(protein),
     fat: roundMacro(fat),
     carbs: roundMacro(carbs),
   };
+  if (hasFiber) {
+    result.fiber = roundMacro(fiber);
+  }
+  if (hasSugars) {
+    result.sugars = roundMacro(sugars);
+  }
+  if (hasSaturatedFat) {
+    result.saturatedFat = roundMacro(saturatedFat);
+  }
+  if (hasSalt) {
+    result.salt = roundSalt(salt);
+  }
+  return result;
 }
 
 export function kcalFromMacros(protein: number, fat: number, carbs: number): number {

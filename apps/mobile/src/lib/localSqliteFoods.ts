@@ -2,8 +2,10 @@ import { importDatabaseFromAssetAsync, openDatabaseAsync, type SQLiteDatabase } 
 import {
   getBarcodeLookupCandidates,
   normalizePolish,
+  pickExtendedNutrients,
   roundKcal,
   roundMacro,
+  roundSalt,
   type FoodItem,
   type ServingOption,
 } from "@diana/contracts";
@@ -27,19 +29,30 @@ type SqliteFoodRow = {
   protein: number;
   fat: number;
   carbs: number;
+  fiber_100g: number | null;
+  sugars_100g: number | null;
+  saturated_fat_100g: number | null;
+  salt_100g: number | null;
   serving_grams: number | null;
   serving_label: string | null;
 };
 
-let activeDb: SQLiteDatabase | null = null;
-let dbPromise: Promise<SQLiteDatabase | null> | null = null;
+type OpenedNativeDb = {
+  db: SQLiteDatabase;
+  foodSelectCols: string;
+};
+
+const EXTENDED_SQLITE_COLUMNS = ["fiber_100g", "sugars_100g", "saturated_fat_100g", "salt_100g"] as const;
+
+let activeDb: OpenedNativeDb | null = null;
+let dbPromise: Promise<OpenedNativeDb | null> | null = null;
 let opQueue: Promise<unknown> = Promise.resolve();
 
 function escapeSqlLike(token: string): string {
   return token.replace(/[\\%_]/g, (ch) => `\\${ch}`);
 }
 
-async function openAndVerifyDb(forceOverwrite: boolean): Promise<SQLiteDatabase> {
+async function openAndVerifyDb(forceOverwrite: boolean): Promise<OpenedNativeDb> {
   await importDatabaseFromAssetAsync(DB_NAME, {
     assetId: bundledFoodsDbAsset,
     forceOverwrite,
@@ -47,14 +60,20 @@ async function openAndVerifyDb(forceOverwrite: boolean): Promise<SQLiteDatabase>
   const db = await openDatabaseAsync(DB_NAME, { useNewConnection: true });
   try {
     await db.getFirstAsync<{ ok: number }>("SELECT 1 AS ok FROM foods LIMIT 1");
-    return db;
+    const tableInfo = await db.getAllAsync<{ name: string }>("PRAGMA table_info(foods)");
+    const colNames = new Set(tableInfo.map((col) => col.name));
+    const extendedSelect = EXTENDED_SQLITE_COLUMNS.map((col) => (colNames.has(col) ? col : `NULL AS ${col}`)).join(
+      ", ",
+    );
+    const foodSelectCols = `code, name, brand, kcal, protein, fat, carbs, ${extendedSelect}, serving_grams, serving_label`;
+    return { db, foodSelectCols };
   } catch (error) {
     await db.closeAsync().catch(() => {});
     throw error;
   }
 }
 
-async function initNativeDb(forceOverwrite = false): Promise<SQLiteDatabase | null> {
+async function initNativeDb(forceOverwrite = false): Promise<OpenedNativeDb | null> {
   try {
     return await openAndVerifyDb(forceOverwrite);
   } catch {
@@ -70,19 +89,19 @@ async function initNativeDb(forceOverwrite = false): Promise<SQLiteDatabase | nu
   }
 }
 
-function getNativeDb(forceReload = false): Promise<SQLiteDatabase | null> {
+function getNativeDb(forceReload = false): Promise<OpenedNativeDb | null> {
   if (!forceReload && dbPromise) {
     return dbPromise;
   }
 
-  const next = opQueue.then(async (): Promise<SQLiteDatabase | null> => {
+  const next = opQueue.then(async (): Promise<OpenedNativeDb | null> => {
     if (!forceReload && activeDb) {
       return activeDb;
     }
     if (activeDb) {
       const prev = activeDb;
       activeDb = null;
-      await prev.closeAsync().catch(() => {});
+      await prev.db.closeAsync().catch(() => {});
     }
     const opened = await initNativeDb(forceReload);
     activeDb = opened;
@@ -122,6 +141,23 @@ function mapRowToFoodItem(row: SqliteFoodRow): FoodItem | null {
     });
   }
 
+  const fiber =
+    typeof row.fiber_100g === "number" && Number.isFinite(row.fiber_100g) && row.fiber_100g >= 0
+      ? roundMacro(row.fiber_100g)
+      : undefined;
+  const sugars =
+    typeof row.sugars_100g === "number" && Number.isFinite(row.sugars_100g) && row.sugars_100g >= 0
+      ? roundMacro(row.sugars_100g)
+      : undefined;
+  const saturatedFat =
+    typeof row.saturated_fat_100g === "number" && Number.isFinite(row.saturated_fat_100g) && row.saturated_fat_100g >= 0
+      ? roundMacro(row.saturated_fat_100g)
+      : undefined;
+  const salt =
+    typeof row.salt_100g === "number" && Number.isFinite(row.salt_100g) && row.salt_100g >= 0
+      ? roundSalt(row.salt_100g)
+      : undefined;
+
   return {
     id: `off-${code}`,
     name,
@@ -133,6 +169,7 @@ function mapRowToFoodItem(row: SqliteFoodRow): FoodItem | null {
       protein: roundMacro(protein),
       fat: roundMacro(fat),
       carbs: roundMacro(carbs),
+      ...pickExtendedNutrients({ fiber, sugars, saturatedFat, salt }),
     },
     servings,
     defaultServingId: servings.length > 1 ? "porcja" : "g",
@@ -152,19 +189,19 @@ export async function searchLocalSqliteFoods(query: string, limit = 20): Promise
     .filter((t) => t.length > 0);
   if (normTokens.length === 0) return [];
 
-  const db = await getNativeDb(false);
-  if (!db) return [];
+  const opened = await getNativeDb(false);
+  if (!opened) return [];
 
   const safeLimit = Math.max(1, Math.min(50, limit));
   const whereClauses = normTokens.map(() => "search_text LIKE ? ESCAPE '\\'").join(" AND ");
-  const sql = `SELECT code, name, brand, kcal, protein, fat, carbs, serving_grams, serving_label
+  const sql = `SELECT ${opened.foodSelectCols}
                FROM foods
                WHERE ${whereClauses}
                ORDER BY scans_n DESC
                LIMIT ?`;
 
   try {
-    const rows = await db.getAllAsync<SqliteFoodRow>(sql, [
+    const rows = await opened.db.getAllAsync<SqliteFoodRow>(sql, [
       ...normTokens.map((t) => `%${escapeSqlLike(t)}%`),
       safeLimit,
     ]);
@@ -178,14 +215,14 @@ export async function lookupLocalSqliteBarcode(barcode: string): Promise<FoodIte
   const codeList = getBarcodeLookupCandidates(barcode);
   if (codeList.length === 0) return null;
 
-  const db = await getNativeDb(false);
-  if (!db) return null;
+  const opened = await getNativeDb(false);
+  if (!opened) return null;
 
   const placeholders = codeList.map(() => "?").join(", ");
 
   try {
-    const row = await db.getFirstAsync<SqliteFoodRow>(
-      `SELECT code, name, brand, kcal, protein, fat, carbs, serving_grams, serving_label
+    const row = await opened.db.getFirstAsync<SqliteFoodRow>(
+      `SELECT ${opened.foodSelectCols}
        FROM foods
        WHERE code IN (${placeholders})
        LIMIT 1`,
@@ -198,13 +235,13 @@ export async function lookupLocalSqliteBarcode(barcode: string): Promise<FoodIte
 }
 
 export async function getLocalSqliteFoodStats(forceReload = false): Promise<LocalSqliteFoodStats> {
-  const db = await getNativeDb(forceReload);
-  if (!db) {
+  const opened = await getNativeDb(forceReload);
+  if (!opened) {
     return { available: false, productCount: 0, updatedAt: null };
   }
   try {
-    const countRow = await db.getFirstAsync<{ cnt: number }>("SELECT COUNT(*) AS cnt FROM foods");
-    const metaRow = await db.getFirstAsync<{ value: string }>("SELECT value FROM meta WHERE key = 'updated_at'");
+    const countRow = await opened.db.getFirstAsync<{ cnt: number }>("SELECT COUNT(*) AS cnt FROM foods");
+    const metaRow = await opened.db.getFirstAsync<{ value: string }>("SELECT value FROM meta WHERE key = 'updated_at'");
     return {
       available: true,
       productCount: typeof countRow?.cnt === "number" ? countRow.cnt : 0,

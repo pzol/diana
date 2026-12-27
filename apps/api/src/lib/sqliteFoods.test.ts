@@ -62,20 +62,26 @@ describe("SQLite FTS5 Polish food search", () => {
     expect(stats.countryFilter).toBe("en:poland");
   });
 
-  it("matches Polish diacritics insensitively via FTS5", () => {
+  it("matches Polish diacritics insensitively via FTS5 on legacy schema without extended columns", () => {
     const res = searchSqliteFoods("twarog mlekovita", 10, dbPath);
     expect(res.available).toBe(true);
     expect(res.items).toHaveLength(1);
     expect(res.items[0]?.name).toBe("Twaróg półtłusty klinek");
     expect(res.items[0]?.per100g.kcal).toBe(133);
+    expect(res.items[0]?.per100g.fiber).toBeUndefined();
+    expect(res.items[0]?.per100g.sugars).toBeUndefined();
+    expect(res.items[0]?.per100g.saturatedFat).toBeUndefined();
+    expect(res.items[0]?.per100g.salt).toBeUndefined();
   });
 
-  it("resolves exact Polish EAN barcode from SQLite", () => {
+  it("resolves exact Polish EAN barcode from SQLite on legacy schema", () => {
     const res = lookupSqliteBarcode("5900512320105", dbPath);
     expect(res.available).toBe(true);
     expect(res.item?.name).toBe("Skyr naturalny");
     expect(res.item?.brand).toBe("Piątnica");
     expect(res.item?.defaultServingId).toBe("porcja");
+    expect(res.item?.per100g.fiber).toBeUndefined();
+    expect(res.item?.per100g.salt).toBeUndefined();
   });
 
   it("matches equivalent 12-digit UPC-A and 0-prefixed 13-digit EAN-13 barcodes", () => {
@@ -127,6 +133,78 @@ describe("SQLite FTS5 Polish food search", () => {
     } finally {
       closeSqliteCaches();
       rmSync(upcDir, { recursive: true, force: true });
+    }
+  });
+
+  it("reads optional extended nutrient columns when present in SQLite schema", () => {
+    const extDir = mkdtempSync(path.join(os.tmpdir(), "diana-off-ext-test-"));
+    const extDbPath = path.join(extDir, "openfoodfacts-pl.sqlite");
+    const db = new DatabaseSync(extDbPath);
+    db.exec(`
+      CREATE TABLE meta (key TEXT PRIMARY KEY, value TEXT NOT NULL);
+      CREATE TABLE foods (
+        rowid INTEGER PRIMARY KEY,
+        code TEXT NOT NULL UNIQUE,
+        name TEXT NOT NULL,
+        brand TEXT,
+        category TEXT,
+        name_norm TEXT NOT NULL,
+        brand_norm TEXT NOT NULL,
+        kcal_100g REAL NOT NULL,
+        protein_100g REAL NOT NULL,
+        fat_100g REAL NOT NULL,
+        carbs_100g REAL NOT NULL,
+        fiber_100g REAL,
+        sugars_100g REAL,
+        saturated_fat_100g REAL,
+        salt_100g REAL,
+        serving_grams REAL,
+        serving_label TEXT,
+        scans_n INTEGER NOT NULL DEFAULT 0,
+        completeness REAL NOT NULL DEFAULT 0
+      );
+      CREATE VIRTUAL TABLE foods_fts USING fts5(
+        name_norm, brand_norm, code, content='foods', content_rowid='rowid', tokenize='unicode61'
+      );
+      INSERT INTO foods (
+        code, name, brand, category, name_norm, brand_norm,
+        kcal_100g, protein_100g, fat_100g, carbs_100g,
+        fiber_100g, sugars_100g, saturated_fat_100g, salt_100g,
+        serving_grams, serving_label, scans_n
+      ) VALUES
+        ('5901111111111', 'Płatki owsiane górskie', 'Melvit', 'Zboża', 'platki owsiane gorskie', 'melvit', 366, 11.9, 7.2, 62.4, 10.6, 1.0, 1.2, 0.01, 50, 'porcja (50 g)', 500),
+        ('5902222222222', 'Produkt częściowy', 'Test', 'Inne', 'produkt czesciowy', 'test', 150, 10, 5, 16, NULL, 3.2, -1, NULL, NULL, NULL, 10);
+      INSERT INTO foods_fts(foods_fts) VALUES('rebuild');
+    `);
+    db.close();
+
+    try {
+      const searchRes = searchSqliteFoods("platki owsiane", 10, extDbPath);
+      expect(searchRes.available).toBe(true);
+      expect(searchRes.items).toHaveLength(1);
+      expect(searchRes.items[0]?.per100g).toEqual({
+        kcal: 366,
+        protein: 11.9,
+        fat: 7.2,
+        carbs: 62.4,
+        fiber: 10.6,
+        sugars: 1,
+        saturatedFat: 1.2,
+        salt: 0.01,
+      });
+
+      const barcodeRes = lookupSqliteBarcode("5902222222222", extDbPath);
+      expect(barcodeRes.available).toBe(true);
+      expect(barcodeRes.item?.per100g).toEqual({
+        kcal: 150,
+        protein: 10,
+        fat: 5,
+        carbs: 16,
+        sugars: 3.2,
+      });
+    } finally {
+      closeSqliteCaches();
+      rmSync(extDir, { recursive: true, force: true });
     }
   });
 });

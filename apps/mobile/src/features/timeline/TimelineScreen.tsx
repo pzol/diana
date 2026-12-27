@@ -2,7 +2,9 @@ import { useMemo, useRef, useState, type ComponentRef } from "react";
 import { Alert, ScrollView, View, type NativeScrollEvent, type NativeSyntheticEvent } from "react-native";
 import { router } from "expo-router";
 import {
+  aggregateMealNutriScoreInput,
   clampHour,
+  computeMealNutriScore,
   formatAmountLabel,
   formatGrams,
   formatHour,
@@ -14,9 +16,12 @@ import {
   type DayLogFlag,
   type FoodEntry,
   type Hour,
+  type MealNutriScoreResult,
 } from "@diana/contracts";
 import { track } from "@/features/analytics";
 import { EditMealSheet, type EditMealDraft } from "@/features/plan/EditMealSheet";
+import { NutriScoreBadge } from "@/features/shared/NutriScoreBadge";
+import { NutriScoreBreakdownSheet } from "@/features/shared/NutriScoreBreakdownSheet";
 import { useTimedUndo } from "@/features/shared/useTimedUndo";
 import { shareMealBundle } from "@/lib/mealShare";
 import { openAddFoodModal } from "@/store/addFoodModalStore";
@@ -339,6 +344,7 @@ export function TimelineScreen() {
   }
   const [copyMoveReq, setCopyMoveReq] = useState<CopyMoveRequest | null>(null);
   const [macroGapOpen, setMacroGapOpen] = useState(false);
+  const [nutriScoreSheet, setNutriScoreSheet] = useState<{ title: string; result: MealNutriScoreResult } | null>(null);
   const [showEarlyHours, setShowEarlyHours] = useState(false);
   const [showFloatingSummary, setShowFloatingSummary] = useState(false);
   const { undoItem: undoBanner, scheduleUndo: showUndoBanner, clearUndo } = useTimedUndo<UndoBanner>();
@@ -608,6 +614,14 @@ export function TimelineScreen() {
           {visibleHours.map((hour) => {
             const items = byHour.get(hour) ?? [];
             const hourTotals = items.length > 0 ? sumMacros(items) : null;
+            const hourNutriScore =
+              items.length > 0 && state.nutriScoreSystem !== "off"
+                ? computeMealNutriScore(aggregateMealNutriScoreInput(items), state.nutriScoreSystem)
+                : null;
+            const hourMealLabel = items.find((e) => e.mealLabel)?.mealLabel;
+            const hourScoreTitle = hourMealLabel
+              ? `${hourMealLabel} · ${formatHour(hour)}`
+              : `${formatHour(hour)} meal`;
             const plannedInHour = items.filter((e) => e.status === "planned");
             const isCurrentHour = selectedDate === todayKey && hour === currentHour;
 
@@ -649,6 +663,18 @@ export function TimelineScreen() {
                             label={`${formatKcal(hourTotals?.kcal ?? 0)} kcal`}
                             tone={plannedInHour.length === items.length ? "warning" : "primary"}
                           />
+                          {hourNutriScore ? (
+                            <NutriScoreBadge
+                              grade={hourNutriScore.grade}
+                              isEstimated={hourNutriScore.isEstimated}
+                              size="sm"
+                              onPress={
+                                selectionMode
+                                  ? undefined
+                                  : () => setNutriScoreSheet({ title: hourScoreTitle, result: hourNutriScore })
+                              }
+                            />
+                          ) : null}
                           <Text variant="caption" color="textMuted" tabular>
                             P {formatGrams(hourTotals?.protein ?? 0)} · F {formatGrams(hourTotals?.fat ?? 0)} · C{" "}
                             {formatGrams(hourTotals?.carbs ?? 0)}
@@ -1043,6 +1069,13 @@ export function TimelineScreen() {
       />
 
       <MacroGapSheet visible={macroGapOpen} date={selectedDate} onClose={() => setMacroGapOpen(false)} />
+
+      <NutriScoreBreakdownSheet
+        visible={nutriScoreSheet !== null}
+        title={nutriScoreSheet?.title ?? ""}
+        result={nutriScoreSheet?.result ?? null}
+        onClose={() => setNutriScoreSheet(null)}
+      />
     </Screen>
   );
 }

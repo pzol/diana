@@ -108,4 +108,63 @@ describe("Open Food Facts multi-word + manufacturer/store search helpers", () =>
       null,
     );
   });
+
+  it("extracts extended nutrients (fiber, sugars, saturatedFat, salt) and omits missing/invalid fields", () => {
+    const full = mapOffProductToFoodItem({
+      code: "5901234567890",
+      product_name_pl: "Płatki owsiane górskie",
+      nutriments: {
+        "energy-kcal_100g": 366,
+        proteins_100g: 11.9,
+        fat_100g: 7.2,
+        carbohydrates_100g: 62.4,
+        fiber_100g: 10.64,
+        sugars_100g: "1,04",
+        "saturated-fat_100g": 1.24,
+        salt_100g: 0.16,
+        sodium_100g: 0.9,
+      },
+    });
+    assert.ok(full);
+    assert.equal(full.per100g.fiber, 10.6);
+    assert.equal(full.per100g.sugars, 1);
+    assert.equal(full.per100g.saturatedFat, 1.2);
+    // salt_100g takes precedence over sodium_100g and preserves 2 decimals
+    assert.equal(full.per100g.salt, 0.16);
+
+    const missing = mapOffProductToFoodItem({
+      code: "5901234567891",
+      product_name_pl: "Produkt bez błonnika",
+      nutriments: {
+        "energy-kcal_100g": 200,
+        proteins_100g: 10,
+        fat_100g: 5,
+        carbohydrates_100g: 25,
+        fiber_100g: -2,
+        sugars_100g: "n/a",
+      },
+    });
+    assert.ok(missing);
+    assert.equal(missing.per100g.fiber, undefined);
+    assert.equal(missing.per100g.sugars, undefined);
+    assert.equal(missing.per100g.saturatedFat, undefined);
+    assert.equal(missing.per100g.salt, undefined);
+  });
+
+  it("converts sodium_100g to salt (x 2.5) when salt_100g is absent", () => {
+    const mapped = mapOffProductToFoodItem({
+      code: "5901234567892",
+      product_name_pl: "Ser żółty",
+      nutriments: {
+        "energy-kcal_100g": 345,
+        proteins_100g: 25,
+        fat_100g: 27,
+        carbohydrates_100g: 0.1,
+        sodium_100g: 0.72,
+      },
+    });
+    assert.ok(mapped);
+    assert.equal(mapped.per100g.salt, 1.8);
+    assert.equal(mapped.per100g.fiber, undefined);
+  });
 });

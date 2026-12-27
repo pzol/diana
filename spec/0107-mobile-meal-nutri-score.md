@@ -1,7 +1,7 @@
 ---
 id: 0107-mobile-meal-nutri-score
 title: Automatic A–E Meal Nutri-Score with selectable scoring system
-status: spec
+status: built
 created: 2026-12-27
 updated: 2026-12-27
 owner: pzol
@@ -34,8 +34,8 @@ ADRs: [ADR-0001](./ADR-0001-monorepo-and-local-first-data.md), [ADR-0002](./ADR-
   - **Energy density / volume (`0–20 pts`):** `clamp(((360 - kcalPer100g) / 240) * 20, 0, 20)` — `≤ 120 kcal/100g` earns 20 pts; `≥ 360 kcal/100g` earns 0 pts.
   - **Macro balance & junk guard (`−15` to `+10 pts`):**
     - Fat share `15–35%` of kcal → `+10`; `< 15%` → `+8..10`; `35–55%` → ramps `+10 → 0`; `> 55%` → penalty `−1 pt` per `3%` above `55%` (capped at `−10`, halved if fiber `≥ 1.5 g/100 kcal` e.g. avocado/nuts).
-    - Refined-carb / empty-calorie penalty: `−10 pts` when carbs `> 65%` of kcal, fiber `< 0.8 g/100 kcal`, and protein `< 3.0 g/100 kcal` (or when known sugars `> 25%` of kcal and fiber `< 0.8 g/100 kcal`).
-  - **Missing fiber fallback:** when none of the meal's items have `fiber` data (e.g. legacy entries or Quick-Add), re-normalize the other 3 pillars (`score / 70 * 100`), cap grade at `B`, and flag the breakdown as estimated (`fiber unknown`).
+    - Refined-carb / empty-calorie penalty: `−10 pts` when carbs `> 65%` of kcal, fiber `< 0.8 g/100 kcal`, and protein `< 3.0 g/100 kcal`, or when known sugars `> 25%` of kcal and either fiber `< 0.8 g/100 kcal` or (when fiber is unknown) protein `< 3.0 g/100 kcal`.
+  - **Missing fiber fallback:** when none of the meal's items have `fiber` data (e.g. legacy entries or Quick-Add), re-normalize the other 3 pillars (`score / 70 * 100`), cap grade at `B`, and flag the breakdown as estimated (`fiber unknown`). When only *some* caloric items in a meal have `fiber` data, score using the available fiber total without capping at `B`, and still mark the breakdown as estimated (`isEstimated: true`) so partial coverage is visible.
   - **Grade cutoffs:** `A` (`80–100`), `B` (`65–79`), `C` (`45–64`), `D` (`25–44`), `E` (`0–24`).
 
   **Worked examples (System 1):**
@@ -85,15 +85,49 @@ Tap [A] → Breakdown Sheet (Satiety / Macro-NRF · 93/100)
 - Additive optional nutrient fields (`fiber`, `sugars`, `saturatedFat`, `salt`) in `@diana/contracts`, local SQLite (`ALTER TABLE entries ADD COLUMN ...` idempotent migration), `polishFoods.ts`, `offSearch.ts`, and `nutritionLabelOcr.ts`.
 - Pure scoring module in `@diana/contracts` (`nutriScore.ts`) with full unit + property tests; zero runtime cost (simple arithmetic per meal).
 - One new synced preference (`nutriScoreSystem: "satiety" | "nutriscore-2023" | "off"`) inside existing `preferences` sync payload; no server DB migration and no new native modules.
+- **Release ordering note:** `SharedMealItemSchema` is `.strict()`, so deploy `apps/api` before shipping the mobile build that sends extended nutrients in shared meal payloads.
+- **Bundled SQLite catalog note:** mobile and API SQLite readers detect optional extended columns via `PRAGMA table_info(foods)` so existing bundled `foods-pl.db` works seamlessly; regenerating `foods-pl.db` with extended columns is a clean follow-up.
 
 ## Requirements
 
-_To be written in Stage 2 (`build`)._
+- **Extended optional nutrients across contracts and persistence:**
+  - `MacrosSchema`, `FoodEntrySchema`, `SavedMealItemSchema`, and `SharedMealItemSchema` accept optional non-negative `fiber`, `sugars`, `saturatedFat`, and `salt` (all in grams), remaining fully backward-compatible with existing records that omit them.
+  - `computeEntryNutrition` and `sumMacros` scale and sum optional extended nutrients when present on at least one item, keeping them `undefined` when absent on all items so scoring can distinguish `0 g` from unknown.
+  - Local SQLite (`foodLogSqliteCore.ts`) persists `fiber`, `sugars`, `saturated_fat`, and `salt` on `entries` via an idempotent additive column migration.
+- **Dual automatic scoring engine (`@diana/contracts`):**
+  - Supports `NutriScoreSystem = "satiety" | "nutriscore-2023" | "off"` with `"satiety"` as default.
+  - `computeMealNutriScore(input, system)` is pure, deterministic, and returns `null` when `system === "off"` or `kcal <= 0` / `totalGrams <= 0`.
+  - **System 1 (`satiety`):** computes `0–100` from Protein density (`0–40`), Fiber density (`0–30`), Energy density (`0–20`), and Macro balance & junk guard (`−15` to `+10`), re-normalizing the 3 non-fiber pillars and capping at grade `B` with `isEstimated: true` when `fiber` is unknown; maps `80–100 → A`, `65–79 → B`, `45–64 → C`, `25–44 → D`, `0–24 → E`.
+  - **System 2 (`nutriscore-2023`):** computes Santé Publique France 2023 general-food `N − P` score from combined per-100g energy (kJ), saturated fat, sugars, salt, fiber, and protein (applying the `N ≥ 11` protein exclusion rule); maps `≤ 0 → A`, `1–2 → B`, `3–10 → C`, `11–18 → D`, `≥ 19 → E`, marking `isEstimated: true` when optional nutrients are missing.
+- **Automatic nutrient population:**
+  - All curated Polish staples in `polishFoods.ts` include per-100g `fiber`, `sugars`, `saturatedFat`, and `salt`.
+  - Open Food Facts mapping (`offSearch.ts`) extracts `fiber_100g`, `sugars_100g`, `saturated-fat_100g`, and `salt_100g` (or `sodium_100g * 2.5`), and `sqliteFoods.ts` reads those optional columns only if present in the SQLite table schema.
+  - Nutrition Label OCR (`nutritionLabelOcr.ts`) extracts `Błonnik` / `Fiber`, `w tym cukry` / `Sugars`, `w tym kwasy tłuszczowe nasycone` / `Saturated fat`, and `Sól` / `Salt` without overwriting total fat or total carbs.
+- **Preferences, sync, and UI:**
+  - `FoodLogState` stores `nutriScoreSystem` (default `"satiety"`), persisted locally and synced in the `preferences` sync envelope.
+  - `More → Food Database` (`FoodDatabaseSettingsCard`) lets the user switch between `Satiety / Macro-NRF`, `Nutri-Score 2023 (EU)`, and `Off`.
+  - Color-coded `A`–`E` `NutriScoreBadge` renders automatically on each Saved Meal in `PlanScreen` and each meal group in `TimelineScreen` (hidden when `Off`).
+  - Tapping any badge opens `NutriScoreBreakdownSheet` showing the active system, grade, numeric score, pillar breakdown, estimated-data note if applicable, and a shortcut to change the scoring system in Settings.
+  - Custom food creation (`AddFoodSheet`) supports optional extended nutrients (prefilled from OCR when scanned).
 
 ## Implementation plan
 
-_To be written in Stage 2 (`build`)._
+- [x] **Slice 1: Contracts schemas, extended nutrient arithmetic, and dual Nutri-Score engine**
+  - **Files:** `packages/contracts/src/schemas.ts`, `packages/contracts/src/share.ts`, `packages/contracts/src/nutrition.ts`, `packages/contracts/src/nutrition.test.ts`, `packages/contracts/src/nutriScore.ts`, `packages/contracts/src/nutriScore.test.ts`, `packages/contracts/src/nutriScore.property.test.ts`, `packages/contracts/src/index.ts`
+  - **Interfaces:** Export `NutriScoreGradeSchema`, `NutriScoreSystemSchema`, `DEFAULT_NUTRI_SCORE_SYSTEM`, optional `fiber`/`sugars`/`saturatedFat`/`salt` on `MacrosSchema`/`FoodEntrySchema`/`SavedMealItemSchema`/`SharedMealItemSchema`, updated `computeEntryNutrition` and `sumMacros`, and `computeMealNutriScore` / `aggregateMealNutriScoreInput`.
+- [x] **Slice 2: Populate extended nutrients in Polish staples, Open Food Facts, OCR, and API SQLite**
+  - **Files:** `packages/contracts/src/polishFoods.ts`, `packages/contracts/src/polishFoods.test.ts`, `packages/contracts/src/offSearch.ts`, `packages/contracts/src/offSearch.test.ts`, `packages/contracts/src/nutritionLabelOcr.ts`, `packages/contracts/src/nutritionLabelOcr.test.ts`, `apps/api/src/lib/sqliteFoods.ts`, `apps/api/src/lib/sqliteFoods.test.ts`
+  - **Interfaces:** Populate per-100g `fiber`, `sugars`, `saturatedFat`, `salt` in `POLISH_FOOD_STAPLES`, `mapOffProductToFoodItem`, `parseNutritionLabelText`, and backward-compatible optional column projection in `sqliteFoods.ts`.
+- [x] **Slice 3: Mobile store, SQLite migration, and preferences sync**
+  - **Files:** `apps/mobile/src/store/foodLogEngine.ts`, `apps/mobile/src/store/foodLogEngine.test.ts`, `apps/mobile/src/store/foodLogStore.ts`, `apps/mobile/src/store/foodLogSqliteCore.ts`, `apps/mobile/src/store/foodLogSqliteCore.test.ts`, `apps/mobile/src/lib/sync/syncDiff.ts`, `apps/mobile/src/lib/sync/syncPull.ts`, `apps/mobile/src/lib/sync/sync.test.ts`, `apps/mobile/src/lib/mealShare.ts`
+  - **Interfaces:** Add `nutriScoreSystem` to `FoodLogState`, `setNutriScoreSystem` action, `nutriScoreSystem` in `preferences` sync payload, additive SQLite columns (`fiber`, `sugars`, `saturated_fat`, `salt`) on `entries`, and propagate optional extended nutrients through entry/saved-meal/share mutations.
+- [x] **Slice 4: Mobile Nutri-Score UI (Badge, Breakdown Sheet, Plan, Timeline, Settings, and Custom Food inputs)**
+  - **Files:** `apps/mobile/src/features/shared/NutriScoreBadge.tsx`, `apps/mobile/src/features/shared/NutriScoreBreakdownSheet.tsx`, `apps/mobile/src/features/plan/PlanScreen.tsx`, `apps/mobile/src/features/timeline/TimelineScreen.tsx`, `apps/mobile/src/features/settings/FoodDatabaseSettingsCard.tsx`, `apps/mobile/src/features/entry/AddFoodSheet.tsx`, `apps/mobile/src/features/entry/NutritionLabelScannerSheet.tsx`
+  - **Interfaces:** Render `NutriScoreBadge` on Saved Meals and Timeline meal groups, open `NutriScoreBreakdownSheet` on press, expose scoring system selector in `FoodDatabaseSettingsCard`, and wire optional extended nutrients in `AddFoodSheet` / `NutritionLabelScannerSheet`.
 
 ## Shipped
 
-_To be written in Stage 4 (`built`)._
+- Added optional extended nutrient fields (`fiber`, `sugars`, `saturatedFat`, `salt`) across `@diana/contracts` (`Macros`, `FoodEntry`, `SavedMealItem`, `SharedMealItem`), shared `pickExtendedNutrients` / `scaleExtendedNutrients` / 2-decimal `roundSalt` helpers, and backward-compatible local SQLite (`entries` migration) and `preferences` sync support.
+- Implemented the pure dual automatic meal scoring engine (`computeMealNutriScore`, `aggregateMealNutriScoreInput`) in `packages/contracts/src/nutriScore.ts` with unit and `fast-check` property tests supporting **Satiety / Macro-NRF** (default), **Nutri-Score 2023 (EU)**, and **Off**, including partial-coverage estimation and exact-boundary rounding.
+- Populated per-100g extended nutrients across all 118 curated Polish staples (`polishFoods.ts`), Open Food Facts search/barcode mapping (`offSearch.ts`), Polish/EU Nutrition Label OCR (`nutritionLabelOcr.ts` with ingredient-row and serving-row guards), and backward-compatible optional column projection in both API and mobile SQLite food readers (`sqliteFoods.ts`, `localSqliteFoods.ts`).
+- Built `NutriScoreBadge` and `NutriScoreBreakdownSheet` and wired automatic meal-level `A`–`E` badges into `PlanScreen` (Saved Meals) and `TimelineScreen` (meal groups), a synced scoring-system selector in `FoodDatabaseSettingsCard` (**More → Food Database**), and optional collapsible extended-nutrient inputs in `AddFoodSheet` / `NutritionLabelScannerSheet` plus preservation/scaling in `EditMealSheet` and `historicFoods`.

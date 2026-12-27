@@ -1,4 +1,4 @@
-import { roundKcal, roundMacro } from "./nutrition";
+import { roundKcal, roundMacro, roundSalt } from "./nutrition";
 import { normalizePolish } from "./polishText";
 import type { FoodItem, ServingOption } from "./schemas";
 
@@ -13,6 +13,11 @@ export type OffNutriments = {
   "proteins_100g"?: unknown;
   "fat_100g"?: unknown;
   "carbohydrates_100g"?: unknown;
+  "fiber_100g"?: unknown;
+  "sugars_100g"?: unknown;
+  "saturated-fat_100g"?: unknown;
+  "salt_100g"?: unknown;
+  "sodium_100g"?: unknown;
 };
 
 export type OffProduct = {
@@ -277,6 +282,12 @@ export function mapOffProductToFoodItem(product: OffProduct): FoodItem | null {
   const protein = toNonNegativeNumber(nutriments["proteins_100g"]) ?? 0;
   const fat = toNonNegativeNumber(nutriments["fat_100g"]) ?? 0;
   const carbs = toNonNegativeNumber(nutriments["carbohydrates_100g"]) ?? 0;
+  const fiber = toNonNegativeNumber(nutriments["fiber_100g"]);
+  const sugars = toNonNegativeNumber(nutriments["sugars_100g"]);
+  const saturatedFat = toNonNegativeNumber(nutriments["saturated-fat_100g"]);
+  const saltDirect = toNonNegativeNumber(nutriments["salt_100g"]);
+  const sodium = toNonNegativeNumber(nutriments["sodium_100g"]);
+  const salt = saltDirect !== null ? saltDirect : sodium !== null ? sodium * 2.5 : null;
   const code = typeof product.code === "string" && product.code.trim() ? product.code.trim() : undefined;
   const brand = extractOffBrandOrStore(product.brands, product.stores, rawName);
 
@@ -297,6 +308,10 @@ export function mapOffProductToFoodItem(product: OffProduct): FoodItem | null {
       protein: roundMacro(protein),
       fat: roundMacro(fat),
       carbs: roundMacro(carbs),
+      ...(fiber !== null ? { fiber: roundMacro(fiber) } : {}),
+      ...(sugars !== null ? { sugars: roundMacro(sugars) } : {}),
+      ...(saturatedFat !== null ? { saturatedFat: roundMacro(saturatedFat) } : {}),
+      ...(salt !== null ? { salt: roundSalt(salt) } : {}),
     },
     servings,
     defaultServingId: servingQty ? "porcja" : "g",

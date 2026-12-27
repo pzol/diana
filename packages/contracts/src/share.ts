@@ -28,6 +28,10 @@ export const SharedMealItemSchema = z
     protein: z.number().finite().min(0).max(5_000),
     fat: z.number().finite().min(0).max(5_000),
     carbs: z.number().finite().min(0).max(5_000),
+    fiber: z.number().finite().min(0).max(5_000).optional(),
+    sugars: z.number().finite().min(0).max(5_000).optional(),
+    saturatedFat: z.number().finite().min(0).max(5_000).optional(),
+    salt: z.number().finite().min(0).max(5_000).optional(),
   })
   .strict();
 export type SharedMealItem = z.infer<typeof SharedMealItemSchema>;

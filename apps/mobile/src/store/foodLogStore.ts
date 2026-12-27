@@ -10,6 +10,7 @@ import {
   GoalPlanSchema,
   HourSchema,
   LeanBodyMassEntrySchema,
+  NutriScoreSystemSchema,
   RecentFoodSchema,
   SavedMealSchema,
   toDateKey,
@@ -23,6 +24,7 @@ import {
   type GoalPlan,
   type Hour,
   type LeanBodyMassEntry,
+  type NutriScoreSystem,
   type ParsedMacroFactorRow,
   type SavedMeal,
   type SharedMealPayload,
@@ -80,6 +82,7 @@ import {
   setDayFlag as engineSetDayFlag,
   setHealthConnectEnabled as engineSetHealthConnectEnabled,
   setLiveActivityEnabled as engineSetLiveActivityEnabled,
+  setNutriScoreSystem as engineSetNutriScoreSystem,
   syncWeightToGoalPlan as engineSyncWeightToGoalPlan,
   updateEntry as engineUpdateEntry,
   updateTargets as engineUpdateTargets,
@@ -127,6 +130,7 @@ function parsePersistedStateDefensively(rawJson: unknown): FoodLogState | null {
   const parsedGoalPlan = GoalPlanSchema.safeParse(obj.goalPlan);
   const startH = HourSchema.safeParse(obj.timelineStartHour);
   const endH = HourSchema.safeParse(obj.timelineEndHour);
+  const parsedNutriScoreSystem = NutriScoreSystemSchema.safeParse(obj.nutriScoreSystem);
   const lastSynced = z.string().min(1).safeParse(obj.healthConnectLastSyncedAt);
 
   return {
@@ -144,6 +148,7 @@ function parsePersistedStateDefensively(rawJson: unknown): FoodLogState | null {
     showAllHours: typeof obj.showAllHours === "boolean" ? obj.showAllHours : base.showAllHours,
     onlineFoodDbEnabled:
       typeof obj.onlineFoodDbEnabled === "boolean" ? obj.onlineFoodDbEnabled : base.onlineFoodDbEnabled,
+    nutriScoreSystem: parsedNutriScoreSystem.success ? parsedNutriScoreSystem.data : base.nutriScoreSystem,
     weightEntries: filterValidItems(obj.weightEntries, WeightEntrySchema),
     bodyFatEntries: filterValidItems(obj.bodyFatEntries, BodyFatEntrySchema),
     leanBodyMassEntries: filterValidItems(obj.leanBodyMassEntries, LeanBodyMassEntrySchema),
@@ -469,6 +474,9 @@ export const foodLogActions = {
   },
   updateTimelinePrefs(prefs: Parameters<typeof engineUpdateTimelinePrefs>[1]) {
     commit((prev) => engineUpdateTimelinePrefs(prev, prefs));
+  },
+  setNutriScoreSystem(system: NutriScoreSystem) {
+    commit((prev) => engineSetNutriScoreSystem(prev, system));
   },
   clearAllLogs() {
     commit((prev) => ({ ...prev, entries: [], recents: [], hiddenMealSignatures: [], dayFlags: {} }));

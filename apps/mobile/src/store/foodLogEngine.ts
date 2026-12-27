@@ -3,12 +3,16 @@ import {
   computeGoalPlan,
   computeTotalGrams,
   DEFAULT_DAILY_TARGETS,
+  DEFAULT_NUTRI_SCORE_SYSTEM,
   normalizePolish,
+  NutriScoreSystemSchema,
   parseDateKey,
+  pickExtendedNutrients,
   resolveGoalPlanMacroMode,
   resolveServing,
   roundKcal,
   roundMacro,
+  scaleExtendedNutrients,
   shiftDateKey,
   sumMacros,
   toDateKey,
@@ -22,6 +26,7 @@ import {
   type Hour,
   type LeanBodyMassEntry,
   type Macros,
+  type NutriScoreSystem,
   type ParsedMacroFactorRow,
   type RecentFood,
   type SavedMeal,
@@ -46,6 +51,7 @@ export type FoodLogState = {
   timelineEndHour: Hour;
   showAllHours: boolean;
   onlineFoodDbEnabled: boolean;
+  nutriScoreSystem: NutriScoreSystem;
   weightEntries: WeightEntry[];
   bodyFatEntries: BodyFatEntry[];
   leanBodyMassEntries: LeanBodyMassEntry[];
@@ -71,6 +77,7 @@ export function createInitialFoodLogState(): FoodLogState {
     timelineEndHour: 23,
     showAllHours: false,
     onlineFoodDbEnabled: true,
+    nutriScoreSystem: DEFAULT_NUTRI_SCORE_SYSTEM,
     weightEntries: [],
     bodyFatEntries: [],
     leanBodyMassEntries: [],
@@ -83,6 +90,15 @@ let seq = 0;
 export function generateId(prefix = "entry"): string {
   seq += 1;
   return `${prefix}-${Date.now().toString(36)}-${seq.toString(36)}-${Math.random().toString(36).slice(2, 6)}`;
+}
+
+function stripExtendedNutrients(entry: FoodEntry): FoodEntry {
+  const { fiber: _f, sugars: _s, saturatedFat: _sf, salt: _sa, ...rest } = entry;
+  void _f;
+  void _s;
+  void _sf;
+  void _sa;
+  return rest;
 }
 
 function upsertRecent(
@@ -185,6 +201,7 @@ export function logFoodItem(
     protein: macros.protein,
     fat: macros.fat,
     carbs: macros.carbs,
+    ...pickExtendedNutrients(macros),
     loggedAt: nowIso,
   };
 
@@ -207,6 +224,10 @@ export function logQuickAdd(
     protein?: number;
     fat?: number;
     carbs?: number;
+    fiber?: number;
+    sugars?: number;
+    saturatedFat?: number;
+    salt?: number;
     name?: string;
     id?: string;
     nowIso?: string;
@@ -217,6 +238,7 @@ export function logQuickAdd(
   const protein = roundMacro(input.protein ?? 0);
   const fat = roundMacro(input.fat ?? 0);
   const carbs = roundMacro(input.carbs ?? 0);
+  const extended = scaleExtendedNutrients(input, 1);
   const cleanName = input.name?.trim() || `Quick Add (${kcal} kcal)`;
   const foodId = `quick-${cleanName.toLowerCase().replace(/[^a-z0-9ąęćłńóśźż]+/gi, "-")}-${kcal}`;
 
@@ -224,7 +246,7 @@ export function logQuickAdd(
     id: foodId,
     name: cleanName,
     source: "quick-add",
-    per100g: { kcal, protein, fat, carbs },
+    per100g: { kcal, protein, fat, carbs, ...extended },
     servings: [{ id: "porcja", label: "porcja", grams: 100 }],
     defaultServingId: "porcja",
     defaultAmount: 1,
@@ -246,6 +268,7 @@ export function logQuickAdd(
     protein,
     fat,
     carbs,
+    ...extended,
     loggedAt: nowIso,
   };
 
@@ -274,6 +297,10 @@ export type StagedMealItem =
       protein: number;
       fat: number;
       carbs: number;
+      fiber?: number;
+      sugars?: number;
+      saturatedFat?: number;
+      salt?: number;
       name?: string;
     };
 
@@ -320,6 +347,7 @@ export function logMealBatch(
         protein: item.protein,
         fat: item.fat,
         carbs: item.carbs,
+        ...pickExtendedNutrients(item),
         name: item.name,
         nowIso,
       });
@@ -372,7 +400,7 @@ export function updateEntry(
         const totalGrams = Math.max(0.1, computeTotalGrams(serving.grams, amount));
         const macros = computeEntryNutrition(patch.food.per100g, totalGrams);
         return {
-          ...entry,
+          ...stripExtendedNutrients(entry),
           date: nextDate,
           hour: nextHour,
           name: nextName,
@@ -385,6 +413,7 @@ export function updateEntry(
           protein: patch.protein !== undefined ? roundMacro(patch.protein) : macros.protein,
           fat: patch.fat !== undefined ? roundMacro(patch.fat) : macros.fat,
           carbs: patch.carbs !== undefined ? roundMacro(patch.carbs) : macros.carbs,
+          ...pickExtendedNutrients(macros),
         };
       }
 
@@ -400,7 +429,7 @@ export function updateEntry(
       if (hasPortionChange && entry.totalGrams > 0 && patch.kcal === undefined) {
         const ratio = nextTotalGrams / entry.totalGrams;
         return {
-          ...entry,
+          ...stripExtendedNutrients(entry),
           date: nextDate,
           hour: nextHour,
           name: nextName,
@@ -413,6 +442,7 @@ export function updateEntry(
           protein: patch.protein !== undefined ? roundMacro(patch.protein) : roundMacro(entry.protein * ratio),
           fat: patch.fat !== undefined ? roundMacro(patch.fat) : roundMacro(entry.fat * ratio),
           carbs: patch.carbs !== undefined ? roundMacro(patch.carbs) : roundMacro(entry.carbs * ratio),
+          ...scaleExtendedNutrients(entry, ratio),
         };
       }
 
@@ -781,6 +811,7 @@ export function importSharedMeal(
       protein: item.protein,
       fat: item.fat,
       carbs: item.carbs,
+      ...pickExtendedNutrients(item),
       loggedAt: new Date((Number.isFinite(baseMs) ? baseMs : Date.now()) + idx).toISOString(),
     }));
     next = {
@@ -809,6 +840,7 @@ export function importSharedMeal(
         protein: item.protein,
         fat: item.fat,
         carbs: item.carbs,
+        ...pickExtendedNutrients(item),
       })),
       updatedAt: nowIso,
     };
@@ -837,6 +869,7 @@ export function stagedItemsToSavedMealItems(items: readonly StagedMealItem[]): S
         protein: roundMacro(item.protein),
         fat: roundMacro(item.fat),
         carbs: roundMacro(item.carbs),
+        ...scaleExtendedNutrients(item, 1),
       };
     }
     const serving = resolveServing(item.food, item.servingId);
@@ -858,6 +891,7 @@ export function stagedItemsToSavedMealItems(items: readonly StagedMealItem[]): S
       protein: macros.protein,
       fat: macros.fat,
       carbs: macros.carbs,
+      ...pickExtendedNutrients(macros),
     };
   });
 }
@@ -902,6 +936,15 @@ export function updateTimelinePrefs(
   prefs: Partial<Pick<FoodLogState, "timelineStartHour" | "timelineEndHour" | "showAllHours" | "onlineFoodDbEnabled">>,
 ): FoodLogState {
   return { ...state, ...prefs };
+}
+
+export function setNutriScoreSystem(state: FoodLogState, system: NutriScoreSystem): FoodLogState {
+  const parsed = NutriScoreSystemSchema.safeParse(system);
+  if (!parsed.success || state.nutriScoreSystem === parsed.data) return state;
+  return {
+    ...state,
+    nutriScoreSystem: parsed.data,
+  };
 }
 
 function compareTimelineOrder(a: FoodEntry, b: FoodEntry): number {
@@ -1048,6 +1091,10 @@ export type FrequentMealItemSnapshot = {
   protein: number;
   fat: number;
   carbs: number;
+  fiber?: number;
+  sugars?: number;
+  saturatedFat?: number;
+  salt?: number;
 };
 
 export type FrequentMealBundle = {
@@ -1089,6 +1136,7 @@ function toMealItemSnapshot(item: FrequentMealItemSnapshot): FrequentMealItemSna
     protein: item.protein,
     fat: item.fat,
     carbs: item.carbs,
+    ...pickExtendedNutrients(item),
   };
 }
 
@@ -1299,6 +1347,7 @@ export function planMealBundle(
     protein: item.protein,
     fat: item.fat,
     carbs: item.carbs,
+    ...pickExtendedNutrients(item),
     loggedAt: new Date(baseMs + idx).toISOString(),
   }));
 

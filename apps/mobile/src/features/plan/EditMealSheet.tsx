@@ -9,8 +9,6 @@ import {
   formatKcal,
   POLISH_FOOD_STAPLES,
   resolveServing,
-  roundKcal,
-  roundMacro,
   sumMacros,
   type FoodEntry,
   type FoodItem,
@@ -25,6 +23,12 @@ import {
   sourceBadgeLabel,
   useAutoCenterHourStrip,
 } from "@/features/shared/mealFormHelpers";
+import {
+  bundleItemsToSavedMealItems,
+  cycleSavedMealItemUnit,
+  foodToSavedMealItem,
+  stepSavedMealItem,
+} from "./planHelpers";
 import { lookupBarcodePolish, searchLocalPolishCatalog, searchRemotePolishFoods } from "@/lib/foodSearch";
 import { buildLoggedFoodCatalog, searchLoggedFoods, type LoggedFoodOrigin } from "@/lib/historicFoods";
 import { BarcodeScannerSheet } from "@/features/entry/BarcodeScannerSheet";
@@ -115,29 +119,6 @@ export function EditMealSheet(props: EditMealSheetProps) {
   return <EditMealSheetContent key={key} {...props} draft={props.draft} />;
 }
 
-function foodToSavedMealItem(food: FoodItem, servingId?: string, amountOverride?: number): SavedMealItem {
-  const serving = resolveServing(food, servingId ?? food.defaultServingId);
-  const amount = Math.max(0.1, amountOverride ?? food.defaultAmount);
-  const totalGrams = computeTotalGrams(serving.grams, amount);
-  const macros = computeEntryNutrition(food.per100g, totalGrams);
-  return {
-    id: generateId("smi"),
-    foodId: food.id,
-    name: food.name,
-    ...(food.brand ? { brand: food.brand } : {}),
-    source: food.source,
-    servingId: serving.id,
-    servingLabel: serving.label,
-    servingGrams: serving.grams,
-    amount,
-    totalGrams,
-    kcal: macros.kcal,
-    protein: macros.protein,
-    fat: macros.fat,
-    carbs: macros.carbs,
-  };
-}
-
 function EditMealSheetContent({
   draft,
   entries,
@@ -163,24 +144,7 @@ function EditMealSheetContent({
     !scannerOpen,
   );
   const [items, setItems] = useState<SavedMealItem[]>(() =>
-    initialBundle
-      ? initialBundle.items.map((item) => ({
-          id: generateId("smi"),
-          foodId: item.foodId,
-          name: item.name,
-          ...(item.brand ? { brand: item.brand } : {}),
-          source: item.source,
-          servingId: item.servingId,
-          servingLabel: item.servingLabel,
-          servingGrams: item.servingGrams,
-          amount: item.amount,
-          totalGrams: item.totalGrams,
-          kcal: item.kcal,
-          protein: item.protein,
-          fat: item.fat,
-          carbs: item.carbs,
-        }))
-      : [],
+    initialBundle ? bundleItemsToSavedMealItems(initialBundle.items) : [],
   );
   const [searchQuery, setSearchQuery] = useState("");
   const [remoteState, setRemoteState] = useState<{
@@ -286,26 +250,7 @@ function EditMealSheetContent({
   };
 
   const stepItem = (itemId: string, direction: -1 | 1) => {
-    setItems((prev) =>
-      prev.map((item) => {
-        if (item.id !== itemId) return item;
-        const step = item.servingId === "g" ? 25 : 0.5;
-        const minAmount = item.servingId === "g" ? 1 : 0.1;
-        const rawNext = Math.round((item.amount + direction * step) * 10) / 10;
-        const nextAmount =
-          direction < 0 ? Math.min(item.amount, Math.max(minAmount, rawNext)) : Math.max(minAmount, rawNext);
-        const ratio = item.amount > 0 ? nextAmount / item.amount : 1;
-        return {
-          ...item,
-          amount: nextAmount,
-          totalGrams: Math.max(0.1, computeTotalGrams(item.servingGrams, nextAmount)),
-          kcal: roundKcal(item.kcal * ratio),
-          protein: roundMacro(item.protein * ratio),
-          fat: roundMacro(item.fat * ratio),
-          carbs: roundMacro(item.carbs * ratio),
-        };
-      }),
-    );
+    setItems((prev) => prev.map((item) => (item.id === itemId ? stepSavedMealItem(item, direction) : item)));
   };
 
   const cycleItemUnit = (itemId: string) => {
@@ -313,31 +258,7 @@ function EditMealSheetContent({
       prev.map((item) => {
         if (item.id !== itemId || item.source === "quick-add") return item;
         const options = buildServingOptions(item, recents, customFoods);
-        if (options.length <= 1) return item;
-
-        const currentIdx = options.findIndex((o) => o.id === item.servingId);
-        const nextOpt = options[(currentIdx + 1) % options.length];
-        if (!nextOpt) return item;
-        const converted = nextOpt.grams > 0 ? item.totalGrams / nextOpt.grams : item.amount;
-        const nextAmount =
-          nextOpt.id === "g" || nextOpt.label === "g"
-            ? Math.max(1, Math.round(converted))
-            : Math.max(0.1, Math.round(converted * 10) / 10);
-        const nextTotalGrams = Math.max(0.1, computeTotalGrams(nextOpt.grams, nextAmount));
-        const ratio = item.totalGrams > 0 ? nextTotalGrams / item.totalGrams : 1;
-
-        return {
-          ...item,
-          servingId: nextOpt.id,
-          servingLabel: nextOpt.label,
-          servingGrams: nextOpt.grams,
-          amount: nextAmount,
-          totalGrams: nextTotalGrams,
-          kcal: roundKcal(item.kcal * ratio),
-          protein: roundMacro(item.protein * ratio),
-          fat: roundMacro(item.fat * ratio),
-          carbs: roundMacro(item.carbs * ratio),
-        };
+        return cycleSavedMealItemUnit(item, options);
       }),
     );
   };

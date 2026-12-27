@@ -406,6 +406,73 @@ describe("applyServerSyncRecords", () => {
     assert.equal(skipped.state, prev);
     assert.equal(skipped.appliedCount, 0);
   });
+
+  it("diffs and pulls nutriScoreSystem in preferences and extended nutrients on food_entry and saved_meal", () => {
+    const base = createInitialFoodLogState();
+    const richEntry: FoodEntry = {
+      ...sampleFoodEntry("e-rich", 370),
+      fiber: 10,
+      sugars: 1.2,
+      saturatedFat: 1.3,
+      salt: 0.02,
+    };
+    const richMeal: SavedMeal = {
+      ...sampleSavedMeal("sm-rich"),
+      items: [
+        {
+          ...sampleSavedMeal("sm-rich").items[0]!,
+          fiber: 8.5,
+          sugars: 4.1,
+          saturatedFat: 2.0,
+          salt: 0.4,
+        },
+      ],
+    };
+
+    const next: FoodLogState = {
+      ...base,
+      nutriScoreSystem: "nutriscore-2023",
+      entries: [richEntry],
+      savedMeals: [richMeal],
+    };
+
+    const diff = diffFoodLogState(base, next, "owner-1", "2026-12-27T10:00:00.000Z", makeCounterId());
+    const prefsRec = diff.find((r) => r.entityType === "preferences");
+    assert.equal(prefsRec?.payload?.nutriScoreSystem, "nutriscore-2023");
+
+    const entryRec = diff.find((r) => r.entityType === "food_entry" && r.recordId === "e-rich");
+    assert.equal(entryRec?.payload?.fiber, 10);
+    assert.equal(entryRec?.payload?.salt, 0.02);
+
+    const mealRec = diff.find((r) => r.entityType === "saved_meal" && r.recordId === "sm-rich");
+    assert.equal((mealRec?.payload?.items as { fiber?: number }[])[0]?.fiber, 8.5);
+
+    // Pull those records into a fresh client
+    const pulled = applyServerSyncRecords(base, [
+      serverUpsert("preferences", { nutriScoreSystem: "nutriscore-2023" }, "singleton"),
+      serverUpsert("food_entry", richEntry),
+      serverUpsert("saved_meal", richMeal),
+    ]);
+    assert.equal(pulled.appliedCount, 3);
+    assert.equal(pulled.state.nutriScoreSystem, "nutriscore-2023");
+    assert.equal(pulled.state.entries[0]?.fiber, 10);
+    assert.equal(pulled.state.entries[0]?.saturatedFat, 1.3);
+    assert.equal(pulled.state.savedMeals[0]?.items[0]?.fiber, 8.5);
+    assert.equal(pulled.state.savedMeals[0]?.items[0]?.salt, 0.4);
+
+    // Older remote payload omitting nutriScoreSystem or containing an unknown system leaves local value intact
+    const olderPayload = applyServerSyncRecords(pulled.state, [
+      serverUpsert("preferences", { showAllHours: true }, "singleton"),
+    ]);
+    assert.equal(olderPayload.state.showAllHours, true);
+    assert.equal(olderPayload.state.nutriScoreSystem, "nutriscore-2023");
+
+    const unknownSystem = applyServerSyncRecords(pulled.state, [
+      serverUpsert("preferences", { showAllHours: false, nutriScoreSystem: "future-system" }, "singleton"),
+    ]);
+    assert.equal(unknownSystem.state.showAllHours, false);
+    assert.equal(unknownSystem.state.nutriScoreSystem, "nutriscore-2023");
+  });
 });
 
 describe("SyncOutboxQueue", () => {

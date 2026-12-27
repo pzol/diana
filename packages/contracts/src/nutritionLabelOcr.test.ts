@@ -19,8 +19,12 @@ describe("parseNutritionLabelText", () => {
 
     assert.equal(res.per100g.kcal, 298);
     assert.equal(res.per100g.fat, 8.2);
+    assert.equal(res.per100g.saturatedFat, 2.1);
     assert.equal(res.per100g.carbs, 44.5);
+    assert.equal(res.per100g.sugars, 6);
+    assert.equal(res.per100g.fiber, 4.2);
     assert.equal(res.per100g.protein, 11.5);
+    assert.equal(res.per100g.salt, 0.9);
     assert.equal(res.confidence, "high");
     assert.equal(res.atwaterWarning, undefined);
   });
@@ -58,8 +62,11 @@ describe("parseNutritionLabelText", () => {
 
     assert.equal(res.per100g.kcal, 401);
     assert.equal(res.per100g.fat, 12);
+    assert.equal(res.per100g.saturatedFat, 4.5);
     assert.equal(res.per100g.carbs, 62);
+    assert.equal(res.per100g.sugars, 18);
     assert.equal(res.per100g.protein, 11.2);
+    assert.equal(res.per100g.salt, 0.5);
     assert.equal(res.servingGrams, 30);
     assert.equal(res.servingLabel, "porcja (30 g)");
     assert.equal(res.confidence, "high");
@@ -92,7 +99,7 @@ describe("parseNutritionLabelText", () => {
     assert.equal(res.confidence, "high");
   });
 
-  test("filters sub-rows (saturates, sugars, fiber, salt) so they never overwrite fat or carbs", () => {
+  test("extracts sub-rows (saturates, sugars, fiber, salt) without overwriting fat or carbs", () => {
     const res = parseNutritionLabelText([
       "Tłuszcz 12 g",
       "w tym kwasy tłuszczowe nasycone 4,5 g",
@@ -105,7 +112,35 @@ describe("parseNutritionLabelText", () => {
     assert.equal(res.per100g.fat, 12);
     assert.equal(res.per100g.carbs, 54);
     assert.equal(res.per100g.protein, undefined);
+    assert.equal(res.per100g.saturatedFat, 4.5);
+    assert.equal(res.per100g.sugars, 18);
+    assert.equal(res.per100g.fiber, 3.1);
+    assert.equal(res.per100g.salt, 1.2);
     assert.equal(res.confidence, "medium");
+  });
+
+  test("extracts English extended nutrients (Fiber, Sugars, Saturated fat, Salt) without overwriting totals", () => {
+    const res = parseNutritionLabelText([
+      "Nutrition Facts per 100 g",
+      "Energy 1500 kJ / 358 kcal",
+      "Total Fat 9.4 g",
+      "Saturated fat 2.8 g",
+      "Total Carbohydrate 55.0 g",
+      "Dietary Fiber 7.6 g",
+      "Sugars 8.2 g",
+      "Protein 13.0 g",
+      "Salt 1.1 g",
+    ]);
+
+    assert.equal(res.per100g.kcal, 358);
+    assert.equal(res.per100g.fat, 9.4);
+    assert.equal(res.per100g.saturatedFat, 2.8);
+    assert.equal(res.per100g.carbs, 55);
+    assert.equal(res.per100g.fiber, 7.6);
+    assert.equal(res.per100g.sugars, 8.2);
+    assert.equal(res.per100g.protein, 13);
+    assert.equal(res.per100g.salt, 1.1);
+    assert.equal(res.confidence, "high");
   });
 
   test("handles trace values (<0,5 g, ślady, traces) as 0", () => {
@@ -148,7 +183,9 @@ describe("parseNutritionLabelText", () => {
 
     assert.equal(res.per100g.kcal, 201);
     assert.equal(res.per100g.fat, 5);
+    assert.equal(res.per100g.saturatedFat, 1.2);
     assert.equal(res.per100g.carbs, 25.5);
+    assert.equal(res.per100g.sugars, 4);
     assert.equal(res.per100g.protein, 13.5);
     assert.equal(res.servingGrams, 150);
     assert.equal(res.servingLabel, "opakowanie (150 g)");
@@ -212,6 +249,40 @@ describe("parseNutritionLabelText", () => {
     assert.equal(single.confidence, "low");
     assert.equal(single.per100g.protein, 3.2);
   });
+
+  test("ignores ingredient lists and never falls through to serving-size rows for extended nutrients", () => {
+    const withTableRow = parseNutritionLabelText([
+      "Składniki: mąka pszenna, cukier, sól",
+      "Porcja 30 g",
+      "Wartość energetyczna 1500 kJ / 358 kcal",
+      "Tłuszcz 2,5 g",
+      "Węglowodany 72,0 g",
+      "Białko 10,5 g",
+      "Sól 1,1 g",
+    ]);
+    assert.equal(withTableRow.per100g.salt, 1.1);
+    assert.equal(withTableRow.per100g.sugars, undefined);
+    assert.equal(withTableRow.servingGrams, 30);
+
+    const ingredientsOnlyWithGrams = parseNutritionLabelText([
+      "Składniki: mąka 60 g, sól 2 g, cukier",
+      "Wartość energetyczna 1400 kJ / 335 kcal",
+      "Tłuszcz 1,5 g",
+      "Węglowodany 70,0 g",
+      "Białko 10,0 g",
+    ]);
+    assert.equal(ingredientsOnlyWithGrams.per100g.salt, undefined);
+    assert.equal(ingredientsOnlyWithGrams.per100g.sugars, undefined);
+
+    const fineSalt = parseNutritionLabelText([
+      "Wartość energetyczna 1500 kJ / 358 kcal",
+      "Tłuszcz 5,0 g",
+      "Węglowodany 65,0 g",
+      "Białko 12,0 g",
+      "Sól 0,15 g",
+    ]);
+    assert.equal(fineSalt.per100g.salt, 0.15);
+  });
 });
 
 describe("parseNutritionLabelText properties", () => {
@@ -221,11 +292,16 @@ describe("parseNutritionLabelText properties", () => {
         const res = parseNutritionLabelText(lines);
         assert.ok(res.confidence === "high" || res.confidence === "medium" || res.confidence === "low");
 
-        const { kcal, protein, fat, carbs } = res.per100g;
-        for (const val of [kcal, protein, fat, carbs]) {
+        const { kcal, protein, fat, carbs, fiber, sugars, saturatedFat, salt } = res.per100g;
+        for (const val of [kcal, protein, fat, carbs, fiber, sugars, saturatedFat, salt]) {
           if (val !== undefined) {
             assert.equal(Number.isFinite(val), true);
             assert.ok(val >= 0);
+          }
+        }
+        for (const ext of [fiber, sugars, saturatedFat, salt]) {
+          if (ext !== undefined) {
+            assert.ok(ext <= 100);
           }
         }
         if (kcal !== undefined) {
