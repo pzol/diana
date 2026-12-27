@@ -12,6 +12,7 @@ import {
   TELEMETRY_ATTR_ALLOWLIST,
   computeAiProfitSummary,
   deriveAnalyticsFeatureKey,
+  getBarcodeLookupCandidates,
   isKnownAppAnalyticsEventId,
   looksLikePii,
   sanitizeTelemetryText,
@@ -27,6 +28,8 @@ import {
   type DiagnosticsSlowSpanRow,
   type DiagnosticsSummaryResponse,
   type DiagnosticsSummaryWindow,
+  type DiagnosticsUnrecognisedBarcodeRow,
+  type DiagnosticsUnrecognisedBarcodesSummary,
   type OtlpAnyValue,
   type OtlpKeyValue,
   type OtlpTelemetryRequest,
@@ -35,6 +38,7 @@ import {
 import { ensureAiCreditsSchema } from "./aiCreditsDb";
 import { parseNonNegativeFloatEnv } from "./aiGateway";
 import { ensureAuthSchema } from "./authDb";
+import { ensureCuratedFoodsSchema } from "./curatedFoodsDb";
 import { ensureLocalSqlitePragmas, ensureSyncSchema } from "./syncDb";
 
 const MAX_FUTURE_SKEW_MS = 5 * 60 * 1000;
@@ -44,6 +48,8 @@ const PRUNE_ROW_THRESHOLD = 2_000;
 const DEFAULT_ANALYTICS_RETENTION_DAYS = 100;
 const DEFAULT_DIAGNOSTICS_RETENTION_DAYS = 30;
 const DEFAULT_TELEMETRY_MAX_ROWS = 100_000;
+const DEFAULT_UNRECOGNISED_BARCODES_MAX_ROWS = 10_000;
+const UNRECOGNISED_BARCODES_SUMMARY_LIMIT = 100;
 const MAX_LOG_BODY_CHARS = 512;
 
 const DIAGNOSTICS_SCHEMA_STATEMENTS = [
@@ -117,6 +123,14 @@ const DIAGNOSTICS_SCHEMA_STATEMENTS = [
     created_at TEXT NOT NULL
   )`,
   `CREATE INDEX IF NOT EXISTS idx_ai_usage_events_created ON ai_usage_events (created_at)`,
+  `CREATE TABLE IF NOT EXISTS unrecognised_barcodes (
+    barcode TEXT PRIMARY KEY,
+    miss_count INTEGER NOT NULL,
+    first_seen_at TEXT NOT NULL,
+    last_seen_at TEXT NOT NULL
+  )`,
+  `CREATE INDEX IF NOT EXISTS idx_unrecognised_barcodes_rank ON unrecognised_barcodes (miss_count DESC, last_seen_at DESC)`,
+  `CREATE INDEX IF NOT EXISTS idx_unrecognised_barcodes_last_seen ON unrecognised_barcodes (last_seen_at DESC)`,
 ] as const;
 
 const initializedDiagnosticsClients = new WeakMap<Client, Promise<void>>();
@@ -639,6 +653,98 @@ export async function recordAiUsageEvent(
   await maybePruneDiagnosticsTables(client, now, 1);
 }
 
+function normalizeUnrecognisedBarcode(raw: string): string | null {
+  const clean = raw.replace(/\D/g, "");
+  if (clean.length < 4 || clean.length > 32) {
+    return null;
+  }
+  // Canonicalize 12-digit UPC-A to 0-prefixed 13-digit EAN-13 so equivalent scans share one backlog row.
+  return clean.length === 12 ? `0${clean}` : clean;
+}
+
+export async function recordUnrecognisedBarcode(
+  client: Client,
+  barcode: string,
+  nowMs?: number,
+  maxRows?: number,
+): Promise<boolean> {
+  const canonical = normalizeUnrecognisedBarcode(barcode);
+  if (!canonical) {
+    return false;
+  }
+
+  await ensureDiagnosticsSchema(client);
+
+  const seenAt = new Date(nowMs ?? Date.now()).toISOString();
+  const cap =
+    maxRows !== undefined && Number.isFinite(maxRows) && maxRows >= 1
+      ? Math.floor(maxRows)
+      : DEFAULT_UNRECOGNISED_BARCODES_MAX_ROWS;
+
+  const [, countResult] = await client.batch(
+    [
+      {
+        sql: `INSERT INTO unrecognised_barcodes (barcode, miss_count, first_seen_at, last_seen_at)
+              VALUES (?, 1, ?, ?)
+              ON CONFLICT(barcode) DO UPDATE SET
+                miss_count = miss_count + 1,
+                last_seen_at = excluded.last_seen_at`,
+        args: [canonical, seenAt, seenAt],
+      },
+      {
+        sql: `SELECT COUNT(*) AS cnt FROM unrecognised_barcodes`,
+        args: [],
+      },
+    ],
+    "write",
+  );
+
+  const totalRows = Number(countResult?.rows[0]?.cnt ?? 0);
+  if (totalRows > cap) {
+    const excess = totalRows - cap;
+    await client.execute({
+      sql: `DELETE FROM unrecognised_barcodes
+            WHERE barcode IN (
+              SELECT barcode FROM unrecognised_barcodes
+              WHERE barcode != ?
+              ORDER BY miss_count ASC, last_seen_at ASC, rowid ASC
+              LIMIT ?
+            )`,
+      args: [canonical, excess],
+    });
+  }
+
+  return true;
+}
+
+export async function resolveUnrecognisedBarcode(client: Client, barcode: string): Promise<number> {
+  const canonical = normalizeUnrecognisedBarcode(barcode);
+  if (!canonical) {
+    return 0;
+  }
+
+  await ensureDiagnosticsSchema(client);
+
+  const candidates = getBarcodeLookupCandidates(canonical);
+  const placeholders = candidates.map(() => "?").join(", ");
+
+  // Check read-only first so normal barcode hits (nothing to clear) avoid taking a SQLite write lock.
+  const existing = await client.execute({
+    sql: `SELECT 1 FROM unrecognised_barcodes WHERE barcode IN (${placeholders}) LIMIT 1`,
+    args: candidates,
+  });
+  if (existing.rows.length === 0) {
+    return 0;
+  }
+
+  const result = await client.execute({
+    sql: `DELETE FROM unrecognised_barcodes WHERE barcode IN (${placeholders})`,
+    args: candidates,
+  });
+
+  return result.rowsAffected;
+}
+
 function percentile(sortedAsc: readonly number[], p: number): number {
   if (sortedAsc.length === 0) return 0;
   const idx = Math.min(sortedAsc.length - 1, Math.max(0, Math.ceil((p / 100) * sortedAsc.length) - 1));
@@ -659,6 +765,7 @@ export async function getDiagnosticsSummary(
   await ensureAuthSchema(client);
   await ensureSyncSchema(client);
   await ensureAiCreditsSchema(client);
+  await ensureCuratedFoodsSchema(client);
 
   const now = nowMs ?? Date.now();
   const generatedAt = new Date(now).toISOString();
@@ -693,6 +800,8 @@ export async function getDiagnosticsSummary(
     aiUsageByFeatureResult,
     aiInsufficientResult,
     aiLedgerWindowResult,
+    unrecognisedBarcodesResult,
+    activeCuratedBarcodesResult,
   ] = await client.batch(
     [
       {
@@ -881,6 +990,18 @@ export async function getDiagnosticsSummary(
               FROM ai_credit_ledger
               WHERE created_at >= ?`,
         args: [windowCutoffIso],
+      },
+      {
+        sql: `SELECT barcode, miss_count, first_seen_at, last_seen_at
+              FROM unrecognised_barcodes
+              ORDER BY miss_count DESC, last_seen_at DESC`,
+        args: [],
+      },
+      {
+        sql: `SELECT barcode
+              FROM curated_foods
+              WHERE archived = 0 AND barcode IS NOT NULL AND TRIM(barcode) != ''`,
+        args: [],
       },
     ],
     "read",
@@ -1129,6 +1250,51 @@ export async function getDiagnosticsSummary(
     byFeature,
   };
 
+  const activeCuratedBarcodes = new Set<string>();
+  for (const row of activeCuratedBarcodesResult?.rows ?? []) {
+    const rawBarcode = String(row.barcode ?? "");
+    for (const candidate of getBarcodeLookupCandidates(rawBarcode)) {
+      activeCuratedBarcodes.add(candidate);
+    }
+  }
+
+  let unrecognisedUniqueCount = 0;
+  let unrecognisedTotalMisses = 0;
+  let unrecognisedSeenInWindowCount = 0;
+  const unrecognisedItems: DiagnosticsUnrecognisedBarcodeRow[] = [];
+
+  for (const row of unrecognisedBarcodesResult?.rows ?? []) {
+    const barcode = String(row.barcode ?? "");
+    if (activeCuratedBarcodes.has(barcode)) {
+      continue;
+    }
+
+    const missCount = Math.floor(Number(row.miss_count ?? 0));
+    const firstSeenAt = String(row.first_seen_at);
+    const lastSeenAt = String(row.last_seen_at);
+
+    unrecognisedUniqueCount += 1;
+    unrecognisedTotalMisses += missCount;
+    if (lastSeenAt >= windowCutoffIso) {
+      unrecognisedSeenInWindowCount += 1;
+    }
+    if (unrecognisedItems.length < UNRECOGNISED_BARCODES_SUMMARY_LIMIT) {
+      unrecognisedItems.push({
+        barcode,
+        missCount,
+        firstSeenAt,
+        lastSeenAt,
+      });
+    }
+  }
+
+  const unrecognisedBarcodes: DiagnosticsUnrecognisedBarcodesSummary = {
+    uniqueCount: unrecognisedUniqueCount,
+    totalMisses: unrecognisedTotalMisses,
+    seenInWindowCount: unrecognisedSeenInWindowCount,
+    items: unrecognisedItems,
+  };
+
   const summary: DiagnosticsSummaryResponse = {
     ok: true,
     window,
@@ -1155,6 +1321,7 @@ export async function getDiagnosticsSummary(
     unusedFeatures,
     recentErrors,
     slowSpans: slowSpans.slice(0, 15),
+    unrecognisedBarcodes,
     aiUsage,
   };
 

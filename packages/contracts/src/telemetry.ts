@@ -517,6 +517,22 @@ export const DiagnosticsRecentActiveUserRowSchema = z.object({
 });
 export type DiagnosticsRecentActiveUserRow = z.infer<typeof DiagnosticsRecentActiveUserRowSchema>;
 
+export const DiagnosticsUnrecognisedBarcodeRowSchema = z.object({
+  barcode: z.string().regex(/^\d{4,32}$/),
+  missCount: z.number().int().min(1),
+  firstSeenAt: z.string(),
+  lastSeenAt: z.string(),
+});
+export type DiagnosticsUnrecognisedBarcodeRow = z.infer<typeof DiagnosticsUnrecognisedBarcodeRowSchema>;
+
+export const DiagnosticsUnrecognisedBarcodesSummarySchema = z.object({
+  uniqueCount: z.number().int().nonnegative(),
+  totalMisses: z.number().int().nonnegative(),
+  seenInWindowCount: z.number().int().nonnegative(),
+  items: z.array(DiagnosticsUnrecognisedBarcodeRowSchema).max(100),
+});
+export type DiagnosticsUnrecognisedBarcodesSummary = z.infer<typeof DiagnosticsUnrecognisedBarcodesSummarySchema>;
+
 export const DiagnosticsSummaryResponseSchema = z.object({
   ok: z.literal(true),
   window: DiagnosticsSummaryWindowSchema,
@@ -549,6 +565,7 @@ export const DiagnosticsSummaryResponseSchema = z.object({
   ),
   recentErrors: z.array(DiagnosticsErrorLogRowSchema),
   slowSpans: z.array(DiagnosticsSlowSpanRowSchema),
+  unrecognisedBarcodes: DiagnosticsUnrecognisedBarcodesSummarySchema,
   aiUsage: AiUsageSummarySchema.optional(),
 });
 export type DiagnosticsSummaryResponse = z.infer<typeof DiagnosticsSummaryResponseSchema>;

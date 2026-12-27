@@ -9,6 +9,8 @@ import {
   deriveAnalyticsFeatureKey,
   DiagnosticsRecentActiveUserRowSchema,
   DiagnosticsSummaryResponseSchema,
+  DiagnosticsUnrecognisedBarcodeRowSchema,
+  DiagnosticsUnrecognisedBarcodesSummarySchema,
   isKnownAppAnalyticsEventId,
   looksLikePii,
   OtlpTelemetryRequestSchema,
@@ -149,6 +151,7 @@ describe("app analytics & telemetry contracts", () => {
       unusedFeatures: [],
       recentErrors: [],
       slowSpans: [],
+      unrecognisedBarcodes: { uniqueCount: 0, totalMisses: 0, seenInWindowCount: 0, items: [] },
     };
 
     const validWithRows = DiagnosticsSummaryResponseSchema.safeParse({
@@ -209,6 +212,7 @@ describe("app analytics & telemetry contracts", () => {
       unusedFeatures: [],
       recentErrors: [],
       slowSpans: [],
+      unrecognisedBarcodes: { uniqueCount: 0, totalMisses: 0, seenInWindowCount: 0, items: [] },
     };
 
     assert.equal(DiagnosticsSummaryResponseSchema.safeParse(validSummary).success, true);
@@ -230,6 +234,157 @@ describe("app analytics & telemetry contracts", () => {
         activeUsers: { last24h: 3, last30d: -2, last90d: 4 },
       }).success,
       false,
+    );
+  });
+
+  it("validates unrecognisedBarcodes in DiagnosticsSummaryResponseSchema and rejects invalid rows, counts, or >100 items", () => {
+    const baseSummary = {
+      ok: true as const,
+      window: "30d" as const,
+      generatedAt: "2026-12-27T14:35:00.000Z",
+      activeUsers: { last24h: 2, last30d: 5, last90d: 8 },
+      activeInstalls: { last24h: 4, last30d: 9, last90d: 14 },
+      recentActiveUsers: [],
+      totals: { eventsInWindow: 10, sessionsInWindow: 3, errorsLast24h: 0, spansLast24h: 4 },
+      dailyActive30d: [],
+      mostUsedFeatures: [],
+      unusedFeatures: [],
+      recentErrors: [],
+      slowSpans: [],
+    };
+
+    // Valid with rows (boundary barcode lengths: 4 and 32 digits)
+    assert.equal(
+      DiagnosticsSummaryResponseSchema.safeParse({
+        ...baseSummary,
+        unrecognisedBarcodes: {
+          uniqueCount: 2,
+          totalMisses: 23,
+          seenInWindowCount: 1,
+          items: [
+            {
+              barcode: "5900123456789",
+              missCount: 14,
+              firstSeenAt: "2026-12-10T08:14:22.000Z",
+              lastSeenAt: "2026-12-27T16:40:05.000Z",
+            },
+            {
+              barcode: "1234",
+              missCount: 1,
+              firstSeenAt: "2026-12-15T12:03:11.000Z",
+              lastSeenAt: "2026-12-26T19:21:44.000Z",
+            },
+            {
+              barcode: "9".repeat(32),
+              missCount: 8,
+              firstSeenAt: "2026-12-16T09:00:00.000Z",
+              lastSeenAt: "2026-12-25T10:00:00.000Z",
+            },
+          ],
+        },
+      }).success,
+      true,
+    );
+
+    // Valid empty state
+    assert.equal(
+      DiagnosticsSummaryResponseSchema.safeParse({
+        ...baseSummary,
+        unrecognisedBarcodes: {
+          uniqueCount: 0,
+          totalMisses: 0,
+          seenInWindowCount: 0,
+          items: [],
+        },
+      }).success,
+      true,
+    );
+
+    // Rejects missing unrecognisedBarcodes
+    assert.equal(DiagnosticsSummaryResponseSchema.safeParse(baseSummary).success, false);
+
+    // Rejects invalid barcode formats (non-digits, < 4 digits, > 32 digits)
+    for (const badBarcode of ["5900abc456789", "5900-1234", "123", "", "1".repeat(33)]) {
+      assert.equal(
+        DiagnosticsUnrecognisedBarcodeRowSchema.safeParse({
+          barcode: badBarcode,
+          missCount: 1,
+          firstSeenAt: "2026-12-27T12:00:00.000Z",
+          lastSeenAt: "2026-12-27T12:00:00.000Z",
+        }).success,
+        false,
+        `expected barcode "${badBarcode}" to be rejected`,
+      );
+    }
+
+    // Rejects missCount < 1 or non-integer
+    for (const badMissCount of [0, -1, 1.5]) {
+      assert.equal(
+        DiagnosticsUnrecognisedBarcodeRowSchema.safeParse({
+          barcode: "5900123456789",
+          missCount: badMissCount,
+          firstSeenAt: "2026-12-27T12:00:00.000Z",
+          lastSeenAt: "2026-12-27T12:00:00.000Z",
+        }).success,
+        false,
+      );
+    }
+
+    // Rejects negative summary counts
+    assert.equal(
+      DiagnosticsUnrecognisedBarcodesSummarySchema.safeParse({
+        uniqueCount: -1,
+        totalMisses: 0,
+        seenInWindowCount: 0,
+        items: [],
+      }).success,
+      false,
+    );
+    assert.equal(
+      DiagnosticsUnrecognisedBarcodesSummarySchema.safeParse({
+        uniqueCount: 0,
+        totalMisses: -1,
+        seenInWindowCount: 0,
+        items: [],
+      }).success,
+      false,
+    );
+    assert.equal(
+      DiagnosticsUnrecognisedBarcodesSummarySchema.safeParse({
+        uniqueCount: 0,
+        totalMisses: 0,
+        seenInWindowCount: -1,
+        items: [],
+      }).success,
+      false,
+    );
+
+    // Rejects > 100 items
+    const oneHundredOneItems = Array.from({ length: 101 }, (_, idx) => ({
+      barcode: String(5900000000000 + idx),
+      missCount: 1,
+      firstSeenAt: "2026-12-27T12:00:00.000Z",
+      lastSeenAt: "2026-12-27T12:00:00.000Z",
+    }));
+    assert.equal(
+      DiagnosticsUnrecognisedBarcodesSummarySchema.safeParse({
+        uniqueCount: 101,
+        totalMisses: 101,
+        seenInWindowCount: 101,
+        items: oneHundredOneItems,
+      }).success,
+      false,
+    );
+
+    // Accepts exactly 100 items
+    assert.equal(
+      DiagnosticsUnrecognisedBarcodesSummarySchema.safeParse({
+        uniqueCount: 100,
+        totalMisses: 100,
+        seenInWindowCount: 100,
+        items: oneHundredOneItems.slice(0, 100),
+      }).success,
+      true,
     );
   });
 });

@@ -337,6 +337,7 @@ describe("AI food photo recognition contracts", () => {
       unusedFeatures: [],
       recentErrors: [],
       slowSpans: [],
+      unrecognisedBarcodes: { uniqueCount: 0, totalMisses: 0, seenInWindowCount: 0, items: [] },
     };
     assert.equal(DiagnosticsSummaryResponseSchema.safeParse(baseDiagnostics).success, true);
     assert.equal(DiagnosticsSummaryResponseSchema.safeParse({ ...baseDiagnostics, aiUsage }).success, true);
