@@ -22,6 +22,7 @@ import {
   mergeBodyFatEntries,
   mergeLeanBodyMassEntries,
 } from "./bodyCompositionSync";
+import { normalizePlatformHealthPermissions } from "./healthConnectState";
 import {
   areWeightEntriesEqual,
   computeHealthConnectReplaceWindow,
@@ -93,7 +94,7 @@ export async function getHealthConnectStatus(): Promise<HealthConnectStatusSnaps
   }
 
   try {
-    const permissions = await hasWeightPermissions();
+    const permissions = normalizePlatformHealthPermissions(await hasWeightPermissions(), isIos);
     return {
       isSupportedPlatform,
       isAndroid,
@@ -123,7 +124,7 @@ export async function requestAndSyncHealthConnect(days = DEFAULT_HEALTH_CONNECT_
     return { permissions: { ...EMPTY_PERMISSIONS }, syncResult: null };
   }
 
-  const permissions = await requestWeightPermissions();
+  const permissions = normalizePlatformHealthPermissions(await requestWeightPermissions(), Platform.OS === "ios");
   if (!permissions.read) {
     return { permissions, syncResult: { status: "no-permission" } };
   }
@@ -187,7 +188,7 @@ export async function syncHealthConnectWeights(options?: {
         return { status: "unavailable", sdkStatus };
       }
 
-      const perms = await hasWeightPermissions();
+      const perms = normalizePlatformHealthPermissions(await hasWeightPermissions(), Platform.OS === "ios");
       if (!perms.read) {
         return { status: "no-permission" };
       }

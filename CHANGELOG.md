@@ -1,5 +1,11 @@
 # Changelog
 
+## Build 40 — unpushed
+
+- Fixed Apple Health on iOS showing as not connected (with **Auto-sync on app open** disabled) when weight access was already granted but a newer body-composition permission had not been requested yet.
+- Hid the iOS Live Activity from the Dynamic Island (compact, minimal, and expanded views) so it only displays on the Lock Screen.
+- Fixed iOS Apple Health permission detection by checking each HealthKit read type independently, running authorization prompts on the main queue, and treating write-authorized Apple Health as connected so the auto-sync toggle does not stay stuck disabled.
+
 ## Build 39 — 2026-12-26
 
 - Disabled the **Auto-sync on app open** toggle whenever Health Connect on Android or Apple Health on iOS is not connected, and automatically turned off persisted auto-sync when read permission is confirmed missing.

@@ -3,6 +3,7 @@ import { describe, it } from "node:test";
 import {
   getAutoSyncControlState,
   isHealthConnectConnected,
+  normalizePlatformHealthPermissions,
   shouldDisableAutoSyncForStatus,
   type HealthConnectionStatus,
 } from "./healthConnectState";
@@ -92,5 +93,26 @@ describe("shouldDisableAutoSyncForStatus", () => {
     assert.equal(shouldDisableAutoSyncForStatus(makeStatus(), true), false);
     assert.equal(shouldDisableAutoSyncForStatus(makeStatus({ isSupportedPlatform: false }), true), false);
     assert.equal(shouldDisableAutoSyncForStatus(makeStatus({ moduleAvailable: false }), true), false);
+  });
+});
+
+describe("normalizePlatformHealthPermissions", () => {
+  it("treats iOS write-authorized HealthKit as readable/connected while keeping Android read strict", () => {
+    const writeOnly = { read: false, write: true, readBodyFat: false, readLeanBodyMass: false };
+    const normalizedIos = normalizePlatformHealthPermissions(writeOnly, true);
+    assert.deepEqual(normalizedIos, {
+      read: true,
+      write: true,
+      readBodyFat: false,
+      readLeanBodyMass: false,
+    });
+    assert.deepEqual(normalizePlatformHealthPermissions(writeOnly, false), writeOnly);
+    assert.equal(shouldDisableAutoSyncForStatus(makeStatus({ permissions: normalizedIos }), true), false);
+
+    const none = { read: false, write: false, readBodyFat: false, readLeanBodyMass: false };
+    assert.deepEqual(normalizePlatformHealthPermissions(none, true), none);
+
+    const readOnly = { read: true, write: false, readBodyFat: false, readLeanBodyMass: false };
+    assert.deepEqual(normalizePlatformHealthPermissions(readOnly, true), readOnly);
   });
 });

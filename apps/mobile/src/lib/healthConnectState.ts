@@ -4,9 +4,27 @@ export type HealthConnectionStatus = {
   sdkStatus: "available" | "unavailable" | "update_required";
   permissions: {
     read: boolean;
+    write?: boolean;
   };
   checkFailed?: boolean;
 };
+
+/**
+ * Normalizes native permission flags per platform.
+ * On iOS, HealthKit hides read authorization status for privacy and older native builds checked
+ * all read types in a single request; if weight write is explicitly authorized, treat Apple Health
+ * as connected so the toggle is never stuck disabled when permissions are already granted.
+ */
+export function normalizePlatformHealthPermissions<T extends { read: boolean; write: boolean }>(
+  permissions: T,
+  isIos: boolean,
+): T {
+  if (!isIos || permissions.read || !permissions.write) return permissions;
+  return {
+    ...permissions,
+    read: true,
+  };
+}
 
 /**
  * Returns true when native health integration (Health Connect on Android or Apple Health on iOS)

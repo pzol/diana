@@ -57,14 +57,28 @@ public class DianaHealthConnectModule: Module {
     return plain.date(from: raw) ?? Date()
   }
 
-  private func currentPermissions(completion: @escaping ([String: Bool]) -> Void) {
+  private func isReadRequested(for type: HKObjectType?, completion: @escaping (Result<Bool, Error>) -> Void) {
+    guard let type = type else {
+      completion(.success(false))
+      return
+    }
+    healthStore.getRequestStatusForAuthorization(toShare: [], read: Set([type])) { status, error in
+      if let error = error {
+        completion(.failure(error))
+        return
+      }
+      completion(.success(status == .unnecessary))
+    }
+  }
+
+  private func currentPermissions(completion: @escaping (Result<[String: Bool], Error>) -> Void) {
     guard HKHealthStore.isHealthDataAvailable() else {
-      completion([
+      completion(.success([
         "read": false,
         "write": false,
         "readBodyFat": false,
         "readLeanBodyMass": false,
-      ])
+      ]))
       return
     }
 
@@ -75,16 +89,60 @@ public class DianaHealthConnectModule: Module {
       canWrite = false
     }
 
-    // Apple HealthKit hides read authorization status for privacy; getRequestStatusForAuthorization
-    // returns .unnecessary once the user has been presented the authorization sheet for all types.
-    healthStore.getRequestStatusForAuthorization(toShare: writeTypes, read: readTypes) { status, _ in
-      let alreadyRequested = (status == .unnecessary)
-      completion([
-        "read": alreadyRequested,
+    // Apple HealthKit hides read authorization status for privacy; check each read type
+    // independently so adding a new optional type (e.g. leanBodyMass) never makes an
+    // already-authorized bodyMass read appear disconnected.
+    let group = DispatchGroup()
+    let lock = NSLock()
+    var readWeight = false
+    var readBodyFat = false
+    var readLeanBodyMass = false
+    var weightError: Error?
+
+    group.enter()
+    isReadRequested(for: bodyMassType) { result in
+      lock.lock()
+      switch result {
+      case .success(let requested):
+        readWeight = requested
+      case .failure(let error):
+        weightError = error
+      }
+      lock.unlock()
+      group.leave()
+    }
+
+    group.enter()
+    isReadRequested(for: bodyFatType) { result in
+      lock.lock()
+      if case .success(let requested) = result {
+        readBodyFat = requested
+      }
+      lock.unlock()
+      group.leave()
+    }
+
+    group.enter()
+    isReadRequested(for: leanBodyMassType) { result in
+      lock.lock()
+      if case .success(let requested) = result {
+        readLeanBodyMass = requested
+      }
+      lock.unlock()
+      group.leave()
+    }
+
+    group.notify(queue: .main) {
+      if let error = weightError, !canWrite {
+        completion(.failure(error))
+        return
+      }
+      completion(.success([
+        "read": readWeight || canWrite,
         "write": canWrite,
-        "readBodyFat": alreadyRequested,
-        "readLeanBodyMass": alreadyRequested,
-      ])
+        "readBodyFat": readBodyFat,
+        "readLeanBodyMass": readLeanBodyMass,
+      ]))
     }
   }
 
@@ -124,8 +182,13 @@ public class DianaHealthConnectModule: Module {
     }
 
     AsyncFunction("hasWeightPermissions") { (promise: Promise) in
-      self.currentPermissions { perms in
-        promise.resolve(perms)
+      self.currentPermissions { result in
+        switch result {
+        case .success(let perms):
+          promise.resolve(perms)
+        case .failure(let error):
+          promise.reject("E_HEALTHKIT_STATUS", error.localizedDescription)
+        }
       }
     }
 
@@ -140,18 +203,30 @@ public class DianaHealthConnectModule: Module {
         return
       }
 
-      self.healthStore.requestAuthorization(toShare: self.writeTypes, read: self.readTypes) { success, _ in
-        if !success {
-          promise.resolve([
-            "read": false,
-            "write": false,
-            "readBodyFat": false,
-            "readLeanBodyMass": false,
-          ])
-          return
-        }
-        self.currentPermissions { perms in
-          promise.resolve(perms)
+      DispatchQueue.main.async {
+        self.healthStore.requestAuthorization(toShare: self.writeTypes, read: self.readTypes) { success, _ in
+          if !success {
+            promise.resolve([
+              "read": false,
+              "write": false,
+              "readBodyFat": false,
+              "readLeanBodyMass": false,
+            ])
+            return
+          }
+          self.currentPermissions { result in
+            switch result {
+            case .success(let perms):
+              promise.resolve(perms)
+            case .failure:
+              promise.resolve([
+                "read": false,
+                "write": false,
+                "readBodyFat": false,
+                "readLeanBodyMass": false,
+              ])
+            }
+          }
         }
       }
     }
