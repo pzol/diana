@@ -12,7 +12,8 @@ import {
   type GoalPlan,
   type WeightEntry,
 } from "@diana/contracts";
-import { Sheet, Tappable, Text, themedStyles, useColors, radius, space } from "@/ui";
+import { Sheet, Tappable, Text, themedStyles, useColors, radius, space, type ColorToken } from "@/ui";
+import { balanceToneFor } from "./dynamicTdeeCopy";
 import { formatShortDate } from "./formatters";
 
 type RangeDays = 30 | 90 | 0;
@@ -98,30 +99,41 @@ const useSt = themedStyles((c) => ({
     padding: space.sm,
     gap: space.xs,
   },
-  pointsHeader: {
+  pointsTitleRow: {
     flexDirection: "row",
     alignItems: "center",
     justifyContent: "space-between",
-    paddingBottom: 4,
-    borderBottomWidth: 1,
-    borderBottomColor: c.border,
+    gap: space.sm,
   },
-  pointRow: {
+  tableHeaderRow: {
     flexDirection: "row",
     alignItems: "center",
-    justifyContent: "space-between",
-    paddingVertical: 4,
+    paddingBottom: 6,
     borderBottomWidth: 1,
     borderBottomColor: c.border,
   },
-  pointRowLast: {
+  tableRow: {
+    flexDirection: "row",
+    alignItems: "center",
+    paddingVertical: 6,
+    borderBottomWidth: 1,
+    borderBottomColor: c.border,
+  },
+  tableRowLast: {
     borderBottomWidth: 0,
     paddingBottom: 0,
   },
-  pointCols: {
-    flexDirection: "row",
-    alignItems: "center",
-    gap: space.md,
+  colDate: {
+    flex: 1.15,
+  },
+  colBurn: {
+    flex: 1,
+  },
+  colAte: {
+    flex: 1,
+  },
+  colBalance: {
+    flex: 1.1,
   },
 }));
 
@@ -243,7 +255,7 @@ export function DynamicTdeeSheet({
     <Sheet
       visible={visible}
       onClose={onClose}
-      title="Expenditure Over Time"
+      title="Daily Burn Over Time"
       subtitle={
         history.points.length > 0
           ? `${history.points.length} ${history.points.length === 1 ? "estimate" : "estimates"} · Dynamic TDEE`
@@ -442,29 +454,61 @@ export function DynamicTdeeSheet({
 
             {recentPoints.length > 0 ? (
               <View style={st.pointsCard}>
-                <View style={st.pointsHeader}>
+                <View style={st.pointsTitleRow}>
                   <Text variant="caption" color="textMuted">
-                    RECENT DATA POINTS
+                    RECENT ESTIMATES
                   </Text>
-                  <Text variant="caption" color="textSubtle">
-                    TDEE · Intake · Balance
+                  <Text variant="caption" color="textSubtle" tabular>
+                    {tdee.spanDays}d window · {tdee.trackedFoodDays}d food · {tdee.weightPointsInWindow} weigh-ins
                   </Text>
                 </View>
+
+                <View style={st.tableHeaderRow}>
+                  <View style={st.colDate}>
+                    <Text variant="caption" color="textSubtle">
+                      DATE
+                    </Text>
+                  </View>
+                  <View style={st.colBurn}>
+                    <Text variant="caption" color="textSubtle" align="right">
+                      BURNED
+                    </Text>
+                  </View>
+                  <View style={st.colAte}>
+                    <Text variant="caption" color="textSubtle" align="right">
+                      AVG ATE
+                    </Text>
+                  </View>
+                  <View style={st.colBalance}>
+                    <Text variant="caption" color="textSubtle" align="right">
+                      BALANCE
+                    </Text>
+                  </View>
+                </View>
+
                 {recentPoints.map((pt, idx) => {
                   const balSign = pt.impliedDailyBalanceKcal > 0 ? "+" : "";
+                  const tone = balanceToneFor(pt.impliedDailyBalanceKcal, goalPlan, tdee.goalPaceWeeklyKg);
+                  const balColor: ColorToken = tone === "good" ? "primary" : tone === "warn" ? "warning" : "textSubtle";
                   return (
-                    <View key={pt.date} style={[st.pointRow, idx === recentPoints.length - 1 ? st.pointRowLast : null]}>
-                      <Text variant="small" color="textBody">
-                        {formatShortDate(pt.date)}
-                      </Text>
-                      <View style={st.pointCols}>
-                        <Text variant="smallStrong" color="primary" tabular>
+                    <View key={pt.date} style={[st.tableRow, idx === recentPoints.length - 1 ? st.tableRowLast : null]}>
+                      <View style={st.colDate}>
+                        <Text variant="small" color="textBody" tabular>
+                          {formatShortDate(pt.date)}
+                        </Text>
+                      </View>
+                      <View style={st.colBurn}>
+                        <Text variant="smallStrong" color="primary" align="right" tabular>
                           {formatKcal(pt.estimatedTdeeKcal)}
                         </Text>
-                        <Text variant="caption" color="textMuted" tabular>
-                          {formatKcal(pt.avgIntakeKcal)} in
+                      </View>
+                      <View style={st.colAte}>
+                        <Text variant="small" color="textMuted" align="right" tabular>
+                          {formatKcal(pt.avgIntakeKcal)}
                         </Text>
-                        <Text variant="caption" color="textSubtle" tabular>
+                      </View>
+                      <View style={st.colBalance}>
+                        <Text variant="small" color={balColor} align="right" tabular>
                           {balSign}
                           {formatKcal(pt.impliedDailyBalanceKcal)}
                         </Text>

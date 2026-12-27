@@ -9,9 +9,9 @@ import {
   type GoalPlan,
   type WeightEntry,
 } from "@diana/contracts";
-import { Badge, Button, Card, Heading, Text, themedStyles, radius, space } from "@/ui";
+import { Badge, Button, Card, Heading, Text, themedStyles, radius, space, type ColorToken } from "@/ui";
+import { buildTdeeEquation, buildTdeeTakeaway, type EquationTone } from "./dynamicTdeeCopy";
 import { DynamicTdeeSheet } from "./DynamicTdeeSheet";
-import { formatSignedKg } from "./formatters";
 
 const useSt = themedStyles((c) => ({
   card: {
@@ -40,6 +40,40 @@ const useSt = themedStyles((c) => ({
     backgroundColor: c.surfaceMuted,
     gap: 2,
   },
+  equationRow: {
+    flexDirection: "row",
+    alignItems: "stretch",
+    gap: 6,
+  },
+  eqBox: {
+    flex: 1,
+    paddingHorizontal: space.xs,
+    paddingVertical: space.sm,
+    borderRadius: radius.md,
+    backgroundColor: c.surfaceMuted,
+    alignItems: "center",
+    justifyContent: "center",
+    gap: 2,
+  },
+  eqOperator: {
+    alignSelf: "center",
+  },
+  eqResultBase: {
+    flex: 1.15,
+    borderWidth: 1,
+  },
+  eqResultGood: {
+    backgroundColor: c.primarySoft,
+    borderColor: c.primaryTint,
+  },
+  eqResultWarn: {
+    backgroundColor: c.warningBg,
+    borderColor: c.border,
+  },
+  eqResultNeutral: {
+    backgroundColor: c.surfaceMuted,
+    borderColor: c.border,
+  },
   calloutBox: {
     borderRadius: radius.md,
     paddingHorizontal: space.sm,
@@ -49,16 +83,34 @@ const useSt = themedStyles((c) => ({
     borderColor: c.border,
     gap: space.xs,
   },
+  calloutHeader: {
+    flexDirection: "row",
+    alignItems: "center",
+    justifyContent: "space-between",
+    flexWrap: "wrap",
+    gap: space.xs,
+  },
 }));
 
 function confidenceBadge(confidence: "high" | "medium" | "low") {
   switch (confidence) {
     case "high":
-      return { label: "High confidence", tone: "success" as const };
+      return { label: "High", accessibilityLabel: "High confidence", tone: "success" as const };
     case "medium":
-      return { label: "Medium confidence", tone: "primary" as const };
+      return { label: "Medium", accessibilityLabel: "Medium confidence", tone: "primary" as const };
     case "low":
-      return { label: "Early estimate", tone: "warning" as const };
+      return { label: "Early", accessibilityLabel: "Early estimate", tone: "warning" as const };
+  }
+}
+
+function resultTextColor(tone: EquationTone): ColorToken {
+  switch (tone) {
+    case "good":
+      return "primary";
+    case "warn":
+      return "warning";
+    case "neutral":
+      return "textMuted";
   }
 }
 
@@ -94,7 +146,7 @@ export function DynamicTdeeCard({
         <View style={st.headerRow}>
           <View style={{ flex: 1, gap: 2 }}>
             <Text variant="caption" color="textMuted">
-              ESTIMATED EXPENDITURE · DYNAMIC TDEE
+              {tdee.formulaBaselineKcal !== null ? "ESTIMATED BURN (FORMULA)" : "CALORIES YOU ACTUALLY BURN"}
             </Text>
             <Heading level={3} tabular>
               {tdee.formulaBaselineKcal !== null ? `~${formatKcal(tdee.formulaBaselineKcal)} kcal` : "Calibrating…"}
@@ -146,93 +198,113 @@ export function DynamicTdeeCard({
   }
 
   const badge = confidenceBadge(tdee.confidence);
-  const balanceSign = tdee.impliedDailyBalanceKcal > 0 ? "+" : "";
-  const isBulkGoal = Boolean(goalPlan && goalPlan.targetWeightKg > goalPlan.currentWeightKg);
-  const balanceColor =
-    Math.abs(tdee.impliedDailyBalanceKcal) < 50
-      ? "textMuted"
-      : (isBulkGoal ? tdee.impliedDailyBalanceKcal > 0 : tdee.impliedDailyBalanceKcal < 0)
-        ? "primary"
-        : "warning";
+  const equation = buildTdeeEquation(tdee, goalPlan);
+  const takeaway = buildTdeeTakeaway(tdee, goalPlan);
+  const resultColor = resultTextColor(equation.tone);
+  const resultBoxStyle =
+    equation.tone === "good" ? st.eqResultGood : equation.tone === "warn" ? st.eqResultWarn : st.eqResultNeutral;
 
   return (
     <Card style={st.card}>
       <View style={st.headerRow}>
         <View style={{ flex: 1, gap: 2 }}>
           <Text variant="caption" color="textMuted">
-            ESTIMATED EXPENDITURE · DYNAMIC TDEE
+            CALORIES YOU ACTUALLY BURN
           </Text>
           <Heading level={2} color="primary" tabular>
             {formatKcal(tdee.estimatedTdeeKcal)} kcal / day
           </Heading>
-          <Text variant="caption" color="textSubtle" tabular>
-            Based on {tdee.spanDays}d window · {tdee.trackedFoodDays} logged food days · {tdee.weightPointsInWindow}{" "}
-            weigh-ins
-          </Text>
         </View>
         <View style={st.headerActions}>
-          <Badge label={badge.label} tone={badge.tone} />
+          <View accessible accessibilityLabel={badge.accessibilityLabel}>
+            <Badge label={badge.label} tone={badge.tone} />
+          </View>
           <Button title="More" variant="secondary" size="sm" onPress={() => setDetailOpen(true)} />
         </View>
       </View>
 
-      <View style={st.statsRow}>
-        <View style={st.statTile}>
+      <View style={{ gap: 2 }}>
+        {tdee.deltaVsFormulaKcal !== null && goalPlan ? (
+          Math.abs(tdee.deltaVsFormulaKcal) < 25 ? (
+            <Text variant="caption" color="textMuted" tabular>
+              Matches textbook estimate ({formatKcal(goalPlan.estimatedMaintenanceKcal)} kcal)
+            </Text>
+          ) : (
+            <Text variant="caption" color="textMuted" tabular>
+              <Text variant="smallStrong" color={tdee.deltaVsFormulaKcal >= 0 ? "primary" : "warning"} tabular>
+                {tdee.deltaVsFormulaKcal > 0 ? "+" : ""}
+                {formatKcal(tdee.deltaVsFormulaKcal)} kcal/day
+              </Text>{" "}
+              {tdee.deltaVsFormulaKcal >= 0 ? "higher" : "lower"} than textbook estimate (
+              {formatKcal(goalPlan.estimatedMaintenanceKcal)} kcal)
+            </Text>
+          )
+        ) : null}
+        <Text variant="caption" color="textSubtle" tabular>
+          {tdee.spanDays}d avg · {tdee.trackedFoodDays} food days · {tdee.weightPointsInWindow} weigh-ins
+        </Text>
+      </View>
+
+      <View style={st.equationRow}>
+        <View style={st.eqBox}>
           <Text variant="caption" color="textMuted">
-            AVG INTAKE
+            {equation.leftLabel}
           </Text>
           <Text variant="bodyStrong" tabular>
-            {formatKcal(tdee.avgIntakeKcal)}
+            {equation.leftValue}
           </Text>
           <Text variant="caption" color="textSubtle">
-            kcal / day
+            kcal/day
           </Text>
         </View>
 
-        <View style={st.statTile}>
+        <Text variant="bodyStrong" color="textSubtle" style={st.eqOperator}>
+          −
+        </Text>
+
+        <View style={st.eqBox}>
           <Text variant="caption" color="textMuted">
-            WEIGHT RATE
+            {equation.rightLabel}
           </Text>
-          <Text variant="bodyStrong" color={balanceColor} tabular>
-            {formatSignedKg(tdee.weeklyWeightChangeKg, 2)}
+          <Text variant="bodyStrong" tabular>
+            {equation.rightValue}
           </Text>
-          <Text variant="caption" color="textSubtle" tabular>
-            per wk ({formatSignedKg(tdee.trendDeltaKg, 1)})
+          <Text variant="caption" color="textSubtle">
+            kcal/day
           </Text>
         </View>
 
-        <View style={st.statTile}>
-          <Text variant="caption" color="textMuted">
-            REAL BALANCE
+        <Text variant="bodyStrong" color="textSubtle" style={st.eqOperator}>
+          =
+        </Text>
+
+        <View style={[st.eqBox, st.eqResultBase, resultBoxStyle]}>
+          <Text variant="caption" color={resultColor}>
+            {equation.resultLabel}
           </Text>
-          <Text variant="bodyStrong" color={balanceColor} tabular>
-            {balanceSign}
-            {formatKcal(tdee.impliedDailyBalanceKcal)}
+          <Text variant="bodyStrong" color={resultColor} tabular>
+            {equation.resultValue}
           </Text>
-          <Text variant="caption" color="textSubtle">
-            kcal / day
+          <Text variant="caption" color={resultColor} tabular>
+            {equation.resultSub}
           </Text>
         </View>
       </View>
 
-      {tdee.deltaVsFormulaKcal !== null && goalPlan ? (
+      {takeaway ? (
         <View style={st.calloutBox}>
-          <Text variant="small" color="textBody" tabular>
-            Real expenditure is{" "}
-            <Text variant="smallStrong" color={tdee.deltaVsFormulaKcal >= 0 ? "primary" : "warning"}>
-              {tdee.deltaVsFormulaKcal >= 0 ? "+" : ""}
-              {formatKcal(tdee.deltaVsFormulaKcal)} kcal/day
-            </Text>{" "}
-            vs static formula ({formatKcal(goalPlan.estimatedMaintenanceKcal)} kcal).
-          </Text>
-          {tdee.suggestedTargetKcal !== null && tdee.goalPaceWeeklyKg !== null ? (
-            <Text variant="caption" color="textMuted" tabular>
-              To stay on your {formatSignedKg(tdee.goalPaceWeeklyKg, 2)}/wk goal trajectory, real target ≈{" "}
-              {formatKcal(tdee.suggestedTargetKcal)} kcal/day.
+          <View style={st.calloutHeader}>
+            <Text variant="smallStrong" color="text">
+              {takeaway.headline}
             </Text>
-          ) : null}
+            {takeaway.targetChip ? <Badge label={takeaway.targetChip} tone="primary" /> : null}
+          </View>
+          <Text variant="caption" color="textMuted" tabular>
+            {takeaway.body}
+          </Text>
         </View>
       ) : null}
+
       <DynamicTdeeSheet
         visible={detailOpen}
         onClose={() => setDetailOpen(false)}
