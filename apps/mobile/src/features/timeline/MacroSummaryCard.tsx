@@ -1,5 +1,6 @@
 import { View } from "react-native";
-import { formatGrams, formatKcal, type DailyTargets, type Macros } from "@diana/contracts";
+import { formatGrams, formatKcal, type DailyTargets, type Macros, type MealNutriScoreResult } from "@diana/contracts";
+import { NutriScoreBadge } from "@/features/shared/NutriScoreBadge";
 import { Card, Tappable, Text, themedStyles, useColors, radius, space, type ColorToken } from "@/ui";
 
 const useSt = themedStyles((c) => ({
@@ -21,8 +22,8 @@ const useSt = themedStyles((c) => ({
   },
   compactLeft: {
     flexDirection: "row",
-    alignItems: "baseline",
-    gap: 4,
+    alignItems: "center",
+    gap: 6,
     flexShrink: 1,
   },
   compactMacros: {
@@ -44,6 +45,11 @@ const useSt = themedStyles((c) => ({
     alignItems: "flex-end",
     justifyContent: "space-between",
     gap: space.md,
+  },
+  consumedHeaderRow: {
+    flexDirection: "row",
+    alignItems: "center",
+    gap: space.xs,
   },
   kcalBlock: {
     flexDirection: "row",
@@ -136,6 +142,8 @@ export function MacroSummaryCard({
   planned,
   targets,
   dynamicTargetKcal,
+  nutriScore,
+  onNutriScorePress,
   compact = false,
   onPress,
 }: {
@@ -143,6 +151,8 @@ export function MacroSummaryCard({
   planned?: Macros;
   targets: DailyTargets;
   dynamicTargetKcal?: number | null;
+  nutriScore?: MealNutriScoreResult | null;
+  onNutriScorePress?: () => void;
   compact?: boolean;
   onPress?: () => void;
 }) {
@@ -197,6 +207,15 @@ export function MacroSummaryCard({
       <Card style={st.compactCard}>
         <View style={st.compactRow}>
           <View style={st.compactLeft}>
+            {nutriScore ? (
+              <NutriScoreBadge
+                grade={nutriScore.grade}
+                isEstimated={nutriScore.isEstimated}
+                size="sm"
+                onPress={onNutriScorePress}
+                accessibilityLabel={`Day Nutri-Score ${nutriScore.grade}${nutriScore.isEstimated ? " (estimated)" : ""}, tap for breakdown`}
+              />
+            ) : null}
             <Text variant="bodyStrong" numberOfLines={1} tabular>
               {formatKcal(totals.kcal)}
             </Text>
@@ -244,9 +263,20 @@ export function MacroSummaryCard({
     <Card style={st.card}>
       <View style={st.topRow}>
         <View style={{ flex: 1 }}>
-          <Text variant="caption" color="textMuted">
-            CONSUMED
-          </Text>
+          <View style={st.consumedHeaderRow}>
+            <Text variant="caption" color="textMuted">
+              CONSUMED
+            </Text>
+            {nutriScore ? (
+              <NutriScoreBadge
+                grade={nutriScore.grade}
+                isEstimated={nutriScore.isEstimated}
+                size="sm"
+                onPress={onNutriScorePress}
+                accessibilityLabel={`Day Nutri-Score ${nutriScore.grade}${nutriScore.isEstimated ? " (estimated)" : ""}, tap for breakdown`}
+              />
+            ) : null}
+          </View>
           <View style={st.kcalBlock}>
             <Text variant="metric" tabular>
               {formatKcal(totals.kcal)}

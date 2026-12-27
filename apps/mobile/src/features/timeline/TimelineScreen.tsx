@@ -398,6 +398,19 @@ export function TimelineScreen() {
   const dayEntries = useMemo(() => entriesForDate({ entries }, selectedDate), [entries, selectedDate]);
   const totals = useMemo(() => eatenMacros(dayEntries), [dayEntries]);
   const plannedTotals = useMemo(() => plannedMacros(dayEntries), [dayEntries]);
+  const dayNutriScore = useMemo(() => {
+    if (state.nutriScoreSystem === "off") return null;
+    const eaten = dayEntries.filter((entry) => entry.status !== "planned");
+    if (eaten.length === 0) return null;
+    return computeMealNutriScore(aggregateMealNutriScoreInput(eaten), state.nutriScoreSystem);
+  }, [dayEntries, state.nutriScoreSystem]);
+  const openDayNutriScore = dayNutriScore
+    ? () =>
+        setNutriScoreSheet({
+          title: `${formatHeaderDate(selectedDate, todayKey)} · Day Summary`,
+          result: dayNutriScore,
+        })
+    : undefined;
   const byHour = useMemo(() => groupEntriesByHour(dayEntries), [dayEntries]);
   const frequentMeals = useMemo(
     () => extractFrequentMeals({ entries, savedMeals, hiddenMealSignatures }, 5),
@@ -586,7 +599,13 @@ export function TimelineScreen() {
               summaryHeightRef.current = e.nativeEvent.layout.height;
             }}
           >
-            <MacroSummaryCard totals={totals} planned={plannedTotals} targets={selectedDayTargets} />
+            <MacroSummaryCard
+              totals={totals}
+              planned={plannedTotals}
+              targets={selectedDayTargets}
+              nutriScore={dayNutriScore}
+              onNutriScorePress={openDayNutriScore}
+            />
           </View>
           {!hasEntriesToday && activeDayFlag !== "fasting" && repeatDayOptions.length > 0 ? (
             <RepeatDayCard options={repeatDayOptions} onRepeat={handleRepeatDay} />
@@ -916,6 +935,8 @@ export function TimelineScreen() {
               totals={totals}
               planned={plannedTotals}
               targets={selectedDayTargets}
+              nutriScore={dayNutriScore}
+              onNutriScorePress={openDayNutriScore}
               compact
               onPress={() => timelineScrollRef.current?.scrollTo({ y: 0, animated: true })}
             />

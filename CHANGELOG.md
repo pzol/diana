@@ -1,5 +1,9 @@
 # Changelog
 
+## Build 51 — 2026-12-27
+
+- Added a daily **Nutri-Score (`A`–`E`)** badge to the Food Log day summary bar (both expanded and sticky compact views) that computes the day's overall grade across eaten entries and opens the full pillar breakdown sheet on tap.
+
 ## Build 50 — 2026-12-27
 
 - Added **Weekly Check-In** on the Dashboard to review your 7-day intake, weight trend, and Dynamic TDEE shift once a week and accept or keep adaptive calorie and macro target updates (capped at ±150 kcal/week), synced across devices and configurable in **Goal Plan & Macros**.
