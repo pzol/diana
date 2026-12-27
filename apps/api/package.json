@@ -10,7 +10,8 @@
     "test": "vitest run",
     "lint": "eslint .",
     "lint:cached": "eslint . --cache --cache-location ../../.cache/eslint/api",
-    "db:import-off": "uv run --with duckdb python3 scripts/import-off-sqlite.py"
+    "db:import-off": "uv run --with duckdb python3 scripts/import-off-sqlite.py",
+    "db:backfill-nutrients": "tsx scripts/backfill-nutrients.ts"
   },
   "dependencies": {
     "@diana/contracts": "^0.1.0",
@@ -26,6 +27,7 @@
     "eslint": "^10",
     "eslint-config-next": "16.5.0",
     "fast-check": "^4.11.0",
+    "tsx": "^4.23.15",
     "typescript": "^5",
     "vitest": "^3.2.7"
   }

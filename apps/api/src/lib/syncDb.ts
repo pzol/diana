@@ -38,7 +38,7 @@ export interface PullSyncOptions {
 
 const DEFAULT_PULL_LIMIT = 500;
 const MAX_PULL_LIMIT = 1000;
-const META_LAST_SERVER_SEQ_KEY = "last_server_seq";
+export const META_LAST_SERVER_SEQ_KEY = "last_server_seq";
 const PREFETCH_KEY_CHUNK_SIZE = 200;
 
 interface ExistingSyncRow {
