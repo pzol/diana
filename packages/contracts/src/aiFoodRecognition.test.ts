@@ -268,6 +268,7 @@ describe("AI food photo recognition contracts", () => {
       window: "30d" as const,
       generatedAt: "2026-12-27T12:00:00.000Z",
       activeUsers: { last24h: 1, last30d: 5, last90d: 10 },
+      activeInstalls: { last24h: 1, last30d: 5, last90d: 10 },
       recentActiveUsers: [],
       totals: { eventsInWindow: 100, sessionsInWindow: 20, errorsLast24h: 0, spansLast24h: 5 },
       dailyActive30d: [],

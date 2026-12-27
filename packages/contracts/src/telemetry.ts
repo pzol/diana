@@ -526,6 +526,11 @@ export const DiagnosticsSummaryResponseSchema = z.object({
     last30d: z.number().int().nonnegative(),
     last90d: z.number().int().nonnegative(),
   }),
+  activeInstalls: z.object({
+    last24h: z.number().int().nonnegative(),
+    last30d: z.number().int().nonnegative(),
+    last90d: z.number().int().nonnegative(),
+  }),
   recentActiveUsers: z.array(DiagnosticsRecentActiveUserRowSchema).max(10),
   totals: z.object({
     eventsInWindow: z.number().int().nonnegative(),

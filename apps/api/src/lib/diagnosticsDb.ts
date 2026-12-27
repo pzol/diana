@@ -669,6 +669,8 @@ export async function getDiagnosticsSummary(
   const windowCutoffIso = new Date(windowCutoffMs).toISOString();
 
   const cutoff24hIso = new Date(cutoff24hMs).toISOString();
+  const cutoff30dIso = new Date(cutoff30dMs).toISOString();
+  const cutoff90dIso = new Date(cutoff90dMs).toISOString();
   const cutoff7dIso = new Date(now - 7 * DAY_MS).toISOString();
 
   const nowDate = new Date(now);
@@ -676,6 +678,7 @@ export async function getDiagnosticsSummary(
   const seriesStartMs = todayUtcStartMs - 29 * DAY_MS;
 
   const [
+    activeInstallsResult,
     activeUsersResult,
     windowTotalsResult,
     errors24hResult,
@@ -698,6 +701,22 @@ export async function getDiagnosticsSummary(
               FROM analytics_events
               WHERE event_ts_ms >= ?`,
         args: [cutoff24hMs, cutoff30dMs, cutoff90dMs, cutoff90dMs],
+      },
+      {
+        sql: `SELECT
+                COUNT(DISTINCT CASE WHEN activity_at >= ? THEN owner_id END) AS active_24h,
+                COUNT(DISTINCT CASE WHEN activity_at >= ? THEN owner_id END) AS active_30d,
+                COUNT(DISTINCT CASE WHEN activity_at >= ? THEN owner_id END) AS active_90d
+              FROM (
+                SELECT owner_id, last_used_at AS activity_at
+                FROM auth_sessions
+                UNION ALL
+                SELECT owner_id, last_sync_at AS activity_at
+                FROM sync_devices
+              )
+              WHERE activity_at >= ?
+                AND owner_id IN (SELECT owner_id FROM owner_identities)`,
+        args: [cutoff24hIso, cutoff30dIso, cutoff90dIso, cutoff90dIso],
       },
       {
         sql: `SELECT
@@ -849,11 +868,17 @@ export async function getDiagnosticsSummary(
     "read",
   );
 
-  const activeRow = activeUsersResult?.rows[0];
-  const last24h = Number(activeRow?.active_24h ?? 0);
-  const last30d = Number(activeRow?.active_30d ?? 0);
-  const last90d = Number(activeRow?.active_90d ?? 0);
-  const activeInWindow = window === "24h" ? last24h : window === "90d" ? last90d : last30d;
+  const activeInstallsRow = activeInstallsResult?.rows[0];
+  const activeInstalls24h = Number(activeInstallsRow?.active_24h ?? 0);
+  const activeInstalls30d = Number(activeInstallsRow?.active_30d ?? 0);
+  const activeInstalls90d = Number(activeInstallsRow?.active_90d ?? 0);
+  const activeInstallsInWindow =
+    window === "24h" ? activeInstalls24h : window === "90d" ? activeInstalls90d : activeInstalls30d;
+
+  const activeUsersRow = activeUsersResult?.rows[0];
+  const activeUsers24h = Number(activeUsersRow?.active_24h ?? 0);
+  const activeUsers30d = Number(activeUsersRow?.active_30d ?? 0);
+  const activeUsers90d = Number(activeUsersRow?.active_90d ?? 0);
 
   const totalsRow = windowTotalsResult?.rows[0];
   const eventsInWindow = Number(totalsRow?.events_in_window ?? 0);
@@ -896,7 +921,8 @@ export async function getDiagnosticsSummary(
   for (const def of APP_ANALYTICS_FEATURE_CATALOGUE) {
     const stat = featureStatsMap.get(def.key);
     if (stat && stat.events > 0) {
-      const rawPct = activeInWindow > 0 ? Math.round((stat.uniqueInstalls / activeInWindow) * 1000) / 10 : 0;
+      const rawPct =
+        activeInstallsInWindow > 0 ? Math.round((stat.uniqueInstalls / activeInstallsInWindow) * 1000) / 10 : 0;
       const pctOfActiveInstalls = Math.min(100, Math.max(0, rawPct));
       mostUsedFeatures.push({
         key: def.key,
@@ -1066,9 +1092,14 @@ export async function getDiagnosticsSummary(
     window,
     generatedAt,
     activeUsers: {
-      last24h,
-      last30d,
-      last90d,
+      last24h: activeUsers24h,
+      last30d: activeUsers30d,
+      last90d: activeUsers90d,
+    },
+    activeInstalls: {
+      last24h: activeInstalls24h,
+      last30d: activeInstalls30d,
+      last90d: activeInstalls90d,
     },
     recentActiveUsers,
     totals: {

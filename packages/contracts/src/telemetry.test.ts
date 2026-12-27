@@ -142,6 +142,7 @@ describe("app analytics & telemetry contracts", () => {
       window: "30d" as const,
       generatedAt: "2026-12-27T14:35:00.000Z",
       activeUsers: { last24h: 2, last30d: 5, last90d: 8 },
+      activeInstalls: { last24h: 4, last30d: 9, last90d: 14 },
       totals: { eventsInWindow: 10, sessionsInWindow: 3, errorsLast24h: 0, spansLast24h: 4 },
       dailyActive30d: [],
       mostUsedFeatures: [],
@@ -189,6 +190,44 @@ describe("app analytics & telemetry contracts", () => {
         email: "alice@example.com",
         lastActiveAt: "2026-12-27T14:00:00.000Z",
         provider: "github",
+      }).success,
+      false,
+    );
+  });
+
+  it("validates activeUsers and activeInstalls in DiagnosticsSummaryResponseSchema and rejects missing or negative counts", () => {
+    const validSummary = {
+      ok: true as const,
+      window: "24h" as const,
+      generatedAt: "2026-12-27T14:35:00.000Z",
+      activeUsers: { last24h: 3, last30d: 3, last90d: 4 },
+      activeInstalls: { last24h: 9, last30d: 11, last90d: 15 },
+      recentActiveUsers: [],
+      totals: { eventsInWindow: 20, sessionsInWindow: 6, errorsLast24h: 0, spansLast24h: 2 },
+      dailyActive30d: [],
+      mostUsedFeatures: [],
+      unusedFeatures: [],
+      recentErrors: [],
+      slowSpans: [],
+    };
+
+    assert.equal(DiagnosticsSummaryResponseSchema.safeParse(validSummary).success, true);
+
+    const { activeInstalls: _omitted, ...missingInstalls } = validSummary;
+    assert.equal(DiagnosticsSummaryResponseSchema.safeParse(missingInstalls).success, false);
+
+    assert.equal(
+      DiagnosticsSummaryResponseSchema.safeParse({
+        ...validSummary,
+        activeInstalls: { last24h: -1, last30d: 11, last90d: 15 },
+      }).success,
+      false,
+    );
+
+    assert.equal(
+      DiagnosticsSummaryResponseSchema.safeParse({
+        ...validSummary,
+        activeUsers: { last24h: 3, last30d: -2, last90d: 4 },
       }).success,
       false,
     );

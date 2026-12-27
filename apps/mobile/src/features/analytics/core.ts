@@ -89,6 +89,7 @@ export class AnalyticsEngine {
 
   private enabled: boolean;
   private privacyReady: boolean;
+  private installIdReady = false;
   private installId: string;
   private installIdRotated = false;
   private sessionId: number;
@@ -178,6 +179,8 @@ export class AnalyticsEngine {
         }
       } catch {
         // Keep in-memory installId on storage error.
+      } finally {
+        this.installIdReady = true;
       }
 
       if (!this.enabled) {
@@ -266,9 +269,7 @@ export class AnalyticsEngine {
     };
 
     this.queue.enqueue(envelope);
-    if (this.privacyReady) {
-      this.scheduleFlush();
-    }
+    this.scheduleFlush();
     this.emitSnapshot();
     return true;
   }
@@ -316,6 +317,7 @@ export class AnalyticsEngine {
       this.consecutiveFailures = 0;
       this.installIdRotated = true;
       this.installId = this.opts.randomUUID();
+      this.installIdReady = true;
       void this.opts.storage.setItem(ANALYTICS_INSTALL_ID_KEY, this.installId).catch(() => {});
       void this.queue.wipe();
       this.emitSnapshot();
@@ -337,9 +339,7 @@ export class AnalyticsEngine {
       this.captureEngagementMs(nowMs);
       this.foregroundStartMs = null;
       this.backgroundedAtMs = nowMs;
-      if (this.enabled && this.privacyReady && this.queue.size > 0) {
-        void this.flush();
-      }
+      void this.flush();
       return;
     }
 
@@ -359,9 +359,7 @@ export class AnalyticsEngine {
       this.captureEngagementMs(nowMs);
       this.foregroundStartMs = null;
       this.backgroundedAtMs = nowMs;
-      if (this.enabled && this.privacyReady && this.queue.size > 0) {
-        void this.flush({ keepalive: true });
-      }
+      void this.flush({ keepalive: true });
       return;
     }
 
@@ -421,7 +419,7 @@ export class AnalyticsEngine {
   }
 
   async flush(options?: { keepalive?: boolean; drainAll?: boolean }): Promise<void> {
-    if (!this.enabled || !this.privacyReady) return;
+    if (!this.enabled || !this.privacyReady || !this.installIdReady) return;
     if (this.queue.size === 0) return;
     if (this.inflightPromise) return this.inflightPromise;
 
@@ -543,7 +541,7 @@ export class AnalyticsEngine {
   }
 
   private scheduleFlush(): void {
-    if (!this.enabled || !this.privacyReady || this.backoffTimer !== null) return;
+    if (!this.enabled || !this.privacyReady || !this.installIdReady || this.backoffTimer !== null) return;
 
     if (this.idleTimer !== null) {
       clearTimeout(this.idleTimer);

@@ -487,4 +487,109 @@ describe("AnalyticsEngine", () => {
     assert.equal(engine.getQueueSize(), 0);
     engine.dispose();
   });
+
+  it("defers flushing until init() resolves and transmits with the persisted install_id", async () => {
+    const persistedInstallId = "11111111-1111-4111-8111-111111111111";
+    const baseStorage = createMemoryStorage();
+    baseStorage.data.set(ANALYTICS_INSTALL_ID_KEY, persistedInstallId);
+
+    let releaseInstallIdRead: () => void = () => {};
+    const installIdGate = new Promise<void>((resolve) => {
+      releaseInstallIdRead = resolve;
+    });
+
+    const storage: AnalyticsKeyValueStorage = {
+      ...baseStorage,
+      async getItem(key: string) {
+        if (key === ANALYTICS_INSTALL_ID_KEY) {
+          await installIdGate;
+        }
+        return baseStorage.getItem(key);
+      },
+    };
+
+    const sentBodies: AppAnalyticsBatchRequest[] = [];
+    const engine = new AnalyticsEngine({
+      storage,
+      serverUrl: () => "http://100.93.140.117:8000",
+      platform: "ios",
+      appVersion: "1.0.0",
+      build: 1,
+      randomUUID: makeUuidGenerator(),
+      initialReady: true,
+      idleDebounceMs: 15,
+      maxWaitMs: 30,
+      fetchFn: (async (_url, init) => {
+        const body = JSON.parse(String(init?.body)) as AppAnalyticsBatchRequest;
+        sentBodies.push(body);
+        return new Response(JSON.stringify({ ok: true, accepted: body.events.length, dropped: 0 }), { status: 202 });
+      }) as typeof fetch,
+    });
+
+    const tempInstallId = engine.getInstallId();
+    assert.notEqual(tempInstallId, persistedInstallId);
+
+    const initPromise = engine.init();
+
+    // Events tracked and explicit/background flushes before init() resolves must not transmit
+    assert.equal(engine.track("app_open", { source: "icon" }), true);
+    await engine.flush();
+    engine.onAppStateChange("background");
+    await sleep(50);
+    assert.equal(sentBodies.length, 0);
+    assert.equal(engine.getQueueSize(), 1);
+
+    // Once init() resolves, scheduled flush transmits using the persisted install_id
+    releaseInstallIdRead();
+    await initPromise;
+    await sleep(40);
+
+    assert.equal(sentBodies.length, 1);
+    assert.equal(sentBodies[0]?.install_id, persistedInstallId);
+    assert.notEqual(sentBodies[0]?.install_id, tempInstallId);
+    assert.equal(engine.getQueueSize(), 0);
+    engine.dispose();
+  });
+
+  it("unblocks flushing with the fallback install_id when init() hits a storage error", async () => {
+    const baseStorage = createMemoryStorage();
+    const storage: AnalyticsKeyValueStorage = {
+      ...baseStorage,
+      async getItem(key: string) {
+        if (key === ANALYTICS_INSTALL_ID_KEY) {
+          throw new Error("storage unavailable");
+        }
+        return baseStorage.getItem(key);
+      },
+    };
+
+    const sentBodies: AppAnalyticsBatchRequest[] = [];
+    const engine = new AnalyticsEngine({
+      storage,
+      serverUrl: () => "http://100.93.140.117:8000",
+      platform: "android",
+      appVersion: "1.0.0",
+      build: 1,
+      randomUUID: makeUuidGenerator(),
+      initialReady: true,
+      idleDebounceMs: 10_000,
+      maxWaitMs: 60_000,
+      fetchFn: (async (_url, init) => {
+        const body = JSON.parse(String(init?.body)) as AppAnalyticsBatchRequest;
+        sentBodies.push(body);
+        return new Response(JSON.stringify({ ok: true, accepted: body.events.length, dropped: 0 }), { status: 202 });
+      }) as typeof fetch,
+    });
+
+    const fallbackInstallId = engine.getInstallId();
+    await engine.init();
+
+    assert.equal(engine.track("app_open", { source: "icon" }), true);
+    await engine.flush();
+
+    assert.equal(sentBodies.length, 1);
+    assert.equal(sentBodies[0]?.install_id, fallbackInstallId);
+    assert.equal(engine.getQueueSize(), 0);
+    engine.dispose();
+  });
 });

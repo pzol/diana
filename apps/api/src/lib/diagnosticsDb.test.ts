@@ -593,6 +593,11 @@ describe("diagnosticsDb", () => {
       expect(() => DiagnosticsSummaryResponseSchema.parse(summary30d)).not.toThrow();
 
       expect(summary30d.activeUsers).toEqual({
+        last24h: 0,
+        last30d: 0,
+        last90d: 0,
+      });
+      expect(summary30d.activeInstalls).toEqual({
         last24h: 1,
         last30d: 2,
         last90d: 3,
@@ -662,15 +667,114 @@ describe("diagnosticsDb", () => {
       expect(summary90d.unusedFeatures.some((f) => f.key === "csv_export")).toBe(false);
     });
 
-    it("returns empty recentActiveUsers on a fresh DB without pre-initialized auth/sync tables", async () => {
+    it("returns zero activeUsers/activeInstalls and empty recentActiveUsers on a fresh DB without pre-initialized auth/sync tables", async () => {
       const freshClient = createClient({ url: ":memory:" });
       try {
         const summary = await getDiagnosticsSummary(freshClient, "30d", BASE_NOW_MS);
         expect(() => DiagnosticsSummaryResponseSchema.parse(summary)).not.toThrow();
+        expect(summary.activeUsers).toEqual({ last24h: 0, last30d: 0, last90d: 0 });
+        expect(summary.activeInstalls).toEqual({ last24h: 0, last30d: 0, last90d: 0 });
         expect(summary.recentActiveUsers).toEqual([]);
       } finally {
         freshClient.close();
       }
+    });
+
+    it("deduplicates multiple devices/sessions per signed-in owner_id for activeUsers across 24h/30d/90d, excludes anonymous sync owners, and separates activeInstalls", async () => {
+      await ensureAuthSchema(client);
+      await ensureSyncSchema(client);
+
+      const insertIdentity = async (ownerId: string, email: string | null = `${ownerId}@example.com`) => {
+        await client.execute({
+          sql: `INSERT INTO owner_identities (
+                  provider, provider_sub, owner_id, email, name, picture, created_at, updated_at
+                ) VALUES ('google', ?, ?, ?, NULL, NULL, '2026-09-01T00:00:00.000Z', '2026-09-01T00:00:00.000Z')`,
+          args: [`sub-${ownerId}`, ownerId, email],
+        });
+      };
+
+      const insertSession = async (ownerId: string, lastUsedAt: string) => {
+        await client.execute({
+          sql: `INSERT INTO auth_sessions (
+                  token_hash, owner_id, provider, google_sub, device_id, expires_at, created_at, last_used_at
+                ) VALUES (?, ?, 'google', ?, NULL, ?, ?, ?)`,
+          args: [
+            crypto.randomUUID(),
+            ownerId,
+            `sub-${ownerId}`,
+            "2027-03-01T00:00:00.000Z",
+            "2026-09-01T00:00:00.000Z",
+            lastUsedAt,
+          ],
+        });
+      };
+
+      const insertSyncDevice = async (ownerId: string, deviceId: string, lastSyncAt: string) => {
+        await client.execute({
+          sql: `INSERT INTO sync_devices (
+                  owner_id, device_id, platform, app_version, build_number, last_sync_at, last_server_seq
+                ) VALUES (?, ?, 'ios', '1.2.0', 42, ?, 1)`,
+          args: [ownerId, deviceId, lastSyncAt],
+        });
+      };
+
+      const insertAnalytics = async (installId: string, featureKey: string, ageMs: number) => {
+        const ts = BASE_NOW_MS - ageMs;
+        await client.execute({
+          sql: `INSERT INTO analytics_events (
+                  event_id, install_id, session_id, event_name, feature_key, screen,
+                  engagement_time_msec, event_ts_ms, platform, app_version, build_number,
+                  logged_in, params_json, received_at
+                ) VALUES (?, ?, 1, ?, ?, 'timeline', 500, ?, 'ios', '1.2.0', 42, 1, '{}', ?)`,
+          args: [crypto.randomUUID(), installId, featureKey, featureKey, ts, new Date(ts).toISOString()],
+        });
+      };
+
+      // Signed-in accounts (including one without email, which must still count)
+      await insertIdentity("owner-24h");
+      await insertIdentity("owner-30d", null);
+      await insertIdentity("owner-90d");
+      await insertIdentity("owner-old");
+
+      // owner-24h: 2 sessions + 2 sync devices across 24h/30d — must count as 1 user in all windows
+      await insertSession("owner-24h", new Date(BASE_NOW_MS - 2 * HOUR_MS).toISOString());
+      await insertSession("owner-24h", new Date(BASE_NOW_MS - 5 * DAY_MS).toISOString());
+      await insertSyncDevice("owner-24h", "dev-a1", new Date(BASE_NOW_MS - HOUR_MS).toISOString());
+      await insertSyncDevice("owner-24h", "dev-a2", new Date(BASE_NOW_MS - 3 * HOUR_MS).toISOString());
+
+      // owner-30d: active 10d ago via sync device and 45d ago via session — in 30d & 90d, not 24h
+      await insertSyncDevice("owner-30d", "dev-b1", new Date(BASE_NOW_MS - 10 * DAY_MS).toISOString());
+      await insertSession("owner-30d", new Date(BASE_NOW_MS - 45 * DAY_MS).toISOString());
+
+      // owner-90d: active 60d ago via session — only in 90d
+      await insertSession("owner-90d", new Date(BASE_NOW_MS - 60 * DAY_MS).toISOString());
+
+      // owner-old: active 95d ago — excluded from all windows
+      await insertSyncDevice("owner-old", "dev-old", new Date(BASE_NOW_MS - 95 * DAY_MS).toISOString());
+
+      // owner-anon: anonymous sync-only owner with no owner_identities row — excluded from activeUsers
+      await insertSyncDevice("owner-anon", "dev-anon", new Date(BASE_NOW_MS - HOUR_MS).toISOString());
+
+      // 4 distinct installs in 24h (e.g. simulator/reinstalls), 1 extra in 30d (total 5), 1 extra in 90d (total 6)
+      await insertAnalytics("inst-1", "food_search", HOUR_MS);
+      await insertAnalytics("inst-2", "food_search", 2 * HOUR_MS);
+      await insertAnalytics("inst-3", "weight_log", 3 * HOUR_MS);
+      await insertAnalytics("inst-4", "weight_log", 4 * HOUR_MS);
+      await insertAnalytics("inst-5", "barcode_scan", 12 * DAY_MS);
+      await insertAnalytics("inst-6", "csv_export", 70 * DAY_MS);
+
+      const summary24h = await getDiagnosticsSummary(client, "24h", BASE_NOW_MS);
+      expect(() => DiagnosticsSummaryResponseSchema.parse(summary24h)).not.toThrow();
+      expect(summary24h.activeUsers).toEqual({ last24h: 1, last30d: 2, last90d: 3 });
+      expect(summary24h.activeInstalls).toEqual({ last24h: 4, last30d: 5, last90d: 6 });
+      // food_search used by 2 of 4 active installs in 24h = 50% (NOT 2/1 = 100%)
+      const search24h = summary24h.mostUsedFeatures.find((f) => f.key === "food_search");
+      expect(search24h).toMatchObject({ events: 2, uniqueInstalls: 2, pctOfActiveInstalls: 50 });
+
+      const summary30d = await getDiagnosticsSummary(client, "30d", BASE_NOW_MS);
+      // food_search used by 2 of 5 active installs in 30d = 40%
+      const search30d = summary30d.mostUsedFeatures.find((f) => f.key === "food_search");
+      expect(search30d).toMatchObject({ events: 2, uniqueInstalls: 2, pctOfActiveInstalls: 40 });
     });
 
     it("computes recentActiveUsers from latest session/sync activity, deduplicates providers, excludes invalid rows, and caps at 10", async () => {
