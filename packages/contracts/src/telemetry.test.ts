@@ -7,6 +7,8 @@ import {
   APP_ANALYTICS_FEATURE_CATALOGUE,
   AppAnalyticsBatchRequestSchema,
   deriveAnalyticsFeatureKey,
+  DiagnosticsRecentActiveUserRowSchema,
+  DiagnosticsSummaryResponseSchema,
   isKnownAppAnalyticsEventId,
   looksLikePii,
   OtlpTelemetryRequestSchema,
@@ -132,5 +134,63 @@ describe("app analytics & telemetry contracts", () => {
       ],
     });
     assert.equal(overCap.success, false);
+  });
+
+  it("validates recentActiveUsers in DiagnosticsSummaryResponseSchema and rejects invalid rows or >10 entries", () => {
+    const baseSummary = {
+      ok: true as const,
+      window: "30d" as const,
+      generatedAt: "2026-12-27T14:35:00.000Z",
+      activeUsers: { last24h: 2, last30d: 5, last90d: 8 },
+      totals: { eventsInWindow: 10, sessionsInWindow: 3, errorsLast24h: 0, spansLast24h: 4 },
+      dailyActive30d: [],
+      mostUsedFeatures: [],
+      unusedFeatures: [],
+      recentErrors: [],
+      slowSpans: [],
+    };
+
+    const validWithRows = DiagnosticsSummaryResponseSchema.safeParse({
+      ...baseSummary,
+      recentActiveUsers: [
+        { email: "alice@example.com", lastActiveAt: "2026-12-27T14:32:10.000Z", provider: "google" },
+        { email: "bob@privaterelay.appleid.com", lastActiveAt: "2026-12-27T11:05:44.000Z", provider: "apple" },
+      ],
+    });
+    assert.equal(validWithRows.success, true);
+
+    const validEmpty = DiagnosticsSummaryResponseSchema.safeParse({
+      ...baseSummary,
+      recentActiveUsers: [],
+    });
+    assert.equal(validEmpty.success, true);
+
+    const elevenRows = Array.from({ length: 11 }, (_, idx) => ({
+      email: `user${idx}@example.com`,
+      lastActiveAt: "2026-12-27T14:00:00.000Z",
+      provider: idx % 2 === 0 ? "google" : "apple",
+    }));
+    const overLimit = DiagnosticsSummaryResponseSchema.safeParse({
+      ...baseSummary,
+      recentActiveUsers: elevenRows,
+    });
+    assert.equal(overLimit.success, false);
+
+    assert.equal(
+      DiagnosticsRecentActiveUserRowSchema.safeParse({
+        email: "",
+        lastActiveAt: "2026-12-27T14:00:00.000Z",
+        provider: "google",
+      }).success,
+      false,
+    );
+    assert.equal(
+      DiagnosticsRecentActiveUserRowSchema.safeParse({
+        email: "alice@example.com",
+        lastActiveAt: "2026-12-27T14:00:00.000Z",
+        provider: "github",
+      }).success,
+      false,
+    );
   });
 });

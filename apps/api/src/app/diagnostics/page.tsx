@@ -242,6 +242,50 @@ export default async function DiagnosticsPage({
         <DailyActiveChart series={summary.dailyActive30d} />
       </section>
 
+      {/* Recent Active Users */}
+      <section style={{ ...cardStyle, marginBottom: 24 }}>
+        <h2 style={{ margin: "0 0 12px", fontSize: 16, fontWeight: 600 }}>Recent Active Users (Last 10)</h2>
+        {summary.recentActiveUsers.length === 0 ? (
+          <p style={{ margin: 0, fontSize: 13, opacity: 0.65 }}>No active signed-in users recorded yet.</p>
+        ) : (
+          <div style={{ overflowX: "auto" }}>
+            <table style={{ width: "100%", borderCollapse: "collapse", fontSize: 13 }}>
+              <thead>
+                <tr style={{ textAlign: "left", borderBottom: "1px solid rgba(128,128,128,0.22)", opacity: 0.7 }}>
+                  <th style={{ padding: "6px 6px" }}>Email</th>
+                  <th style={{ padding: "6px 6px" }}>Provider</th>
+                  <th style={{ padding: "6px 6px" }}>Last Active (UTC)</th>
+                </tr>
+              </thead>
+              <tbody>
+                {summary.recentActiveUsers.map((user) => (
+                  <tr
+                    key={`${user.provider}:${user.email}:${user.lastActiveAt}`}
+                    style={{ borderBottom: "1px solid rgba(128,128,128,0.12)" }}
+                  >
+                    <td style={{ padding: "7px 6px", fontWeight: 500, wordBreak: "break-word" }}>{user.email}</td>
+                    <td style={{ padding: "7px 6px", whiteSpace: "nowrap", fontSize: 12, opacity: 0.8 }}>
+                      {user.provider}
+                    </td>
+                    <td
+                      style={{
+                        padding: "7px 6px",
+                        whiteSpace: "nowrap",
+                        fontSize: 12,
+                        opacity: 0.75,
+                        fontVariantNumeric: "tabular-nums",
+                      }}
+                    >
+                      {user.lastActiveAt.replace("T", " ").slice(0, 19)}
+                    </td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+        )}
+      </section>
+
       {/* Most Used vs Unused Features */}
       <section
         style={{

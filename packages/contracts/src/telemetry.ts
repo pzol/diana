@@ -1,4 +1,5 @@
 import { z } from "zod";
+import { AuthProviderSchema } from "./auth";
 
 /**
  * Append-only app analytics & OTLP diagnostics contracts shared by @diana/mobile and @diana/api (Spec 0205).
@@ -501,6 +502,13 @@ export const DiagnosticsSlowSpanRowSchema = z.object({
 });
 export type DiagnosticsSlowSpanRow = z.infer<typeof DiagnosticsSlowSpanRowSchema>;
 
+export const DiagnosticsRecentActiveUserRowSchema = z.object({
+  email: z.string().min(1),
+  lastActiveAt: z.string(),
+  provider: AuthProviderSchema,
+});
+export type DiagnosticsRecentActiveUserRow = z.infer<typeof DiagnosticsRecentActiveUserRowSchema>;
+
 export const DiagnosticsSummaryResponseSchema = z.object({
   ok: z.literal(true),
   window: DiagnosticsSummaryWindowSchema,
@@ -510,6 +518,7 @@ export const DiagnosticsSummaryResponseSchema = z.object({
     last30d: z.number().int().nonnegative(),
     last90d: z.number().int().nonnegative(),
   }),
+  recentActiveUsers: z.array(DiagnosticsRecentActiveUserRowSchema).max(10),
   totals: z.object({
     eventsInWindow: z.number().int().nonnegative(),
     sessionsInWindow: z.number().int().nonnegative(),

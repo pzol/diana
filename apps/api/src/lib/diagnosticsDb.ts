@@ -5,6 +5,7 @@ import {
   APP_ANALYTICS_EVENT_SCHEMAS,
   APP_ANALYTICS_FEATURE_CATALOGUE,
   APP_ANALYTICS_MAX_EVENT_AGE_MS,
+  AuthProviderSchema,
   DiagnosticsSummaryResponseSchema,
   TELEMETRY_ATTR_ALLOWLIST,
   deriveAnalyticsFeatureKey,
@@ -16,6 +17,7 @@ import {
   type DiagnosticsDailyActiveRow,
   type DiagnosticsErrorLogRow,
   type DiagnosticsFeatureUsageRow,
+  type DiagnosticsRecentActiveUserRow,
   type DiagnosticsSlowSpanRow,
   type DiagnosticsSummaryResponse,
   type DiagnosticsSummaryWindow,
@@ -24,7 +26,8 @@ import {
   type OtlpTelemetryRequest,
   type TelemetryIntakeResponse,
 } from "@diana/contracts";
-import { ensureLocalSqlitePragmas } from "./syncDb";
+import { ensureAuthSchema } from "./authDb";
+import { ensureLocalSqlitePragmas, ensureSyncSchema } from "./syncDb";
 
 const MAX_FUTURE_SKEW_MS = 5 * 60 * 1000;
 const DAY_MS = 24 * 60 * 60 * 1000;
@@ -579,6 +582,8 @@ export async function getDiagnosticsSummary(
   nowMs?: number,
 ): Promise<DiagnosticsSummaryResponse> {
   await ensureDiagnosticsSchema(client);
+  await ensureAuthSchema(client);
+  await ensureSyncSchema(client);
 
   const now = nowMs ?? Date.now();
   const generatedAt = new Date(now).toISOString();
@@ -604,6 +609,7 @@ export async function getDiagnosticsSummary(
     featureUsageResult,
     recentErrorsResult,
     slowSpansResult,
+    recentActiveUsersResult,
   ] = await client.batch(
     [
       {
@@ -683,6 +689,41 @@ export async function getDiagnosticsSummary(
               FROM diagnostics_spans
               WHERE received_at >= ?`,
         args: [cutoff7dIso],
+      },
+      {
+        sql: `WITH owner_activity AS (
+                SELECT owner_id, MAX(activity_at) AS last_active_at
+                FROM (
+                  SELECT owner_id, last_used_at AS activity_at
+                  FROM auth_sessions
+                  UNION ALL
+                  SELECT owner_id, last_sync_at AS activity_at
+                  FROM sync_devices
+                )
+                GROUP BY owner_id
+              ),
+              ranked_identities AS (
+                SELECT
+                  owner_id,
+                  TRIM(email) AS email,
+                  provider,
+                  ROW_NUMBER() OVER (
+                    PARTITION BY owner_id
+                    ORDER BY updated_at DESC, created_at DESC, provider ASC
+                  ) AS rn
+                FROM owner_identities
+                WHERE email IS NOT NULL AND TRIM(email) != ''
+              )
+              SELECT
+                ri.email AS email,
+                ri.provider AS provider,
+                oa.last_active_at AS last_active_at
+              FROM owner_activity oa
+              INNER JOIN ranked_identities ri
+                ON ri.owner_id = oa.owner_id AND ri.rn = 1
+              ORDER BY oa.last_active_at DESC, oa.owner_id ASC
+              LIMIT 10`,
+        args: [],
       },
     ],
     "read",
@@ -809,6 +850,17 @@ export async function getDiagnosticsSummary(
     return a.name.localeCompare(b.name);
   });
 
+  const recentActiveUsers: DiagnosticsRecentActiveUserRow[] = [];
+  for (const row of recentActiveUsersResult?.rows ?? []) {
+    const parsedProvider = AuthProviderSchema.safeParse(String(row.provider));
+    if (!parsedProvider.success) continue;
+    recentActiveUsers.push({
+      email: String(row.email),
+      lastActiveAt: String(row.last_active_at),
+      provider: parsedProvider.data,
+    });
+  }
+
   const summary: DiagnosticsSummaryResponse = {
     ok: true,
     window,
@@ -818,6 +870,7 @@ export async function getDiagnosticsSummary(
       last30d,
       last90d,
     },
+    recentActiveUsers,
     totals: {
       eventsInWindow,
       sessionsInWindow,
