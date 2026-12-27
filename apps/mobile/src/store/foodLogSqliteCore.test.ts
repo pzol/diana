@@ -418,10 +418,9 @@ describe("foodLogSqliteCore", () => {
 
     // Persisting an empty initial state must not set MIGRATED_KEY
     await store.persistState(createInitialFoodLogState());
-    const migratedBefore = await adapter.getFirst<{ value: string }>(
-      "SELECT value FROM kv_meta WHERE key = ?",
-      ["migrated_v1"],
-    );
+    const migratedBefore = await adapter.getFirst<{ value: string }>("SELECT value FROM kv_meta WHERE key = ?", [
+      "migrated_from_async_v1",
+    ]);
     assert.equal(migratedBefore, null);
 
     // Once real entries are synced/logged, MIGRATED_KEY is set and entries persist
@@ -433,10 +432,9 @@ describe("foodLogSqliteCore", () => {
       id: "e-restored",
     }).state;
     await store.persistState(synced);
-    const migratedAfter = await adapter.getFirst<{ value: string }>(
-      "SELECT value FROM kv_meta WHERE key = ?",
-      ["migrated_v1"],
-    );
+    const migratedAfter = await adapter.getFirst<{ value: string }>("SELECT value FROM kv_meta WHERE key = ?", [
+      "migrated_from_async_v1",
+    ]);
     assert.equal(migratedAfter?.value, "1");
     db.close();
   });

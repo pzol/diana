@@ -420,6 +420,7 @@ export function createSqliteFoodLogPersistence(
     }
 
     const metaJson = metaChanged ? JSON.stringify(stripEntriesForMeta(nextState)) : null;
+    const shouldMarkMigrated = !legacyOverflowSkipped || nextState.entries.length > 0;
 
     await adapter.withTransaction(async () => {
       if (diff.fullReplace) {
@@ -455,9 +456,14 @@ export function createSqliteFoodLogPersistence(
       if (metaJson !== null) {
         await adapter.run(UPSERT_META_SQL, [META_KEY, metaJson]);
       }
-      await adapter.run(UPSERT_META_SQL, [MIGRATED_KEY, "1"]);
+      if (shouldMarkMigrated) {
+        await adapter.run(UPSERT_META_SQL, [MIGRATED_KEY, "1"]);
+      }
     });
 
+    if (shouldMarkMigrated) {
+      legacyOverflowSkipped = false;
+    }
     lastPersistedState = nextState;
   }
 

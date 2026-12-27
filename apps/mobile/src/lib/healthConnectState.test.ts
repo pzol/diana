@@ -76,23 +76,19 @@ describe("getAutoSyncControlState", () => {
 });
 
 describe("shouldDisableAutoSyncForStatus", () => {
-  it("returns true when enabled on native but disconnected", () => {
+  it("returns true when enabled on native with an available SDK and confirmed missing read permission", () => {
     assert.equal(shouldDisableAutoSyncForStatus(makeStatus({ permissions: { read: false } }), true), true);
-    assert.equal(shouldDisableAutoSyncForStatus(makeStatus({ sdkStatus: "unavailable" }), true), true);
-    assert.equal(shouldDisableAutoSyncForStatus(makeStatus({ sdkStatus: "update_required" }), true), true);
   });
 
-  it("returns false when already disabled, still loading, check failed, connected, or on unsupported/web platforms", () => {
+  it("returns false when already disabled, still loading, check failed, SDK unavailable, connected, or on unsupported/web platforms", () => {
     assert.equal(shouldDisableAutoSyncForStatus(makeStatus({ permissions: { read: false } }), false), false);
     assert.equal(shouldDisableAutoSyncForStatus(null, true), false);
     assert.equal(
       shouldDisableAutoSyncForStatus(makeStatus({ permissions: { read: false }, checkFailed: true }), true),
       false,
     );
-    assert.equal(
-      shouldDisableAutoSyncForStatus(makeStatus({ sdkStatus: "unavailable", checkFailed: true }), true),
-      false,
-    );
+    assert.equal(shouldDisableAutoSyncForStatus(makeStatus({ sdkStatus: "unavailable" }), true), false);
+    assert.equal(shouldDisableAutoSyncForStatus(makeStatus({ sdkStatus: "update_required" }), true), false);
     assert.equal(shouldDisableAutoSyncForStatus(makeStatus(), true), false);
     assert.equal(shouldDisableAutoSyncForStatus(makeStatus({ isSupportedPlatform: false }), true), false);
     assert.equal(shouldDisableAutoSyncForStatus(makeStatus({ moduleAvailable: false }), true), false);

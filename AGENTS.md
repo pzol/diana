@@ -40,9 +40,10 @@ When the user says **wrapup**, bring all open work to a release-ready state on `
 - Run the release quality gates (`npm run typecheck`, `npm run lint`, `npm run format:check`,
   `npm run test`, and `npx expo-doctor` in `apps/mobile`) and ensure the diff is reviewed by Claude
   Opus at medium effort before landing.
-- Commit all remaining open changes (staging files explicitly by name), merge the current branch
-  into `main` if on a feature/worktree branch, remove temporary/prunable worktrees, and close any
-  superseded or merged PRs.
+- Commit all remaining open changes (staging files explicitly by name; wrapup explicitly overrides
+  the single-task staging restriction above), merge the current branch into `main` if on a
+  feature/worktree branch, prune prunable worktrees and remove only merged-and-clean worktrees, and
+  close any superseded or merged PRs.
 - Leave `main` clean and ready to release.
 
 # Subagents

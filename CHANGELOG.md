@@ -11,6 +11,7 @@
 - Removed the top **Quick Plan Routine** panel and redundant calendar shortcut from the Plan screen, added **Hour & Freq** (default) / **Frequency** sorting, live search & filters (name/ingredient, time of day, calories, macros), a **Select** mode with **All / None**, bulk **Whole Week** planning, and bulk **Delete / Hide** (with 1-tap Undo), and clarified the planned-meal banner button to **View Today** / **View Tomorrow**.
 
 ## Build 38 — 2026-12-26
+
 - Added an **All / None** toggle button to the Food Log selection bar to quickly select or clear all entries on the current day.
 - Sped up bulk sync & backfill ~10×: raised sync batch limit to 500 records / 1 MB (`@diana/contracts`, mobile, and API), drained queued batches back-to-back without the 5 s inter-batch pause, respected `Retry-After` on HTTP 429, and raised the API `/api/sync/*` rate limit to 600 req/min so large backfills never trip 429.
 - Added **Restore** (full pull from server) to Server Sync, automatic full server restore if local entries are empty on launch, O(N) sync merge for large histories, and graceful recovery if Android's legacy AsyncStorage row exceeds CursorWindow limits during SQLite migration.

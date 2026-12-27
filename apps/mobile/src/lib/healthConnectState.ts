@@ -52,5 +52,6 @@ export function shouldDisableAutoSyncForStatus(
   if (!healthConnectEnabled || !status) return false;
   if (status.checkFailed) return false;
   if (!status.isSupportedPlatform || !status.moduleAvailable) return false;
-  return !isHealthConnectConnected(status);
+  if (status.sdkStatus !== "available") return false;
+  return !status.permissions.read;
 }
