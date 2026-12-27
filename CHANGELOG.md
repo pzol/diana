@@ -1,6 +1,6 @@
 # Changelog
 
-## Build 55 — unpushed
+## Build 55 — 2026-12-27
 
 - Added an **Other meal** / **Pick** sheet to empty inferred Food Log meal rows so you can copy any eaten meal from the previous day (even when yesterday's schedule shifted or you want a different meal) with 1-tap copy and timed Undo.
 - Renamed **Polish Food Database** to **Food Database** in Settings and added an opt-in **Open Food Facts US (online)** toggle (default off, synced across devices) to search US supermarket products (`OFF US`) and UPC barcodes alongside the Polish catalog.

@@ -1,7 +1,8 @@
 ---
 id: 0116-mobile-pick-prev-day-meal-on-inferred-row
 title: Select any previous-day meal from empty inferred meal rows
-status: built
+status: release
+build: 55
 created: 2026-12-27
 updated: 2026-12-27
 owner: pzol

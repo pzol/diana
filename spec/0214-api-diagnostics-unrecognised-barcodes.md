@@ -1,7 +1,8 @@
 ---
 id: 0214-api-diagnostics-unrecognised-barcodes
 title: Collect and display unrecognised barcodes on the internal diagnostics dashboard
-status: built
+status: release
+build: 55
 created: 2026-12-27
 updated: 2026-12-27
 owner: pzol

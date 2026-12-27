@@ -1,7 +1,8 @@
 ---
 id: 0213-api-and-mobile-us-online-food-database
 title: Rename Food Database menu and add opt-in Open Food Facts US online search
-status: built
+status: release
+build: 55
 created: 2026-12-27
 updated: 2026-12-27
 owner: pzol
