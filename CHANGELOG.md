@@ -1,5 +1,9 @@
 # Changelog
 
+## Build 43 — 2026-12-27
+
+- Fixed Apple Health on iOS staying stuck disabled with "Weight read permission was not granted" when weight read access is already granted: HealthKit now probes readable samples, remembers completed authorization prompts, and surfaces real HealthKit errors instead of masking them as missing permissions.
+
 ## Build 42 — 2026-12-27
 
 - Enabled the Sign in with Apple capability on `app.diana.calories` and rebuilt the iOS TestFlight package with the updated App Store provisioning profile.

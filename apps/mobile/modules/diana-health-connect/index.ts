@@ -79,11 +79,7 @@ export async function hasWeightPermissions(): Promise<HealthConnectPermissions> 
 
 export async function requestWeightPermissions(): Promise<HealthConnectPermissions> {
   if (!nativeModule) return { ...EMPTY_PERMISSIONS };
-  try {
-    return normalizePermissions(await nativeModule.requestWeightPermissions());
-  } catch {
-    return { ...EMPTY_PERMISSIONS };
-  }
+  return normalizePermissions(await nativeModule.requestWeightPermissions());
 }
 
 export async function openHealthConnectSettings(): Promise<boolean> {

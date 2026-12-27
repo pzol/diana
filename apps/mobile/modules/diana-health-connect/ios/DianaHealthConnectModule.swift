@@ -4,6 +4,7 @@ import HealthKit
 import UIKit
 
 public class DianaHealthConnectModule: Module {
+  private static let authRequestedKey = "diana.healthkit.authorizationRequested.v1"
   private let healthStore = HKHealthStore()
 
   private var bodyMassType: HKQuantityType? {
@@ -71,7 +72,30 @@ public class DianaHealthConnectModule: Module {
     }
   }
 
-  private func currentPermissions(completion: @escaping (Result<[String: Bool], Error>) -> Void) {
+  private func hasReadableSample(for type: HKQuantityType?, completion: @escaping (Bool) -> Void) {
+    guard let type = type else {
+      completion(false)
+      return
+    }
+    let query = HKSampleQuery(
+      sampleType: type,
+      predicate: nil,
+      limit: 1,
+      sortDescriptors: nil
+    ) { _, samples, error in
+      if error != nil {
+        completion(false)
+        return
+      }
+      completion(!(samples?.isEmpty ?? true))
+    }
+    healthStore.execute(query)
+  }
+
+  private func currentPermissions(
+    assumedRequested: Bool = false,
+    completion: @escaping (Result<[String: Bool], Error>) -> Void
+  ) {
     guard HKHealthStore.isHealthDataAvailable() else {
       completion(.success([
         "read": false,
@@ -89,14 +113,29 @@ public class DianaHealthConnectModule: Module {
       canWrite = false
     }
 
-    // Apple HealthKit hides read authorization status for privacy; check each read type
-    // independently so adding a new optional type (e.g. leanBodyMass) never makes an
-    // already-authorized bodyMass read appear disconnected.
+    // Apple HealthKit hides read authorization status for privacy. Once requestAuthorization has
+    // completed with success == true for our read types, treat read access as connected so the
+    // UI never gets stuck showing "weight read not granted" when HealthKit authorization succeeded.
+    if assumedRequested || UserDefaults.standard.bool(forKey: Self.authRequestedKey) {
+      completion(.success([
+        "read": true,
+        "write": canWrite,
+        "readBodyFat": true,
+        "readLeanBodyMass": true,
+      ]))
+      return
+    }
+
+    // Check each read type independently (both request status and a 1-sample probe) so an
+    // already-granted read permission is recognized even if write is off or request status lags.
     let group = DispatchGroup()
     let lock = NSLock()
     var readWeight = false
     var readBodyFat = false
     var readLeanBodyMass = false
+    var hasWeightSample = false
+    var hasBodyFatSample = false
+    var hasLeanMassSample = false
     var weightError: Error?
 
     group.enter()
@@ -113,11 +152,27 @@ public class DianaHealthConnectModule: Module {
     }
 
     group.enter()
+    hasReadableSample(for: bodyMassType) { hasSample in
+      lock.lock()
+      hasWeightSample = hasSample
+      lock.unlock()
+      group.leave()
+    }
+
+    group.enter()
     isReadRequested(for: bodyFatType) { result in
       lock.lock()
       if case .success(let requested) = result {
         readBodyFat = requested
       }
+      lock.unlock()
+      group.leave()
+    }
+
+    group.enter()
+    hasReadableSample(for: bodyFatType) { hasSample in
+      lock.lock()
+      hasBodyFatSample = hasSample
       lock.unlock()
       group.leave()
     }
@@ -132,16 +187,27 @@ public class DianaHealthConnectModule: Module {
       group.leave()
     }
 
+    group.enter()
+    hasReadableSample(for: leanBodyMassType) { hasSample in
+      lock.lock()
+      hasLeanMassSample = hasSample
+      lock.unlock()
+      group.leave()
+    }
+
     group.notify(queue: .main) {
-      if let error = weightError, !canWrite {
+      let effectiveRead = readWeight || canWrite || hasWeightSample
+      let effectiveBodyFat = readBodyFat || hasBodyFatSample
+      let effectiveLeanMass = readLeanBodyMass || hasLeanMassSample
+      if let error = weightError, !effectiveRead {
         completion(.failure(error))
         return
       }
       completion(.success([
-        "read": readWeight || canWrite,
+        "read": effectiveRead,
         "write": canWrite,
-        "readBodyFat": readBodyFat,
-        "readLeanBodyMass": readLeanBodyMass,
+        "readBodyFat": effectiveBodyFat,
+        "readLeanBodyMass": effectiveLeanMass,
       ]))
     }
   }
@@ -204,27 +270,27 @@ public class DianaHealthConnectModule: Module {
       }
 
       DispatchQueue.main.async {
-        self.healthStore.requestAuthorization(toShare: self.writeTypes, read: self.readTypes) { success, _ in
+        self.healthStore.requestAuthorization(toShare: self.writeTypes, read: self.readTypes) { success, error in
           if !success {
-            promise.resolve([
-              "read": false,
-              "write": false,
-              "readBodyFat": false,
-              "readLeanBodyMass": false,
-            ])
-            return
-          }
-          self.currentPermissions { result in
-            switch result {
-            case .success(let perms):
-              promise.resolve(perms)
-            case .failure:
+            if let error = error {
+              promise.reject("E_HEALTHKIT_AUTH", error.localizedDescription)
+            } else {
               promise.resolve([
                 "read": false,
                 "write": false,
                 "readBodyFat": false,
                 "readLeanBodyMass": false,
               ])
+            }
+            return
+          }
+          UserDefaults.standard.set(true, forKey: Self.authRequestedKey)
+          self.currentPermissions(assumedRequested: true) { result in
+            switch result {
+            case .success(let perms):
+              promise.resolve(perms)
+            case .failure(let error):
+              promise.reject("E_HEALTHKIT_STATUS", error.localizedDescription)
             }
           }
         }
