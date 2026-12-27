@@ -13,6 +13,7 @@ import {
   RecentFoodSchema,
   SavedMealSchema,
   toDateKey,
+  WeeklyCheckInPreferencesSchema,
   WeightEntrySchema,
   type BodyFatEntry,
   type DailyTargets,
@@ -45,6 +46,7 @@ import { endLiveActivity, startLiveActivity, syncWidgetSnapshot, updateLiveActiv
 import { resolveActivationDates } from "./activeDate";
 import { createFoodLogRuntime } from "./foodLogRuntime";
 import { createNativeFoodLogPersistence } from "./foodLogSqlite";
+import { setWeeklyCheckInLocalChangeHandler, weeklyCheckInStoreActions } from "./weeklyCheckInStore";
 import {
   applyGoalPlan as engineApplyGoalPlan,
   applyPreparedMacroFactorImport as engineApplyPreparedMacroFactorImport,
@@ -80,6 +82,7 @@ import {
   setDayFlag as engineSetDayFlag,
   setHealthConnectEnabled as engineSetHealthConnectEnabled,
   setLiveActivityEnabled as engineSetLiveActivityEnabled,
+  setWeeklyCheckInPreferences as engineSetWeeklyCheckInPreferences,
   syncWeightToGoalPlan as engineSyncWeightToGoalPlan,
   updateEntry as engineUpdateEntry,
   updateTargets as engineUpdateTargets,
@@ -128,6 +131,7 @@ function parsePersistedStateDefensively(rawJson: unknown): FoodLogState | null {
   const startH = HourSchema.safeParse(obj.timelineStartHour);
   const endH = HourSchema.safeParse(obj.timelineEndHour);
   const lastSynced = z.string().min(1).safeParse(obj.healthConnectLastSyncedAt);
+  const parsedWeeklyCheckIn = WeeklyCheckInPreferencesSchema.safeParse(obj.weeklyCheckIn);
 
   return {
     ...base,
@@ -152,6 +156,7 @@ function parsePersistedStateDefensively(rawJson: unknown): FoodLogState | null {
     ...(lastSynced.success ? { healthConnectLastSyncedAt: lastSynced.data } : {}),
     liveActivityEnabled:
       typeof obj.liveActivityEnabled === "boolean" ? obj.liveActivityEnabled : base.liveActivityEnabled,
+    ...(parsedWeeklyCheckIn.success ? { weeklyCheckIn: parsedWeeklyCheckIn.data } : {}),
   };
 }
 
@@ -270,12 +275,21 @@ function commit(updater: (prev: FoodLogState) => FoodLogState, replayUpdater?: (
   runtime.commit(updater, replayUpdater);
 }
 
+setWeeklyCheckInLocalChangeHandler((prefs) => {
+  commit((prev) => engineSetWeeklyCheckInPreferences(prev, prefs));
+});
+
 /**
  * Applies records pulled from the sync server into local state WITHOUT re-enqueueing them
  * back into the outbound sync queue.
  */
 export function applyPulledSyncRecords(records: readonly SyncServerRecord[], pendingKeys: ReadonlySet<string>): number {
-  return runtime.applyPulledSyncRecords(records, pendingKeys);
+  const prevWeeklyCheckIn = snapshot.state.weeklyCheckIn;
+  const applied = runtime.applyPulledSyncRecords(records, pendingKeys);
+  if (applied > 0 && snapshot.state.weeklyCheckIn && snapshot.state.weeklyCheckIn !== prevWeeklyCheckIn) {
+    void weeklyCheckInStoreActions.applySyncedPreferences(snapshot.state.weeklyCheckIn);
+  }
+  return applied;
 }
 
 export function hydrateFoodLog(): Promise<void> {

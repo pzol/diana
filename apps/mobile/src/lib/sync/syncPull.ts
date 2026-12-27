@@ -7,6 +7,7 @@ import {
   GoalPlanSchema,
   LeanBodyMassEntrySchema,
   SavedMealSchema,
+  WeeklyCheckInPreferencesSchema,
   WeightEntrySchema,
   type BodyFatEntry,
   type FoodEntry,
@@ -15,6 +16,7 @@ import {
   type LeanBodyMassEntry,
   type SavedMeal,
   type SyncServerRecord,
+  type WeeklyCheckInPreferences,
   type WeightEntry,
 } from "@diana/contracts";
 import { z } from "zod";
@@ -27,6 +29,7 @@ const PreferencesPayloadSchema = z.object({
   onlineFoodDbEnabled: z.boolean().optional(),
   hiddenMealSignatures: z.array(z.string()).optional(),
   dayFlags: DayLogFlagsMapSchema.optional(),
+  weeklyCheckIn: WeeklyCheckInPreferencesSchema.optional(),
 });
 
 /**
@@ -93,6 +96,7 @@ export function applyServerSyncRecords(
   let onlineFoodDbEnabled = prev.onlineFoodDbEnabled;
   let hiddenMealSignatures = prev.hiddenMealSignatures;
   let dayFlags = prev.dayFlags;
+  let weeklyCheckIn: WeeklyCheckInPreferences | undefined = prev.weeklyCheckIn;
 
   let appliedCount = 0;
 
@@ -224,6 +228,9 @@ export function applyServerSyncRecords(
             if (parsed.data.dayFlags !== undefined) {
               dayFlags = parsed.data.dayFlags;
             }
+            if (parsed.data.weeklyCheckIn !== undefined) {
+              weeklyCheckIn = parsed.data.weeklyCheckIn;
+            }
             appliedCount += 1;
           }
         }
@@ -256,6 +263,11 @@ export function applyServerSyncRecords(
     nextState.goalPlan = goalPlan;
   } else {
     delete nextState.goalPlan;
+  }
+  if (weeklyCheckIn) {
+    nextState.weeklyCheckIn = weeklyCheckIn;
+  } else {
+    delete nextState.weeklyCheckIn;
   }
 
   return { state: nextState, appliedCount };

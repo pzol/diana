@@ -1,4 +1,10 @@
-import type { DateKey, DayLogFlag, SyncEntityType, SyncRecordEnvelope } from "@diana/contracts";
+import type {
+  DateKey,
+  DayLogFlag,
+  SyncEntityType,
+  SyncRecordEnvelope,
+  WeeklyCheckInPreferences,
+} from "@diana/contracts";
 import type { FoodLogState } from "../../store/foodLogEngine";
 
 const SINGLETON_RECORD_ID = "singleton";
@@ -10,6 +16,7 @@ type SyncPreferencesPayload = {
   onlineFoodDbEnabled: boolean;
   hiddenMealSignatures: string[];
   dayFlags: Record<DateKey, DayLogFlag>;
+  weeklyCheckIn?: WeeklyCheckInPreferences;
 };
 
 function deepEqual(a: unknown, b: unknown): boolean {
@@ -45,6 +52,7 @@ function extractPreferences(state: FoodLogState): SyncPreferencesPayload {
     onlineFoodDbEnabled: state.onlineFoodDbEnabled,
     hiddenMealSignatures: [...state.hiddenMealSignatures],
     dayFlags: { ...state.dayFlags },
+    ...(state.weeklyCheckIn ? { weeklyCheckIn: state.weeklyCheckIn } : {}),
   };
 }
 

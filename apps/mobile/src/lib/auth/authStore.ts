@@ -22,6 +22,7 @@ import {
 } from "@/lib/sync/syncClient";
 import { activityStoreActions } from "@/store/activityStore";
 import { applyPulledSyncRecords, resetLocalFoodLogForAccountDeletion } from "@/store/foodLogStore";
+import { weeklyCheckInStoreActions } from "@/store/weeklyCheckInStore";
 import {
   buildAppleExchangeRequest,
   buildAuthExchangeHeaders,
@@ -106,6 +107,7 @@ function makeAccountDeletionWipeDeps(): AccountDeletionWipeDeps {
     resetSync: () => resetSyncForAccountDeletion(),
     resetFoodLog: () => resetLocalFoodLogForAccountDeletion(),
     resetActivity: () => activityStoreActions.clear({ throwOnError: true }),
+    resetWeeklyCheckIn: () => weeklyCheckInStoreActions.clear({ throwOnError: true }),
     clearDeleteAttempted: () => AsyncStorage.removeItem(DELETE_ATTEMPTED_KEY),
     clearPendingWipe: () => AsyncStorage.removeItem(PENDING_ACCOUNT_WIPE_KEY),
   };

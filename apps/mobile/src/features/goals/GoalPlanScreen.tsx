@@ -1,5 +1,5 @@
 import { useMemo, useState } from "react";
-import { View } from "react-native";
+import { Switch, View } from "react-native";
 import {
   ACTIVITY_LEVEL_META,
   calibrateActivityLevel,
@@ -14,6 +14,7 @@ import {
   resolveGoalPlanMacroMode,
   resolveGoalPlanStartDateKey,
   shiftDateKey,
+  WEEKLY_CHECK_IN_WEEKDAYS,
   type ActivityCalibrationResult,
   type ActivityLevel,
   type DailyTargets,
@@ -28,7 +29,21 @@ import { SettingsSubscreen } from "@/features/settings/SettingsSubscreen";
 import { computeWeightTrend } from "@/lib/weightSync";
 import { useActivityStore } from "@/store/activityStore";
 import { foodLogActions, useFoodLog } from "@/store/foodLogStore";
-import { Badge, Button, Card, Heading, Icon, Tappable, Text, TextField, radius, space, themedStyles } from "@/ui";
+import { useWeeklyCheckInStore, weeklyCheckInStoreActions } from "@/store/weeklyCheckInStore";
+import {
+  Badge,
+  Button,
+  Card,
+  Heading,
+  Icon,
+  Tappable,
+  Text,
+  TextField,
+  radius,
+  space,
+  themedStyles,
+  useColors,
+} from "@/ui";
 
 const HORIZON_PRESETS = [
   { label: "+4 wks", days: 28 },
@@ -763,8 +778,11 @@ function GoalPlanForm({
 }
 
 export function GoalPlanScreen() {
+  const st = useSt();
+  const c = useColors();
   const { state, todayDate: todayKey } = useFoodLog();
   const activity = useActivityStore();
+  const weeklyCheckIn = useWeeklyCheckInStore();
   const existingPlan = state.goalPlan;
   const planSig = goalPlanSignature(existingPlan);
   const [appliedSig, setAppliedSig] = useState<string | null>(null);
@@ -807,6 +825,55 @@ export function GoalPlanScreen() {
         }}
         onApply={handleApply}
       />
+
+      <Card style={st.card}>
+        <View style={st.rowBetween}>
+          <View style={{ flex: 1, gap: 2 }}>
+            <Heading level={3}>Weekly Check-In</Heading>
+            <Text variant="small" color="textMuted">
+              Review Dynamic TDEE shifts once a week and update your daily calorie & macro targets.
+            </Text>
+          </View>
+          <Switch
+            accessibilityLabel="Enable Weekly Check-In"
+            value={weeklyCheckIn.preferences.enabled}
+            disabled={!weeklyCheckIn.hydrated}
+            onValueChange={(enabled) => {
+              void weeklyCheckInStoreActions.updatePreferences({ enabled });
+            }}
+            trackColor={{ false: c.borderStrong, true: c.primary }}
+          />
+        </View>
+
+        {weeklyCheckIn.preferences.enabled ? (
+          <View style={{ gap: space.xs }}>
+            <Text variant="smallStrong" color="textMuted">
+              Check-In Day
+            </Text>
+            <View style={st.segmented}>
+              {WEEKLY_CHECK_IN_WEEKDAYS.map((day) => {
+                const active = weeklyCheckIn.preferences.weekday === day.value;
+                return (
+                  <Tappable
+                    key={day.value}
+                    label={`Check-in day ${day.label}`}
+                    selected={active}
+                    disabled={!weeklyCheckIn.hydrated}
+                    onPress={() => {
+                      void weeklyCheckInStoreActions.updatePreferences({ weekday: day.value });
+                    }}
+                    style={[st.segmentBtn, active ? st.segmentBtnActive : null]}
+                  >
+                    <Text variant="caption" color={active ? "primary" : "textMuted"} numberOfLines={1}>
+                      {day.shortLabel}
+                    </Text>
+                  </Tappable>
+                );
+              })}
+            </View>
+          </View>
+        ) : null}
+      </Card>
     </SettingsSubscreen>
   );
 }

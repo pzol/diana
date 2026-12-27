@@ -1,7 +1,7 @@
 ---
 id: 0108-mobile-weekly-checkin-adaptive-targets
 title: Weekly Check-In with adaptive Dynamic TDEE target updates
-status: spec
+status: built
 created: 2026-12-27
 updated: 2026-12-27
 owner: pzol
@@ -67,12 +67,48 @@ Related specs: [0106-mobile-health-steps-activity-calibration.md](./0106-mobile-
 
 ## Requirements
 
-_To be written in Stage 2 (`build`)._
+- **ISO week key & schedule eligibility:**
+  - `getIsoWeekKey(dateKey)` returns canonical `YYYY-Www` ISO-8601 week keys (handling year boundaries like Dec 29–31 / Jan 1–3 accurately).
+  - A Weekly Check-In is due (`status: "due"`) only when:
+    1. `prefs.enabled === true`.
+    2. An active `GoalPlan` exists.
+    3. `todayKey` is on or after `prefs.weekday` (`0 = Sun`, `1 = Mon` … `6 = Sat`, default `1 = Mon`) within the current ISO week.
+    4. `prefs.lastCheckInWeekKey !== currentWeekKey`.
+    5. `!prefs.snoozedUntilDate || todayKey >= prefs.snoozedUntilDate`.
+    6. Dynamic TDEE is data-backed (`dynamicTdee.status === "ready"`) with `>= 4` complete tracked food days and `>= 2` weigh-ins within the last 14 days (relative to `todayKey`).
+- **Adaptive target calculation & guardrails:**
+  - `rawTargetKcal = Math.round(dynamicTdee.estimatedTdeeKcal + goalPlan.dailyDeltaKcal)`.
+  - Weekly adjustment is capped to `±150 kcal` from `currentTargets.kcal` and clamped to `[1200, 5000]`.
+  - When `|proposedKcal - currentTargets.kcal| < 25`, `noChangeNeeded` is `true` and `proposedTargets` equals `currentTargets`.
+  - Otherwise, `proposedTargets` recalculates `protein`, `fat`, and `carbs` preserving `resolveGoalPlanMacroMode(goalPlan, currentTargets)`:
+    - `"preset"`: uses Goal Plan preset macro allocation for `proposedKcal`.
+    - `"percent"`: uses `goalPlan.macroPercents` via `allocateMacrosFromPercents` (falling back to preset if missing).
+    - `"custom"`: keeps `protein` and `fat` anchored and absorbs the calorie delta in `carbs` first; if `carbs` would drop below a sensible floor (`20 g`), scales macros proportionally to fit `proposedKcal`.
+- **Snapshot & reminder summary:**
+  - Evaluation snapshot includes `weekKey`, `avgIntake7d` (trailing 7 completed days ending yesterday), `weightTrendDelta7dKg`, `previousMaintenanceKcal`, `newMaintenanceKcal`, `maintenanceDeltaKcal`, `currentTargets`, `proposedTargets`, and `noChangeNeeded`.
+  - `getWeeklyCheckInNotificationSummary(evaluation, prefs)` returns `{ shouldNotify, title, body, weekKey, notifyHour }` for `0109`'s local reminder scheduler. The on-device notification scheduler and `Reminders & Notifications` settings UI live in [0109-mobile-smart-local-reminders.md](./0109-mobile-smart-local-reminders.md) and consume `getWeeklyCheckInNotificationSummary`.
+- **Persistence, target updates, cloud sync & account wipe:**
+  - Check-in preferences and rolling history (capped at 12 recent weeks) persist locally in `AsyncStorage` (`diana.weeklyCheckIn.v1`) via `weeklyCheckInStoreCore` / `weeklyCheckInStore`, sync across devices via the existing `preferences` sync record (`syncDiff.ts` / `syncPull.ts`), and are wiped during account deletion alongside `diana.activity.v1`.
+  - Accepting a check-in atomically updates `DailyTargets` and `GoalPlan` (`macroMode`, `estimatedMaintenanceKcal`, `plannedTargets`, `updatedAt`) through `foodLogActions.applyGoalPlan`, keeping existing cloud sync and widgets up to date.
+- **Dashboard & Goal Plan UI:**
+  - `WeeklyCheckInCard` renders near the top of `DashboardScreen` only when a check-in is due, using `@/ui` primitives and `themedStyles`.
+  - `WeeklyCheckInSheet` displays the 7-day snapshot, side-by-side `Current` vs `Proposed` targets with deltas, and `Accept New Targets` (or `Done — Stay on Track` when `noChangeNeeded`), `Keep Current Targets`, and `Remind Me Tomorrow` actions. Supports opening via Dashboard route param (`openCheckIn=1`) for notification deep-links.
+  - `GoalPlanScreen` exposes a Weekly Check-In enable toggle and Check-In Day (`Mon`–`Sun`) selector.
 
 ## Implementation plan
 
-_To be written in Stage 2 (`build`)._
+- [x] **Slice 1 — Contracts evaluator, schemas & tests:**
+  - Files: `packages/contracts/src/weeklyCheckIn.ts`, `packages/contracts/src/weeklyCheckIn.test.ts`, `packages/contracts/src/index.ts`, `packages/contracts/src/goalPlanner.ts` (export preset macro helper if needed).
+  - Interfaces: `WeeklyCheckInDecisionSchema`, `WeeklyCheckInRecordSchema`, `WeeklyCheckInPreferencesSchema`, `DEFAULT_WEEKLY_CHECK_IN_PREFERENCES`, `getIsoWeekKey`, `evaluateWeeklyCheckIn`, `buildUpdatedGoalPlanFromCheckIn`, `getWeeklyCheckInNotificationSummary`.
+- [x] **Slice 2 — Mobile store, preferences sync & account wipe integration:**
+  - Files: `apps/mobile/src/store/weeklyCheckInStoreCore.ts`, `apps/mobile/src/store/weeklyCheckInStoreCore.test.ts`, `apps/mobile/src/store/weeklyCheckInStore.ts`, `apps/mobile/src/store/foodLogEngine.ts`, `apps/mobile/src/store/foodLogStore.ts`, `apps/mobile/src/lib/sync/syncDiff.ts`, `apps/mobile/src/lib/sync/syncPull.ts`, `apps/mobile/src/lib/sync/sync.test.ts`, `apps/mobile/src/lib/auth/deleteAccountCore.ts`, `apps/mobile/src/lib/auth/deleteAccountCore.test.ts`, `apps/mobile/src/lib/auth/authStore.ts`.
+  - Interfaces: `WEEKLY_CHECK_IN_STORAGE_KEY`, `createWeeklyCheckInStore`, `useWeeklyCheckInStore`, `weeklyCheckInStoreActions` (`updatePreferences`, `recordDecision`, `snoozeUntil`, `applySyncedPreferences`, `clear`), `setWeeklyCheckInLocalChangeHandler`, and `preferences` sync payload `weeklyCheckIn` field.
+- [x] **Slice 3 — Dashboard card, interactive sheet & Goal Plan settings:**
+  - Files: `apps/mobile/src/features/dashboard/WeeklyCheckInCard.tsx`, `apps/mobile/src/features/dashboard/WeeklyCheckInSheet.tsx`, `apps/mobile/src/features/dashboard/DashboardScreen.tsx`, `apps/mobile/src/features/goals/GoalPlanScreen.tsx`.
+  - Interfaces: `WeeklyCheckInCard`, `WeeklyCheckInSheet`, `DashboardScreen` deep-link param handling (`openCheckIn`), and Weekly Check-In schedule controls in `GoalPlanScreen`.
 
 ## Shipped
 
-_To be filled in Stage 4 (`built`)._
+- Added pure weekly check-in evaluation, ISO week helpers, `preset`/`percent`/`custom` macro recalculation, ±150 kcal weekly cap with safety bounds, and `getWeeklyCheckInNotificationSummary` in `packages/contracts/src/weeklyCheckIn.ts` with unit and property tests.
+- Added `weeklyCheckInStoreCore.ts` / `weeklyCheckInStore.ts` persisted locally and synced via the existing `preferences` sync record (`syncDiff.ts`, `syncPull.ts`, `foodLogStore.ts`), plus account-deletion wipe support.
+- Added `WeeklyCheckInCard.tsx` and `WeeklyCheckInSheet.tsx` on `DashboardScreen.tsx` (with deep-link handling and atomic `applyGoalPlan` target updates) and Check-In Day / enable controls on `GoalPlanScreen.tsx`.

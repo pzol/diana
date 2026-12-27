@@ -406,6 +406,37 @@ describe("applyServerSyncRecords", () => {
     assert.equal(skipped.state, prev);
     assert.equal(skipped.appliedCount, 0);
   });
+
+  it("diffs and pulls weeklyCheckIn preferences while staying backward-compatible with payloads omitting it", () => {
+    const base = createInitialFoodLogState();
+    const prefs = {
+      enabled: true,
+      weekday: 5,
+      notifyEnabled: false,
+      notifyHour: 8,
+      lastCheckInWeekKey: "2026-W52",
+      history: [],
+    };
+    const next: FoodLogState = { ...base, weeklyCheckIn: prefs };
+    let seq = 0;
+    const diff = diffFoodLogState(base, next, "owner-1", "2026-12-27T10:00:00.000Z", () => `m-${++seq}`);
+    assert.equal(diff.length, 1);
+    assert.equal(diff[0]?.entityType, "preferences");
+    assert.deepEqual(diff[0]?.payload?.weeklyCheckIn, prefs);
+
+    // Pulling preferences with weeklyCheckIn applies it
+    const pulled = applyServerSyncRecords(base, [serverUpsert("preferences", { weeklyCheckIn: prefs }, "singleton")]);
+    assert.equal(pulled.appliedCount, 1);
+    assert.deepEqual(pulled.state.weeklyCheckIn, prefs);
+
+    // Pulling older preferences payload without weeklyCheckIn preserves existing weeklyCheckIn
+    const legacyPull = applyServerSyncRecords(pulled.state, [
+      serverUpsert("preferences", { showAllHours: true }, "singleton"),
+    ]);
+    assert.equal(legacyPull.appliedCount, 1);
+    assert.equal(legacyPull.state.showAllHours, true);
+    assert.deepEqual(legacyPull.state.weeklyCheckIn, prefs);
+  });
 });
 
 describe("SyncOutboxQueue", () => {
