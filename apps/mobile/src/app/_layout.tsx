@@ -63,8 +63,14 @@ function AppStack() {
         <Stack screenOptions={{ headerShown: false }}>
           <Stack.Screen name="(tabs)" />
           <Stack.Screen name="calendar" />
+          <Stack.Screen name="goal-plan" />
           <Stack.Screen name="add-food" options={{ animation: "none" }} />
           <Stack.Screen name="share/[shareId]" />
+          <Stack.Screen name="settings/sync" />
+          <Stack.Screen name="settings/weight" />
+          <Stack.Screen name="settings/appearance" />
+          <Stack.Screen name="settings/food-database" />
+          <Stack.Screen name="settings/data" />
         </Stack>
       </NavigationTheme>
       <AddFoodSheet />

@@ -371,8 +371,8 @@ export function BodyFatTrendSheet({
           <View style={st.emptyBox}>
             <Text variant="bodyStrong">No body fat % readings yet</Text>
             <Text variant="small" color="textMuted">
-              Grant Body Fat % & Lean Body Mass read permissions in Health Connect (More & Settings) and sync your smart
-              scale readings.
+              Grant Body Fat % & Lean Body Mass read permissions in Weight & Health Connect and sync your smart scale
+              readings.
             </Text>
             <Button
               title="Open Health Connect Sync"

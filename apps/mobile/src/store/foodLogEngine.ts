@@ -5,7 +5,7 @@ import {
   DEFAULT_DAILY_TARGETS,
   normalizePolish,
   parseDateKey,
-  POLISH_FOOD_STAPLES,
+  resolveGoalPlanMacroMode,
   resolveServing,
   roundKcal,
   roundMacro,
@@ -1743,96 +1743,6 @@ export function importMacroFactorRows(
   });
 }
 
-/** Seeds 7 realistic Polish days around `today` with recurring bundled meals so frequent meals & charts work immediately. */
-export function seedSamplePolishDays(state: FoodLogState, today: DateKey): FoodLogState {
-  const byId = new Map(POLISH_FOOD_STAPLES.map((f) => [f.id, f]));
-
-  const plan: { dayOffset: number; hour: Hour; foodId: string; servingId?: string; amount?: number }[] = [
-    // Today (0) — Recurring Breakfast (Skyr + Whey + Banana) + Recurring Lunch (Chicken + Buckwheat + Olive oil) + Dinner
-    { dayOffset: 0, hour: 8, foodId: "pl-skyr-naturalny", servingId: "opak", amount: 1 },
-    { dayOffset: 0, hour: 8, foodId: "pl-bialko-wpc", servingId: "miarka", amount: 1 },
-    { dayOffset: 0, hour: 8, foodId: "pl-banan", servingId: "szt", amount: 1 },
-    { dayOffset: 0, hour: 8, foodId: "pl-borowki", servingId: "g", amount: 80 },
-    { dayOffset: 0, hour: 13, foodId: "pl-piers-kurczaka-pieczona", servingId: "g", amount: 200 },
-    { dayOffset: 0, hour: 13, foodId: "pl-kasza-gryczana", servingId: "g", amount: 80 },
-    { dayOffset: 0, hour: 13, foodId: "pl-oliwa-z-oliwek", servingId: "lyzka", amount: 1 },
-    { dayOffset: 0, hour: 19, foodId: "pl-twarog-poltlusty", servingId: "g", amount: 180 },
-    { dayOffset: 0, hour: 19, foodId: "pl-chleb-zytni", servingId: "kromka", amount: 2 },
-    // -1 — Recurring Breakfast (Skyr + Whey + Banana + Blueberries) + Pierogi + Salmon dinner
-    { dayOffset: -1, hour: 8, foodId: "pl-skyr-naturalny", servingId: "opak", amount: 1 },
-    { dayOffset: -1, hour: 8, foodId: "pl-bialko-wpc", servingId: "miarka", amount: 1 },
-    { dayOffset: -1, hour: 8, foodId: "pl-banan", servingId: "szt", amount: 1 },
-    { dayOffset: -1, hour: 8, foodId: "pl-borowki", servingId: "g", amount: 80 },
-    { dayOffset: -1, hour: 13, foodId: "pl-pierogi-ruskie", servingId: "szt", amount: 10 },
-    { dayOffset: -1, hour: 17, foodId: "pl-serek-wiejski", servingId: "opak", amount: 1 },
-    { dayOffset: -1, hour: 20, foodId: "pl-losos-swiezy", servingId: "porcja", amount: 1 },
-    { dayOffset: -1, hour: 20, foodId: "pl-ziemniaki", servingId: "g", amount: 260 },
-    // -2 — Recurring Breakfast (Skyr + Whey + Banana + Blueberries) + Żurek + Schabowy + Tuna rice
-    { dayOffset: -2, hour: 8, foodId: "pl-skyr-naturalny", servingId: "opak", amount: 1 },
-    { dayOffset: -2, hour: 8, foodId: "pl-bialko-wpc", servingId: "miarka", amount: 1 },
-    { dayOffset: -2, hour: 8, foodId: "pl-banan", servingId: "szt", amount: 1 },
-    { dayOffset: -2, hour: 8, foodId: "pl-borowki", servingId: "g", amount: 80 },
-    { dayOffset: -2, hour: 14, foodId: "pl-zurek", servingId: "talerz", amount: 1 },
-    { dayOffset: -2, hour: 14, foodId: "pl-kotlet-schabowy", servingId: "szt", amount: 1 },
-    { dayOffset: -2, hour: 19, foodId: "pl-twarog-poltlusty", servingId: "g", amount: 180 },
-    { dayOffset: -2, hour: 19, foodId: "pl-chleb-zytni", servingId: "kromka", amount: 2 },
-    // -3 — Eggs breakfast + Recurring Lunch (Chicken + Buckwheat + Olive oil) + Snack
-    { dayOffset: -3, hour: 8, foodId: "pl-jajko-kurze", servingId: "szt", amount: 3 },
-    { dayOffset: -3, hour: 8, foodId: "pl-chleb-zytni", servingId: "kromka", amount: 2 },
-    { dayOffset: -3, hour: 8, foodId: "pl-kawa-latte", servingId: "kubek", amount: 1 },
-    { dayOffset: -3, hour: 13, foodId: "pl-piers-kurczaka-pieczona", servingId: "g", amount: 200 },
-    { dayOffset: -3, hour: 13, foodId: "pl-kasza-gryczana", servingId: "g", amount: 80 },
-    { dayOffset: -3, hour: 13, foodId: "pl-oliwa-z-oliwek", servingId: "lyzka", amount: 1 },
-    { dayOffset: -3, hour: 18, foodId: "pl-jogurt-grecki", servingId: "g", amount: 200 },
-    { dayOffset: -3, hour: 18, foodId: "pl-migdaly", servingId: "garsc", amount: 1 },
-    // -4 — Oats breakfast + Pasta turkey + Pizza
-    { dayOffset: -4, hour: 8, foodId: "pl-platki-owsiane", servingId: "g", amount: 80 },
-    { dayOffset: -4, hour: 8, foodId: "pl-maslo-orzechowe", servingId: "lyzeczka", amount: 1.5 },
-    { dayOffset: -4, hour: 8, foodId: "pl-banan", servingId: "szt", amount: 1 },
-    { dayOffset: -4, hour: 13, foodId: "pl-makaron-pelnoziarnisty", servingId: "g", amount: 100 },
-    { dayOffset: -4, hour: 13, foodId: "pl-mielone-indyk", servingId: "g", amount: 200 },
-    { dayOffset: -4, hour: 17, foodId: "pl-skyr-pitny", servingId: "butelka", amount: 1 },
-    { dayOffset: -4, hour: 20, foodId: "pl-pizza-margherita", servingId: "kawalek", amount: 2 },
-    // -5 — Eggs breakfast + Salmon bulgur + Cottage cheese dinner
-    { dayOffset: -5, hour: 8, foodId: "pl-jajko-kurze", servingId: "szt", amount: 3 },
-    { dayOffset: -5, hour: 8, foodId: "pl-chleb-zytni", servingId: "kromka", amount: 2 },
-    { dayOffset: -5, hour: 8, foodId: "pl-kawa-latte", servingId: "kubek", amount: 1 },
-    { dayOffset: -5, hour: 14, foodId: "pl-losos-swiezy", servingId: "porcja", amount: 1 },
-    { dayOffset: -5, hour: 14, foodId: "pl-kasza-bulgur", servingId: "g", amount: 85 },
-    { dayOffset: -5, hour: 14, foodId: "pl-awokado", servingId: "pol", amount: 1 },
-    { dayOffset: -5, hour: 19, foodId: "pl-twarog-poltlusty", servingId: "g", amount: 180 },
-    { dayOffset: -5, hour: 19, foodId: "pl-chleb-zytni", servingId: "kromka", amount: 2 },
-    // -6 — Recurring Breakfast (Skyr + Whey + Banana + Blueberries) + Recurring Lunch (Chicken + Buckwheat + Olive oil)
-    { dayOffset: -6, hour: 8, foodId: "pl-skyr-naturalny", servingId: "opak", amount: 1 },
-    { dayOffset: -6, hour: 8, foodId: "pl-bialko-wpc", servingId: "miarka", amount: 1 },
-    { dayOffset: -6, hour: 8, foodId: "pl-banan", servingId: "szt", amount: 1 },
-    { dayOffset: -6, hour: 8, foodId: "pl-borowki", servingId: "g", amount: 80 },
-    { dayOffset: -6, hour: 13, foodId: "pl-piers-kurczaka-pieczona", servingId: "g", amount: 200 },
-    { dayOffset: -6, hour: 13, foodId: "pl-kasza-gryczana", servingId: "g", amount: 80 },
-    { dayOffset: -6, hour: 13, foodId: "pl-oliwa-z-oliwek", servingId: "lyzka", amount: 1 },
-    { dayOffset: -6, hour: 19, foodId: "pl-tortilla-pszenna", servingId: "szt", amount: 1 },
-    { dayOffset: -6, hour: 19, foodId: "pl-piers-kurczaka-pieczona", servingId: "g", amount: 160 },
-  ];
-
-  let next = state;
-  let tick = Date.now() - plan.length * 60_000;
-  for (const item of plan) {
-    const food = byId.get(item.foodId);
-    if (!food) continue;
-    tick += 60_000;
-    const res = logFoodItem(next, {
-      food,
-      date: shiftDateKey(today, item.dayOffset),
-      hour: item.hour,
-      servingId: item.servingId,
-      amount: item.amount,
-      nowIso: new Date(tick).toISOString(),
-    });
-    next = res.state;
-  }
-  return next;
-}
-
 export function mergeSyncedWeightEntries(
   state: FoodLogState,
   incoming: readonly WeightEntry[],
@@ -1949,13 +1859,18 @@ export function setDayFlag(state: FoodLogState, date: DateKey, flag: DayLogFlag 
 export function syncWeightToGoalPlan(state: FoodLogState, weightKg: number, todayKey: DateKey): FoodLogState {
   if (!state.goalPlan || !Number.isFinite(weightKg)) return state;
   const clamped = roundWeightKg(Math.max(30, Math.min(300, weightKg)));
+  const macroMode = resolveGoalPlanMacroMode(state.goalPlan, state.targets);
   const updatedPlan = computeGoalPlan({
     currentWeightKg: clamped,
     targetWeightKg: state.goalPlan.targetWeightKg,
+    startDate: todayKey,
     targetDate: state.goalPlan.targetDate,
     todayKey,
     priority: state.goalPlan.priority,
     activityLevel: state.goalPlan.activityLevel,
+    macroMode,
+    ...(state.goalPlan.macroPercents ? { macroPercents: state.goalPlan.macroPercents } : {}),
+    ...(macroMode === "custom" ? { customTargets: state.targets } : {}),
   });
   return {
     ...state,

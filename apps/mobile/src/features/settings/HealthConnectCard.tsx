@@ -114,8 +114,8 @@ export function HealthConnectCard({
     };
   }, []);
 
-  // Native status IPC only while the More tab is focused: refresh when focus is gained, and on app
-  // resume only if still focused, so a hidden (kept-mounted) tab doesn't query on every foreground.
+  // Native status IPC only while Weight & Health Connect is focused: refresh when focus is gained, and on app
+  // resume only if still focused, so a hidden (kept-mounted) screen doesn't query on every foreground.
   useEffect(() => {
     if (!isNativeHealthSupported || !isFocused) return;
     void refreshStatus();

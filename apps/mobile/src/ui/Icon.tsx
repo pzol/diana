@@ -42,6 +42,9 @@ const ICONS = {
   refresh: "refresh",
   share: "share-variant-outline",
   sparkle: "creation-outline",
+  cloud: "cloud-outline",
+  scale: "scale-bathroom",
+  swapVertical: "swap-vertical",
 } as const satisfies Record<string, Glyph>;
 
 export type IconName = keyof typeof ICONS;

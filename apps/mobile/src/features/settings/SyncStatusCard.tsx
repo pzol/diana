@@ -603,7 +603,8 @@ export function SyncStatusCard() {
             </View>
             <View style={st.accountDivider} />
             <Text variant="caption" color="textSubtle">
-              Sign in to delete a cloud account, or use Clear All Logs in Data below to clear local food log entries.
+              Sign in to delete a cloud account, or use Clear All Logs in Import, Export & Data to clear local food log
+              entries.
             </Text>
           </>
         )}
