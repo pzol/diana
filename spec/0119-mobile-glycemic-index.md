@@ -1,7 +1,8 @@
 ---
 id: 0119-mobile-glycemic-index
 title: Glycemic Index (GI) and Glycemic Load (GL) on foods, meals, and daily summary
-status: built
+status: release
+build: 57
 created: 2026-12-27
 updated: 2026-12-27
 owner: pzol

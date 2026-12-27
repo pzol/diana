@@ -1,6 +1,6 @@
 # Changelog
 
-## Build 57 — unpushed
+## Build 57 — 2026-12-27
 
 - Added first-class **My Recipes** (MacroFactor & Fitatu style) with cooked-weight yield adjustment, non-destructive batch & anchor-ingredient scaling, single-entry and explode-ingredients logging, and **Pizza & Bread Baker's Mode** (baker's percentages with live dough ball count, dough ball size, total flour, hydration %, **Poolish / Biga / Sourdough Levain** Stage 1 & Stage 2 splits, lossless **IDY / ADY / Fresh** yeast conversion, per-pizza & whole-batch toppings, 4 starter templates, and 11 curated Polish baking staples), plus lossless **Recipe CSV Import/Export** (supporting Diana CSV, MacroFactor Recipes CSV, and simple spreadsheet CSVs) and backwards-compatible `"recipe"` sync.
 - Added first-class **Alcohol** tracking (`g` of pure ethanol at `7 kcal/g`, plus `10 g / 14 g / 8 g` standard drinks) across AI Food Photo recognition (eliminating false macro-math warnings on alcoholic drinks), individual food views, entry editing, custom foods, dynamic Food Log summary strips, Stacked Macro Compliance energy splits, a dedicated **Alcohol** trend graph below Macros on the Dashboard, Weekly Review, MacroFactor CSV export/import, MCP day summaries, 26 curated alcoholic beverage staples, and a backfilled Polish food database (`foods-pl.db`), plus a new **More & Settings → Preferences** screen where alcohol display can be toggled off while preserving stored data and `7 kcal/g` calorie checks.

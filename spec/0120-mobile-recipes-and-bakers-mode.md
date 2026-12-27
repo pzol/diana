@@ -1,7 +1,8 @@
 ---
 id: 0120-mobile-recipes-and-bakers-mode
 title: Custom Recipes with Yield Scaling and Baker's Mode (Pizza & Bread with Poolish, Biga, and Sourdough)
-status: built
+status: release
+build: 57
 created: 2026-12-27
 updated: 2026-12-27
 owner: pzol

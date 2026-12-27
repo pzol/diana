@@ -1,7 +1,8 @@
 ---
 id: 0118-mobile-alcohol-tracking
 title: First-class alcohol tracking across AI photo capture, food log, dashboard, databases, CSV, and MCP
-status: built
+status: release
+build: 57
 created: 2026-12-27
 updated: 2026-12-27
 owner: pzol
