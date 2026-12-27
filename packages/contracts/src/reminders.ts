@@ -8,6 +8,8 @@ export const EVENING_CLOSEOUT_KCAL_RATIO = 0.65;
 export const MEAL_INFERENCE_LOOKBACK_DAYS = 14;
 export const MEAL_INFERENCE_MIN_DAYS = 4;
 export const MEAL_INFERENCE_MIN_GAP_HOURS = 3;
+export const MEAL_INFERENCE_MAX_HOURS = 3;
+export const MEAL_INFERENCE_MIN_SECONDARY_DAY_RATIO = 0.25;
 export const MEAL_NUDGE_OFFSET_MINUTES = 30;
 export const DEFAULT_REMINDER_HORIZON_DAYS = 7;
 
@@ -148,8 +150,9 @@ export function isMinuteInQuietHours(hour: number, minute: number, quietHours: R
 }
 
 /**
- * Infers up to 2 typical meal hours (>= 3h apart) from the 14 complete days preceding `todayKey`.
+ * Infers up to 3 typical meal hours (>= 3h apart from each other) from the 14 complete days preceding `todayKey`.
  * Returns an empty array when fewer than 4 distinct days have eaten entries in that window.
+ * Secondary/tertiary meal hours must appear on at least 25% of logged days (min 2 days) so one-off snacks are ignored.
  */
 export function inferUsualMealHours(
   entries: ReadonlyArray<Pick<FoodEntry, "date" | "hour" | "status">>,
@@ -196,13 +199,14 @@ export function inferUsualMealHours(
   const first = ranked[0];
   if (!first) return [];
 
+  const minSecondaryDays = Math.max(2, Math.ceil(loggedDays.size * MEAL_INFERENCE_MIN_SECONDARY_DAY_RATIO));
   const chosen: Hour[] = [first.hour];
-  for (let i = 1; i < ranked.length; i += 1) {
+  for (let i = 1; i < ranked.length && chosen.length < MEAL_INFERENCE_MAX_HOURS; i += 1) {
     const candidate = ranked[i];
     if (!candidate) continue;
-    if (Math.abs(candidate.hour - first.hour) >= MEAL_INFERENCE_MIN_GAP_HOURS) {
+    if (candidate.dayCount < minSecondaryDays) continue;
+    if (chosen.every((picked) => Math.abs(candidate.hour - picked) >= MEAL_INFERENCE_MIN_GAP_HOURS)) {
       chosen.push(candidate.hour);
-      break;
     }
   }
 

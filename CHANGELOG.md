@@ -1,5 +1,9 @@
 # Changelog
 
+## Build 53 — unpushed
+
+- Expanded **Usual-Hour Meal Nudge** auto-inference from 2 to up to **3** typical meal hours (e.g. breakfast, lunch, and dinner, `≥ 3h` apart and logged on at least 25% of days) so midday meals are no longer dropped.
+
 ## Build 52 — 2026-12-27
 
 - Added a **Gallery** photo picker (`expo-image-picker`) to **Snap Food Photo** (alongside the camera shutter, on the camera-permission fallback card, and on retry) so you can analyze existing meal photos from your photo library through the same 768 px downscaling, credit, and editable macro review flow.

@@ -109,6 +109,16 @@ describe("inferUsualMealHours", () => {
     assert.deepEqual(inferUsualMealHours(entries, TODAY), []);
   });
 
+  it("selects up to 3 peak meal hours (e.g. breakfast, lunch, dinner) while skipping rare snacks", () => {
+    const entries = makeEatenEntries([
+      ...Array.from({ length: 12 }, (_, i) => ({ dayOffset: -(i + 1), hour: 8 as Hour })),
+      ...Array.from({ length: 8 }, (_, i) => ({ dayOffset: -(i + 1), hour: 13 as Hour })),
+      ...Array.from({ length: 12 }, (_, i) => ({ dayOffset: -(i + 1), hour: 17 as Hour })),
+      { dayOffset: -2, hour: 21 as Hour }, // stray 1-day snack ignored (< 25% of logged days)
+    ]);
+    assert.deepEqual(inferUsualMealHours(entries, TODAY), [8, 13, 17]);
+  });
+
   it("ignores planned entries and selects up to 2 peak hours at least 3h apart", () => {
     const entries = makeEatenEntries([
       // 6 days at 12:00
@@ -457,7 +467,7 @@ describe("property invariants", () => {
     }),
   });
 
-  it("inferUsualMealHours always returns <= 2 sorted hours separated by >= 3h", () => {
+  it("inferUsualMealHours always returns <= 3 sorted hours pairwise separated by >= 3h", () => {
     const entryArb = fc.record({
       dayOffset: fc.integer({ min: -20, max: 2 }),
       hour: hourArb,
@@ -467,12 +477,12 @@ describe("property invariants", () => {
     fc.assert(
       fc.property(fc.array(entryArb, { maxLength: 60 }), (specs) => {
         const hours = inferUsualMealHours(makeEatenEntries(specs), TODAY);
-        assert.ok(hours.length <= 2);
-        if (hours.length === 2) {
-          const [h1, h2] = hours;
-          assert.ok(h1 !== undefined && h2 !== undefined);
-          assert.ok(h1 < h2);
-          assert.ok(h2 - h1 >= 3);
+        assert.ok(hours.length <= 3);
+        for (let i = 1; i < hours.length; i += 1) {
+          const prev = hours[i - 1]!;
+          const curr = hours[i]!;
+          assert.ok(prev < curr);
+          assert.ok(curr - prev >= 3);
         }
       }),
     );
