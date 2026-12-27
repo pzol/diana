@@ -21,9 +21,10 @@ import {
   computeEnergySplit,
   computeMacroEmaSeries,
   computeMacroRowScale,
-  computePfcOverallCompliancePct,
+  computePfcOverallGramCompliancePct,
   computeTargetBand,
   defaultSelectedIndex,
+  macroGramComplianceTone,
   resolveMacroWindowConfig,
   type ComplianceTone,
   type MacroKind,
@@ -438,22 +439,8 @@ export function WeeklyMacrosChart({
   const safeIdx = Math.max(0, Math.min(slots.length - 1, rawIdx));
   const selectedSlot = slots[safeIdx];
 
-  const overallPfcPct = useMemo(
-    () =>
-      computePfcOverallCompliancePct(
-        compliance.protein.compliantDays,
-        compliance.fat.compliantDays,
-        compliance.carbs.compliantDays,
-        compliance.loggedDays,
-      ),
-    [
-      compliance.protein.compliantDays,
-      compliance.fat.compliantDays,
-      compliance.carbs.compliantDays,
-      compliance.loggedDays,
-    ],
-  );
-  const overallTone = complianceTone(overallPfcPct, compliance.loggedDays);
+  const overallPfcPct = computePfcOverallGramCompliancePct(compliance, compliance.loggedDays);
+  const overallTone = overallPfcPct === null ? "neutral" : complianceTone(overallPfcPct, compliance.loggedDays);
   const overallPalette = toneColors(overallTone, c);
 
   const dayMeta7 = useMemo(() => {
@@ -633,7 +620,11 @@ export function WeeklyMacrosChart({
       <View style={st.subBar}>
         <View style={[st.tonePill, { backgroundColor: overallPalette.bg, borderColor: overallPalette.border }]}>
           <Text variant="caption" style={{ fontWeight: "700" }} color={overallPalette.text} tabular>
-            {compliance.loggedDays > 0 ? `${overallPfcPct}% on target` : "No logged days"}
+            {compliance.loggedDays === 0
+              ? "No logged days"
+              : overallPfcPct === null
+                ? "—"
+                : `${overallPfcPct}% on target`}
           </Text>
         </View>
 
@@ -752,7 +743,12 @@ export function WeeklyMacrosChart({
             const bandBottomY = yFor(band.low);
             const targetY = yFor(row.target);
 
-            const rowTone = complianceTone(row.metric.compliancePct, compliance.loggedDays);
+            const rowTone = macroGramComplianceTone(
+              row.kind,
+              row.metric.avgPctOfTarget,
+              compliance.loggedDays,
+              row.target,
+            );
             const rowPalette = toneColors(rowTone, c);
 
             const emaPoints =
@@ -785,9 +781,7 @@ export function WeeklyMacrosChart({
                   </View>
                   <View style={[st.compliancePill, { backgroundColor: rowPalette.bg, borderColor: rowPalette.border }]}>
                     <Text variant="caption" style={{ fontWeight: "700" }} color={rowPalette.text} tabular>
-                      {compliance.loggedDays > 0
-                        ? `${row.metric.compliantDays}/${compliance.loggedDays}d · ${row.metric.compliancePct}%`
-                        : "—"}
+                      {compliance.loggedDays > 0 && row.target > 0 ? `${row.metric.avgPctOfTarget}%` : "—"}
                     </Text>
                   </View>
                 </View>
