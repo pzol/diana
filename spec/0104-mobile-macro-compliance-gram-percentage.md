@@ -1,7 +1,7 @@
 ---
 id: 0104-mobile-macro-compliance-gram-percentage
 title: Calculate Macro Compliance percentages in grams across the window
-status: spec
+status: built
 created: 2026-12-27
 updated: 2026-12-27
 owner: pzol
@@ -50,12 +50,35 @@ ADRs: [ADR-0001](./ADR-0001-monorepo-and-local-first-data.md)
 
 ## Requirements
 
-_To be written in Stage 2 (`build`)._
+- **Per-macro gram compliance percentage (`7d`, `30d`, `90d`):**
+  - Each macro row (`Protein`, `Fat`, `Carbs`) in `WeeklyMacrosChart` displays `${metric.avgPctOfTarget}%` in its right-hand pill (which equals `round(sumActualGrams / (target * loggedDays) * 100)` across compliance-counted logged days in the active window, excluding today and `partial`/`fasting` days).
+  - When `loggedDays === 0` or `target <= 0`, the row pill displays `—` with neutral tone.
+  - Row pill tone is evaluated against `MACRO_COMPLIANCE_BOUNDS` (`P ≥ 90%`, `F 75–115%`, `C 85–115%`):
+    - `success` (green) when `pct` is within `[minPct, maxPct]` (or `≥ minPct` for protein).
+    - `warning` (amber) when `pct` is outside the target band by `≤ 15` percentage points.
+    - `danger` (red) when `pct` is outside the target band by `> 15` percentage points.
+- **Overall P / F / C gram compliance percentage:**
+  - The top pill (`XX% on target`) computes the unweighted average of per-macro gram adherence scores across active macros (`target > 0`) when `loggedDays > 0`:
+    - Protein: `clamp(pct / 100, 0, 1)` (exceeding target is 100% adherent).
+    - Fat and Carbs: `clamp(1 - |pct / 100 - 1|, 0, 1)` (under- and over-shooting both reduce adherence symmetrically).
+    - Rounded to the nearest integer (`0–100%`), colored with `complianceTone` (`≥75%` success, `≥50%` warning, `<50%` danger; `neutral` when `loggedDays === 0` or no active macro targets).
+  - When `loggedDays === 0`, the top pill still displays `No logged days`. When `loggedDays > 0` and all P/F/C targets are `<= 0`, display `—` with neutral tone.
+- **No dead helpers or regressions:**
+  - Replace the day-hit `computePfcOverallCompliancePct` helper in `weeklyMacrosMath.ts` with the gram-based helpers so no unused exports remain.
+  - Keep `computeMacroCompliance` in `@diana/contracts` backward-compatible.
+  - Keep per-day bar status, miss dots, target bands, and inspector `✓` checkmarks unchanged.
 
 ## Implementation plan
 
-_To be written in Stage 2 (`build`)._
+- [x] **Slice 1: Pure gram-compliance math helpers and unit tests**
+  - **Files:** `apps/mobile/src/features/dashboard/weeklyMacrosMath.ts`, `apps/mobile/src/features/dashboard/weeklyMacrosMath.test.ts`
+  - **Interfaces:** Add `macroGramComplianceTone(kind, pctOfTarget, loggedDays, target)` and `computeMacroGramAdherence(kind, pctOfTarget)` + `computePfcOverallGramCompliancePct(compliance, loggedDays)` (replacing `computePfcOverallCompliancePct`), using `MACRO_COMPLIANCE_BOUNDS` from `@diana/contracts`; add unit tests covering exact band edges, 15pp warning/danger boundaries, overshoots, zero targets, zero logged days, and the 7-day screenshot worked example (`144/187g` = 77%, `63/60g` = 105%, `188/221g` = 85% -> 86%).
+- [x] **Slice 2: Wire gram-based compliance percentages and tones into `WeeklyMacrosChart`**
+  - **Files:** `apps/mobile/src/features/dashboard/WeeklyMacrosChart.tsx`
+  - **Interfaces:** Replace day-hit overall calculation with `computePfcOverallGramCompliancePct`, replace row pill `X/Yd · Z%` text with `${row.metric.avgPctOfTarget}%` (or `—` when `loggedDays === 0 || row.target <= 0`), and color row pills via `macroGramComplianceTone`.
 
 ## Shipped
 
-_To be written in Stage 4 (`built`)._
+- Added `macroGramComplianceTone`, `computeMacroGramAdherence`, and `computePfcOverallGramCompliancePct` in `apps/mobile/src/features/dashboard/weeklyMacrosMath.ts` (reusing `MACRO_COMPLIANCE_BOUNDS` from `@diana/contracts`) and removed the superseded day-hit `computePfcOverallCompliancePct` helper.
+- Updated `WeeklyMacrosChart` (`apps/mobile/src/features/dashboard/WeeklyMacrosChart.tsx`) to display cumulative gram percentages (`${avgPctOfTarget}%`) colored against each macro's target band on the Protein, Fat, and Carbs rows (`7d`, `30d`, `90d`), and to compute the overall `% on target` badge from cumulative P/F/C gram adherence rather than daily hit counts.
+- Added unit tests in `apps/mobile/src/features/dashboard/weeklyMacrosMath.test.ts` covering target-band edges, 15pp warning/danger thresholds, overshoots, zero targets/logged days, and the 7-day cumulative gram worked example.
