@@ -15,6 +15,7 @@
 0113-mobile-fiber-tracking	First-class daily fiber tracking across food log, goals, dashboard, AI photo capture, and CSV	[mobile, api, contracts, fiber, food-log, goals, dashboard, ai, csv, sync]	0113-mobile-fiber-tracking.md
 0114-mobile-individual-food-extended-nutrients	Show extended nutrients (fiber, sugars, sat. fat, salt) on individual food views	[mobile, food-log, nutrition, fiber, ux]	0114-mobile-individual-food-extended-nutrients.md
 0115-mobile-inferred-meal-copy-yesterday	Prompt to copy yesterday's meal on empty inferred meal rows	[mobile, food-log, timeline, copy, reminders, ux]	0115-mobile-inferred-meal-copy-yesterday.md
+0116-mobile-pick-prev-day-meal-on-inferred-row	Select any previous-day meal from empty inferred meal rows	[mobile, food-log, timeline, copy, reminders, ux]	0116-mobile-pick-prev-day-meal-on-inferred-row.md
 0201-api-and-mobile-record-sync	Idempotent record-level sync backend (Turso / SQLite) and Xenia-style mobile sync queue	[api, mobile, contracts, sync, turso, sqlite, tailscale]	0201-api-and-mobile-record-sync.md
 0202-google-auth-and-owner-binding	Google Sign-In authentication and binding ownerId to Google accounts	[api, mobile, contracts, auth, google, sync]	0202-google-auth-and-owner-binding.md
 0203-apple-auth-and-owner-binding	Sign in with Apple authentication and ownerId binding alongside Google Sign-In	[api, mobile, contracts, auth, apple, ios, sync]	0203-apple-auth-and-owner-binding.md
