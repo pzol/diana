@@ -58,7 +58,9 @@ FOOD & DATA
 ```
 
 - **Five Settings & Maintenance stack subscreens (`apps/mobile/src/app/settings/*`)**, each with a consistent back-navigation header (back button + screen title + native swipe-back):
-  1. **`/settings/sync` — Account & Server Sync:** `SyncStatusCard` (Google/Apple sign-in, sync queue/status, server details, Sync Now / Restore / Backfill; natural home for `Delete Account` in [0204](./0204-api-and-mobile-account-deletion.md)).
+  1. **`/settings/sync` — Account & Server Sync:** `SyncStatusCard` (Google/Apple sign-in, sync queue/status, server details, Sync Now / Restore / Backfill) plus a **Danger Zone / Delete Account** card implementing [0204](./0204-api-and-mobile-account-deletion.md):
+     - **Signed in:** displays a destructive **Delete Account** button that opens the typed-`DELETE` confirmation `Sheet` and calls `DELETE /api/auth/account` (erasing server account/sync/session/OAuth/shared-meal data and resetting local state + rotating `ownerId`).
+     - **Signed out:** displays a clear note that no cloud account is signed in (sign in to delete a cloud account, or use **Clear All Logs** in **Import, Export & Data** to wipe local-only data).
   2. **`/settings/weight` — Weight & Health Connect:** `HealthConnectCard` (Android Health Connect permissions/auto-sync, weight trend summary, and manual weigh-in entry).
   3. **`/settings/appearance` — Appearance & Display:** Theme selector (`System` / `Light` / `Dark`), `Show all 24 timeline hours`, and `Lock Screen Live Activity` (native only).
   4. **`/settings/food-database` — Polish Food Database:** Catalog count, last updated timestamp, `Update Food Database`, `Open Food Facts Poland (online)` toggle, and recents/custom food counts.

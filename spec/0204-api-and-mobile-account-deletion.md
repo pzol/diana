@@ -42,7 +42,7 @@ Related specs: [0201-api-and-mobile-record-sync.md](./0201-api-and-mobile-record
     - Calls `DELETE /api/auth/account` with the active `Bearer` session token.
     - If the server request fails (offline, timeout, or `5xx`), keeps local state intact and surfaces an actionable error so the user can retry without losing their session.
     - On HTTP `200` success: clears the stored auth session (`diana.auth.session.v1`), wipes the local sync outbox/cursor, rotates `ownerId` to a fresh anonymous UUID (preventing any sync back to the deleted `ownerId`), and resets local food log state (entries, recents, custom foods, weights, body composition, goal plan, and targets) to a clean empty state.
-  - Add **Delete Account** to the **More** tab (`SettingsScreen.tsx` / `SyncStatusCard.tsx`):
+  - Add **Delete Account** to the **Account & Server Sync** subscreen (`/settings/sync`, per [0105](./0105-mobile-more-subscreens.md)) in a dedicated Danger Zone card below `SyncStatusCard`:
     - **Signed in:** displays a destructive **Delete Account** button that opens a confirmation `Sheet`:
       ```text
       ┌──────────────────────────────────────────────┐
