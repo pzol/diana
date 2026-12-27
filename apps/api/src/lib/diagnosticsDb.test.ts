@@ -1086,5 +1086,73 @@ describe("diagnosticsDb", () => {
       expect(ai.estimatedCostUsd).toBe(0.002);
       expect(ai.avgCostPerRequestUsd).toBe(0.002);
     });
+
+    it("separates free nutrition_label usage from paid food_photo unit economics while keeping total cost & profit accurate", async () => {
+      // 1 paid food_photo ($0.0020) + 3 free nutrition_label ($0.0005 each = $0.0015 total)
+      await recordAiUsageEvent(
+        client,
+        {
+          feature: "food_photo",
+          model: "gemini-4-hydrogen",
+          inputTokens: 1000,
+          outputTokens: 500,
+          cachedTokens: 0,
+          estimatedCostUsd: 0.002,
+          durationMs: 1200,
+          status: "success",
+        },
+        BASE_NOW_MS - HOUR_MS,
+      );
+      for (let i = 0; i < 3; i++) {
+        await recordAiUsageEvent(
+          client,
+          {
+            feature: "nutrition_label",
+            model: "gemini-4-hydrogen",
+            inputTokens: 600,
+            outputTokens: 120,
+            cachedTokens: 0,
+            estimatedCostUsd: 0.0005,
+            durationMs: 800,
+            status: "success",
+          },
+          BASE_NOW_MS - (30 - i) * 60 * 1000,
+        );
+      }
+
+      const summary = await getDiagnosticsSummary(client, "24h", BASE_NOW_MS);
+      const ai = summary.aiUsage!;
+      // Totals include both features
+      expect(ai.requests).toBe(4);
+      expect(ai.successCount).toBe(4);
+      expect(ai.estimatedCostUsd).toBe(0.0035);
+      expect(ai.netProfitUsd).toBe(-0.0035);
+      // Paid-snap unit economics reflect food_photo only ($0.0020, NOT $0.0035 / 4 = $0.000875)
+      expect(ai.avgCostPerRequestUsd).toBe(0.002);
+      expect(ai.unitProfitUsd).toBe(0.0405);
+      // Per-feature breakdown exposes both features transparently
+      expect(ai.byFeature).toEqual([
+        {
+          feature: "food_photo",
+          requests: 1,
+          successCount: 1,
+          errorCount: 0,
+          inputTokens: 1000,
+          outputTokens: 500,
+          cachedTokens: 0,
+          estimatedCostUsd: 0.002,
+        },
+        {
+          feature: "nutrition_label",
+          requests: 3,
+          successCount: 3,
+          errorCount: 0,
+          inputTokens: 1800,
+          outputTokens: 360,
+          cachedTokens: 0,
+          estimatedCostUsd: 0.0015,
+        },
+      ]);
+    });
   });
 });

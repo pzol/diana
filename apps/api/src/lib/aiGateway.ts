@@ -1,10 +1,15 @@
 import {
   normalizeAiConfidence,
+  normalizeAiNutritionLabel,
   normalizeAiRecognizedItems,
   type AiConfidence,
   type AiFoodPhotoRequest,
+  type AiNutritionLabelRequest,
+  type AiPhotoMimeType,
   type AiRecognizedFoodItem,
+  type NormalizedAiNutritionLabel,
   type RawAiItemInput,
+  type RawAiNutritionLabelInput,
 } from "@diana/contracts";
 
 export const DEFAULT_GEMINI_MODEL = "gemini-4-hydrogen";
@@ -73,6 +78,11 @@ export interface RecognizeFoodResult {
   usage: AiGatewayUsage;
 }
 
+export interface RecognizeNutritionLabelResult extends NormalizedAiNutritionLabel {
+  model: string;
+  usage: AiGatewayUsage;
+}
+
 export interface RecognizeFoodOptions {
   apiKey?: string;
   model?: string;
@@ -85,10 +95,20 @@ type TestRecognizerOverride = (
   opts?: RecognizeFoodOptions,
 ) => Promise<RecognizeFoodResult>;
 
+type TestLabelRecognizerOverride = (
+  request: AiNutritionLabelRequest,
+  opts?: RecognizeFoodOptions,
+) => Promise<RecognizeNutritionLabelResult>;
+
 let testRecognizerOverride: TestRecognizerOverride | null = null;
+let testLabelRecognizerOverride: TestLabelRecognizerOverride | null = null;
 
 export function setAiGatewayForTests(override: TestRecognizerOverride | null): void {
   testRecognizerOverride = override;
+}
+
+export function setAiLabelGatewayForTests(override: TestLabelRecognizerOverride | null): void {
+  testLabelRecognizerOverride = override;
 }
 
 export function getConfiguredGeminiModel(): string {
@@ -200,6 +220,56 @@ function buildNutritionPrompt(locale?: "pl" | "en", note?: string): string {
   return lines.join("\n");
 }
 
+const NUTRITION_LABEL_RESPONSE_SCHEMA = {
+  type: "OBJECT",
+  required: ["per100g", "confidence", "warnings"],
+  properties: {
+    per100g: {
+      type: "OBJECT",
+      properties: {
+        kcal: { type: "NUMBER", nullable: true },
+        protein: { type: "NUMBER", nullable: true },
+        fat: { type: "NUMBER", nullable: true },
+        carbs: { type: "NUMBER", nullable: true },
+        fiber: { type: "NUMBER", nullable: true },
+        sugars: { type: "NUMBER", nullable: true },
+        saturatedFat: { type: "NUMBER", nullable: true },
+        salt: { type: "NUMBER", nullable: true },
+      },
+    },
+    servingGrams: { type: "NUMBER", nullable: true },
+    servingLabel: { type: "STRING", nullable: true },
+    confidence: { type: "STRING", enum: ["high", "medium", "low"] },
+    warnings: {
+      type: "ARRAY",
+      items: { type: "STRING" },
+    },
+  },
+} as const;
+
+function buildNutritionLabelPrompt(locale?: "pl" | "en"): string {
+  const langInstruction =
+    locale === "pl"
+      ? "Write warnings and servingLabel in Polish."
+      : locale === "en"
+        ? "Write warnings and servingLabel in English."
+        : "Write warnings and servingLabel in the language printed on the label (default to Polish for Polish labels, otherwise English).";
+
+  return [
+    "You are a nutrition label OCR assistant for a calorie and macro tracking app.",
+    "Read the printed Polish or EU nutrition facts table ('Wartość odżywcza' / 'Nutrition facts' / 'Nutrition information') in the image.",
+    langInstruction,
+    "Always prefer the per 100 g or per 100 ml column over per-portion or per-serving columns.",
+    "Ignore '% RWS', '% RI', and '% DV' reference intake percentage columns.",
+    "Extract per 100 g / 100 ml values into per100g: kcal, protein (Białko), fat (Tłuszcz), carbs (Węglowodany), and when present fiber (Błonnik), sugars (w tym cukry), saturatedFat (w tym kwasy tłuszczowe nasycone), and salt (Sól).",
+    "If energy is printed only in kJ without kcal, convert it to kcal via kJ / 4.184. If both kJ and kcal are printed, read kcal directly.",
+    "Treat values printed as '<0.5 g', '<0.1 g', or trace ('śladowe ilości' / 'trace') as 0.",
+    "If a serving/portion weight in grams (or ml) is clearly printed (e.g. 'porcja 30 g', '1 batonik 45 g'), also return servingGrams and a concise servingLabel.",
+    "Omit or set to null any field that is not printed or cannot be read reliably. Never guess or fabricate missing values.",
+    "Set confidence ('high', 'medium', or 'low') honestly. If no nutrition facts table is visible or readable, return an empty per100g object, confidence 'low', and explain why in warnings.",
+  ].join("\n");
+}
+
 function stripJsonCodeFence(text: string): string {
   const trimmed = text.trim();
   const match = /^```(?:json)?\s*([\s\S]*?)\s*```$/i.exec(trimmed);
@@ -227,22 +297,30 @@ function isTimeoutError(error: unknown): boolean {
   return error.name === "TimeoutError" || error.name === "AbortError";
 }
 
-export async function recognizeFoodWithGemini(
-  request: AiFoodPhotoRequest,
-  opts?: RecognizeFoodOptions,
-): Promise<RecognizeFoodResult> {
-  if (testRecognizerOverride) {
-    return testRecognizerOverride(request, opts);
-  }
+interface GeminiStructuredJsonCall {
+  prompt: string;
+  mimeType: AiPhotoMimeType;
+  imageBase64: string;
+  responseSchema: Record<string, unknown>;
+  temperature: number;
+  opts?: RecognizeFoodOptions;
+}
 
-  const apiKey = opts?.apiKey?.trim() || process.env.GEMINI_API_KEY?.trim();
+interface GeminiStructuredJsonResult {
+  parsed: Record<string, unknown>;
+  model: string;
+  usage: AiGatewayUsage;
+}
+
+async function callGeminiStructuredJson(call: GeminiStructuredJsonCall): Promise<GeminiStructuredJsonResult> {
+  const apiKey = call.opts?.apiKey?.trim() || process.env.GEMINI_API_KEY?.trim();
   if (!apiKey) {
     throw new AiGatewayError("AI recognition is not configured on this server", 503, "AI_NOT_CONFIGURED");
   }
 
-  const model = opts?.model?.trim() || getConfiguredGeminiModel();
-  const timeoutMs = opts?.timeoutMs ?? DEFAULT_GEMINI_TIMEOUT_MS;
-  const fetchImpl = opts?.fetchImpl ?? fetch;
+  const model = call.opts?.model?.trim() || getConfiguredGeminiModel();
+  const timeoutMs = call.opts?.timeoutMs ?? DEFAULT_GEMINI_TIMEOUT_MS;
+  const fetchImpl = call.opts?.fetchImpl ?? fetch;
 
   const url = `${GEMINI_API_BASE}/${encodeURIComponent(model)}:generateContent`;
   const payload = {
@@ -250,11 +328,11 @@ export async function recognizeFoodWithGemini(
       {
         role: "user",
         parts: [
-          { text: buildNutritionPrompt(request.locale, request.note) },
+          { text: call.prompt },
           {
             inline_data: {
-              mime_type: request.mimeType,
-              data: request.imageBase64,
+              mime_type: call.mimeType,
+              data: call.imageBase64,
             },
           },
         ],
@@ -262,8 +340,8 @@ export async function recognizeFoodWithGemini(
     ],
     generationConfig: {
       responseMimeType: "application/json",
-      responseSchema: FOOD_RECOGNITION_RESPONSE_SCHEMA,
-      temperature: 0.2,
+      responseSchema: call.responseSchema,
+      temperature: call.temperature,
     },
   };
 
@@ -337,7 +415,31 @@ export async function recognizeFoodWithGemini(
     throw new AiGatewayError("AI service returned an unexpected response structure.", 502, "AI_UPSTREAM_ERROR", usage);
   }
 
-  const rawObj = parsedJson as {
+  return {
+    parsed: parsedJson as Record<string, unknown>,
+    model,
+    usage,
+  };
+}
+
+export async function recognizeFoodWithGemini(
+  request: AiFoodPhotoRequest,
+  opts?: RecognizeFoodOptions,
+): Promise<RecognizeFoodResult> {
+  if (testRecognizerOverride) {
+    return testRecognizerOverride(request, opts);
+  }
+
+  const { parsed, model, usage } = await callGeminiStructuredJson({
+    prompt: buildNutritionPrompt(request.locale, request.note),
+    mimeType: request.mimeType,
+    imageBase64: request.imageBase64,
+    responseSchema: FOOD_RECOGNITION_RESPONSE_SCHEMA,
+    temperature: 0.2,
+    opts,
+  });
+
+  const rawObj = parsed as {
     mealTitle?: unknown;
     confidence?: unknown;
     warnings?: unknown;
@@ -371,6 +473,32 @@ export async function recognizeFoodWithGemini(
     items,
     confidence: normalizeAiConfidence(rawObj.confidence),
     warnings,
+    model,
+    usage,
+  };
+}
+
+export async function recognizeNutritionLabelWithGemini(
+  request: AiNutritionLabelRequest,
+  opts?: RecognizeFoodOptions,
+): Promise<RecognizeNutritionLabelResult> {
+  if (testLabelRecognizerOverride) {
+    return testLabelRecognizerOverride(request, opts);
+  }
+
+  const { parsed, model, usage } = await callGeminiStructuredJson({
+    prompt: buildNutritionLabelPrompt(request.locale),
+    mimeType: request.mimeType,
+    imageBase64: request.imageBase64,
+    responseSchema: NUTRITION_LABEL_RESPONSE_SCHEMA,
+    temperature: 0.1,
+    opts,
+  });
+
+  const normalized = normalizeAiNutritionLabel(parsed as RawAiNutritionLabelInput);
+
+  return {
+    ...normalized,
     model,
     usage,
   };

@@ -112,6 +112,18 @@ export function resolvePhotoDimensions(asset: {
   return { width, height };
 }
 
+export function detectAiLocale(): "pl" | "en" {
+  try {
+    const locale = Intl.DateTimeFormat().resolvedOptions().locale;
+    if (typeof locale === "string" && locale.toLowerCase().startsWith("pl")) {
+      return "pl";
+    }
+  } catch {
+    // Non-fatal: fall back to English if Intl locale lookup is unavailable.
+  }
+  return "en";
+}
+
 export function computeDownscaleResize(
   width: number,
   height: number,

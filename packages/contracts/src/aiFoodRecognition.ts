@@ -1,5 +1,5 @@
 import { z } from "zod";
-import { roundKcal, roundMacro } from "./nutrition";
+import { roundKcal, roundMacro, roundSalt } from "./nutrition";
 import { type Macros, MacrosSchema } from "./schemas";
 
 export const AI_PHOTO_MAX_BODY_BYTES = 4 * 1024 * 1024;
@@ -14,8 +14,13 @@ const AI_MAX_ITEM_NAME_LENGTH = 120;
 const AI_MAX_ITEM_NOTES_LENGTH = 160;
 const AI_MAX_ESTIMATED_GRAMS = 5000;
 const AI_MAX_KCAL_PER_100G = 900;
+const AI_MAX_SINGLE_MACRO_PER_100G = 100;
 const AI_MAX_MACRO_SUM_PER_100G = 105;
 const AI_ATWATER_TOLERANCE = 0.25;
+const AI_LABEL_MAX_SERVING_GRAMS = 2000;
+const AI_LABEL_MAX_SERVING_LABEL_LENGTH = 80;
+const AI_LABEL_MAX_WARNINGS = 10;
+const AI_LABEL_MAX_WARNING_LENGTH = 200;
 
 export const AiPhotoMimeTypeSchema = z.enum(["image/jpeg", "image/png", "image/webp"]);
 export type AiPhotoMimeType = z.infer<typeof AiPhotoMimeTypeSchema>;
@@ -25,18 +30,51 @@ export type AiConfidence = z.infer<typeof AiConfidenceSchema>;
 
 const AI_BASE64_RE = /^[A-Za-z0-9+/]+={0,2}$/;
 
+const AiImageBase64Schema = z
+  .string()
+  .min(16)
+  .max(AI_PHOTO_MAX_BASE64_LENGTH)
+  .regex(AI_BASE64_RE, "Expected standard base64 string")
+  .refine((value) => value.length % 4 === 0, "Base64 length must be a multiple of 4");
+
 export const AiFoodPhotoRequestSchema = z.object({
-  imageBase64: z
-    .string()
-    .min(16)
-    .max(AI_PHOTO_MAX_BASE64_LENGTH)
-    .regex(AI_BASE64_RE, "Expected standard base64 string")
-    .refine((value) => value.length % 4 === 0, "Base64 length must be a multiple of 4"),
+  imageBase64: AiImageBase64Schema,
   mimeType: AiPhotoMimeTypeSchema,
   note: z.string().trim().max(AI_PHOTO_MAX_NOTE_LENGTH).optional(),
   locale: z.enum(["pl", "en"]).optional(),
 });
 export type AiFoodPhotoRequest = z.infer<typeof AiFoodPhotoRequestSchema>;
+
+export const AiNutritionLabelRequestSchema = z.object({
+  imageBase64: AiImageBase64Schema,
+  mimeType: AiPhotoMimeTypeSchema,
+  locale: z.enum(["pl", "en"]).optional(),
+});
+export type AiNutritionLabelRequest = z.infer<typeof AiNutritionLabelRequestSchema>;
+
+export const AiNutritionLabelPer100gSchema = z.object({
+  kcal: z.number().finite().min(0).max(AI_MAX_KCAL_PER_100G).optional(),
+  protein: z.number().finite().min(0).max(AI_MAX_SINGLE_MACRO_PER_100G).optional(),
+  fat: z.number().finite().min(0).max(AI_MAX_SINGLE_MACRO_PER_100G).optional(),
+  carbs: z.number().finite().min(0).max(AI_MAX_SINGLE_MACRO_PER_100G).optional(),
+  fiber: z.number().finite().min(0).max(AI_MAX_SINGLE_MACRO_PER_100G).optional(),
+  sugars: z.number().finite().min(0).max(AI_MAX_SINGLE_MACRO_PER_100G).optional(),
+  saturatedFat: z.number().finite().min(0).max(AI_MAX_SINGLE_MACRO_PER_100G).optional(),
+  salt: z.number().finite().min(0).max(AI_MAX_SINGLE_MACRO_PER_100G).optional(),
+});
+export type AiNutritionLabelPer100g = z.infer<typeof AiNutritionLabelPer100gSchema>;
+
+export const AiNutritionLabelResponseSchema = z.object({
+  ok: z.literal(true),
+  per100g: AiNutritionLabelPer100gSchema,
+  servingGrams: z.number().int().min(1).max(AI_LABEL_MAX_SERVING_GRAMS).optional(),
+  servingLabel: z.string().trim().min(1).max(AI_LABEL_MAX_SERVING_LABEL_LENGTH).optional(),
+  atwaterWarning: z.string().trim().min(1).max(240).optional(),
+  confidence: AiConfidenceSchema,
+  warnings: z.array(z.string().max(AI_LABEL_MAX_WARNING_LENGTH)).max(AI_LABEL_MAX_WARNINGS),
+  model: z.string().min(1).max(80),
+});
+export type AiNutritionLabelResponse = z.infer<typeof AiNutritionLabelResponseSchema>;
 
 export const AiRecognizedFoodItemSchema = z.object({
   name: z.string().trim().min(1).max(AI_MAX_ITEM_NAME_LENGTH),
@@ -80,6 +118,18 @@ export const AiUsageModelBreakdownSchema = z.object({
 });
 export type AiUsageModelBreakdown = z.infer<typeof AiUsageModelBreakdownSchema>;
 
+export const AiUsageFeatureBreakdownSchema = z.object({
+  feature: z.string(),
+  requests: z.number().int().min(0),
+  successCount: z.number().int().min(0),
+  errorCount: z.number().int().min(0),
+  inputTokens: z.number().int().min(0),
+  outputTokens: z.number().int().min(0),
+  cachedTokens: z.number().int().min(0),
+  estimatedCostUsd: z.number().min(0),
+});
+export type AiUsageFeatureBreakdown = z.infer<typeof AiUsageFeatureBreakdownSchema>;
+
 export const AiUsageSummarySchema = z.object({
   requests: z.number().int().min(0),
   successCount: z.number().int().min(0),
@@ -100,6 +150,7 @@ export const AiUsageSummarySchema = z.object({
   unitProfitUsd: z.number(),
   unitMarginPct: z.number(),
   byModel: z.array(AiUsageModelBreakdownSchema),
+  byFeature: z.array(AiUsageFeatureBreakdownSchema).optional(),
 });
 export type AiUsageSummary = z.infer<typeof AiUsageSummarySchema>;
 
@@ -195,6 +246,164 @@ export function normalizeAiRecognizedItems(rawItems: readonly RawAiItemInput[]):
   }
 
   return normalized;
+}
+
+export interface RawAiNutritionLabelInput {
+  per100g?: {
+    kcal?: unknown;
+    protein?: unknown;
+    fat?: unknown;
+    carbs?: unknown;
+    fiber?: unknown;
+    sugars?: unknown;
+    saturatedFat?: unknown;
+    salt?: unknown;
+  } | null;
+  servingGrams?: unknown;
+  servingLabel?: unknown;
+  confidence?: unknown;
+  warnings?: unknown;
+}
+
+export interface NormalizedAiNutritionLabel {
+  per100g: AiNutritionLabelPer100g;
+  servingGrams?: number;
+  servingLabel?: string;
+  atwaterWarning?: string;
+  confidence: AiConfidence;
+  warnings: string[];
+}
+
+/**
+ * Normalizes raw Gemini nutrition-label output using the same physiological bounds, rounding,
+ * macro-sum guard, and Atwater sanity check as on-device `parseNutritionLabelText`.
+ */
+export function normalizeAiNutritionLabel(raw: RawAiNutritionLabelInput): NormalizedAiNutritionLabel {
+  const per100g: AiNutritionLabelPer100g = {};
+  const normalizationWarnings: string[] = [];
+  const rawMacros = raw.per100g && typeof raw.per100g === "object" ? raw.per100g : undefined;
+
+  if (rawMacros) {
+    if (isFiniteNonNegative(rawMacros.kcal)) {
+      const rounded = roundKcal(rawMacros.kcal);
+      if (rounded <= AI_MAX_KCAL_PER_100G) {
+        per100g.kcal = rounded;
+      } else {
+        normalizationWarnings.push(
+          `Ignored out-of-range energy reading (${rounded} kcal/100g). Please enter manually.`,
+        );
+      }
+    }
+
+    const coreKeys = ["protein", "fat", "carbs"] as const;
+    for (const key of coreKeys) {
+      const value = rawMacros[key];
+      if (!isFiniteNonNegative(value)) continue;
+      const rounded = roundMacro(value);
+      if (rounded <= AI_MAX_SINGLE_MACRO_PER_100G) {
+        per100g[key] = rounded;
+      } else {
+        normalizationWarnings.push(`Ignored out-of-range ${key} reading (${rounded} g/100g). Please enter manually.`);
+      }
+    }
+
+    const extendedMacroKeys = ["fiber", "sugars", "saturatedFat"] as const;
+    for (const key of extendedMacroKeys) {
+      const value = rawMacros[key];
+      if (!isFiniteNonNegative(value)) continue;
+      const rounded = roundMacro(value);
+      if (rounded <= AI_MAX_SINGLE_MACRO_PER_100G) {
+        per100g[key] = rounded;
+      }
+    }
+
+    if (isFiniteNonNegative(rawMacros.salt)) {
+      const rounded = roundSalt(rawMacros.salt);
+      if (rounded <= AI_MAX_SINGLE_MACRO_PER_100G) {
+        per100g.salt = rounded;
+      }
+    }
+  }
+
+  const macroSum = (per100g.protein ?? 0) + (per100g.fat ?? 0) + (per100g.carbs ?? 0);
+  if (macroSum > AI_MAX_MACRO_SUM_PER_100G) {
+    delete per100g.protein;
+    delete per100g.fat;
+    delete per100g.carbs;
+    normalizationWarnings.push(
+      `Parsed macros summed to ${roundMacro(macroSum)} g per 100 g (>105 g). Cleared macros for manual review.`,
+    );
+  }
+
+  let atwaterWarning: string | undefined;
+  if (
+    per100g.kcal !== undefined &&
+    per100g.protein !== undefined &&
+    per100g.fat !== undefined &&
+    per100g.carbs !== undefined
+  ) {
+    const expectedKcal = Math.round(4 * per100g.protein + 9 * per100g.fat + 4 * per100g.carbs);
+    const absDiff = Math.abs(per100g.kcal - expectedKcal);
+    const diffRatio = absDiff / Math.max(per100g.kcal, 1);
+    if (absDiff > 15 && diffRatio > AI_ATWATER_TOLERANCE) {
+      atwaterWarning = `Calories (${per100g.kcal} kcal) differ from macro math (~${expectedKcal} kcal). Please verify before saving.`;
+    }
+  }
+
+  let servingGrams: number | undefined;
+  let servingLabel: string | undefined;
+  if (
+    typeof raw.servingGrams === "number" &&
+    Number.isFinite(raw.servingGrams) &&
+    raw.servingGrams >= 1 &&
+    raw.servingGrams <= AI_LABEL_MAX_SERVING_GRAMS
+  ) {
+    const rounded = Math.round(raw.servingGrams);
+    servingGrams = rounded;
+    const trimmedLabel =
+      typeof raw.servingLabel === "string" ? raw.servingLabel.trim().slice(0, AI_LABEL_MAX_SERVING_LABEL_LENGTH) : "";
+    servingLabel = trimmedLabel || `porcja (${rounded} g)`;
+  }
+
+  const coreCount =
+    (per100g.kcal !== undefined ? 1 : 0) +
+    (per100g.protein !== undefined ? 1 : 0) +
+    (per100g.fat !== undefined ? 1 : 0) +
+    (per100g.carbs !== undefined ? 1 : 0);
+
+  const reportedConfidence = normalizeAiConfidence(raw.confidence);
+  let confidence: AiConfidence;
+  if (coreCount === 4 && !atwaterWarning) {
+    confidence = reportedConfidence;
+  } else if (coreCount >= 2) {
+    confidence = reportedConfidence === "low" ? "low" : "medium";
+  } else {
+    confidence = "low";
+  }
+
+  const warnings: string[] = [];
+  const seenWarnings = new Set<string>();
+  const pushWarning = (entry: unknown) => {
+    if (warnings.length >= AI_LABEL_MAX_WARNINGS) return;
+    if (typeof entry !== "string") return;
+    const trimmed = entry.trim().slice(0, AI_LABEL_MAX_WARNING_LENGTH);
+    if (!trimmed || seenWarnings.has(trimmed)) return;
+    seenWarnings.add(trimmed);
+    warnings.push(trimmed);
+  };
+  for (const w of normalizationWarnings) pushWarning(w);
+  if (Array.isArray(raw.warnings)) {
+    for (const w of raw.warnings) pushWarning(w);
+  }
+
+  return {
+    per100g,
+    ...(servingGrams !== undefined ? { servingGrams } : {}),
+    ...(servingLabel !== undefined ? { servingLabel } : {}),
+    ...(atwaterWarning !== undefined ? { atwaterWarning } : {}),
+    confidence,
+    warnings,
+  };
 }
 
 export interface AiProfitSummaryInput {

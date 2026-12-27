@@ -2,11 +2,9 @@ import { useEffect, useMemo, useRef, useState, type ComponentRef } from "react";
 import { ActivityIndicator, Platform, ScrollView, View } from "react-native";
 import { CameraView, useCameraPermissions } from "expo-camera";
 import { File, Paths } from "expo-file-system";
-import { ImageManipulator, SaveFormat, type ImageManipulatorContext, type ImageRef } from "expo-image-manipulator";
 import * as ImagePicker from "expo-image-picker";
 import {
   AI_DEFAULT_INITIAL_FREE_CREDITS,
-  AI_PHOTO_MAX_BASE64_LENGTH,
   AI_PHOTO_MAX_NOTE_LENGTH,
   formatGrams,
   formatKcal,
@@ -33,11 +31,10 @@ import {
 import {
   aiItemsToStagedMealItems,
   buildEditableAiItems,
-  computeDownscaleResize,
   computeEditableItemMacros,
+  detectAiLocale,
   pickBoundedPictureSize,
   resolveAiSheetView,
-  resolvePhotoDimensions,
   shouldDeleteSourcePhotoUri,
   summarizeSelectedAiItems,
   updateEditableItemGrams,
@@ -45,21 +42,10 @@ import {
   type AiPhotoSource,
   type EditableAiFoodItem,
 } from "./aiFoodHelpers";
+import { preparePhotoForAiUpload } from "./aiPhotoPrep";
 
 const PRIVACY_DISCLOSURE =
   "Photos are sent to AI via Diana's server for analysis and discarded immediately after (never stored).";
-
-function detectAiLocale(): "pl" | "en" {
-  try {
-    const locale = Intl.DateTimeFormat().resolvedOptions().locale;
-    if (typeof locale === "string" && locale.toLowerCase().startsWith("pl")) {
-      return "pl";
-    }
-  } catch {
-    // Non-fatal: fall back to English if Intl locale lookup is unavailable.
-  }
-  return "en";
-}
 
 const useSt = themedStyles((c) => ({
   body: {
@@ -287,73 +273,10 @@ function AiFoodPhotoSheetContent({
 
     let imageBase64: string;
     try {
-      let manipulatedUri: string | undefined;
-      let context: ImageManipulatorContext | undefined;
-      let rendered: ImageRef | undefined;
+      let prepared;
       try {
-        const initialDims = resolvePhotoDimensions({ width, height });
-        const resize = initialDims ? computeDownscaleResize(initialDims.width, initialDims.height) : null;
-        context = ImageManipulator.manipulate(uri);
-        if (resize) {
-          context.resize(resize);
-        }
-        rendered = await context.renderAsync();
-
-        if (!initialDims) {
-          const fallbackResize = computeDownscaleResize(rendered.width, rendered.height);
-          if (fallbackResize) {
-            rendered.release();
-            rendered = undefined;
-            context.release();
-            context = ImageManipulator.manipulate(uri);
-            context.resize(fallbackResize);
-            rendered = await context.renderAsync();
-          }
-        }
-
-        const saved = await rendered.saveAsync({
-          compress: 0.7,
-          format: SaveFormat.JPEG,
-          base64: true,
-        });
-        manipulatedUri = saved.uri;
-
-        if (!saved.base64) {
-          if (!activeRef.current) return;
-          track("ai_photo_scan", { result: "error" });
-          setViewState({ kind: "retry", message: "Could not process photo. Please try again." });
-          return;
-        }
-
-        if (saved.base64.length > AI_PHOTO_MAX_BASE64_LENGTH) {
-          if (!activeRef.current) return;
-          track("ai_photo_scan", { result: "error" });
-          setViewState({
-            kind: "retry",
-            message: "Photo is too large to upload. Try moving slightly back or choosing a smaller photo.",
-          });
-          return;
-        }
-
-        imageBase64 = saved.base64;
+        prepared = await preparePhotoForAiUpload({ uri, width, height, maxEdge: 768, compress: 0.7 });
       } finally {
-        try {
-          rendered?.release();
-        } catch {
-          // Non-fatal native image release error.
-        }
-        try {
-          context?.release();
-        } catch {
-          // Non-fatal manipulator context release error.
-        }
-        if (manipulatedUri && manipulatedUri !== uri) {
-          try {
-            new File(manipulatedUri).delete();
-          } catch {
-            // Non-fatal manipulated temp photo cleanup error.
-          }
-        }
         if (shouldDeleteSourcePhotoUri(source, uri, Paths.cache?.uri)) {
           try {
             new File(uri).delete();
@@ -362,6 +285,21 @@ function AiFoodPhotoSheetContent({
           }
         }
       }
+
+      if (!prepared.ok) {
+        if (!activeRef.current) return;
+        track("ai_photo_scan", { result: "error" });
+        setViewState({
+          kind: "retry",
+          message:
+            prepared.reason === "too_large"
+              ? "Photo is too large to upload. Try moving slightly back or choosing a smaller photo."
+              : "Could not process photo. Please try again.",
+        });
+        return;
+      }
+
+      imageBase64 = prepared.base64;
     } catch (err) {
       if (!activeRef.current) return;
       track("ai_photo_scan", { result: "error" });

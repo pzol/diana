@@ -257,7 +257,7 @@ export default async function DiagnosticsPage({
                 {formatUsd(aiUsage.estimatedCostUsd, 4)}
               </div>
               <div style={{ fontSize: 11, opacity: 0.6, marginTop: 4 }}>
-                {aiUsage.requests} snaps ({aiUsage.successCount} ok · {aiUsage.errorCount} err)
+                {aiUsage.requests} req ({aiUsage.successCount} ok · {aiUsage.errorCount} err)
               </div>
             </div>
             <div style={cardStyle}>
@@ -399,6 +399,51 @@ export default async function DiagnosticsPage({
                   ))}
                 </tbody>
               </table>
+              {aiUsage.byFeature && aiUsage.byFeature.length > 0 && (
+                <table style={{ width: "100%", borderCollapse: "collapse", fontSize: 13, marginTop: 14 }}>
+                  <thead>
+                    <tr style={{ textAlign: "left", borderBottom: "1px solid rgba(128,128,128,0.22)", opacity: 0.7 }}>
+                      <th style={{ padding: "6px 6px" }}>Feature</th>
+                      <th style={{ padding: "6px 6px", textAlign: "right" }}>Requests</th>
+                      <th style={{ padding: "6px 6px", textAlign: "right" }}>Success / Err</th>
+                      <th style={{ padding: "6px 6px", textAlign: "right" }}>Input Tok</th>
+                      <th style={{ padding: "6px 6px", textAlign: "right" }}>Output Tok</th>
+                      <th style={{ padding: "6px 6px", textAlign: "right" }}>Est. Cost</th>
+                    </tr>
+                  </thead>
+                  <tbody>
+                    {aiUsage.byFeature.map((row) => (
+                      <tr key={row.feature} style={{ borderBottom: "1px solid rgba(128,128,128,0.12)" }}>
+                        <td style={{ padding: "7px 6px", fontFamily: "ui-monospace, SFMono-Regular, monospace" }}>
+                          {row.feature}
+                        </td>
+                        <td style={{ padding: "7px 6px", textAlign: "right", fontVariantNumeric: "tabular-nums" }}>
+                          {row.requests}
+                        </td>
+                        <td style={{ padding: "7px 6px", textAlign: "right", fontVariantNumeric: "tabular-nums" }}>
+                          {row.successCount} / {row.errorCount}
+                        </td>
+                        <td style={{ padding: "7px 6px", textAlign: "right", fontVariantNumeric: "tabular-nums" }}>
+                          {row.inputTokens.toLocaleString()}
+                        </td>
+                        <td style={{ padding: "7px 6px", textAlign: "right", fontVariantNumeric: "tabular-nums" }}>
+                          {row.outputTokens.toLocaleString()}
+                        </td>
+                        <td
+                          style={{
+                            padding: "7px 6px",
+                            textAlign: "right",
+                            fontWeight: 600,
+                            fontVariantNumeric: "tabular-nums",
+                          }}
+                        >
+                          {formatUsd(row.estimatedCostUsd, 5)}
+                        </td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              )}
             </div>
           )}
         </section>
