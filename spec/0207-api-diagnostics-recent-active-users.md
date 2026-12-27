@@ -1,7 +1,8 @@
 ---
 id: 0207-api-diagnostics-recent-active-users
 title: Show last 10 active users' emails on the internal diagnostics dashboard
-status: built
+status: release
+build: 49
 created: 2026-12-27
 updated: 2026-12-27
 owner: pzol

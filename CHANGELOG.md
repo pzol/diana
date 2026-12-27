@@ -1,6 +1,6 @@
 # Changelog
 
-## Build 49 — unpushed
+## Build 49 — 2026-12-27
 
 - Added a **Recent Active Users (Last 10)** table showing signed-in users' emails, auth provider, and last active timestamp on the internal `/diagnostics` dashboard and `GET /api/diagnostics/summary`, while keeping mobile analytics and telemetry ingestion strictly anonymous.
 
