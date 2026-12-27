@@ -3,6 +3,7 @@ import { ActivityIndicator, Platform, View } from "react-native";
 import { CameraView, useCameraPermissions } from "expo-camera";
 import { File } from "expo-file-system";
 import { parseNutritionLabelText, type ParsedNutritionLabel } from "@diana/contracts";
+import { track } from "@/features/analytics";
 import { Badge, Button, Card, Icon, Sheet, Text, themedStyles, useColors, radius, space } from "@/ui";
 import { isNutritionOcrSupported, recognizeTextFromImage } from "../../../modules/diana-ocr";
 
@@ -118,6 +119,7 @@ function NutritionLabelScannerSheetContent({
         skipProcessing: false,
       });
       if (!photo?.uri) {
+        track("nutrition_label_ocr", { result: "error" });
         setScanState({ kind: "retry", message: "Could not capture photo. Please try again." });
         return;
       }
@@ -134,6 +136,7 @@ function NutritionLabelScannerSheetContent({
 
       if (!foundAny) {
         if (!activeRef.current) return;
+        track("nutrition_label_ocr", { result: "error" });
         setScanState({
           kind: "retry",
           message:
@@ -146,10 +149,12 @@ function NutritionLabelScannerSheetContent({
       }
 
       if (activeRef.current) {
+        track("nutrition_label_ocr", { result: "success" });
         onLabelParsed(parsed, barcode);
       }
     } catch (err) {
       if (!activeRef.current) return;
+      track("nutrition_label_ocr", { result: "error" });
       setScanState({
         kind: "retry",
         message: err instanceof Error ? err.message : "Could not read nutrition label. Please try again.",

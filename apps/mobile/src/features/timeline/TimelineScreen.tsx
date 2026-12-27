@@ -15,6 +15,7 @@ import {
   type FoodEntry,
   type Hour,
 } from "@diana/contracts";
+import { track } from "@/features/analytics";
 import { EditMealSheet, type EditMealDraft } from "@/features/plan/EditMealSheet";
 import { useTimedUndo } from "@/features/shared/useTimedUndo";
 import { shareMealBundle } from "@/lib/mealShare";
@@ -363,6 +364,7 @@ export function TimelineScreen() {
 
   const deleteWithUndo = (entry: FoodEntry) => {
     foodLogActions.deleteEntries([entry.id]);
+    track("food_entry_delete", { count: 1 });
     showUndoBanner({ kind: "delete", entry });
   };
 
@@ -946,6 +948,7 @@ export function TimelineScreen() {
               disabled={selectedDayIds.length === 0}
               onPress={() => {
                 foodLogActions.deleteEntries(selectedDayIds);
+                track("food_entry_delete", { count: Math.min(100, selectedDayIds.length) });
                 exitSelection();
               }}
             />
@@ -1018,6 +1021,15 @@ export function TimelineScreen() {
           copyMoveReq?.kind === "day" || (copyMoveReq?.kind === "entries" && copyMoveReq.entryIds.length > 1)
         }
         subjectLabel={copyMoveReq?.label ?? "items"}
+        itemCount={
+          copyMoveReq?.kind === "entries"
+            ? copyMoveReq.entryIds.length
+            : copyMoveReq?.kind === "hour"
+              ? (byHour.get(copyMoveReq.sourceHour) ?? []).length
+              : copyMoveReq?.kind === "day"
+                ? dayEntries.length
+                : 1
+        }
         defaultDate={selectedDate}
         defaultHour={
           copyMoveReq?.kind === "day"

@@ -12,6 +12,7 @@ import {
   type Hour,
   type SharedMealPayload,
 } from "@diana/contracts";
+import { track } from "@/features/analytics";
 import { DAYTIME_HOURS } from "@/features/timeline/CopyMoveSheet";
 import { fetchSharedMeal } from "@/lib/mealShare";
 import { foodLogActions, useFoodLog } from "@/store/foodLogStore";
@@ -219,6 +220,12 @@ export function SharedMealImportScreen({ shareId }: { shareId: string }) {
       hour: targetHour,
       alsoSave: mode === "save-only" ? true : alsoSave,
     });
+    if (mode !== "save-only") {
+      track("food_entry_add", {
+        source: "shared_meal",
+        item_count: Math.max(1, Math.min(100, meal.items.length)),
+      });
+    }
     if (mode === "save-only") {
       router.replace("/plan");
     } else {

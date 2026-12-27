@@ -21,6 +21,7 @@ import {
   type GoalPriority,
   type MacroPercents,
 } from "@diana/contracts";
+import { track } from "@/features/analytics";
 import { SettingsSubscreen } from "@/features/settings/SettingsSubscreen";
 import { computeWeightTrend } from "@/lib/weightSync";
 import { foodLogActions, useFoodLog } from "@/store/foodLogStore";
@@ -732,6 +733,9 @@ export function GoalPlanScreen() {
 
   const handleApply = (plan: GoalPlan) => {
     foodLogActions.applyGoalPlan(plan);
+    const direction = plan.dailyDeltaKcal < -50 ? "lose" : plan.dailyDeltaKcal > 50 ? "gain" : "maintain";
+    track("goal_plan_save", { direction });
+    track("targets_update", {});
     setAppliedSig(goalPlanSignature(plan));
   };
 

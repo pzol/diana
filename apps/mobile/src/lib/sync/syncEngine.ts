@@ -54,6 +54,8 @@ export type SyncEngineOptions = {
   requestTimeoutMs?: number;
   pullCooldownMs?: number;
   backoffStepsMs?: readonly number[];
+  onSyncComplete?: (info: { direction: "push" | "pull"; recordCount: number }) => void;
+  onSyncError?: (info: { direction: "push" | "pull"; statusCode?: number; error?: unknown }) => void;
 };
 
 export function utf8ByteLength(str: string): number {
@@ -543,8 +545,12 @@ export class SyncEngine {
               this.lastSyncedCount = totalAcked;
               batchSucceeded = true;
               shouldScheduleNext = true;
+              if (parsed.data.ackedMutationIds.length > 0) {
+                this.opts.onSyncComplete?.({ direction: "push", recordCount: parsed.data.ackedMutationIds.length });
+              }
             } else {
               this.lastError = "Invalid sync response";
+              this.opts.onSyncError?.({ direction: "push", statusCode: res.status });
               shouldBackoff = true;
             }
           } else if (isPermanentPayloadRejection(res.status)) {
@@ -552,6 +558,7 @@ export class SyncEngine {
             this.lastError = detail.trim()
               ? `HTTP ${res.status}: ${detail.trim().slice(0, 160)}`
               : `HTTP ${res.status}`;
+            this.opts.onSyncError?.({ direction: "push", statusCode: res.status });
             if (records.length > 1) {
               // Isolate the bad record instead of discarding up to 49 valid siblings.
               this.batchLimitOverride = Math.max(1, Math.floor(records.length / 2));
@@ -566,6 +573,7 @@ export class SyncEngine {
           } else {
             // 401, 403, 404, 408, 429, 5xx: keep all unsent records and back off!
             this.lastError = `HTTP ${res.status}`;
+            this.opts.onSyncError?.({ direction: "push", statusCode: res.status });
             if (res.status === 429) {
               const retryHeader = res.headers?.get?.("retry-after");
               const parsedSec = retryHeader ? Number.parseInt(retryHeader, 10) : NaN;
@@ -581,6 +589,7 @@ export class SyncEngine {
             break;
           }
           this.lastError = message;
+          this.opts.onSyncError?.({ direction: "push", error: err });
           shouldBackoff = true;
         } finally {
           if (this.inflightController === controller) {
@@ -689,6 +698,7 @@ export class SyncEngine {
           if (!pullRes.ok) {
             this.lastStatus = pullRes.status;
             this.lastError = `Pull HTTP ${pullRes.status}`;
+            this.opts.onSyncError?.({ direction: "pull", statusCode: pullRes.status });
             return { pulled: 0, serverSeq: this.lastServerSeq };
           }
 
@@ -697,6 +707,7 @@ export class SyncEngine {
           if (!parsedPull.success) {
             this.lastStatus = pullRes.status;
             this.lastError = "Invalid pull response";
+            this.opts.onSyncError?.({ direction: "pull", statusCode: pullRes.status });
             return { pulled: 0, serverSeq: this.lastServerSeq };
           }
 
@@ -725,6 +736,9 @@ export class SyncEngine {
           this.lastError = null;
           this.lastPullCompletedAt = this.now();
           this.pullNeedsRetry = false;
+          if (collected.length > 0) {
+            this.opts.onSyncComplete?.({ direction: "pull", recordCount: appliedCount });
+          }
         }
         this.lastPulledCount = appliedCount;
         this.lastSyncAt = new Date(this.now()).toISOString();
@@ -732,6 +746,7 @@ export class SyncEngine {
       } catch (err) {
         if (pullEpoch === this.ownerEpoch) {
           this.lastError = err instanceof Error ? err.message : "Pull failed";
+          this.opts.onSyncError?.({ direction: "pull", error: err });
         }
         return { pulled: 0, serverSeq: this.lastServerSeq };
       } finally {

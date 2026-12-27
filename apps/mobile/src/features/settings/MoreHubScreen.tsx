@@ -4,6 +4,7 @@ import Constants from "expo-constants";
 import { router } from "expo-router";
 import { formatKcal } from "@diana/contracts";
 import { getAuthDisplayLabel, useAuthSession } from "@/lib/auth/authStore";
+import { usePrivacyPrefs } from "@/lib/privacyClient";
 import { useSyncStatus } from "@/lib/sync/syncClient";
 import { computeWeightTrend } from "@/lib/weightSync";
 import { useFoodLog } from "@/store/foodLogStore";
@@ -119,6 +120,7 @@ export function MoreHubScreen() {
   const st = useSt();
   const { state } = useFoodLog();
   const { pref } = useAppearance();
+  const privacy = usePrivacyPrefs();
   const syncStatus = useSyncStatus();
   const auth = useAuthSession();
   const versionLabel = resolveAppVersionLabel();
@@ -172,6 +174,14 @@ export function MoreHubScreen() {
     state.entries.length === 1 ? "entry" : "entries"
   }`;
 
+  const privacySubtitle = (() => {
+    if (privacy.loading) return "Loading…";
+    if (privacy.analyticsEnabled && privacy.errorReportingEnabled) return "Analytics on · Errors on";
+    if (privacy.analyticsEnabled) return "Analytics on · Errors off";
+    if (privacy.errorReportingEnabled) return "Analytics off · Errors on";
+    return "Both off";
+  })();
+
   return (
     <Screen>
       <View style={st.header}>
@@ -211,6 +221,13 @@ export function MoreHubScreen() {
               title="Appearance & Display"
               subtitle={appearanceSubtitle}
               onPress={() => router.push("/settings/appearance")}
+            />
+            <View style={st.divider} />
+            <HubRow
+              icon="settings"
+              title="Privacy & Diagnostics"
+              subtitle={privacySubtitle}
+              onPress={() => router.push("/settings/privacy")}
             />
           </Card>
         </View>

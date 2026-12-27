@@ -1,15 +1,32 @@
-import { useEffect, useMemo } from "react";
+import { useEffect, useMemo, useRef } from "react";
 import { AppState, Platform } from "react-native";
-import { DarkTheme, DefaultTheme, Stack, ThemeProvider as NavigationTheme, type Theme } from "expo-router";
+import { DarkTheme, DefaultTheme, Stack, ThemeProvider as NavigationTheme, usePathname, type Theme } from "expo-router";
 import * as SplashScreen from "expo-splash-screen";
 import { StatusBar } from "expo-status-bar";
 import * as SystemUI from "expo-system-ui";
 import { GestureHandlerRootView } from "react-native-gesture-handler";
+import {
+  handleAnalyticsAppStateChange,
+  handleAnalyticsWebVisibilityChange,
+  initAnalytics,
+  setAnalyticsLoggedIn,
+  setAnalyticsScreen,
+  track,
+} from "@/features/analytics";
 import { AddFoodSheet } from "@/features/entry/AddFoodSheet";
+import {
+  AppErrorBoundary,
+  handleTelemetryAppStateChange,
+  handleTelemetryWebVisibilityChange,
+  initTelemetry,
+  installGlobalErrorHandlers,
+  startScreenNavigation,
+} from "@/features/telemetry";
 import { WhatsNewModal } from "@/features/whatsNew/WhatsNewModal";
-import { completePendingAccountWipeIfNeeded, hydrateAuthSession } from "@/lib/auth/authStore";
+import { completePendingAccountWipeIfNeeded, hydrateAuthSession, useAuthSession } from "@/lib/auth/authStore";
 import { maybeAutoSyncHealthConnectWeights } from "@/lib/healthConnectSync";
 import { preloadLocalSqliteFoods } from "@/lib/localSqliteFoods";
+import { hydratePrivacyPrefs } from "@/lib/privacyClient";
 import {
   handleSyncAppStateChange,
   handleSyncWebVisibilityChange,
@@ -47,6 +64,75 @@ function navigationTheme(scheme: Scheme, c: Palette): Theme {
   };
 }
 
+function normalizePathnameToScreenId(pathname: string | null | undefined): string {
+  const raw = (pathname ?? "/").trim();
+  if (!raw || raw === "/" || raw === "/index") return "dashboard";
+  if (raw === "/food-log" || raw.startsWith("/food-log/")) return "timeline";
+  if (raw === "/plan" || raw.startsWith("/plan/")) return "plan";
+  if (raw === "/more" || raw.startsWith("/more/")) return "more";
+  if (raw === "/calendar" || raw.startsWith("/calendar/")) return "calendar";
+  if (raw === "/goal-plan" || raw.startsWith("/goal-plan/")) return "goal_plan";
+  if (raw === "/add-food" || raw.startsWith("/add-food/")) return "add_food";
+  if (raw.startsWith("/share/")) return "shared_meal";
+  if (raw === "/settings/sync" || raw.startsWith("/settings/sync/")) return "settings_sync";
+  if (raw === "/settings/weight" || raw.startsWith("/settings/weight/")) return "settings_weight";
+  if (raw === "/settings/appearance" || raw.startsWith("/settings/appearance/")) return "settings_appearance";
+  if (raw === "/settings/food-database" || raw.startsWith("/settings/food-database/")) return "settings_food_database";
+  if (raw === "/settings/data" || raw.startsWith("/settings/data/")) return "settings_data";
+  if (raw === "/settings/privacy" || raw.startsWith("/settings/privacy/")) return "settings_privacy";
+  return "other";
+}
+
+function RouteTelemetryTracker() {
+  const pathname = usePathname();
+  const previousScreenRef = useRef<string | null>(null);
+
+  useEffect(() => {
+    const screenId = normalizePathnameToScreenId(pathname);
+    const previousScreenId = previousScreenRef.current;
+    if (previousScreenId === screenId) return;
+    previousScreenRef.current = screenId;
+
+    setAnalyticsScreen(screenId);
+    track("screen_view", {
+      screen_id: screenId,
+      ...(previousScreenId ? { previous_screen_id: previousScreenId } : {}),
+    });
+
+    const navSpan = startScreenNavigation(screenId);
+    let completed = false;
+    let rafId: number | undefined;
+    let timeoutId: ReturnType<typeof setTimeout> | undefined;
+
+    const finish = () => {
+      if (completed) return;
+      completed = true;
+      navSpan.end();
+    };
+
+    if (typeof requestAnimationFrame === "function") {
+      rafId = requestAnimationFrame(finish);
+    } else {
+      timeoutId = setTimeout(finish, 0);
+    }
+
+    return () => {
+      if (rafId !== undefined && typeof cancelAnimationFrame === "function") {
+        cancelAnimationFrame(rafId);
+      }
+      if (timeoutId !== undefined) {
+        clearTimeout(timeoutId);
+      }
+      if (!completed) {
+        completed = true;
+        navSpan.end({ interrupted: true });
+      }
+    };
+  }, [pathname]);
+
+  return null;
+}
+
 function AppStack() {
   const palette = useColors();
   const scheme = useScheme();
@@ -60,6 +146,7 @@ function AppStack() {
     <>
       <StatusBar style={scheme === "dark" ? "light" : "dark"} />
       <NavigationTheme value={navTheme}>
+        <RouteTelemetryTracker />
         <Stack screenOptions={{ headerShown: false }}>
           <Stack.Screen name="(tabs)" />
           <Stack.Screen name="calendar" />
@@ -71,6 +158,7 @@ function AppStack() {
           <Stack.Screen name="settings/appearance" />
           <Stack.Screen name="settings/food-database" />
           <Stack.Screen name="settings/data" />
+          <Stack.Screen name="settings/privacy" />
         </Stack>
       </NavigationTheme>
       <AddFoodSheet />
@@ -82,8 +170,21 @@ function AppStack() {
 export default function RootLayout() {
   const fontsReady = useAppFonts();
   const { loading: appearanceLoading } = useAppearance();
+  const authSession = useAuthSession();
 
   useEffect(() => {
+    setAnalyticsLoggedIn(Boolean(authSession.user));
+  }, [authSession.user]);
+
+  useEffect(() => {
+    const uninstallGlobalErrors = installGlobalErrorHandlers();
+    void (async () => {
+      await hydratePrivacyPrefs();
+      await initAnalytics();
+      await initTelemetry();
+      track("app_open", { source: "icon" });
+    })();
+
     resetDatesToToday();
     void (async () => {
       try {
@@ -107,6 +208,10 @@ export default function RootLayout() {
     const sub = AppState.addEventListener("change", (nextState) => {
       if (nextState === "active" || nextState === "background" || nextState === "inactive") {
         handleSyncAppStateChange(nextState);
+        if (Platform.OS !== "web") {
+          handleAnalyticsAppStateChange(nextState);
+          handleTelemetryAppStateChange(nextState);
+        }
       }
       if (nextState === "active") {
         resetDatesToToday();
@@ -118,7 +223,10 @@ export default function RootLayout() {
     let removeWebVisibility: (() => void) | undefined;
     if (Platform.OS === "web" && typeof document !== "undefined") {
       const onVisibilityChange = () => {
-        handleSyncWebVisibilityChange(document.visibilityState === "hidden");
+        const hidden = document.visibilityState === "hidden";
+        handleSyncWebVisibilityChange(hidden);
+        handleAnalyticsWebVisibilityChange(hidden);
+        handleTelemetryWebVisibilityChange(hidden);
       };
       document.addEventListener("visibilitychange", onVisibilityChange);
       removeWebVisibility = () => {
@@ -128,6 +236,7 @@ export default function RootLayout() {
     return () => {
       sub.remove();
       removeWebVisibility?.();
+      uninstallGlobalErrors();
     };
   }, []);
 
@@ -144,7 +253,9 @@ export default function RootLayout() {
   return (
     <GestureHandlerRootView style={{ flex: 1 }}>
       <ThemeProvider>
-        <AppStack />
+        <AppErrorBoundary>
+          <AppStack />
+        </AppErrorBoundary>
       </ThemeProvider>
     </GestureHandlerRootView>
   );

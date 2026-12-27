@@ -1,5 +1,6 @@
 import { View } from "react-native";
 import { formatGrams, formatKcal } from "@diana/contracts";
+import { track } from "@/features/analytics";
 import type { RepeatDayOption } from "@/store/foodLogEngine";
 import { Card, Icon, Tappable, Text, themedStyles, radius, space } from "@/ui";
 
@@ -79,7 +80,13 @@ export function RepeatDayCard({
           <Tappable
             key={`${opt.kind}-${opt.sourceDate}`}
             label={`${opt.label} (${opt.itemCount} ${opt.itemCount === 1 ? "item" : "items"}, ${formatKcal(opt.totals.kcal)} kcal)`}
-            onPress={() => onRepeat(opt)}
+            onPress={() => {
+              track("food_entry_add", {
+                source: "repeat_day",
+                item_count: Math.max(1, Math.min(100, opt.itemCount)),
+              });
+              onRepeat(opt);
+            }}
             style={st.optionBtn}
           >
             <View style={st.iconWrap}>

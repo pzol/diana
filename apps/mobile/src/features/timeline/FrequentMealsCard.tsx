@@ -1,5 +1,6 @@
 import { View } from "react-native";
 import { formatGrams, formatHour, formatKcal } from "@diana/contracts";
+import { track } from "@/features/analytics";
 import type { FrequentMealBundle } from "@/store/foodLogEngine";
 import { Badge, Button, Card, Heading, Icon, Tappable, Text, themedStyles, radius, space } from "@/ui";
 
@@ -70,7 +71,20 @@ export function FrequentMealsCard({
           </Text>
         </View>
         {onPlanAll && bundles.length >= 2 ? (
-          <Button title="Plan Day" icon="sparkle" variant="secondary" size="sm" onPress={onPlanAll} />
+          <Button
+            title="Plan Day"
+            icon="sparkle"
+            variant="secondary"
+            size="sm"
+            onPress={() => {
+              const totalItems = bundles.reduce((sum, b) => sum + b.items.length, 0);
+              track("food_entry_add", {
+                source: "frequent_meal",
+                item_count: Math.max(1, Math.min(100, totalItems)),
+              });
+              onPlanAll();
+            }}
+          />
         ) : null}
       </View>
 
@@ -96,7 +110,13 @@ export function FrequentMealsCard({
 
             <Tappable
               label={`Plan ${bundle.title} (${bundle.totals.kcal} kcal) at ${formatHour(bundle.typicalHour)}`}
-              onPress={() => onPlanBundle(bundle)}
+              onPress={() => {
+                track("food_entry_add", {
+                  source: "frequent_meal",
+                  item_count: Math.max(1, Math.min(100, bundle.items.length)),
+                });
+                onPlanBundle(bundle);
+              }}
               style={st.planBtn}
             >
               <Icon name="plus" size={16} color="primary" />

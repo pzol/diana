@@ -1,0 +1,117 @@
+import crypto from "node:crypto";
+import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { APP_ANALYTICS_SCHEMA_VERSION, DiagnosticsSummaryResponseSchema } from "@diana/contracts";
+import { ingestAnalyticsBatch } from "@/lib/diagnosticsDb";
+import { closeSyncDbForTests, getDefaultSyncDb } from "@/lib/syncDb";
+import { GET } from "./route";
+
+describe("GET /api/diagnostics/summary", () => {
+  const originalDbUrl = process.env.DIANA_SYNC_DB_URL;
+  const originalSyncToken = process.env.DIANA_SYNC_TOKEN;
+
+  beforeEach(() => {
+    closeSyncDbForTests();
+    process.env.DIANA_SYNC_DB_URL = ":memory:";
+    delete process.env.DIANA_SYNC_TOKEN;
+  });
+
+  afterEach(() => {
+    closeSyncDbForTests();
+    if (originalDbUrl === undefined) {
+      delete process.env.DIANA_SYNC_DB_URL;
+    } else {
+      process.env.DIANA_SYNC_DB_URL = originalDbUrl;
+    }
+    if (originalSyncToken === undefined) {
+      delete process.env.DIANA_SYNC_TOKEN;
+    } else {
+      process.env.DIANA_SYNC_TOKEN = originalSyncToken;
+    }
+  });
+
+  it("blocks external and Tailscale Funnel requests with 403 unless authorized, and never emits CORS headers", async () => {
+    process.env.DIANA_SYNC_TOKEN = "super-secret-token";
+
+    const denied = await GET(
+      new Request("http://localhost:8000/api/diagnostics/summary", {
+        headers: { "x-forwarded-for": "203.0.113.99" },
+      }),
+    );
+    expect(denied.status).toBe(403);
+    expect(denied.headers.get("Access-Control-Allow-Origin")).toBeNull();
+
+    const funnelDenied = await GET(
+      new Request("http://localhost:8000/api/diagnostics/summary", {
+        headers: {
+          "tailscale-funnel-request": "?1",
+          "x-forwarded-for": "100.64.5.10",
+        },
+      }),
+    );
+    expect(funnelDenied.status).toBe(403);
+    expect(funnelDenied.headers.get("Access-Control-Allow-Origin")).toBeNull();
+
+    const wrongToken = await GET(
+      new Request("http://localhost:8000/api/diagnostics/summary", {
+        headers: {
+          "x-forwarded-for": "203.0.113.99",
+          Authorization: "Bearer wrong-token",
+        },
+      }),
+    );
+    expect(wrongToken.status).toBe(403);
+
+    const allowedWithToken = await GET(
+      new Request("http://localhost:8000/api/diagnostics/summary", {
+        headers: {
+          "tailscale-funnel-request": "?1",
+          "x-forwarded-for": "100.64.5.10",
+          Authorization: "Bearer super-secret-token",
+        },
+      }),
+    );
+    expect(allowedWithToken.status).toBe(200);
+    expect(allowedWithToken.headers.get("Cache-Control")).toBe("no-store");
+    expect(allowedWithToken.headers.get("Access-Control-Allow-Origin")).toBeNull();
+  });
+
+  it("allows Tailscale CGNAT and loopback requests, validates window param, and returns summary without CORS", async () => {
+    const { client } = getDefaultSyncDb();
+    await ingestAnalyticsBatch(client, {
+      schemaVersion: APP_ANALYTICS_SCHEMA_VERSION,
+      install_id: crypto.randomUUID(),
+      consent: { analytics: true, version: 1 },
+      user_properties: { platform: "android", app_version: "1.2.0", build: 42, logged_in: true },
+      events: [
+        {
+          id: "barcode_scan",
+          event_id: crypto.randomUUID(),
+          timestamp: Date.now() - 1_000,
+          session_id: Math.floor(Date.now() / 1000),
+          engagement_time_msec: 400,
+          params: { result: "hit" },
+        },
+      ],
+    });
+
+    const tailscaleRes = await GET(
+      new Request("http://localhost:8000/api/diagnostics/summary?window=24h", {
+        headers: { "x-forwarded-for": "100.88.12.34" },
+      }),
+    );
+    expect(tailscaleRes.status).toBe(200);
+    expect(tailscaleRes.headers.get("Access-Control-Allow-Origin")).toBeNull();
+    const body = DiagnosticsSummaryResponseSchema.parse(await tailscaleRes.json());
+    expect(body.window).toBe("24h");
+    expect(body.activeUsers.last24h).toBe(1);
+    expect(body.mostUsedFeatures[0]?.key).toBe("barcode_scan");
+
+    const invalidWindow = await GET(
+      new Request("http://localhost:8000/api/diagnostics/summary?window=7d", {
+        headers: { "x-forwarded-for": "127.0.0.1" },
+      }),
+    );
+    expect(invalidWindow.status).toBe(400);
+    expect(invalidWindow.headers.get("Access-Control-Allow-Origin")).toBeNull();
+  });
+});

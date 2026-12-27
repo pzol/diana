@@ -14,7 +14,9 @@ import {
   roundKcal,
   roundMacro,
   sumMacros,
+  toAnalyticsCountBucket,
   type DateKey,
+  type FoodEntrySource,
   type FoodItem,
   type Hour,
   type Macros,
@@ -22,6 +24,7 @@ import {
   type ParsedNutritionLabel,
   type RemoteSourceStatus,
 } from "@diana/contracts";
+import { track } from "@/features/analytics";
 import { DAYTIME_HOURS, formatServingChipLabel, sourceBadgeLabel } from "@/features/shared/mealFormHelpers";
 import { lookupBarcodePolish, searchLocalPolishCatalog, searchRemotePolishFoods } from "@/lib/foodSearch";
 import { buildLoggedFoodCatalog, searchLoggedFoods } from "@/lib/historicFoods";
@@ -493,9 +496,14 @@ function AddFoodSheetContent({ date, initialHour, initialOpenScanner }: AddFoodS
     };
   }, []);
 
-  const [selectedFood, setSelectedFood] = useState<{ food: FoodItem; servingId: string; amountText: string } | null>(
-    null,
-  );
+  const [selectedFood, setSelectedFood] = useState<{
+    food: FoodItem;
+    servingId: string;
+    amountText: string;
+    source: FoodEntrySource;
+  } | null>(null);
+  const plateItemSourcesRef = useRef<Map<string, FoodEntrySource>>(new Map());
+  const localHitCountRef = useRef(0);
 
   const [quickKcal, setQuickKcal] = useState("");
   const [quickName, setQuickName] = useState("");
@@ -553,11 +561,20 @@ function AddFoodSheetContent({ date, initialHour, initialOpenScanner }: AddFoodS
   }, [searchFocused, mode, scheduleScrollResultsToTop]);
 
   useEffect(() => {
-    if (!shouldFetchRemote) return;
+    if (mode !== "search" || trimmedQuery.length < 2) return;
     const seq = ++searchSeqRef.current;
     const activeQuery = trimmedQuery;
     const controller = new AbortController();
     const timer = setTimeout(() => {
+      if (!shouldFetchRemote) {
+        if (!controller.signal.aborted && searchSeqRef.current === seq) {
+          track("food_search", {
+            online_enabled: onlineFoodDbEnabled,
+            result_count_bucket: toAnalyticsCountBucket(localHitCountRef.current),
+          });
+        }
+        return;
+      }
       void searchRemotePolishFoods(activeQuery, {
         enabled: onlineFoodDbEnabled,
         limit: 15,
@@ -565,6 +582,10 @@ function AddFoodSheetContent({ date, initialHour, initialOpenScanner }: AddFoodS
       }).then((res) => {
         if (controller.signal.aborted || searchSeqRef.current !== seq) return;
         setRemoteState({ forQuery: activeQuery, items: res.items, status: res.status });
+        track("food_search", {
+          online_enabled: onlineFoodDbEnabled,
+          result_count_bucket: toAnalyticsCountBucket(localHitCountRef.current + res.items.length),
+        });
       });
     }, 240);
 
@@ -572,7 +593,7 @@ function AddFoodSheetContent({ date, initialHour, initialOpenScanner }: AddFoodS
       clearTimeout(timer);
       controller.abort();
     };
-  }, [shouldFetchRemote, trimmedQuery, onlineFoodDbEnabled]);
+  }, [mode, shouldFetchRemote, trimmedQuery, onlineFoodDbEnabled]);
 
   const remoteLoading = shouldFetchRemote && remoteState.forQuery !== trimmedQuery;
   const remoteItems = shouldFetchRemote && remoteState.forQuery === trimmedQuery ? remoteState.items : [];
@@ -596,6 +617,10 @@ function AddFoodSheetContent({ date, initialHour, initialOpenScanner }: AddFoodS
     }
     return searchLocalPolishCatalog(trimmedQuery, customFoods, 25).filter((f) => !recentIds.has(f.id));
   }, [trimmedQuery, customFoods, matchingRecents]);
+
+  useEffect(() => {
+    localHitCountRef.current = matchingRecents.length + localCatalogHits.length;
+  }, [matchingRecents.length, localCatalogHits.length]);
 
   const plateTotals = useMemo(() => sumMacros(plate.map(stagedItemMacros)), [plate]);
 
@@ -624,6 +649,9 @@ function AddFoodSheetContent({ date, initialHour, initialOpenScanner }: AddFoodS
 
   const stageMealBundle = (bundle: FrequentMealBundle) => {
     const nextItems = bundle.items.map((snap) => snapshotToStagedItem(snap, knownFoodsById));
+    for (const item of nextItems) {
+      plateItemSourcesRef.current.set(item.key, "frequent_meal");
+    }
     setPlate((prev) => [...prev, ...nextItems]);
     if (!mealLabel.trim()) setMealLabel(bundle.title);
     setBarcodeError(null);
@@ -631,14 +659,16 @@ function AddFoodSheetContent({ date, initialHour, initialOpenScanner }: AddFoodS
 
   const looksLikeBarcode = /^\d{6,14}$/.test(trimmedQuery);
 
-  const stageFoodItem = (food: FoodItem, servingId?: string, amount?: number) => {
+  const stageFoodItem = (food: FoodItem, servingId?: string, amount?: number, source: FoodEntrySource = "search") => {
     const serving = resolveServing(food, servingId ?? food.defaultServingId);
     const qty = Math.max(0.1, amount ?? food.defaultAmount);
+    const key = generateId("plate");
+    plateItemSourcesRef.current.set(key, source);
     setPlate((prev) => [
       ...prev,
       {
         kind: "food",
-        key: generateId("plate"),
+        key,
         food,
         servingId: serving.id,
         amount: qty,
@@ -652,6 +682,7 @@ function AddFoodSheetContent({ date, initialHour, initialOpenScanner }: AddFoodS
   };
 
   const removePlateItem = (key: string) => {
+    plateItemSourcesRef.current.delete(key);
     setPlate((prev) => {
       const next = prev.filter((item) => item.key !== key);
       if (next.length === 0) setPlateExpanded(false);
@@ -678,6 +709,17 @@ function AddFoodSheetContent({ date, initialHour, initialOpenScanner }: AddFoodS
       items: plate,
       mealLabel: mealLabel.trim() || undefined,
     });
+    const countsBySource = new Map<FoodEntrySource, number>();
+    for (const item of plate) {
+      const source = plateItemSourcesRef.current.get(item.key) ?? (item.kind === "quick" ? "quick_add" : "search");
+      countsBySource.set(source, (countsBySource.get(source) ?? 0) + 1);
+    }
+    for (const [source, count] of countsBySource) {
+      track("food_entry_add", {
+        source,
+        item_count: Math.max(1, Math.min(100, count)),
+      });
+    }
     closeAddFoodModal();
   };
 
@@ -692,6 +734,7 @@ function AddFoodSheetContent({ date, initialHour, initialOpenScanner }: AddFoodS
         food: res.item,
         servingId: res.item.defaultServingId,
         amountText: String(res.item.defaultAmount),
+        source: "barcode",
       });
     } else {
       setBarcodeError(
@@ -710,11 +753,13 @@ function AddFoodSheetContent({ date, initialHour, initialOpenScanner }: AddFoodS
     const resolvedKcal = Number.isFinite(kcal) && kcal > 0 ? kcal : kcalFromMacros(protein, fat, carbs);
     if (resolvedKcal <= 0) return;
 
+    const key = generateId("plate-quick");
+    plateItemSourcesRef.current.set(key, "quick_add");
     setPlate((prev) => [
       ...prev,
       {
         kind: "quick",
-        key: generateId("plate-quick"),
+        key,
         kcal: roundKcal(resolvedKcal),
         protein: roundMacro(protein),
         fat: roundMacro(fat),
@@ -794,7 +839,7 @@ function AddFoodSheetContent({ date, initialHour, initialOpenScanner }: AddFoodS
     };
 
     foodLogActions.saveCustomFood(food);
-    stageFoodItem(food, "custom-serving", 1);
+    stageFoodItem(food, "custom-serving", 1, ocrNotice ? "ocr" : "custom");
     setCustomName("");
     setCustomBrand("");
     setCustomBarcode("");
@@ -813,7 +858,7 @@ function AddFoodSheetContent({ date, initialHour, initialOpenScanner }: AddFoodS
         visible
         customFoods={customFoods}
         onClose={() => setScannerOpen(false)}
-        onFoodFound={(food, servingId, amount) => stageFoodItem(food, servingId, amount)}
+        onFoodFound={(food, servingId, amount) => stageFoodItem(food, servingId, amount, "barcode")}
         onScanNutritionLabel={(code) => {
           setScannerOpen(false);
           setLabelScannerBarcode(code);
@@ -838,7 +883,7 @@ function AddFoodSheetContent({ date, initialHour, initialOpenScanner }: AddFoodS
   }
 
   if (selectedFood) {
-    const { food, servingId, amountText } = selectedFood;
+    const { food, servingId, amountText, source } = selectedFood;
     const serving = resolveServing(food, servingId);
     const amount = Math.max(0.1, Number(amountText.replace(",", ".")) || food.defaultAmount);
     const totalGrams = computeTotalGrams(serving.grams, amount);
@@ -859,7 +904,7 @@ function AddFoodSheetContent({ date, initialHour, initialOpenScanner }: AddFoodS
             icon="plus"
             fullWidth
             onPress={() => {
-              stageFoodItem(food, serving.id, amount);
+              stageFoodItem(food, serving.id, amount, source);
               setSelectedFood(null);
             }}
           />
@@ -903,6 +948,7 @@ function AddFoodSheetContent({ date, initialHour, initialOpenScanner }: AddFoodS
                         food,
                         servingId: opt.id,
                         amountText: opt.id === "g" ? "100" : "1",
+                        source,
                       })
                     }
                     style={[st.presetChip, active ? st.presetChipActive : null]}
@@ -920,7 +966,7 @@ function AddFoodSheetContent({ date, initialHour, initialOpenScanner }: AddFoodS
             <TextField
               label={`Quantity (${serving.label})`}
               value={amountText}
-              onChangeText={(next) => setSelectedFood({ food, servingId: serving.id, amountText: next })}
+              onChangeText={(next) => setSelectedFood({ food, servingId: serving.id, amountText: next, source })}
               keyboardType="decimal-pad"
               suffix={serving.label}
             />
@@ -932,7 +978,7 @@ function AddFoodSheetContent({ date, initialHour, initialOpenScanner }: AddFoodS
                     key={val}
                     label={`Set quantity to ${val}`}
                     selected={active}
-                    onPress={() => setSelectedFood({ food, servingId: serving.id, amountText: String(val) })}
+                    onPress={() => setSelectedFood({ food, servingId: serving.id, amountText: String(val), source })}
                     style={[st.presetChip, active ? st.presetChipActive : null]}
                   >
                     <Text variant="smallStrong" color={active ? "primary" : "textBody"} tabular>
@@ -1103,9 +1149,10 @@ function AddFoodSheetContent({ date, initialHour, initialOpenScanner }: AddFoodS
                         food: recent.food,
                         servingId: recent.lastServingId,
                         amountText: String(recent.lastAmount),
+                        source: "recents",
                       })
                     }
-                    onQuickStage={() => stageFoodItem(recent.food, recent.lastServingId, recent.lastAmount)}
+                    onQuickStage={() => stageFoodItem(recent.food, recent.lastServingId, recent.lastAmount, "recents")}
                   />
                 );
               })}
@@ -1137,9 +1184,10 @@ function AddFoodSheetContent({ date, initialHour, initialOpenScanner }: AddFoodS
                       food,
                       servingId: food.defaultServingId,
                       amountText: String(food.defaultAmount),
+                      source: "search",
                     })
                   }
-                  onQuickStage={() => stageFoodItem(food)}
+                  onQuickStage={() => stageFoodItem(food, undefined, undefined, "search")}
                 />
               ))}
             </>
@@ -1177,9 +1225,10 @@ function AddFoodSheetContent({ date, initialHour, initialOpenScanner }: AddFoodS
                       food,
                       servingId: food.defaultServingId,
                       amountText: String(food.defaultAmount),
+                      source: "search",
                     })
                   }
-                  onQuickStage={() => stageFoodItem(food)}
+                  onQuickStage={() => stageFoodItem(food, undefined, undefined, "search")}
                 />
               ))}
             </>

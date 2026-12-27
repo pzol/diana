@@ -17,6 +17,7 @@ import {
   type OffProduct,
   type RemoteSourceStatus,
 } from "@diana/contracts";
+import { startBridgedApiSpan } from "../features/telemetry/apiSpanBridge";
 import { findCustomFoodByBarcode } from "./customBarcodeMatch";
 import { getLocalSqliteFoodStats, lookupLocalSqliteBarcode, searchLocalSqliteFoods } from "./localSqliteFoods";
 
@@ -116,6 +117,7 @@ async function fetchJsonWithTimeout(
   timeoutMs: number,
   headers?: Record<string, string>,
   signal?: AbortSignal,
+  onResponseStatus?: (status: number) => void,
 ): Promise<unknown> {
   if (signal?.aborted) throw new Error("Request aborted");
   // Linked by hand because React Native's AbortSignal does not reliably provide `any` / `timeout`.
@@ -125,6 +127,7 @@ async function fetchJsonWithTimeout(
   const timer = setTimeout(() => controller.abort(), timeoutMs);
   try {
     const res = await fetch(url, { signal: controller.signal, headers });
+    onResponseStatus?.(res.status);
     if (!res.ok) throw new Error(`HTTP ${res.status}`);
     return (await res.json()) as unknown;
   } finally {
@@ -189,19 +192,26 @@ async function loadRemotePolishFoods(
   // 2. Try @diana/api BFF if reachable (local dev / self-hosted server).
   const apiBase = resolveApiBaseUrl();
   if (!shouldSkipLocalBff(apiBase)) {
+    const span = startBridgedApiSpan("GET", "/api/foods/search");
+    let statusCode: number | undefined;
     try {
       const raw = await fetchJsonWithTimeout(
         `${apiBase}/api/foods/search?q=${encodeURIComponent(trimmed)}&limit=${limit}`,
         1800,
-        undefined,
+        span.traceparent ? { traceparent: span.traceparent } : undefined,
         signal,
+        (status) => {
+          statusCode = status;
+        },
       );
+      span.end({ statusCode: statusCode ?? 200 });
       const parsed = FoodSearchResponseSchema.safeParse(raw);
       if (parsed.success) {
         const remoteOnly = parsed.data.items.filter((i) => i.source === "openfoodfacts-pl");
         return { items: remoteOnly, status: parsed.data.sources.remoteStatus };
       }
-    } catch {
+    } catch (err) {
+      span.end({ ...(statusCode !== undefined ? { statusCode } : {}), error: err });
       // BFF not running; fall through directly to Open Food Facts Search-a-licious.
     }
     if (signal?.aborted) return { items: [], status: "skipped" };
@@ -302,13 +312,26 @@ async function loadBarcodePolish(clean: string): Promise<BarcodeResult> {
 
   const apiBase = resolveApiBaseUrl();
   if (!shouldSkipLocalBff(apiBase)) {
+    const barcodePath = `/api/foods/barcode/${encodeURIComponent(clean)}`;
+    const span = startBridgedApiSpan("GET", barcodePath);
+    let statusCode: number | undefined;
     try {
-      const raw = await fetchJsonWithTimeout(`${apiBase}/api/foods/barcode/${encodeURIComponent(clean)}`, 1800);
+      const raw = await fetchJsonWithTimeout(
+        `${apiBase}${barcodePath}`,
+        1800,
+        span.traceparent ? { traceparent: span.traceparent } : undefined,
+        undefined,
+        (status) => {
+          statusCode = status;
+        },
+      );
+      span.end({ statusCode: statusCode ?? 200 });
       const parsed = BarcodeLookupResponseSchema.safeParse(raw);
       if (parsed.success) {
         return { item: parsed.data.item, status: parsed.data.remoteStatus };
       }
-    } catch {
+    } catch (err) {
+      span.end({ ...(statusCode !== undefined ? { statusCode } : {}), error: err });
       // Direct fallback below.
     }
   }

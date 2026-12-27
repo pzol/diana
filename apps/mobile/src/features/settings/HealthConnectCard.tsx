@@ -2,6 +2,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { AppState, Platform, Switch, View } from "react-native";
 import { useIsFocused } from "expo-router";
 import type { WeightEntry } from "@diana/contracts";
+import { track } from "@/features/analytics";
 import { formatSignedKg } from "@/features/dashboard/formatters";
 import { getAutoSyncControlState, shouldDisableAutoSyncForStatus } from "@/lib/healthConnectState";
 import {
@@ -139,6 +140,9 @@ export function HealthConnectCard({
         foodLogActions.setHealthConnectEnabled(false);
         setFeedback(`Weight read permission was not granted. You can enable it in ${platformLabel} settings.`);
       } else if (syncResult?.status === "synced") {
+        if (syncResult.changedCount > 0) {
+          track("weight_log", { source: "health_connect" });
+        }
         setFeedback(
           syncResult.readingsCount > 0
             ? `Connected & synced ${syncResult.readingsCount} weight ${
@@ -168,6 +172,9 @@ export function HealthConnectCard({
       if (!mountedRef.current) return;
       switch (result.status) {
         case "synced":
+          if (result.changedCount > 0) {
+            track("weight_log", { source: "health_connect" });
+          }
           setFeedback(
             result.readingsCount > 0
               ? result.changedCount > 0
@@ -245,6 +252,7 @@ export function HealthConnectCard({
     void logManualWeightAndSync(parsed)
       .then(({ entry, syncedToHealthConnect }) => {
         if (!mountedRef.current) return;
+        track("weight_log", { source: "manual" });
         setManualWeightText("");
         setFeedback(
           syncedToHealthConnect
