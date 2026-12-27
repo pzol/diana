@@ -1,3 +1,4 @@
+import AsyncStorage from "@react-native-async-storage/async-storage";
 import { Linking, Platform } from "react-native";
 import {
   AndroidImportance,
@@ -6,8 +7,10 @@ import {
   cancelScheduledNotificationAsync,
   clearLastNotificationResponse,
   getAllScheduledNotificationsAsync,
+  getExactAlarmPermissionsAsync,
   getLastNotificationResponse,
   getPermissionsAsync,
+  requestExactAlarmPermissionsAsync,
   requestPermissionsAsync,
   scheduleNotificationAsync,
   setNotificationChannelAsync,
@@ -19,19 +22,41 @@ import { REMINDER_ID_PREFIX, type PlannedReminder, type ReminderRoute } from "@d
 import {
   diffScheduledReminders,
   extractReminderTap,
+  mapExactAlarmPermissionStatus,
   mapPermissionStatus,
+  shouldForceRescheduleForExactAlarmChange,
+  type ExactAlarmPermissionStatus,
   type NotificationPermissionStatus,
   type ScheduledReminderDescriptor,
 } from "./localRemindersCore";
 
-export type { NotificationPermissionStatus };
+export type { ExactAlarmPermissionStatus, NotificationPermissionStatus };
 
 export const REMINDERS_ANDROID_CHANNEL_ID = "diana-smart-reminders";
+const EXACT_ALARM_STATUS_STORAGE_KEY = "diana.reminders.exactAlarmStatus.v1";
 
 let reconcileChain: Promise<void> = Promise.resolve();
 let androidChannelReady = false;
 let notificationHandlerConfigured = false;
 const handledTapKeys = new Set<string>();
+const reconciledListeners = new Set<() => void>();
+
+function notifyRemindersReconciled(): void {
+  for (const listener of reconciledListeners) {
+    try {
+      listener();
+    } catch {
+      // Non-fatal listener error.
+    }
+  }
+}
+
+export function subscribeRemindersReconciled(listener: () => void): () => void {
+  reconciledListeners.add(listener);
+  return () => {
+    reconciledListeners.delete(listener);
+  };
+}
 
 function ensureNotificationHandler(): void {
   if (notificationHandlerConfigured) return;
@@ -98,6 +123,55 @@ export async function openNotificationSystemSettings(): Promise<void> {
   }
 }
 
+export function isAndroidExactAlarmGated(): boolean {
+  if (Platform.OS !== "android") return false;
+  if (typeof Platform.Version === "number" && Platform.Version < 31) return false;
+  return true;
+}
+
+export async function getExactAlarmPermissionStatus(): Promise<ExactAlarmPermissionStatus> {
+  if (!isAndroidExactAlarmGated()) return "granted";
+  try {
+    const perms = await getExactAlarmPermissionsAsync();
+    return mapExactAlarmPermissionStatus(perms);
+  } catch {
+    return "denied";
+  }
+}
+
+export type ExactAlarmRequestResult = {
+  ok: boolean;
+  status: ExactAlarmPermissionStatus;
+};
+
+export async function requestExactAlarmPermission(): Promise<ExactAlarmRequestResult> {
+  if (!isAndroidExactAlarmGated()) return { ok: true, status: "granted" };
+  try {
+    const perms = await requestExactAlarmPermissionsAsync();
+    return { ok: true, status: mapExactAlarmPermissionStatus(perms) };
+  } catch {
+    const status = await getExactAlarmPermissionStatus();
+    return { ok: false, status };
+  }
+}
+
+async function readPersistedExactAlarmStatus(): Promise<ExactAlarmPermissionStatus | null> {
+  try {
+    const raw = await AsyncStorage.getItem(EXACT_ALARM_STATUS_STORAGE_KEY);
+    return raw === "granted" || raw === "denied" ? raw : null;
+  } catch {
+    return null;
+  }
+}
+
+async function writePersistedExactAlarmStatus(status: ExactAlarmPermissionStatus): Promise<void> {
+  try {
+    await AsyncStorage.setItem(EXACT_ALARM_STATUS_STORAGE_KEY, status);
+  } catch {
+    // Non-fatal persistence error.
+  }
+}
+
 function toScheduledDescriptor(req: NotificationRequest): ScheduledReminderDescriptor {
   const data = req.content.data as Record<string, unknown> | undefined;
   const triggerAtIso = typeof data?.triggerAtIso === "string" ? data.triggerAtIso : null;
@@ -107,6 +181,16 @@ function toScheduledDescriptor(req: NotificationRequest): ScheduledReminderDescr
     body: req.content.body ?? null,
     triggerAtIso,
   };
+}
+
+export async function getScheduledManagedReminders(): Promise<ScheduledReminderDescriptor[]> {
+  await reconcileChain.catch(() => {});
+  try {
+    const scheduled = await getAllScheduledNotificationsAsync();
+    return scheduled.map(toScheduledDescriptor);
+  } catch {
+    return [];
+  }
 }
 
 async function cancelManagedRemindersInternal(options?: { throwOnError?: boolean }): Promise<void> {
@@ -120,11 +204,13 @@ async function cancelManagedRemindersInternal(options?: { throwOnError?: boolean
       await cancelScheduledNotificationAsync(id).catch(() => {});
     }
   }
+  await AsyncStorage.removeItem(EXACT_ALARM_STATUS_STORAGE_KEY).catch(() => {});
 }
 
 export function cancelAllManagedReminders(options?: { throwOnError?: boolean }): Promise<void> {
   const task = reconcileChain.then(async () => {
     await cancelManagedRemindersInternal(options);
+    notifyRemindersReconciled();
   });
   // Keep reconcileChain healthy even if this caller asked to propagate errors.
   reconcileChain = task.catch(() => {});
@@ -140,43 +226,62 @@ export function reconcileLocalReminders(planned: readonly PlannedReminder[]): Pr
       const status = snapshot.length > 0 ? await getNotificationPermissionStatus() : "denied";
       const effectivePlan = status === "granted" ? snapshot : [];
 
+      let currentExactStatus: ExactAlarmPermissionStatus | null = null;
+      let exactAlarmChanged = false;
+      if (isAndroidExactAlarmGated()) {
+        const [previousExactStatus, nextExactStatus] = await Promise.all([
+          readPersistedExactAlarmStatus(),
+          getExactAlarmPermissionStatus(),
+        ]);
+        currentExactStatus = nextExactStatus;
+        exactAlarmChanged = shouldForceRescheduleForExactAlarmChange(previousExactStatus, nextExactStatus);
+      }
+
       const scheduled = await getAllScheduledNotificationsAsync();
       const existing = scheduled.map(toScheduledDescriptor);
-      const { toCancel, toSchedule } = diffScheduledReminders(existing, effectivePlan, Date.now());
+      const { toCancel, toSchedule } = diffScheduledReminders(existing, effectivePlan, Date.now(), {
+        forceReschedule: exactAlarmChanged,
+      });
 
       for (const id of toCancel) {
         await cancelScheduledNotificationAsync(id).catch(() => {});
       }
 
-      if (toSchedule.length === 0) return;
-      await ensureAndroidChannel();
+      if (toSchedule.length > 0) {
+        await ensureAndroidChannel();
 
-      for (const item of toSchedule) {
-        const triggerDate = new Date(item.triggerAtIso);
-        if (!Number.isFinite(triggerDate.getTime()) || triggerDate.getTime() <= Date.now()) continue;
+        for (const item of toSchedule) {
+          const triggerDate = new Date(item.triggerAtIso);
+          if (!Number.isFinite(triggerDate.getTime()) || triggerDate.getTime() <= Date.now()) continue;
 
-        await scheduleNotificationAsync({
-          identifier: item.id,
-          content: {
-            title: item.title,
-            body: item.body,
-            sound: "default",
-            data: {
-              dianaReminder: true,
-              kind: item.kind,
-              route: item.route,
-              triggerAtIso: item.triggerAtIso,
+          await scheduleNotificationAsync({
+            identifier: item.id,
+            content: {
+              title: item.title,
+              body: item.body,
+              sound: "default",
+              data: {
+                dianaReminder: true,
+                kind: item.kind,
+                route: item.route,
+                triggerAtIso: item.triggerAtIso,
+              },
             },
-          },
-          trigger: {
-            type: SchedulableTriggerInputTypes.DATE,
-            date: triggerDate,
-            ...(Platform.OS === "android" ? { channelId: REMINDERS_ANDROID_CHANNEL_ID } : {}),
-          },
-        }).catch(() => {
-          // Catch per item so one failure never drops the rest of the schedule.
-        });
+            trigger: {
+              type: SchedulableTriggerInputTypes.DATE,
+              date: triggerDate,
+              ...(Platform.OS === "android" ? { channelId: REMINDERS_ANDROID_CHANNEL_ID } : {}),
+            },
+          }).catch(() => {
+            // Catch per item so one failure never drops the rest of the schedule.
+          });
+        }
       }
+
+      if (currentExactStatus !== null) {
+        await writePersistedExactAlarmStatus(currentExactStatus);
+      }
+      notifyRemindersReconciled();
     })
     .catch(() => {
       // Non-fatal scheduling error; never crash or block UI.

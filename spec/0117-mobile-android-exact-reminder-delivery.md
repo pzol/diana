@@ -1,7 +1,7 @@
 ---
 id: 0117-mobile-android-exact-reminder-delivery
 title: Exact-alarm delivery and scheduled reminder visibility on Android
-status: spec
+status: built
 created: 2026-12-27
 updated: 2026-12-27
 owner: pzol
@@ -68,12 +68,38 @@ Upgrade Android reminder delivery to exact alarms (when granted by the user) and
 
 ## Requirements
 
-_To be written in Stage 2 (`build`)._
+- **Android exact-alarm declaration (`apps/mobile`):**
+  - `apps/mobile/app.json` declares `android.permission.SCHEDULE_EXACT_ALARM` under `expo.android.permissions` (`apps/mobile/android` is gitignored, so `expo prebuild` emits `<uses-permission android:name="android.permission.SCHEDULE_EXACT_ALARM"/>` into `AndroidManifest.xml` during Android prebuild).
+- **Pure reminder core helpers (`apps/mobile/src/lib/localRemindersCore.ts`):**
+  - `mapExactAlarmPermissionStatus(response)` maps Expo's exact-alarm permission response to `"granted" | "denied"`.
+  - `diffScheduledReminders(existing, planned, nowMs, { forceReschedule })` cancels and reschedules all matching managed reminders when `forceReschedule` is `true` (so previously inexact alarms are re-registered as exact alarms after permission is granted), while still ignoring non-Diana IDs and past triggers.
+  - `selectUpcomingScheduledReminders(existing, nowMs, limit)` filters to future Diana-managed reminders (`diana.reminder.*`) with valid `triggerAtIso`, sorts chronologically (tie-breaking by `identifier`), and returns `{ items, totalCount }` capped to `limit` (default `5`).
+  - `formatScheduledReminderTime(triggerAtIso, now)` formats local relative day + 24-hour time (`Today HH:MM`, `Tomorrow HH:MM`, or short weekday `Mon HH:MM`).
+  - Unit tests in `localRemindersCore.test.ts` cover `mapExactAlarmPermissionStatus`, `forceReschedule`, `selectUpcomingScheduledReminders`, and `formatScheduledReminderTime`.
+- **Native & web scheduler bridge (`localReminders.ts`, `localReminders.web.ts`, `reminderReconciler.ts`, `_layout.tsx`):**
+  - `getExactAlarmPermissionStatus()` returns `"granted"` on iOS, web, and Android < 12, and `"granted" | "denied"` on Android 12+ via `getExactAlarmPermissionsAsync()`.
+  - `requestExactAlarmPermission()` opens Android's **Alarms & reminders** settings via `requestExactAlarmPermissionsAsync()` and returns `{ ok, status }` (`{ ok: true, status: "granted" }` on non-Android platforms).
+  - `reconcileLocalReminders` persists the last Android exact-alarm status used for scheduling in `AsyncStorage` and automatically forces a reschedule whenever exact-alarm permission changes in either direction (or on first granted run after upgrade); `_layout.tsx` reconciles on foreground resume so permission changes made while the Reminders screen is unmounted still re-register alarms.
+  - `getScheduledManagedReminders()` awaits `reconcileChain` before reading `getAllScheduledNotificationsAsync()`, and `subscribeRemindersReconciled` notifies listeners after every reconcile/cancel pass.
+- **Reminders Settings UI (`RemindersSettingsCard.tsx`):**
+  - Inside the `Notification Permission` card on Android 12+ when `permission === "granted"`:
+    - When exact-alarm permission is `"denied"`, displays an **Exact Timing (Android)** row with a `Delayed` warning badge, brief explanation, and an **Allow Exact Timing** button that invokes `requestExactAlarmPermission()` (displaying feedback if the system settings screen cannot be opened).
+    - When exact-alarm permission is `"granted"`, displays an **Exact Timing (Android)** row with an `On` success badge.
+    - On `AppState` foreground return or after `requestExactAlarmPermission()`, refreshes permission status and reconciles reminders (with `reconcileLocalReminders` automatically forcing a reschedule whenever persisted exact-alarm status changed).
+  - Adds an **Upcoming Scheduled Reminders** card on iOS and Android (hidden on web) using `@/ui` primitives and `themedStyles((c) => ...)` (no hard-coded hex colors), listing the next up to 5 queued OS reminders with formatted local time and title, a `+N more queued` note when `totalCount > 5`, or an empty state when none are scheduled; refreshes automatically via `subscribeRemindersReconciled` after preference commits, reconciliation, and foreground return.
 
 ## Implementation plan
 
-_To be written in Stage 2 (`build`)._
+- [x] **Slice 1 — Android manifest, exact-alarm helpers, and scheduler bridge (`apps/mobile`):**
+  - **Files:** `apps/mobile/app.json` (`apps/mobile/android` is gitignored; `SCHEDULE_EXACT_ALARM` is emitted to `AndroidManifest.xml` during Android prebuild), `apps/mobile/src/app/_layout.tsx`, `apps/mobile/src/lib/localRemindersCore.ts`, `apps/mobile/src/lib/localRemindersCore.test.ts`, `apps/mobile/src/lib/localReminders.ts`, `apps/mobile/src/lib/localReminders.web.ts`.
+  - **Interfaces:** `ExactAlarmPermissionStatus`, `mapExactAlarmPermissionStatus`, `shouldForceRescheduleForExactAlarmChange`, `UpcomingScheduledReminders`, `selectUpcomingScheduledReminders`, `formatScheduledReminderTime`, `diffScheduledReminders(..., options?: { forceReschedule?: boolean })`, `isAndroidExactAlarmGated`, `getExactAlarmPermissionStatus`, `requestExactAlarmPermission`, `getScheduledManagedReminders`, `subscribeRemindersReconciled`.
+- [x] **Slice 2 — Exact Timing & Upcoming Scheduled Reminders UI (`apps/mobile`):**
+  - **Files:** `apps/mobile/src/features/settings/RemindersSettingsCard.tsx`.
+  - **Interfaces:** Android Exact Timing permission row in `RemindersSettingsCard`, plus `Upcoming Scheduled` card displaying live OS-queued reminders.
 
 ## Shipped
 
-_To be filled in Stage 4 (`built`)._
+- Declared `android.permission.SCHEDULE_EXACT_ALARM` in `apps/mobile/app.json` (emitted into `AndroidManifest.xml` during Android prebuild) so `expo-notifications` upgrades from inexact `setAndAllowWhileIdle()` to exact `setExactAndAllowWhileIdle()` alarms on Android 12+ once granted.
+- Added pure helpers and 12 passing unit tests in `apps/mobile/src/lib/localRemindersCore.ts` and `localRemindersCore.test.ts` (`mapExactAlarmPermissionStatus`, `shouldForceRescheduleForExactAlarmChange`, `diffScheduledReminders(..., { forceReschedule })`, `selectUpcomingScheduledReminders`, and DST/midnight-safe `formatScheduledReminderTime`).
+- Updated `apps/mobile/src/lib/localReminders.ts`, `localReminders.web.ts`, and `apps/mobile/src/app/_layout.tsx` to expose `isAndroidExactAlarmGated`, `getExactAlarmPermissionStatus`, `requestExactAlarmPermission` (with structured `{ ok, status }` error handling), `getScheduledManagedReminders` (serialized behind `reconcileChain`), and `subscribeRemindersReconciled`, while persisting the last exact-alarm status in `AsyncStorage` (`diana.reminders.exactAlarmStatus.v1`) so any permission transition or post-upgrade grant automatically force-reschedules alarms on startup or foreground resume.
+- Added the Android 12+ **Exact Timing (Android)** status/action row and the live **Upcoming Scheduled** reminders card (next 5 OS-queued reminders + overflow count) to `apps/mobile/src/features/settings/RemindersSettingsCard.tsx`.

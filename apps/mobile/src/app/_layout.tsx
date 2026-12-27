@@ -225,6 +225,7 @@ export default function RootLayout() {
     })();
 
     resetDatesToToday();
+    let startupHydrated = false;
     void (async () => {
       try {
         await completePendingAccountWipeIfNeeded();
@@ -235,6 +236,7 @@ export default function RootLayout() {
       await hydrateAuthSession();
       await initMobileSync();
       await Promise.all([hydrateFoodLog(), remindersStoreActions.hydrate(), hydrateCuratedFoodsCache()]);
+      startupHydrated = true;
       void refreshCuratedFoodsCache({ onlineEnabled: getFoodLogStateSnapshot().onlineFoodDbEnabled });
       const forceFullPull = getFoodLogStateSnapshot().entries.length === 0;
       await pullSyncIfNewer(applyPulledSyncRecords, {
@@ -258,6 +260,9 @@ export default function RootLayout() {
       if (nextState === "active") {
         resetDatesToToday();
         syncFoodLogWidget();
+        if (startupHydrated) {
+          void reconcileRemindersNow(getFoodLogStateSnapshot());
+        }
         void pullSyncIfNewer(applyPulledSyncRecords);
         void refreshCuratedFoodsCache({ onlineEnabled: getFoodLogStateSnapshot().onlineFoodDbEnabled });
         void maybeAutoSyncHealthConnectWeights();
