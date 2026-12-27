@@ -11,7 +11,7 @@ tags: [api, mobile, contracts, ai, gemini, camera, vision, food-log]
 # AI food photo recognition via server Gemini gateway
 
 ADRs: [ADR-0001](./ADR-0001-monorepo-and-local-first-data.md), [ADR-0002](./ADR-0002-polish-food-database.md)
-Related specs: [0101-mobile-food-log-timeline-and-calendar.md](./0101-mobile-food-log-timeline-and-calendar.md), [0102-mobile-nutrition-label-ocr.md](./0102-mobile-nutrition-label-ocr.md), [0202-google-auth-and-owner-binding.md](./0202-google-auth-and-owner-binding.md)
+Related specs: [0101-mobile-food-log-timeline-and-calendar.md](./0101-mobile-food-log-timeline-and-calendar.md), [0102-mobile-nutrition-label-ocr.md](./0102-mobile-nutrition-label-ocr.md), [0202-google-auth-and-owner-binding.md](./0202-google-auth-and-owner-binding.md), [0205-api-and-mobile-analytics-and-diagnostics.md](./0205-api-and-mobile-analytics-and-diagnostics.md)
 
 ## Brief
 
@@ -37,8 +37,13 @@ apps/api (AI Gateway: apps/api/src/lib/aiGateway.ts)
   ├─ Call Google Gemini API (default model: gemini-4-hydrogen, overridable via DIANA_GEMINI_MODEL)
   │    with server-only GEMINI_API_KEY and strict JSON schema output
   ├─ Normalize & validate via @diana/contracts (per-100g macros, estimatedGrams, Atwater check)
+  ├─ Record token usage & estimated USD cost in SQLite (ai_usage_events, no photo/PII)
   ├─ Discard image in memory (never written to disk or SQLite)
   └─ Return { mealTitle, items[], confidence, warnings[], model }
+                                     │
+                                     ▼
+apps/api (/diagnostics internal stats page & GET /api/diagnostics/summary)
+  └─ AI Cost & Usage KPI card + breakdown (24h | 30d | 90d: USD spend, requests, tokens, avg/photo)
                                      │
                                      ▼
 apps/mobile (AI Food Review Sheet)
@@ -57,6 +62,12 @@ apps/mobile (AI Food Review Sheet)
     - Hard body size limit (`4 MB` via `readBoundedText`) and image MIME allowlist (`image/jpeg`, `image/png`, `image/webp`),
     - Zero image persistence (photos stay in memory only for the duration of the upstream call and are never logged or stored).
   - Returns normalized, Zod-validated JSON even when upstream responses have minor rounding drift, and maps upstream timeouts, quota limits (`429`), missing server API key (`503`), and unrecognizable photos cleanly to user-facing errors.
+
+- **AI Usage & Cost Counter on `/diagnostics` (`apps/api`):**
+  - Persists one lightweight metadata row per gateway call in SQLite (`ai_usage_events` via `diagnosticsDb.ts`: `feature`, `model`, `input_tokens`, `output_tokens`, `cached_tokens`, `estimated_cost_usd`, `duration_ms`, `status`, `created_at` — strictly no photos, food names, or user PII, subject to the same retention pruning as analytics).
+  - Reads Gemini's `usageMetadata` (`promptTokenCount`, `candidatesTokenCount`, `cachedContentTokenCount`) and computes `estimated_cost_usd` from a server-side per-model pricing table (with defaults for `gemini-4-hydrogen` and optional env var overrides for input/output USD per 1M tokens).
+  - Extends `GET /api/diagnostics/summary?window=24h|30d|90d` with an `aiUsage` summary (`requests`, `successCount`, `errorCount`, `inputTokens`, `outputTokens`, `estimatedCostUsd`, `avgCostPerRequestUsd`, per-model breakdown, and daily spend series).
+  - Adds an **AI Cost** KPI card (showing total USD spend + request count for the selected `24h | 30d | 90d` window) and an **AI Gateway Usage** section (tokens, success/error rate, avg cost per photo, and per-model breakdown) to the internal `/diagnostics` stats page.
 
 - **Shared Contracts (`packages/contracts`):**
   - Defines `AiFoodPhotoRequestSchema`, `AiRecognizedFoodItemSchema`, and `AiFoodPhotoResponseSchema` (strict Zod 4 schemas).
@@ -77,6 +88,7 @@ apps/mobile (AI Food Review Sheet)
   - Displayed portion totals: `165 × 1.8 = 297 kcal`, `31 × 1.8 = 55.8 g P`, `3.6 × 1.8 = 6.5 g F`, `0 g C`.
   - Atwater check: `4×31 + 9×3.6 + 4×0 = 156.4 kcal`; `|165 - 156.4| / 165 = 5.2% ≤ 25%` → no warning.
   - If the user adjusts weight in the review sheet from `180 g` → `220 g`, totals immediately update to `363 kcal`, `68.2 g P`, `7.9 g F`, `0 g C`.
+  - **Cost counter example:** Given `input_tokens = 1,200`, `output_tokens = 350`, and pricing `$P_in / 1M` input tokens + `$P_out / 1M` output tokens, `estimated_cost_usd = (1200 * P_in + 350 * P_out) / 1_000_000`; summed across all rows in the selected `24h | 30d | 90d` window on `/diagnostics`.
 
 ### What it costs
 
