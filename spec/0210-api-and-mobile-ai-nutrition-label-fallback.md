@@ -1,7 +1,8 @@
 ---
 id: 0210-api-and-mobile-ai-nutrition-label-fallback
 title: Opt-in free AI fallback for low-confidence nutrition label OCR
-status: built
+status: release
+build: 53
 created: 2026-12-27
 updated: 2026-12-27
 owner: pzol

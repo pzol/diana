@@ -1,7 +1,8 @@
 ---
 id: 0209-api-and-mobile-active-users-and-install-id-fix
 title: Separate active users from installs on diagnostics and fix install_id startup race
-status: built
+status: release
+build: 53
 created: 2026-12-27
 updated: 2026-12-27
 owner: pzol
