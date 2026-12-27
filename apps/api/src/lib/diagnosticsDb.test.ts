@@ -9,6 +9,7 @@ import {
   type AppAnalyticsBatchRequest,
   type OtlpTelemetryRequest,
 } from "@diana/contracts";
+import { ensureAuthSchema } from "./authDb";
 import {
   ensureDiagnosticsSchema,
   getDiagnosticsSummary,
@@ -16,6 +17,7 @@ import {
   ingestTelemetryBatch,
   pruneDiagnosticsTables,
 } from "./diagnosticsDb";
+import { ensureSyncSchema } from "./syncDb";
 
 const BASE_NOW_MS = Date.parse("2026-12-27T12:00:00.000Z");
 const HOUR_MS = 60 * 60 * 1000;
@@ -656,6 +658,186 @@ describe("diagnosticsDb", () => {
       const summary90d = await getDiagnosticsSummary(client, "90d", BASE_NOW_MS);
       expect(summary90d.mostUsedFeatures.some((f) => f.key === "csv_export")).toBe(true);
       expect(summary90d.unusedFeatures.some((f) => f.key === "csv_export")).toBe(false);
+    });
+
+    it("returns empty recentActiveUsers on a fresh DB without pre-initialized auth/sync tables", async () => {
+      const freshClient = createClient({ url: ":memory:" });
+      try {
+        const summary = await getDiagnosticsSummary(freshClient, "30d", BASE_NOW_MS);
+        expect(() => DiagnosticsSummaryResponseSchema.parse(summary)).not.toThrow();
+        expect(summary.recentActiveUsers).toEqual([]);
+      } finally {
+        freshClient.close();
+      }
+    });
+
+    it("computes recentActiveUsers from latest session/sync activity, deduplicates providers, excludes invalid rows, and caps at 10", async () => {
+      await ensureAuthSchema(client);
+      await ensureSyncSchema(client);
+
+      const insertIdentity = async (params: {
+        provider: "google" | "apple";
+        sub: string;
+        ownerId: string;
+        email: string | null;
+        createdAt: string;
+        updatedAt: string;
+      }) => {
+        await client.execute({
+          sql: `INSERT INTO owner_identities (
+                  provider, provider_sub, owner_id, email, name, picture, created_at, updated_at
+                ) VALUES (?, ?, ?, ?, NULL, NULL, ?, ?)`,
+          args: [params.provider, params.sub, params.ownerId, params.email, params.createdAt, params.updatedAt],
+        });
+      };
+
+      const insertSession = async (ownerId: string, provider: "google" | "apple", sub: string, lastUsedAt: string) => {
+        await client.execute({
+          sql: `INSERT INTO auth_sessions (
+                  token_hash, owner_id, provider, google_sub, device_id, expires_at, created_at, last_used_at
+                ) VALUES (?, ?, ?, ?, NULL, ?, ?, ?)`,
+          args: [
+            crypto.randomUUID(),
+            ownerId,
+            provider,
+            sub,
+            "2027-03-01T00:00:00.000Z",
+            "2026-12-01T00:00:00.000Z",
+            lastUsedAt,
+          ],
+        });
+      };
+
+      const insertSyncDevice = async (ownerId: string, deviceId: string, lastSyncAt: string) => {
+        await client.execute({
+          sql: `INSERT INTO sync_devices (
+                  owner_id, device_id, platform, app_version, build_number, last_sync_at, last_server_seq
+                ) VALUES (?, ?, 'ios', '1.2.0', 42, ?, 1)`,
+          args: [ownerId, deviceId, lastSyncAt],
+        });
+      };
+
+      // Owner 1: linked to both Google (older) and Apple (newer) — should deduplicate and pick Apple email.
+      // Sync device timestamp is newer than session timestamp.
+      await insertIdentity({
+        provider: "google",
+        sub: "g-1",
+        ownerId: "owner-1",
+        email: "alice-old@gmail.com",
+        createdAt: "2026-12-01T00:00:00.000Z",
+        updatedAt: "2026-12-10T00:00:00.000Z",
+      });
+      await insertIdentity({
+        provider: "apple",
+        sub: "a-1",
+        ownerId: "owner-1",
+        email: "  alice@privaterelay.appleid.com  ",
+        createdAt: "2026-12-15T00:00:00.000Z",
+        updatedAt: "2026-12-20T00:00:00.000Z",
+      });
+      await insertSession("owner-1", "google", "g-1", "2026-12-27T10:00:00.000Z");
+      await insertSyncDevice("owner-1", "dev-1", "2026-12-27T11:55:00.000Z");
+
+      // Owner 2: linked to Google (with email) and Apple (newer updated_at, but NULL email) — falls back to Google.
+      // Session timestamp is newer than sync timestamp.
+      await insertIdentity({
+        provider: "google",
+        sub: "g-2",
+        ownerId: "owner-2",
+        email: "bob@example.com",
+        createdAt: "2026-12-01T00:00:00.000Z",
+        updatedAt: "2026-12-10T00:00:00.000Z",
+      });
+      await insertIdentity({
+        provider: "apple",
+        sub: "a-2",
+        ownerId: "owner-2",
+        email: null,
+        createdAt: "2026-12-15T00:00:00.000Z",
+        updatedAt: "2026-12-25T00:00:00.000Z",
+      });
+      await insertSession("owner-2", "google", "g-2", "2026-12-27T11:50:00.000Z");
+      await insertSyncDevice("owner-2", "dev-2", "2026-12-27T09:00:00.000Z");
+
+      // Excluded: null email with recent activity
+      await insertIdentity({
+        provider: "apple",
+        sub: "a-null",
+        ownerId: "owner-null-email",
+        email: null,
+        createdAt: "2026-12-01T00:00:00.000Z",
+        updatedAt: "2026-12-27T00:00:00.000Z",
+      });
+      await insertSession("owner-null-email", "apple", "a-null", "2026-12-27T11:59:00.000Z");
+
+      // Excluded: blank whitespace email with recent activity
+      await insertIdentity({
+        provider: "google",
+        sub: "g-blank",
+        ownerId: "owner-blank-email",
+        email: "   ",
+        createdAt: "2026-12-01T00:00:00.000Z",
+        updatedAt: "2026-12-27T00:00:00.000Z",
+      });
+      await insertSyncDevice("owner-blank-email", "dev-blank", "2026-12-27T11:58:00.000Z");
+
+      // Excluded: valid email but no session or sync activity
+      await insertIdentity({
+        provider: "google",
+        sub: "g-inactive",
+        ownerId: "owner-inactive",
+        email: "inactive@example.com",
+        createdAt: "2026-12-01T00:00:00.000Z",
+        updatedAt: "2026-12-27T00:00:00.000Z",
+      });
+
+      // Add 10 more active users (owners 3..12) so total eligible active users = 12 -> should cap at 10.
+      for (let i = 3; i <= 12; i++) {
+        const ownerId = `owner-${String(i).padStart(2, "0")}`;
+        const sub = `g-${i}`;
+        const ts = new Date(BASE_NOW_MS - i * 10 * 60 * 1000).toISOString();
+        await insertIdentity({
+          provider: i % 2 === 0 ? "apple" : "google",
+          sub,
+          ownerId,
+          email: `user${i}@example.com`,
+          createdAt: "2026-12-01T00:00:00.000Z",
+          updatedAt: "2026-12-01T00:00:00.000Z",
+        });
+        if (i % 2 === 0) {
+          await insertSyncDevice(ownerId, `dev-${i}`, ts);
+        } else {
+          await insertSession(ownerId, "google", sub, ts);
+        }
+      }
+
+      const summary = await getDiagnosticsSummary(client, "30d", BASE_NOW_MS);
+      expect(() => DiagnosticsSummaryResponseSchema.parse(summary)).not.toThrow();
+
+      expect(summary.recentActiveUsers).toHaveLength(10);
+      expect(summary.recentActiveUsers[0]).toEqual({
+        email: "alice@privaterelay.appleid.com",
+        provider: "apple",
+        lastActiveAt: "2026-12-27T11:55:00.000Z",
+      });
+      expect(summary.recentActiveUsers[1]).toEqual({
+        email: "bob@example.com",
+        provider: "google",
+        lastActiveAt: "2026-12-27T11:50:00.000Z",
+      });
+
+      // Remaining 8 rows are user3..user10 in descending activity order (user11 and user12 are truncated)
+      expect(summary.recentActiveUsers.slice(2).map((u) => u.email)).toEqual([
+        "user3@example.com",
+        "user4@example.com",
+        "user5@example.com",
+        "user6@example.com",
+        "user7@example.com",
+        "user8@example.com",
+        "user9@example.com",
+        "user10@example.com",
+      ]);
+      expect(summary.recentActiveUsers.some((u) => u.email === "inactive@example.com")).toBe(false);
     });
   });
 });

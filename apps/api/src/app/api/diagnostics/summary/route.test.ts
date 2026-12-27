@@ -1,6 +1,7 @@
 import crypto from "node:crypto";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { APP_ANALYTICS_SCHEMA_VERSION, DiagnosticsSummaryResponseSchema } from "@diana/contracts";
+import { bindProviderAccountAndCreateSession } from "@/lib/authDb";
 import { ingestAnalyticsBatch } from "@/lib/diagnosticsDb";
 import { closeSyncDbForTests, getDefaultSyncDb } from "@/lib/syncDb";
 import { GET } from "./route";
@@ -77,6 +78,15 @@ describe("GET /api/diagnostics/summary", () => {
 
   it("allows Tailscale CGNAT and loopback requests, validates window param, and returns summary without CORS", async () => {
     const { client } = getDefaultSyncDb();
+    await bindProviderAccountAndCreateSession(
+      client,
+      {
+        provider: "google",
+        sub: "google-sub-1",
+        email: "alice@example.com",
+      },
+      { now: new Date("2026-12-27T11:30:00.000Z") },
+    );
     await ingestAnalyticsBatch(client, {
       schemaVersion: APP_ANALYTICS_SCHEMA_VERSION,
       install_id: crypto.randomUUID(),
@@ -105,6 +115,24 @@ describe("GET /api/diagnostics/summary", () => {
     expect(body.window).toBe("24h");
     expect(body.activeUsers.last24h).toBe(1);
     expect(body.mostUsedFeatures[0]?.key).toBe("barcode_scan");
+    expect(body.recentActiveUsers).toEqual([
+      {
+        email: "alice@example.com",
+        provider: "google",
+        lastActiveAt: "2026-12-27T11:30:00.000Z",
+      },
+    ]);
+
+    const externalDenied = await GET(
+      new Request("http://localhost:8000/api/diagnostics/summary", {
+        headers: {
+          "tailscale-funnel-request": "?1",
+          "x-forwarded-for": "100.88.12.34",
+        },
+      }),
+    );
+    expect(externalDenied.status).toBe(403);
+    expect(await externalDenied.text()).not.toContain("alice@example.com");
 
     const invalidWindow = await GET(
       new Request("http://localhost:8000/api/diagnostics/summary?window=7d", {
