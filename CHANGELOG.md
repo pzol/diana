@@ -1,5 +1,9 @@
 # Changelog
 
+## Build 52 — 2026-12-27
+
+- Added a **Gallery** photo picker (`expo-image-picker`) to **Snap Food Photo** (alongside the camera shutter, on the camera-permission fallback card, and on retry) so you can analyze existing meal photos from your photo library through the same 768 px downscaling, credit, and editable macro review flow.
+
 ## Build 51 — 2026-12-27
 
 - Added a daily **Nutri-Score (`A`–`E`)** badge to the Food Log day summary bar (both expanded and sticky compact views) that computes the day's overall grade across eaten entries and opens the full pillar breakdown sheet on tap.

@@ -1,7 +1,8 @@
 ---
 id: 0112-mobile-ai-food-photo-gallery-picker
 title: Pick food photos from the device gallery for AI recognition
-status: built
+status: release
+build: 52
 created: 2026-12-27
 updated: 2026-12-27
 owner: pzol
