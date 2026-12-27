@@ -24,6 +24,7 @@ const ICONS = {
   search: "magnify",
   barcode: "barcode-scan",
   camera: "camera-outline",
+  image: "image-outline",
   bolt: "lightning-bolt",
   fire: "fire",
   history: "history",

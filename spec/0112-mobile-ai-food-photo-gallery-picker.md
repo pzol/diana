@@ -1,7 +1,7 @@
 ---
 id: 0112-mobile-ai-food-photo-gallery-picker
 title: Pick food photos from the device gallery for AI recognition
-status: spec
+status: built
 created: 2026-12-27
 updated: 2026-12-27
 owner: pzol
@@ -39,12 +39,27 @@ Related specs: [0206-api-and-mobile-ai-food-photo-recognition.md](./0206-api-and
 
 ## Requirements
 
-_To be written in Stage 2 (build)._
+- **Expo Image Picker integration (`apps/mobile`):**
+  - Installs `expo-image-picker` via `npx expo install expo-image-picker` (Expo SDK 58 compatible) and adds the `expo-image-picker` plugin with a clear `photosPermission` string in `apps/mobile/app.json`.
+  - Uses `launchImageLibraryAsync({ mediaTypes: ["images"], quality: 0.85, allowsMultipleSelection: false })`.
+- **Gallery entry points in `AiFoodPhotoSheet`:**
+  - Shows a **"Gallery"** button alongside the live camera shutter button in `AiFoodPhotoSheet` (disabled while capturing or when `creditsRemaining === 0`).
+  - Shows a **"Pick from Gallery"** button on the camera-permission prompt card so declining camera access never blocks picking an existing meal photo.
+  - Cancelling the system photo picker returns cleanly to the sheet with no error message and no credit spent.
+- **Shared downscaling, safety, and review pipeline:**
+  - Extracts a shared helper (in `AiFoodPhotoSheet.tsx` / `aiFoodHelpers.ts`) that downscales either a camera capture or a gallery photo URI via `expo-image-manipulator` (`computeDownscaleResize` → `≤ 768 px` longest edge, JPEG `compress: 0.7`, `base64: true`), checks `AI_PHOTO_MAX_BASE64_LENGTH`, sends to `recognizeFoodPhoto`, and opens the same editable itemized review view.
+  - **Never deletes the user's original gallery asset** — deletes temporary copies strictly inside the app's cache directory (`Paths.cache.uri`, including `expo-image-picker`'s cache copy and `expo-image-manipulator`'s output) and releases native manipulator refs in `finally`.
+  - Unit tests cover gallery asset selection/validation helpers and cleanup policy in `aiFoodHelpers.test.ts`.
 
 ## Implementation plan
 
-_To be written in Stage 2 (build)._
+### Slice 1: Gallery picker & shared downscale pipeline (`@diana/mobile`)
+**Files:** `apps/mobile/package.json`, `package-lock.json`, `apps/mobile/app.json`, `apps/mobile/src/features/entry/aiFoodHelpers.ts`, `apps/mobile/src/features/entry/aiFoodHelpers.test.ts`, `apps/mobile/src/features/entry/AiFoodPhotoSheet.tsx`
+**Interfaces:** `shouldDeleteSourcePhotoUri`, `AiFoodPhotoSheet` (`handlePickFromGallery`, shared `processAndRecognizePhoto`)
+- [x] Install `expo-image-picker`, configure `photosPermission` in `app.json`, add Gallery button in `AiFoodPhotoSheet` (capture bar + camera-permission fallback), share the 768 px downscale + recognition flow without deleting original gallery assets, and add unit tests.
 
 ## Shipped
 
-_To be filled in Stage 4 (built)._
+- Installed `expo-image-picker` in `@diana/mobile` and configured `photosPermission` / `NSPhotoLibraryUsageDescription` in `apps/mobile/app.json`.
+- Added **Gallery** / **Pick from Gallery** actions to `AiFoodPhotoSheet` alongside the camera shutter, on the camera-permission fallback card (with processing overlay), and on the retry card, sharing the `≤ 768 px` JPEG downscale, 1-credit deduction, and editable itemized review pipeline.
+- Added privacy-safe cache cleanup (`shouldDeleteSourcePhotoUri`) that deletes `expo-image-picker` cache copies strictly inside `Paths.cache.uri` without touching original library photos, plus unit tests in `aiFoodHelpers.test.ts`.

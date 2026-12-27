@@ -16,7 +16,8 @@
         "usesNonExemptEncryption": false
       },
       "infoPlist": {
-        "NSCameraUsageDescription": "Allow Diana to use the camera to scan barcodes, nutrition labels, and food photos."
+        "NSCameraUsageDescription": "Allow Diana to use the camera to scan barcodes, nutrition labels, and food photos.",
+        "NSPhotoLibraryUsageDescription": "Allow Diana to select food photos from your photo library for AI macro estimation."
       }
     },
     "android": {
@@ -45,6 +46,12 @@
         "expo-camera",
         {
           "cameraPermission": "Allow Diana to use the camera to scan barcodes, nutrition labels, and food photos."
+        }
+      ],
+      [
+        "expo-image-picker",
+        {
+          "photosPermission": "Allow Diana to select food photos from your photo library for AI macro estimation."
         }
       ],
       "expo-sqlite",
