@@ -1,8 +1,9 @@
 import { useEffect, useMemo, useRef, useState, type ComponentRef } from "react";
 import { ActivityIndicator, Platform, ScrollView, View } from "react-native";
 import { CameraView, useCameraPermissions } from "expo-camera";
-import { File } from "expo-file-system";
+import { File, Paths } from "expo-file-system";
 import { ImageManipulator, SaveFormat, type ImageManipulatorContext, type ImageRef } from "expo-image-manipulator";
+import * as ImagePicker from "expo-image-picker";
 import {
   AI_DEFAULT_INITIAL_FREE_CREDITS,
   AI_PHOTO_MAX_BASE64_LENGTH,
@@ -36,9 +37,12 @@ import {
   computeEditableItemMacros,
   pickBoundedPictureSize,
   resolveAiSheetView,
+  resolvePhotoDimensions,
+  shouldDeleteSourcePhotoUri,
   summarizeSelectedAiItems,
   updateEditableItemGrams,
   updateEditableItemMacro,
+  type AiPhotoSource,
   type EditableAiFoodItem,
 } from "./aiFoodHelpers";
 
@@ -268,41 +272,45 @@ function AiFoodPhotoSheetContent({
     }
   };
 
-  const handleCapture = async () => {
-    if (!sessionToken || capturing || viewState.kind === "analyzing" || !cameraRef.current) return;
-    if (creditsRemaining === 0) {
-      track("ai_photo_scan", { result: "insufficient_credits" });
-      setViewState({ kind: "out_of_credits" });
-      return;
-    }
-
-    setCapturing(true);
+  const processAndRecognizePhoto = async ({
+    uri,
+    width,
+    height,
+    source,
+  }: {
+    uri: string;
+    width?: number | null;
+    height?: number | null;
+    source: AiPhotoSource;
+  }) => {
+    if (!sessionToken) return;
 
     let imageBase64: string;
     try {
-      let tempUri: string | undefined;
       let manipulatedUri: string | undefined;
       let context: ImageManipulatorContext | undefined;
       let rendered: ImageRef | undefined;
       try {
-        const photo = await cameraRef.current.takePictureAsync({
-          quality: 0.75,
-          skipProcessing: false,
-        });
-        tempUri = photo?.uri;
-        if (!tempUri) {
-          if (!activeRef.current) return;
-          track("ai_photo_scan", { result: "error" });
-          setViewState({ kind: "retry", message: "Could not capture photo. Please try again." });
-          return;
-        }
-
-        const resize = computeDownscaleResize(photo.width, photo.height);
-        context = ImageManipulator.manipulate(tempUri);
+        const initialDims = resolvePhotoDimensions({ width, height });
+        const resize = initialDims ? computeDownscaleResize(initialDims.width, initialDims.height) : null;
+        context = ImageManipulator.manipulate(uri);
         if (resize) {
           context.resize(resize);
         }
         rendered = await context.renderAsync();
+
+        if (!initialDims) {
+          const fallbackResize = computeDownscaleResize(rendered.width, rendered.height);
+          if (fallbackResize) {
+            rendered.release();
+            rendered = undefined;
+            context.release();
+            context = ImageManipulator.manipulate(uri);
+            context.resize(fallbackResize);
+            rendered = await context.renderAsync();
+          }
+        }
+
         const saved = await rendered.saveAsync({
           compress: 0.7,
           format: SaveFormat.JPEG,
@@ -313,7 +321,7 @@ function AiFoodPhotoSheetContent({
         if (!saved.base64) {
           if (!activeRef.current) return;
           track("ai_photo_scan", { result: "error" });
-          setViewState({ kind: "retry", message: "Could not capture photo. Please try again." });
+          setViewState({ kind: "retry", message: "Could not process photo. Please try again." });
           return;
         }
 
@@ -322,7 +330,7 @@ function AiFoodPhotoSheetContent({
           track("ai_photo_scan", { result: "error" });
           setViewState({
             kind: "retry",
-            message: "Photo is too large to upload. Try moving slightly back or retaking.",
+            message: "Photo is too large to upload. Try moving slightly back or choosing a smaller photo.",
           });
           return;
         }
@@ -339,18 +347,18 @@ function AiFoodPhotoSheetContent({
         } catch {
           // Non-fatal manipulator context release error.
         }
-        if (manipulatedUri && manipulatedUri !== tempUri) {
+        if (manipulatedUri && manipulatedUri !== uri) {
           try {
             new File(manipulatedUri).delete();
           } catch {
             // Non-fatal manipulated temp photo cleanup error.
           }
         }
-        if (tempUri) {
+        if (shouldDeleteSourcePhotoUri(source, uri, Paths.cache?.uri)) {
           try {
-            new File(tempUri).delete();
+            new File(uri).delete();
           } catch {
-            // Non-fatal camera temp photo cleanup error.
+            // Non-fatal temp photo cache cleanup error.
           }
         }
       }
@@ -359,7 +367,7 @@ function AiFoodPhotoSheetContent({
       track("ai_photo_scan", { result: "error" });
       setViewState({
         kind: "retry",
-        message: err instanceof Error ? err.message : "Could not capture photo. Please try again.",
+        message: err instanceof Error ? err.message : "Could not process photo. Please try again.",
       });
       return;
     } finally {
@@ -430,6 +438,94 @@ function AiFoodPhotoSheetContent({
         message: err instanceof Error ? err.message : "Could not analyze food photo. Please try again.",
       });
     }
+  };
+
+  const handleCapture = async () => {
+    if (!sessionToken || capturing || viewState.kind === "analyzing" || !cameraRef.current) return;
+    if (creditsRemaining === 0) {
+      track("ai_photo_scan", { result: "insufficient_credits" });
+      setViewState({ kind: "out_of_credits" });
+      return;
+    }
+
+    setCapturing(true);
+    let photo: { uri?: string; width?: number; height?: number } | undefined;
+    try {
+      photo = await cameraRef.current.takePictureAsync({
+        quality: 0.75,
+        skipProcessing: false,
+      });
+    } catch (err) {
+      if (activeRef.current) {
+        setCapturing(false);
+        track("ai_photo_scan", { result: "error" });
+        setViewState({
+          kind: "retry",
+          message: err instanceof Error ? err.message : "Could not capture photo. Please try again.",
+        });
+      }
+      return;
+    }
+
+    if (!photo?.uri) {
+      if (activeRef.current) {
+        setCapturing(false);
+        track("ai_photo_scan", { result: "error" });
+        setViewState({ kind: "retry", message: "Could not capture photo. Please try again." });
+      }
+      return;
+    }
+
+    await processAndRecognizePhoto({
+      uri: photo.uri,
+      width: photo.width,
+      height: photo.height,
+      source: "camera",
+    });
+  };
+
+  const handlePickFromGallery = async () => {
+    if (!sessionToken || capturing || viewState.kind === "analyzing") return;
+    if (creditsRemaining === 0) {
+      track("ai_photo_scan", { result: "insufficient_credits" });
+      setViewState({ kind: "out_of_credits" });
+      return;
+    }
+
+    setCapturing(true);
+    let result: ImagePicker.ImagePickerResult;
+    try {
+      result = await ImagePicker.launchImageLibraryAsync({
+        mediaTypes: ["images"],
+        quality: 0.85,
+        allowsMultipleSelection: false,
+      });
+    } catch (err) {
+      if (activeRef.current) {
+        setCapturing(false);
+        track("ai_photo_scan", { result: "error" });
+        setViewState({
+          kind: "retry",
+          message: err instanceof Error ? err.message : "Could not open photo library. Please try again.",
+        });
+      }
+      return;
+    }
+
+    const asset = result.canceled ? undefined : result.assets[0];
+    if (!asset?.uri) {
+      if (activeRef.current) {
+        setCapturing(false);
+      }
+      return;
+    }
+
+    await processAndRecognizePhoto({
+      uri: asset.uri,
+      width: asset.width,
+      height: asset.height,
+      source: "gallery",
+    });
   };
 
   const reviewSummary = useMemo(
@@ -789,7 +885,22 @@ function AiFoodPhotoSheetContent({
                   Allow camera access to photograph your plate for AI macro estimation. {PRIVACY_DISCLOSURE}
                 </Text>
                 <Button title="Allow Camera" icon="check" onPress={() => void requestPermission()} />
+                <Button
+                  title="Pick from Gallery"
+                  icon="image"
+                  variant="secondary"
+                  disabled={capturing || creditsRemaining === 0}
+                  onPress={() => void handlePickFromGallery()}
+                />
               </View>
+              {capturing ? (
+                <View style={st.capturingOverlay}>
+                  <ActivityIndicator size="large" color={c.onPrimary} />
+                  <Text variant="smallStrong" color="onPrimary">
+                    Processing photo...
+                  </Text>
+                </View>
+              ) : null}
             </View>
           ) : (
             <View style={st.cameraBox}>
@@ -811,7 +922,7 @@ function AiFoodPhotoSheetContent({
                 <View style={st.capturingOverlay}>
                   <ActivityIndicator size="large" color={c.onPrimary} />
                   <Text variant="smallStrong" color="onPrimary">
-                    Capturing photo...
+                    Processing photo...
                   </Text>
                 </View>
               ) : null}
@@ -824,7 +935,22 @@ function AiFoodPhotoSheetContent({
               <Text variant="small" color="textBody">
                 {viewState.message}
               </Text>
-              <Button title="Retake Photo" icon="camera" fullWidth disabled={capturing} onPress={handleRetake} />
+              <View style={st.footerRow}>
+                <Button
+                  title="Gallery"
+                  icon="image"
+                  variant="outline"
+                  disabled={capturing || creditsRemaining === 0}
+                  onPress={() => void handlePickFromGallery()}
+                />
+                <Button
+                  title="Retake Photo"
+                  icon="camera"
+                  style={{ flex: 1 }}
+                  disabled={capturing}
+                  onPress={handleRetake}
+                />
+              </View>
             </Card>
           ) : permission?.granted ? (
             <View style={{ gap: space.sm }}>
@@ -835,13 +961,22 @@ function AiFoodPhotoSheetContent({
                 placeholder="e.g. cooked in olive oil, no sugar"
                 clearable
               />
-              <Button
-                title={capturing ? "Capturing..." : "Snap & Analyze (1 credit)"}
-                icon="sparkle"
-                fullWidth
-                disabled={capturing}
-                onPress={() => void handleCapture()}
-              />
+              <View style={st.footerRow}>
+                <Button
+                  title="Gallery"
+                  icon="image"
+                  variant="outline"
+                  disabled={capturing || creditsRemaining === 0}
+                  onPress={() => void handlePickFromGallery()}
+                />
+                <Button
+                  title={capturing ? "Processing..." : "Snap & Analyze (1 credit)"}
+                  icon="sparkle"
+                  style={{ flex: 1 }}
+                  disabled={capturing || creditsRemaining === 0}
+                  onPress={() => void handleCapture()}
+                />
+              </View>
               <Text variant="caption" color="textMuted" align="center">
                 You can edit weights and macros before logging. {PRIVACY_DISCLOSURE}
               </Text>

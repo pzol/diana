@@ -71,6 +71,47 @@ export function pickBoundedPictureSize(sizes: readonly string[]): string | undef
   return undefined;
 }
 
+export type AiPhotoSource = "camera" | "gallery";
+
+function normalizeDirectoryPrefix(dirUri: string): string {
+  const trimmed = dirUri.trim();
+  if (!trimmed) return "";
+  return trimmed.endsWith("/") ? trimmed : `${trimmed}/`;
+}
+
+/**
+ * Camera captures always create disposable temp files owned by this flow.
+ * Gallery picks via `expo-image-picker` write a temporary copy into the app's
+ * cache directory — delete that cache copy when the URI is strictly inside
+ * `cacheDirUri`, while never touching user originals outside the app cache.
+ */
+export function shouldDeleteSourcePhotoUri(source: AiPhotoSource, uri?: string, cacheDirUri?: string): boolean {
+  if (source === "camera") return true;
+  if (!uri || !cacheDirUri) return false;
+  const prefix = normalizeDirectoryPrefix(cacheDirUri);
+  if (!prefix) return false;
+  if (uri.includes("..")) return false;
+  return uri.startsWith(prefix) && uri.length > prefix.length;
+}
+
+export function resolvePhotoDimensions(asset: {
+  width?: number | null;
+  height?: number | null;
+}): { width: number; height: number } | undefined {
+  const { width, height } = asset;
+  if (
+    typeof width !== "number" ||
+    typeof height !== "number" ||
+    !Number.isFinite(width) ||
+    !Number.isFinite(height) ||
+    width <= 0 ||
+    height <= 0
+  ) {
+    return undefined;
+  }
+  return { width, height };
+}
+
 export function computeDownscaleResize(
   width: number,
   height: number,

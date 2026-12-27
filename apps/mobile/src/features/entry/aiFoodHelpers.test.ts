@@ -8,6 +8,8 @@ import {
   computeEditableItemMacros,
   pickBoundedPictureSize,
   resolveAiSheetView,
+  resolvePhotoDimensions,
+  shouldDeleteSourcePhotoUri,
   summarizeSelectedAiItems,
   updateEditableItemGrams,
   updateEditableItemMacro,
@@ -63,6 +65,45 @@ describe("aiFoodHelpers", () => {
     it("returns undefined for empty or malformed inputs", () => {
       assert.equal(pickBoundedPictureSize([]), undefined);
       assert.equal(pickBoundedPictureSize(["invalid", "0x0", "1024"]), undefined);
+    });
+  });
+
+  describe("shouldDeleteSourcePhotoUri", () => {
+    const cacheDir = "file:///var/mobile/Containers/Data/Application/123/Library/Caches";
+
+    it("always deletes temporary camera captures", () => {
+      assert.equal(shouldDeleteSourcePhotoUri("camera"), true);
+      assert.equal(shouldDeleteSourcePhotoUri("camera", "file:///tmp/photo.jpg", cacheDir), true);
+    });
+
+    it("deletes gallery copies strictly inside the app cache directory", () => {
+      assert.equal(shouldDeleteSourcePhotoUri("gallery", `${cacheDir}/ImagePicker/picked-1.jpg`, cacheDir), true);
+      assert.equal(shouldDeleteSourcePhotoUri("gallery", `${cacheDir}/ImagePicker/picked-1.jpg`, `${cacheDir}/`), true);
+    });
+
+    it("never deletes gallery assets outside the app cache or with missing/unsafe URIs", () => {
+      assert.equal(shouldDeleteSourcePhotoUri("gallery"), false);
+      assert.equal(shouldDeleteSourcePhotoUri("gallery", "content://media/external/images/media/42", cacheDir), false);
+      assert.equal(shouldDeleteSourcePhotoUri("gallery", "ph://CC95F08C-88C3-4012-9D6D-64A413D254B3", cacheDir), false);
+      assert.equal(shouldDeleteSourcePhotoUri("gallery", `${cacheDir}/../Documents/keep.jpg`, cacheDir), false);
+      assert.equal(shouldDeleteSourcePhotoUri("gallery", `${cacheDir}/ImagePicker/picked-1.jpg`, ""), false);
+    });
+  });
+
+  describe("resolvePhotoDimensions", () => {
+    it("returns dimensions when both width and height are positive finite numbers", () => {
+      assert.deepEqual(resolvePhotoDimensions({ width: 4032, height: 3024 }), { width: 4032, height: 3024 });
+      assert.deepEqual(resolvePhotoDimensions({ width: 1, height: 1 }), { width: 1, height: 1 });
+    });
+
+    it("returns undefined for missing, null, non-positive, or non-finite dimensions", () => {
+      assert.equal(resolvePhotoDimensions({}), undefined);
+      assert.equal(resolvePhotoDimensions({ width: null, height: null }), undefined);
+      assert.equal(resolvePhotoDimensions({ width: 0, height: 1000 }), undefined);
+      assert.equal(resolvePhotoDimensions({ width: 1000, height: 0 }), undefined);
+      assert.equal(resolvePhotoDimensions({ width: -100, height: 1000 }), undefined);
+      assert.equal(resolvePhotoDimensions({ width: Number.NaN, height: 1000 }), undefined);
+      assert.equal(resolvePhotoDimensions({ width: Number.POSITIVE_INFINITY, height: 1000 }), undefined);
     });
   });
 
