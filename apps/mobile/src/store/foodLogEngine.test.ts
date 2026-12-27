@@ -997,4 +997,73 @@ describe("foodLogEngine", () => {
       );
     });
   });
+
+  test("preserves aiRecognized across copy, move, edit, frequent meal bundles, saved meals, and planning", () => {
+    const aiFood = {
+      id: "ai-salmon-bowl",
+      name: "Grilled Salmon",
+      source: "custom" as const,
+      aiRecognized: true,
+      per100g: { kcal: 208, protein: 20, fat: 13, carbs: 0 },
+      servings: [{ id: "g", label: "g", grams: 1 }],
+      defaultServingId: "g",
+      defaultAmount: 150,
+    };
+
+    let state = createInitialFoodLogState();
+    const logged = logFoodItem(state, {
+      food: aiFood,
+      date: "2026-12-20",
+      hour: 13,
+      id: "ai-entry-1",
+      nowIso: "2026-12-20T13:00:00.000Z",
+    });
+    state = logged.state;
+    assert.equal(logged.entry.aiRecognized, true);
+
+    // Edit preserves aiRecognized
+    state = updateEntry(state, "ai-entry-1", { amount: 200 });
+    assert.equal(state.entries.find((e) => e.id === "ai-entry-1")?.aiRecognized, true);
+
+    // Copy day / copy entries preserves aiRecognized
+    const copied = copyDayWithIds(state, "2026-12-20", "2026-12-21", {
+      todayKey: "2026-12-21",
+      currentHour: 15,
+    });
+    state = copied.state;
+    const copiedEntry = state.entries.find((e) => e.id === copied.createdIds[0]);
+    assert.equal(copiedEntry?.aiRecognized, true);
+
+    // Move preserves aiRecognized
+    state = moveEntries(state, [copied.createdIds[0]!], "2026-12-21", 14);
+    assert.equal(state.entries.find((e) => e.id === copied.createdIds[0])?.aiRecognized, true);
+
+    // buildMealBundleFromEntries + extractFrequentMeals + planMealBundle preserve aiRecognized
+    const day20Entries = entriesForDate(state, "2026-12-20");
+    const bundle = buildMealBundleFromEntries(day20Entries, "2026-12-20", 13);
+    assert.equal(bundle.items[0]?.aiRecognized, true);
+
+    const frequent = extractFrequentMeals(state, 10);
+    const matchedFrequent = frequent.find((b) => b.items.some((i) => i.foodId === aiFood.id));
+    assert.equal(matchedFrequent?.items[0]?.aiRecognized, true);
+
+    // Saved meal via stagedItemsToSavedMealItems -> extractFrequentMeals -> planMealBundle
+    const savedItems = stagedItemsToSavedMealItems([
+      { kind: "food", key: "k1", food: aiFood, servingId: "g", amount: 150 },
+    ]);
+    assert.equal(savedItems[0]?.aiRecognized, true);
+
+    state = saveMeal(state, {
+      id: "saved-ai-meal",
+      title: "AI Salmon Lunch",
+      typicalHour: 13,
+      items: savedItems,
+      updatedAt: "2026-12-21T14:00:00.000Z",
+    });
+    const savedBundle = extractFrequentMeals(state, 10).find((b) => b.savedMealId === "saved-ai-meal");
+    assert.equal(savedBundle?.items[0]?.aiRecognized, true);
+
+    const planned = planMealBundle(state, { date: "2026-12-22", bundle: savedBundle! });
+    assert.equal(planned.entries[0]?.aiRecognized, true);
+  });
 });

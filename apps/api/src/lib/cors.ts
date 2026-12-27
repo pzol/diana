@@ -45,6 +45,16 @@ export function jsonWithCors(data: unknown, status = 200, request?: Request): Ne
   return NextResponse.json(data, { status, headers: corsHeadersForRequest(request) });
 }
 
+export function jsonNoStore(data: unknown, status = 200, request?: Request): NextResponse {
+  return NextResponse.json(data, {
+    status,
+    headers: {
+      ...corsHeadersForRequest(request),
+      "Cache-Control": "no-store",
+    },
+  });
+}
+
 export function optionsCors(request?: Request): NextResponse {
   return new NextResponse(null, { status: 204, headers: corsHeadersForRequest(request) });
 }

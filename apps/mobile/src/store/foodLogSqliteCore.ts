@@ -43,6 +43,7 @@ type EntryRow = {
   name: string;
   brand: string | null;
   source: string;
+  ai_recognized?: number | null;
   serving_id: string;
   serving_label: string;
   serving_grams: number;
@@ -76,6 +77,7 @@ CREATE TABLE IF NOT EXISTS entries (
   name TEXT NOT NULL,
   brand TEXT,
   source TEXT NOT NULL,
+  ai_recognized INTEGER,
   serving_id TEXT NOT NULL,
   serving_label TEXT NOT NULL,
   serving_grams REAL NOT NULL,
@@ -97,10 +99,10 @@ CREATE TABLE IF NOT EXISTS kv_meta (
 
 const UPSERT_ENTRY_SQL = `
 INSERT INTO entries (
-  id, date, hour, status, meal_id, meal_label, food_id, name, brand, source,
+  id, date, hour, status, meal_id, meal_label, food_id, name, brand, source, ai_recognized,
   serving_id, serving_label, serving_grams, amount, total_grams,
   kcal, protein, fat, carbs, logged_at
-) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
 ON CONFLICT(id) DO UPDATE SET
   date = excluded.date,
   hour = excluded.hour,
@@ -111,6 +113,7 @@ ON CONFLICT(id) DO UPDATE SET
   name = excluded.name,
   brand = excluded.brand,
   source = excluded.source,
+  ai_recognized = excluded.ai_recognized,
   serving_id = excluded.serving_id,
   serving_label = excluded.serving_label,
   serving_grams = excluded.serving_grams,
@@ -138,6 +141,7 @@ function entryToParams(e: FoodEntry): SqlBindValue[] {
     e.name,
     e.brand ?? null,
     e.source,
+    e.aiRecognized ? 1 : null,
     e.servingId,
     e.servingLabel,
     e.servingGrams,
@@ -170,6 +174,7 @@ function rowToEntry(row: EntryRow): FoodEntry | null {
     name: row.name,
     ...(row.brand ? { brand: row.brand } : {}),
     source: sourceParsed.data,
+    ...(row.ai_recognized ? { aiRecognized: true } : {}),
     servingId: row.serving_id,
     servingLabel: row.serving_label,
     servingGrams: row.serving_grams,
@@ -274,6 +279,10 @@ export function createSqliteFoodLogPersistence(
   async function ensureSchema(): Promise<void> {
     if (schemaReady) return;
     await adapter.exec(SCHEMA_SQL);
+    const columns = await adapter.getAll<{ name: string }>("PRAGMA table_info(entries)");
+    if (!columns.some((col) => col.name === "ai_recognized")) {
+      await adapter.exec("ALTER TABLE entries ADD COLUMN ai_recognized INTEGER");
+    }
     schemaReady = true;
   }
 

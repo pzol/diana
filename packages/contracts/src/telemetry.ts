@@ -1,4 +1,5 @@
 import { z } from "zod";
+import { AiUsageSummarySchema } from "./aiFoodRecognition";
 
 /**
  * Append-only app analytics & OTLP diagnostics contracts shared by @diana/mobile and @diana/api (Spec 0205).
@@ -34,6 +35,7 @@ export const FoodEntrySourceSchema = z.enum([
   "search",
   "barcode",
   "ocr",
+  "ai_photo",
   "custom",
   "quick_add",
   "frequent_meal",
@@ -91,6 +93,10 @@ export const APP_ANALYTICS_EVENT_SCHEMAS = {
   }),
   nutrition_label_ocr: z.object({
     result: z.enum(["success", "error"]),
+  }),
+  ai_photo_scan: z.object({
+    result: z.enum(["success", "empty", "insufficient_credits", "auth_required", "error"]),
+    item_count_bucket: AppAnalyticsCountBucketSchema.optional(),
   }),
   weight_log: z.object({
     source: z.enum(["manual", "health_connect"]),
@@ -153,6 +159,7 @@ export const APP_ANALYTICS_FEATURE_CATALOGUE: readonly AnalyticsFeatureDefinitio
   { key: "food_entry_add:search", label: "Add Food (Search)", category: "Food Entry" },
   { key: "food_entry_add:barcode", label: "Add Food (Barcode)", category: "Food Entry" },
   { key: "food_entry_add:ocr", label: "Add Food (Label OCR)", category: "Food Entry" },
+  { key: "food_entry_add:ai_photo", label: "Add Food (AI Photo)", category: "Food Entry" },
   { key: "food_entry_add:custom", label: "Add Food (Custom)", category: "Food Entry" },
   { key: "food_entry_add:quick_add", label: "Add Food (Quick Add)", category: "Food Entry" },
   { key: "food_entry_add:frequent_meal", label: "Add Food (Frequent Meal)", category: "Food Entry" },
@@ -165,6 +172,7 @@ export const APP_ANALYTICS_FEATURE_CATALOGUE: readonly AnalyticsFeatureDefinitio
   { key: "food_search", label: "Polish Food Search", category: "Timeline & Tools" },
   { key: "barcode_scan", label: "Barcode Scanner", category: "Timeline & Tools" },
   { key: "nutrition_label_ocr", label: "Nutrition Label OCR", category: "Timeline & Tools" },
+  { key: "ai_photo_scan", label: "AI Food Photo Scan", category: "Timeline & Tools" },
   { key: "weight_log", label: "Weight Logging", category: "Health & Goals" },
   { key: "goal_plan_save", label: "Goal Planner", category: "Health & Goals" },
   { key: "targets_update", label: "Macro Targets", category: "Health & Goals" },
@@ -527,5 +535,6 @@ export const DiagnosticsSummaryResponseSchema = z.object({
   ),
   recentErrors: z.array(DiagnosticsErrorLogRowSchema),
   slowSpans: z.array(DiagnosticsSlowSpanRowSchema),
+  aiUsage: AiUsageSummarySchema.optional(),
 });
 export type DiagnosticsSummaryResponse = z.infer<typeof DiagnosticsSummaryResponseSchema>;

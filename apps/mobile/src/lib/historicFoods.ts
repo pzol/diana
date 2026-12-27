@@ -44,12 +44,21 @@ function buildHistoricFoodItem(acc: HistoricAccumulator, knownFood: FoodItem | u
 
   if (knownFood) {
     const hasLatestServing = knownFood.servings.some((s) => s.id === latest.servingId);
-    if (hasLatestServing) {
+    const shouldAddAiBadge = Boolean(latest.aiRecognized && !knownFood.aiRecognized);
+    if (hasLatestServing && !shouldAddAiBadge) {
       return knownFood;
     }
     return {
       ...knownFood,
-      servings: [...knownFood.servings, { id: latest.servingId, label: latest.servingLabel, grams: safeServingGrams }],
+      ...(shouldAddAiBadge ? { aiRecognized: true } : {}),
+      ...(hasLatestServing
+        ? {}
+        : {
+            servings: [
+              ...knownFood.servings,
+              { id: latest.servingId, label: latest.servingLabel, grams: safeServingGrams },
+            ],
+          }),
     };
   }
 
@@ -72,6 +81,7 @@ function buildHistoricFoodItem(acc: HistoricAccumulator, knownFood: FoodItem | u
     name: latest.name,
     ...(latest.brand ? { brand: latest.brand } : {}),
     source: latest.source,
+    ...(latest.aiRecognized ? { aiRecognized: true } : {}),
     per100g: sanitizePer100g(latest),
     servings,
     defaultServingId: latest.servingId,

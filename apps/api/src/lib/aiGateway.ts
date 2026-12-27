@@ -1,0 +1,377 @@
+import {
+  normalizeAiConfidence,
+  normalizeAiRecognizedItems,
+  type AiConfidence,
+  type AiFoodPhotoRequest,
+  type AiRecognizedFoodItem,
+  type RawAiItemInput,
+} from "@diana/contracts";
+
+export const DEFAULT_GEMINI_MODEL = "gemini-4-hydrogen";
+const DEFAULT_GEMINI_TIMEOUT_MS = 25_000;
+const GEMINI_API_BASE = "https://generativelanguage.googleapis.com/v1beta/models";
+
+const DEFAULT_INPUT_USD_PER_1M = 0.3;
+const DEFAULT_OUTPUT_USD_PER_1M = 2.5;
+const DEFAULT_CACHED_USD_PER_1M = 0.075;
+
+export interface GeminiModelPricing {
+  inputUsdPer1M: number;
+  outputUsdPer1M: number;
+  cachedUsdPer1M: number;
+}
+
+const MODEL_PRICING_TABLE: Record<string, GeminiModelPricing> = {
+  "gemini-4-hydrogen": {
+    inputUsdPer1M: DEFAULT_INPUT_USD_PER_1M,
+    outputUsdPer1M: DEFAULT_OUTPUT_USD_PER_1M,
+    cachedUsdPer1M: DEFAULT_CACHED_USD_PER_1M,
+  },
+  "gemini-2.5-flash": {
+    inputUsdPer1M: 0.3,
+    outputUsdPer1M: 2.5,
+    cachedUsdPer1M: 0.075,
+  },
+  "gemini-2.5-flash-lite": {
+    inputUsdPer1M: 0.1,
+    outputUsdPer1M: 0.4,
+    cachedUsdPer1M: 0.025,
+  },
+};
+
+export type AiGatewayErrorCode = "AI_NOT_CONFIGURED" | "AI_RATE_LIMITED" | "AI_TIMEOUT" | "AI_UPSTREAM_ERROR";
+
+export class AiGatewayError extends Error {
+  readonly status: 429 | 502 | 503 | 504;
+  readonly code: AiGatewayErrorCode;
+  readonly usage?: AiGatewayUsage;
+
+  constructor(message: string, status: 429 | 502 | 503 | 504, code: AiGatewayErrorCode, usage?: AiGatewayUsage) {
+    super(message);
+    this.name = "AiGatewayError";
+    this.status = status;
+    this.code = code;
+    if (usage) {
+      this.usage = usage;
+    }
+  }
+}
+
+export interface AiGatewayUsage {
+  inputTokens: number;
+  outputTokens: number;
+  cachedTokens: number;
+  estimatedCostUsd: number;
+}
+
+export interface RecognizeFoodResult {
+  mealTitle: string;
+  items: AiRecognizedFoodItem[];
+  confidence: AiConfidence;
+  warnings: string[];
+  model: string;
+  usage: AiGatewayUsage;
+}
+
+export interface RecognizeFoodOptions {
+  apiKey?: string;
+  model?: string;
+  timeoutMs?: number;
+  fetchImpl?: typeof fetch;
+}
+
+type TestRecognizerOverride = (
+  request: AiFoodPhotoRequest,
+  opts?: RecognizeFoodOptions,
+) => Promise<RecognizeFoodResult>;
+
+let testRecognizerOverride: TestRecognizerOverride | null = null;
+
+export function setAiGatewayForTests(override: TestRecognizerOverride | null): void {
+  testRecognizerOverride = override;
+}
+
+export function getConfiguredGeminiModel(): string {
+  return process.env.DIANA_GEMINI_MODEL?.trim() || DEFAULT_GEMINI_MODEL;
+}
+
+export function parseNonNegativeFloatEnv(name: string): number | undefined {
+  const raw = process.env[name]?.trim();
+  if (!raw) return undefined;
+  const parsed = Number(raw);
+  return Number.isFinite(parsed) && parsed >= 0 ? parsed : undefined;
+}
+
+export function getGeminiModelPricing(model: string): GeminiModelPricing {
+  const base = MODEL_PRICING_TABLE[model] ?? {
+    inputUsdPer1M: DEFAULT_INPUT_USD_PER_1M,
+    outputUsdPer1M: DEFAULT_OUTPUT_USD_PER_1M,
+    cachedUsdPer1M: DEFAULT_CACHED_USD_PER_1M,
+  };
+
+  return {
+    inputUsdPer1M: parseNonNegativeFloatEnv("DIANA_GEMINI_INPUT_USD_PER_1M") ?? base.inputUsdPer1M,
+    outputUsdPer1M: parseNonNegativeFloatEnv("DIANA_GEMINI_OUTPUT_USD_PER_1M") ?? base.outputUsdPer1M,
+    cachedUsdPer1M: parseNonNegativeFloatEnv("DIANA_GEMINI_CACHED_USD_PER_1M") ?? base.cachedUsdPer1M,
+  };
+}
+
+export function computeGeminiCostUsd(
+  model: string,
+  inputTokens: number,
+  outputTokens: number,
+  cachedTokens = 0,
+): number {
+  const pricing = getGeminiModelPricing(model);
+  const safeInput = Number.isFinite(inputTokens) && inputTokens > 0 ? Math.floor(inputTokens) : 0;
+  const safeOutput = Number.isFinite(outputTokens) && outputTokens > 0 ? Math.floor(outputTokens) : 0;
+  const safeCached =
+    Number.isFinite(cachedTokens) && cachedTokens > 0 ? Math.min(safeInput, Math.floor(cachedTokens)) : 0;
+  const uncachedInput = Math.max(0, safeInput - safeCached);
+
+  const rawUsd =
+    (uncachedInput * pricing.inputUsdPer1M +
+      safeCached * pricing.cachedUsdPer1M +
+      safeOutput * pricing.outputUsdPer1M) /
+    1_000_000;
+
+  if (!Number.isFinite(rawUsd) || rawUsd <= 0) return 0;
+  return Math.round(rawUsd * 1_000_000) / 1_000_000;
+}
+
+const FOOD_RECOGNITION_RESPONSE_SCHEMA = {
+  type: "OBJECT",
+  required: ["mealTitle", "confidence", "warnings", "items"],
+  properties: {
+    mealTitle: { type: "STRING" },
+    confidence: { type: "STRING", enum: ["high", "medium", "low"] },
+    warnings: {
+      type: "ARRAY",
+      items: { type: "STRING" },
+    },
+    items: {
+      type: "ARRAY",
+      items: {
+        type: "OBJECT",
+        required: ["name", "estimatedGrams", "per100g", "confidence"],
+        properties: {
+          name: { type: "STRING" },
+          estimatedGrams: { type: "NUMBER" },
+          per100g: {
+            type: "OBJECT",
+            required: ["kcal", "protein", "fat", "carbs"],
+            properties: {
+              kcal: { type: "NUMBER" },
+              protein: { type: "NUMBER" },
+              fat: { type: "NUMBER" },
+              carbs: { type: "NUMBER" },
+            },
+          },
+          confidence: { type: "STRING", enum: ["high", "medium", "low"] },
+          notes: { type: "STRING" },
+        },
+      },
+    },
+  },
+} as const;
+
+function buildNutritionPrompt(locale?: "pl" | "en", note?: string): string {
+  const langInstruction =
+    locale === "pl"
+      ? "Write mealTitle, item names, notes, and warnings in Polish."
+      : locale === "en"
+        ? "Write mealTitle, item names, notes, and warnings in English."
+        : "Use Polish or English matching the user's note (default to Polish for Polish dishes, otherwise English).";
+
+  const lines = [
+    "You are a nutrition analysis assistant for a calorie and macro tracking app.",
+    "Analyze the food photo and return an itemized breakdown of each visible food component.",
+    langInstruction,
+    "For each item, estimate a realistic portion weight in grams (estimatedGrams) and accurate nutritional values per 100g (kcal, protein, fat, carbs) consistent with Atwater factors (4*P + 9*F + 4*C ≈ kcal).",
+    "Include short notes when helpful (e.g. estimated cooking oil, dressing, or preparation assumptions).",
+    "Set confidence ('high', 'medium', or 'low') honestly. Add concise warnings if portion size, hidden fats/sauces, or image clarity make estimates uncertain.",
+    "If no food or drink is recognizable in the image, return an empty items array and explain why in warnings.",
+  ];
+
+  if (note && note.trim().length > 0) {
+    lines.push(`User context note: ${note.trim()}`);
+  }
+
+  return lines.join("\n");
+}
+
+function stripJsonCodeFence(text: string): string {
+  const trimmed = text.trim();
+  const match = /^```(?:json)?\s*([\s\S]*?)\s*```$/i.exec(trimmed);
+  return match?.[1] ? match[1].trim() : trimmed;
+}
+
+interface GeminiGenerateContentResponse {
+  candidates?: Array<{
+    content?: {
+      parts?: Array<{
+        text?: string;
+      }>;
+    };
+  }>;
+  usageMetadata?: {
+    promptTokenCount?: number;
+    candidatesTokenCount?: number;
+    thoughtsTokenCount?: number;
+    cachedContentTokenCount?: number;
+  };
+}
+
+function isTimeoutError(error: unknown): boolean {
+  if (!(error instanceof Error)) return false;
+  return error.name === "TimeoutError" || error.name === "AbortError";
+}
+
+export async function recognizeFoodWithGemini(
+  request: AiFoodPhotoRequest,
+  opts?: RecognizeFoodOptions,
+): Promise<RecognizeFoodResult> {
+  if (testRecognizerOverride) {
+    return testRecognizerOverride(request, opts);
+  }
+
+  const apiKey = opts?.apiKey?.trim() || process.env.GEMINI_API_KEY?.trim();
+  if (!apiKey) {
+    throw new AiGatewayError("AI recognition is not configured on this server", 503, "AI_NOT_CONFIGURED");
+  }
+
+  const model = opts?.model?.trim() || getConfiguredGeminiModel();
+  const timeoutMs = opts?.timeoutMs ?? DEFAULT_GEMINI_TIMEOUT_MS;
+  const fetchImpl = opts?.fetchImpl ?? fetch;
+
+  const url = `${GEMINI_API_BASE}/${encodeURIComponent(model)}:generateContent`;
+  const payload = {
+    contents: [
+      {
+        role: "user",
+        parts: [
+          { text: buildNutritionPrompt(request.locale, request.note) },
+          {
+            inline_data: {
+              mime_type: request.mimeType,
+              data: request.imageBase64,
+            },
+          },
+        ],
+      },
+    ],
+    generationConfig: {
+      responseMimeType: "application/json",
+      responseSchema: FOOD_RECOGNITION_RESPONSE_SCHEMA,
+      temperature: 0.2,
+    },
+  };
+
+  let response: Response;
+  try {
+    response = await fetchImpl(url, {
+      method: "POST",
+      headers: {
+        "Content-Type": "application/json",
+        "x-goog-api-key": apiKey,
+      },
+      body: JSON.stringify(payload),
+      signal: AbortSignal.timeout(timeoutMs),
+    });
+  } catch (error) {
+    if (isTimeoutError(error)) {
+      throw new AiGatewayError("AI recognition timed out. Please try again.", 504, "AI_TIMEOUT");
+    }
+    throw new AiGatewayError("AI recognition service is temporarily unavailable.", 502, "AI_UPSTREAM_ERROR");
+  }
+
+  if (response.status === 429) {
+    throw new AiGatewayError("AI service is temporarily busy. Please try again shortly.", 429, "AI_RATE_LIMITED");
+  }
+
+  if (!response.ok) {
+    throw new AiGatewayError("AI recognition failed upstream. Please try again.", 502, "AI_UPSTREAM_ERROR");
+  }
+
+  let body: GeminiGenerateContentResponse;
+  try {
+    body = (await response.json()) as GeminiGenerateContentResponse;
+  } catch (error) {
+    if (isTimeoutError(error)) {
+      throw new AiGatewayError("AI recognition timed out. Please try again.", 504, "AI_TIMEOUT");
+    }
+    throw new AiGatewayError("AI service returned an invalid response.", 502, "AI_UPSTREAM_ERROR");
+  }
+
+  const inputTokens = Math.max(0, Math.floor(Number(body.usageMetadata?.promptTokenCount ?? 0) || 0));
+  const candidatesTokens = Math.max(0, Math.floor(Number(body.usageMetadata?.candidatesTokenCount ?? 0) || 0));
+  const thoughtsTokens = Math.max(0, Math.floor(Number(body.usageMetadata?.thoughtsTokenCount ?? 0) || 0));
+  const outputTokens = candidatesTokens + thoughtsTokens;
+  const cachedTokens = Math.max(0, Math.floor(Number(body.usageMetadata?.cachedContentTokenCount ?? 0) || 0));
+  const estimatedCostUsd = computeGeminiCostUsd(model, inputTokens, outputTokens, cachedTokens);
+  const usage: AiGatewayUsage = {
+    inputTokens,
+    outputTokens,
+    cachedTokens,
+    estimatedCostUsd,
+  };
+
+  const parts = body.candidates?.[0]?.content?.parts ?? [];
+  const rawText = parts
+    .map((p) => (typeof p.text === "string" ? p.text : ""))
+    .join("")
+    .trim();
+
+  if (!rawText) {
+    throw new AiGatewayError("AI service returned an empty response.", 502, "AI_UPSTREAM_ERROR", usage);
+  }
+
+  let parsedJson: unknown;
+  try {
+    parsedJson = JSON.parse(stripJsonCodeFence(rawText));
+  } catch {
+    throw new AiGatewayError("AI service returned malformed JSON.", 502, "AI_UPSTREAM_ERROR", usage);
+  }
+
+  if (!parsedJson || typeof parsedJson !== "object" || Array.isArray(parsedJson)) {
+    throw new AiGatewayError("AI service returned an unexpected response structure.", 502, "AI_UPSTREAM_ERROR", usage);
+  }
+
+  const rawObj = parsedJson as {
+    mealTitle?: unknown;
+    confidence?: unknown;
+    warnings?: unknown;
+    items?: unknown;
+  };
+
+  if (!Array.isArray(rawObj.items)) {
+    throw new AiGatewayError("AI service returned an unexpected items structure.", 502, "AI_UPSTREAM_ERROR", usage);
+  }
+
+  const items = normalizeAiRecognizedItems(rawObj.items as RawAiItemInput[]);
+
+  const fallbackTitle = request.locale === "pl" ? "Rozpoznany posiłek" : "Recognized meal";
+  const mealTitle =
+    typeof rawObj.mealTitle === "string" && rawObj.mealTitle.trim().length > 0
+      ? rawObj.mealTitle.trim().slice(0, 120)
+      : fallbackTitle;
+
+  const warnings: string[] = [];
+  if (Array.isArray(rawObj.warnings)) {
+    for (const w of rawObj.warnings) {
+      if (warnings.length >= 10) break;
+      if (typeof w === "string" && w.trim().length > 0) {
+        warnings.push(w.trim().slice(0, 200));
+      }
+    }
+  }
+
+  return {
+    mealTitle,
+    items,
+    confidence: normalizeAiConfidence(rawObj.confidence),
+    warnings,
+    model,
+    usage,
+  };
+}

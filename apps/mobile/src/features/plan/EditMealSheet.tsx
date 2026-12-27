@@ -126,6 +126,7 @@ function foodToSavedMealItem(food: FoodItem, servingId?: string, amountOverride?
     name: food.name,
     ...(food.brand ? { brand: food.brand } : {}),
     source: food.source,
+    ...(food.aiRecognized ? { aiRecognized: true } : {}),
     servingId: serving.id,
     servingLabel: serving.label,
     servingGrams: serving.grams,
@@ -170,6 +171,7 @@ function EditMealSheetContent({
           name: item.name,
           ...(item.brand ? { brand: item.brand } : {}),
           source: item.source,
+          ...(item.aiRecognized ? { aiRecognized: true } : {}),
           servingId: item.servingId,
           servingLabel: item.servingLabel,
           servingGrams: item.servingGrams,
@@ -588,7 +590,7 @@ function EditMealSheetContent({
                   ? { label: "Recent", tone: "success" as const }
                   : origin === "history"
                     ? { label: "History", tone: "success" as const }
-                    : sourceBadgeLabel(food.source);
+                    : sourceBadgeLabel(food.source, food.aiRecognized);
               return (
                 <View key={food.id} style={st.searchHitRow}>
                   <View style={{ flex: 1, gap: 2 }}>

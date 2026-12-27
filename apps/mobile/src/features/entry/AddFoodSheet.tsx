@@ -1,7 +1,9 @@
 import { useCallback, useEffect, useMemo, useRef, useState, type ComponentRef } from "react";
 import { ActivityIndicator, Keyboard, Platform, ScrollView, TextInput, View } from "react-native";
+import { router } from "expo-router";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 import {
+  AI_DEFAULT_INITIAL_FREE_CREDITS,
   computeEntryNutrition,
   computeTotalGrams,
   formatAmountLabel,
@@ -26,8 +28,11 @@ import {
 } from "@diana/contracts";
 import { track } from "@/features/analytics";
 import { DAYTIME_HOURS, formatServingChipLabel, sourceBadgeLabel } from "@/features/shared/mealFormHelpers";
+import { fetchAiCredits } from "@/lib/aiFoodClient";
+import { useAuthSession } from "@/lib/auth/authStore";
 import { lookupBarcodePolish, searchLocalPolishCatalog, searchRemotePolishFoods } from "@/lib/foodSearch";
 import { buildLoggedFoodCatalog, searchLoggedFoods } from "@/lib/historicFoods";
+import { getSyncApiUrl } from "@/lib/runtimeInfo";
 import { closeAddFoodModal, useAddFoodModal } from "@/store/addFoodModalStore";
 import {
   defaultMealTitleForHour,
@@ -55,11 +60,14 @@ import {
   radius,
   space,
 } from "@/ui";
+import { AiFoodPhotoSheet } from "./AiFoodPhotoSheet";
 import { BarcodeScannerSheet } from "./BarcodeScannerSheet";
 import { NutritionLabelScannerSheet } from "./NutritionLabelScannerSheet";
 import { isNutritionOcrSupported } from "../../../modules/diana-ocr";
 
 type EntryMode = "search" | "quick" | "custom";
+
+const cachedAiCreditsByOwner = new Map<string, number>();
 
 const useSt = themedStyles((c) => ({
   topBar: {
@@ -286,6 +294,17 @@ const useSt = themedStyles((c) => ({
   modeTabActive: {
     backgroundColor: c.surface,
   },
+  aiPhotoBanner: {
+    flexDirection: "row",
+    alignItems: "center",
+    backgroundColor: c.primarySoft,
+    borderWidth: 1,
+    borderColor: c.primaryTint,
+    borderRadius: radius.md,
+    paddingHorizontal: space.md,
+    paddingVertical: space.sm,
+    gap: space.sm,
+  },
 }));
 
 function stagedItemMacros(item: StagedMealItem): Macros {
@@ -331,7 +350,7 @@ function FoodListRow({
   const qty = amount ?? food.defaultAmount;
   const totalGrams = computeTotalGrams(serving.grams, qty);
   const nutrition = computeEntryNutrition(food.per100g, totalGrams);
-  const src = sourceBadgeLabel(food.source);
+  const src = sourceBadgeLabel(food.source, food.aiRecognized);
 
   return (
     <View style={[st.foodRow, stagedCount > 0 ? st.foodRowStaged : null]}>
@@ -402,6 +421,7 @@ function snapshotToStagedItem(
     name: snap.name,
     ...(snap.brand ? { brand: snap.brand } : {}),
     source: snap.source,
+    ...(snap.aiRecognized ? { aiRecognized: true } : {}),
     per100g: {
       kcal: roundKcal(snap.kcal * per100Factor),
       protein: roundMacro(snap.protein * per100Factor),
@@ -449,6 +469,7 @@ export function AddFoodSheet() {
 function AddFoodSheetContent({ date, initialHour, initialOpenScanner }: AddFoodSheetContentProps) {
   const { state: logState } = useFoodLog();
   const { entries, recents, customFoods, onlineFoodDbEnabled } = logState;
+  const authSession = useAuthSession();
   const st = useSt();
   const c = useColors();
   const insets = useSafeAreaInsets();
@@ -473,6 +494,15 @@ function AddFoodSheetContent({ date, initialHour, initialOpenScanner }: AddFoodS
   const [scannerOpen, setScannerOpen] = useState(Boolean(initialOpenScanner));
   const [labelScannerOpen, setLabelScannerOpen] = useState(false);
   const [labelScannerBarcode, setLabelScannerBarcode] = useState<string | undefined>(undefined);
+  const [aiPhotoOpen, setAiPhotoOpen] = useState(false);
+  const authOwnerId = authSession.user?.ownerId ?? null;
+  const [aiCreditsState, setAiCreditsState] = useState<{ ownerId: string; balance: number } | null>(null);
+  const aiCredits =
+    authOwnerId && authSession.sessionToken
+      ? aiCreditsState?.ownerId === authOwnerId
+        ? aiCreditsState.balance
+        : (cachedAiCreditsByOwner.get(authOwnerId) ?? null)
+      : null;
   const [keyboardOpen, setKeyboardOpen] = useState(false);
   const [searchFocused, setSearchFocused] = useState(false);
   const blurTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
@@ -495,6 +525,27 @@ function AddFoodSheetContent({ date, initialHour, initialOpenScanner }: AddFoodS
       if (blurTimerRef.current) clearTimeout(blurTimerRef.current);
     };
   }, []);
+
+  useEffect(() => {
+    if (Platform.OS === "web" || !authSession.sessionToken || !authOwnerId) {
+      return;
+    }
+    const controller = new AbortController();
+    void fetchAiCredits({
+      sessionToken: authSession.sessionToken,
+      baseUrl: getSyncApiUrl(),
+      signal: controller.signal,
+    })
+      .then((res) => {
+        if (controller.signal.aborted) return;
+        cachedAiCreditsByOwner.set(authOwnerId, res.balance);
+        setAiCreditsState({ ownerId: authOwnerId, balance: res.balance });
+      })
+      .catch(() => {
+        // Non-fatal: keep cached value or null when offline.
+      });
+    return () => controller.abort();
+  }, [authSession.sessionToken, authOwnerId]);
 
   const [selectedFood, setSelectedFood] = useState<{
     food: FoodItem;
@@ -882,6 +933,56 @@ function AddFoodSheetContent({ date, initialHour, initialOpenScanner }: AddFoodS
     );
   }
 
+  if (aiPhotoOpen) {
+    return (
+      <AiFoodPhotoSheet
+        visible
+        sessionToken={authSession.sessionToken}
+        creditsRemaining={aiCredits}
+        hasStagedItems={plate.length > 0}
+        onCreditsChange={(balance) => {
+          if (authOwnerId) {
+            cachedAiCreditsByOwner.set(authOwnerId, balance);
+            setAiCreditsState({ ownerId: authOwnerId, balance });
+          }
+        }}
+        onClose={() => setAiPhotoOpen(false)}
+        onRequestSignIn={() => {
+          setAiPhotoOpen(false);
+          closeAddFoodModal();
+          router.push("/settings/sync");
+        }}
+        onConfirmItems={(stagedItems, mealTitle, confirmMode) => {
+          if (stagedItems.length === 0) return;
+          if (confirmMode === "log") {
+            foodLogActions.logMealBatch({
+              date,
+              hour: targetHour,
+              items: stagedItems,
+              mealLabel: mealTitle.trim() || undefined,
+            });
+            track("food_entry_add", {
+              source: "ai_photo",
+              item_count: Math.max(1, Math.min(100, stagedItems.length)),
+            });
+            setAiPhotoOpen(false);
+            closeAddFoodModal();
+            return;
+          }
+          for (const item of stagedItems) {
+            plateItemSourcesRef.current.set(item.key, "ai_photo");
+          }
+          setPlate((prev) => [...prev, ...stagedItems]);
+          if (!mealLabel.trim() && mealTitle.trim()) {
+            setMealLabel(mealTitle.trim());
+          }
+          setPlateExpanded(true);
+          setAiPhotoOpen(false);
+        }}
+      />
+    );
+  }
+
   if (selectedFood) {
     const { food, servingId, amountText, source } = selectedFood;
     const serving = resolveServing(food, servingId);
@@ -1059,6 +1160,32 @@ function AddFoodSheetContent({ date, initialHour, initialOpenScanner }: AddFoodS
           contentContainerStyle={st.scrollContent}
           keyboardShouldPersistTaps="handled"
         >
+          {Platform.OS !== "web" && !trimmedQuery ? (
+            <Tappable label="Snap Food Photo with AI" onPress={() => setAiPhotoOpen(true)} style={st.aiPhotoBanner}>
+              <Icon name="sparkle" size={22} color="primary" />
+              <View style={{ flex: 1, gap: 2 }}>
+                <Text variant="bodyStrong" color="primary">
+                  Snap Food Photo
+                </Text>
+                <Text variant="caption" color="textMuted" numberOfLines={1}>
+                  {authSession.sessionToken
+                    ? "Estimate calories & macros from a plate photo"
+                    : `Sign in for ${AI_DEFAULT_INITIAL_FREE_CREDITS} free AI credits`}
+                </Text>
+              </View>
+              <Badge
+                label={
+                  authSession.sessionToken
+                    ? aiCredits !== null
+                      ? `${aiCredits} credits`
+                      : "AI"
+                    : `${AI_DEFAULT_INITIAL_FREE_CREDITS} free`
+                }
+                tone={aiCredits === 0 ? "warning" : "primary"}
+              />
+            </Tappable>
+          ) : null}
+
           {looksLikeBarcode ? (
             <Card tone="brand" style={{ gap: space.sm }}>
               <Text variant="smallStrong" color="primary">
@@ -1628,6 +1755,16 @@ function AddFoodSheetContent({ date, initialHour, initialOpenScanner }: AddFoodS
               />
               {query.length > 0 ? (
                 <IconButton icon="close" label="Clear entry" size={18} color="textMuted" onPress={() => setQuery("")} />
+              ) : null}
+              {Platform.OS !== "web" ? (
+                <IconButton
+                  icon="sparkle"
+                  label="Snap food photo with AI"
+                  variant="surface"
+                  size={20}
+                  color="primary"
+                  onPress={() => setAiPhotoOpen(true)}
+                />
               ) : null}
               <IconButton
                 icon="barcode"

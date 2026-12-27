@@ -530,4 +530,122 @@ describe("foodLogSqliteCore", () => {
     await assert.rejects(() => store2.wipeState(), /AsyncStorage remove error/);
     db.close();
   });
+
+  it("persists aiRecognized across SQLite save/reload and migrates pre-existing entries table without ai_recognized column", async () => {
+    const db = new DatabaseSync(":memory:");
+    // Simulate a pre-existing database created before the ai_recognized column existed
+    db.exec(`
+      CREATE TABLE entries (
+        id TEXT PRIMARY KEY,
+        date TEXT NOT NULL,
+        hour INTEGER NOT NULL,
+        status TEXT,
+        meal_id TEXT,
+        meal_label TEXT,
+        food_id TEXT NOT NULL,
+        name TEXT NOT NULL,
+        brand TEXT,
+        source TEXT NOT NULL,
+        serving_id TEXT NOT NULL,
+        serving_label TEXT NOT NULL,
+        serving_grams REAL NOT NULL,
+        amount REAL NOT NULL,
+        total_grams REAL NOT NULL,
+        kcal REAL NOT NULL,
+        protein REAL NOT NULL,
+        fat REAL NOT NULL,
+        carbs REAL NOT NULL,
+        logged_at TEXT NOT NULL
+      );
+      CREATE TABLE kv_meta (
+        key TEXT PRIMARY KEY,
+        value TEXT NOT NULL
+      );
+    `);
+
+    const initialMeta = createInitialFoodLogState();
+    const { entries: _unused, ...metaWithoutEntries } = initialMeta;
+    void _unused;
+    db.prepare("INSERT INTO kv_meta (key, value) VALUES (?, ?)").run("meta_v1", JSON.stringify(metaWithoutEntries));
+    db.prepare("INSERT INTO kv_meta (key, value) VALUES (?, ?)").run("migrated_from_async_v1", "1");
+    db.prepare(
+      `INSERT INTO entries (
+        id, date, hour, status, meal_id, meal_label, food_id, name, brand, source,
+        serving_id, serving_label, serving_grams, amount, total_grams,
+        kcal, protein, fat, carbs, logged_at
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+    ).run(
+      "e-preexisting",
+      "2026-12-26",
+      8,
+      "eaten",
+      null,
+      null,
+      "pl-skyr",
+      "Skyr",
+      null,
+      "polish-staples",
+      "g",
+      "g",
+      1,
+      150,
+      150,
+      96,
+      18,
+      0,
+      6,
+      "2026-12-26T08:00:00.000Z",
+    );
+
+    const { adapter } = createNodeSqliteAdapter(db);
+    const store = createSqliteFoodLogPersistence(adapter, makeLegacyBridge(null).bridge);
+    const loaded = await store.loadState();
+    assert.equal(loaded.status, "ok");
+    assert.equal(loaded.state.entries.length, 1);
+    assert.equal(loaded.state.entries[0]?.aiRecognized, undefined);
+
+    // Log an AI-recognized food and a regular food, then persist and reload in a fresh store
+    const aiFood = {
+      id: "ai-grilled-chicken-1",
+      name: "Grilled Chicken Breast",
+      source: "custom" as const,
+      aiRecognized: true,
+      per100g: { kcal: 165, protein: 31, fat: 3.6, carbs: 0 },
+      servings: [{ id: "g", label: "g", grams: 1 }],
+      defaultServingId: "g",
+      defaultAmount: 180,
+    };
+    const regularFood = POLISH_FOOD_STAPLES[0]!;
+
+    let nextState = logFoodItem(loaded.state, {
+      food: aiFood,
+      date: "2026-12-27",
+      hour: 13,
+      id: "e-ai-1",
+      nowIso: "2026-12-27T13:00:00.000Z",
+    }).state;
+    nextState = logFoodItem(nextState, {
+      food: regularFood,
+      date: "2026-12-27",
+      hour: 14,
+      id: "e-reg-1",
+      nowIso: "2026-12-27T14:00:00.000Z",
+    }).state;
+
+    await store.persistState(nextState);
+
+    const store2 = createSqliteFoodLogPersistence(adapter, makeLegacyBridge(null).bridge);
+    const reloaded = await store2.loadState();
+    assert.equal(reloaded.status, "ok");
+
+    const aiEntry = reloaded.state.entries.find((e) => e.id === "e-ai-1");
+    const regEntry = reloaded.state.entries.find((e) => e.id === "e-reg-1");
+    const preEntry = reloaded.state.entries.find((e) => e.id === "e-preexisting");
+
+    assert.equal(aiEntry?.aiRecognized, true);
+    assert.equal(regEntry?.aiRecognized, undefined);
+    assert.equal("aiRecognized" in (regEntry ?? {}), false);
+    assert.equal(preEntry?.aiRecognized, undefined);
+    db.close();
+  });
 });
