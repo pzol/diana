@@ -189,13 +189,15 @@ describe("POST /api/ai/recognize-food & GET /api/ai/credits", () => {
     );
     expect(creditsRes.status).toBe(200);
     const creditsBody = AiCreditsBalanceResponseSchema.parse(await creditsRes.json());
-    expect(creditsBody).toEqual({
+    expect(creditsBody).toMatchObject({
       ok: true,
       balance: 99,
       totalGranted: 100,
       totalSpent: 1,
       initialFreeGrant: 100,
     });
+    expect(creditsBody.dailyUsageLast7d).toHaveLength(7);
+    expect(creditsBody.dailyUsageLast7d?.[6]?.creditsUsed).toBe(1);
 
     // Usage event recorded without food names or image data
     const { client } = getDefaultSyncDb();

@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useRef, useState, type ComponentRef } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore, type ComponentRef } from "react";
 import { ActivityIndicator, Keyboard, Platform, ScrollView, TextInput, View } from "react-native";
 import { router } from "expo-router";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
@@ -36,7 +36,12 @@ import {
   formatServingChipLabel,
   sourceBadgeLabel,
 } from "@/features/shared/mealFormHelpers";
-import { fetchAiCredits } from "@/lib/aiFoodClient";
+import {
+  fetchAndCacheAiCredits,
+  getCachedAiCredits,
+  subscribeAiCreditsCache,
+  updateCachedAiCreditsBalance,
+} from "@/lib/aiFoodClient";
 import { useAuthSession } from "@/lib/auth/authStore";
 import { lookupBarcodePolish, searchLocalPolishCatalog, searchRemotePolishFoods } from "@/lib/foodSearch";
 import { buildLoggedFoodCatalog, searchLoggedFoods } from "@/lib/historicFoods";
@@ -74,8 +79,6 @@ import { NutritionLabelScannerSheet } from "./NutritionLabelScannerSheet";
 import { isNutritionOcrSupported } from "../../../modules/diana-ocr";
 
 type EntryMode = "search" | "quick" | "custom";
-
-const cachedAiCreditsByOwner = new Map<string, number>();
 
 const useSt = themedStyles((c) => ({
   topBar: {
@@ -520,13 +523,12 @@ function AddFoodSheetContent({ date, initialHour, initialOpenScanner }: AddFoodS
   const [labelScannerBarcode, setLabelScannerBarcode] = useState<string | undefined>(undefined);
   const [aiPhotoOpen, setAiPhotoOpen] = useState(false);
   const authOwnerId = authSession.user?.ownerId ?? null;
-  const [aiCreditsState, setAiCreditsState] = useState<{ ownerId: string; balance: number } | null>(null);
-  const aiCredits =
-    authOwnerId && authSession.sessionToken
-      ? aiCreditsState?.ownerId === authOwnerId
-        ? aiCreditsState.balance
-        : (cachedAiCreditsByOwner.get(authOwnerId) ?? null)
-      : null;
+  const cachedAiCredits = useSyncExternalStore(
+    subscribeAiCreditsCache,
+    () => (authOwnerId ? getCachedAiCredits(authOwnerId) : null),
+    () => (authOwnerId ? getCachedAiCredits(authOwnerId) : null),
+  );
+  const aiCredits = authOwnerId && authSession.sessionToken ? (cachedAiCredits?.balance ?? null) : null;
   const [keyboardOpen, setKeyboardOpen] = useState(false);
   const [searchFocused, setSearchFocused] = useState(false);
   const blurTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
@@ -554,21 +556,13 @@ function AddFoodSheetContent({ date, initialHour, initialOpenScanner }: AddFoodS
     if (Platform.OS === "web" || !authSession.sessionToken || !authOwnerId) {
       return;
     }
-    const controller = new AbortController();
-    void fetchAiCredits({
+    void fetchAndCacheAiCredits({
+      ownerId: authOwnerId,
       sessionToken: authSession.sessionToken,
       baseUrl: getSyncApiUrl(),
-      signal: controller.signal,
-    })
-      .then((res) => {
-        if (controller.signal.aborted) return;
-        cachedAiCreditsByOwner.set(authOwnerId, res.balance);
-        setAiCreditsState({ ownerId: authOwnerId, balance: res.balance });
-      })
-      .catch(() => {
-        // Non-fatal: keep cached value or null when offline.
-      });
-    return () => controller.abort();
+    }).catch(() => {
+      // Non-fatal: keep cached value or null when offline.
+    });
   }, [authSession.sessionToken, authOwnerId]);
 
   const [selectedFood, setSelectedFood] = useState<{
@@ -992,8 +986,7 @@ function AddFoodSheetContent({ date, initialHour, initialOpenScanner }: AddFoodS
         hasStagedItems={plate.length > 0}
         onCreditsChange={(balance) => {
           if (authOwnerId) {
-            cachedAiCreditsByOwner.set(authOwnerId, balance);
-            setAiCreditsState({ ownerId: authOwnerId, balance });
+            updateCachedAiCreditsBalance(authOwnerId, balance);
           }
         }}
         onClose={() => setAiPhotoOpen(false)}

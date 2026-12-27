@@ -1,10 +1,12 @@
-import { useMemo } from "react";
+import { useCallback, useMemo, useSyncExternalStore } from "react";
 import { Platform, ScrollView, View } from "react-native";
 import Constants from "expo-constants";
-import { router } from "expo-router";
-import { formatHour, formatKcal } from "@diana/contracts";
+import { router, useFocusEffect } from "expo-router";
+import { AI_DEFAULT_INITIAL_FREE_CREDITS, formatHour, formatKcal } from "@diana/contracts";
+import { fetchAndCacheAiCredits, getCachedAiCredits, subscribeAiCreditsCache } from "@/lib/aiFoodClient";
 import { getAuthDisplayLabel, useAuthSession } from "@/lib/auth/authStore";
 import { usePrivacyPrefs } from "@/lib/privacyClient";
+import { getSyncApiUrl } from "@/lib/runtimeInfo";
 import { useSyncStatus } from "@/lib/sync/syncClient";
 import { computeWeightTrend } from "@/lib/weightSync";
 import { useFoodLog } from "@/store/foodLogStore";
@@ -125,8 +127,38 @@ export function MoreHubScreen() {
   const privacy = usePrivacyPrefs();
   const syncStatus = useSyncStatus();
   const auth = useAuthSession();
+  const authOwnerId = auth.user?.ownerId ?? null;
+  const cachedAiCredits = useSyncExternalStore(
+    subscribeAiCreditsCache,
+    () => (authOwnerId ? getCachedAiCredits(authOwnerId) : null),
+    () => (authOwnerId ? getCachedAiCredits(authOwnerId) : null),
+  );
   const versionLabel = resolveAppVersionLabel();
   const weightTrend = useMemo(() => computeWeightTrend(state.weightEntries), [state.weightEntries]);
+
+  useFocusEffect(
+    useCallback(() => {
+      if (!authOwnerId || !auth.sessionToken) return;
+      void fetchAndCacheAiCredits({
+        ownerId: authOwnerId,
+        sessionToken: auth.sessionToken,
+        baseUrl: getSyncApiUrl(),
+      }).catch(() => {
+        // Non-fatal: fallback subtitle remains visible until next focus or user opens AI Credits.
+      });
+    }, [authOwnerId, auth.sessionToken]),
+  );
+
+  const aiCreditsSubtitle = (() => {
+    if (authOwnerId && auth.sessionToken) {
+      if (cachedAiCredits !== null) {
+        const unit = cachedAiCredits.balance === 1 ? "credit" : "credits";
+        return `${cachedAiCredits.balance} ${unit} remaining`;
+      }
+      return "View balance & 7-day usage";
+    }
+    return `Sign in for ${AI_DEFAULT_INITIAL_FREE_CREDITS} free credits`;
+  })();
 
   const syncSubtitle = (() => {
     const accountLabel = auth.user ? getAuthDisplayLabel(auth.user) : null;
@@ -214,6 +246,13 @@ export function MoreHubScreen() {
               title="Account & Server Sync"
               subtitle={syncSubtitle}
               onPress={() => router.push("/settings/sync")}
+            />
+            <View style={st.divider} />
+            <HubRow
+              icon="sparkle"
+              title="AI Credits"
+              subtitle={aiCreditsSubtitle}
+              onPress={() => router.push("/settings/ai-credits")}
             />
             <View style={st.divider} />
             <HubRow
