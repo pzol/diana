@@ -22,6 +22,7 @@
     "format:changed": "node scripts/format-changed.mjs",
     "db:import-off": "npm run db:import-off --workspace @diana/api",
     "db:backfill-nutrients": "npm run db:backfill-nutrients --workspace @diana/api --",
+    "db:curated-foods": "npm run db:curated-foods --workspace @diana/api --",
     "spec:index": "node scripts/rebuild-spec-logs.mjs",
     "spec:find": "node scripts/spec-find.mjs",
     "spec:gate": "node scripts/spec-gate.mjs",

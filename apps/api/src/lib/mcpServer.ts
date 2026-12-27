@@ -6,11 +6,13 @@ import {
   computeDynamicTdeeHistory,
   computeMacroCompliance,
   DailyTargetsSchema,
+  dedupeAgainstCurated,
   DEFAULT_DAILY_TARGETS,
   FoodEntrySchema,
   getTargetsForDate,
   GoalPlanSchema,
   LeanBodyMassEntrySchema,
+  mergeCuratedWithStaples,
   POLISH_FOOD_STAPLES,
   roundKcal,
   roundMacro,
@@ -24,6 +26,7 @@ import {
   type DailyTargets,
   type DateKey,
   type FoodEntry,
+  type FoodItem,
   type GoalPlan,
   type Hour,
   type LeanBodyMassEntry,
@@ -31,6 +34,7 @@ import {
   type WeightEntry,
 } from "@diana/contracts";
 import { isOwnerBound } from "./authDb";
+import { loadActiveCuratedFoodsCached } from "./curatedFoodsDb";
 import { searchSqliteFoods } from "./sqliteFoods";
 import { applySyncPush, ensureSyncSchema, getSyncStatus, type SyncDbDriver } from "./syncDb";
 
@@ -643,11 +647,19 @@ async function executeTool(
       const query = typeof args.query === "string" ? args.query.trim() : "";
       if (!query) throw new Error("query is required");
       const limit = Math.max(1, Math.min(50, Math.floor(asNonNegNumber(args.limit, 15)) || 15));
-      const localHits = searchFoodsLocally(POLISH_FOOD_STAPLES, query, limit);
+      let activeOverlay: FoodItem[] = [];
+      try {
+        activeOverlay = await loadActiveCuratedFoodsCached(client);
+      } catch {
+        activeOverlay = [];
+      }
+      const mergedCatalog = mergeCuratedWithStaples(activeOverlay, POLISH_FOOD_STAPLES);
+      const localHits = searchFoodsLocally(mergedCatalog, query, limit);
       const sqliteRes = searchSqliteFoods(query, limit);
+      const sqliteHits = dedupeAgainstCurated(sqliteRes.items, activeOverlay);
       const seen = new Set(localHits.map((f) => f.id));
       const merged = [...localHits];
-      for (const item of sqliteRes.items) {
+      for (const item of sqliteHits) {
         if (!seen.has(item.id)) {
           seen.add(item.id);
           merged.push(item);

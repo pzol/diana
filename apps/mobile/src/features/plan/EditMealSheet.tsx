@@ -7,6 +7,7 @@ import {
   formatGrams,
   formatHour,
   formatKcal,
+  mergeCuratedWithStaples,
   POLISH_FOOD_STAPLES,
   resolveServing,
   sumMacros,
@@ -29,6 +30,7 @@ import {
   foodToSavedMealItem,
   stepSavedMealItem,
 } from "./planHelpers";
+import { useCuratedFoodsOverlay } from "@/lib/curatedFoodsCache";
 import { lookupBarcodePolish, searchLocalPolishCatalog, searchRemotePolishFoods } from "@/lib/foodSearch";
 import { buildLoggedFoodCatalog, searchLoggedFoods, type LoggedFoodOrigin } from "@/lib/historicFoods";
 import { BarcodeScannerSheet } from "@/features/entry/BarcodeScannerSheet";
@@ -131,6 +133,11 @@ function EditMealSheetContent({
 }: Omit<EditMealSheetProps, "draft"> & { draft: EditMealDraft }) {
   const st = useSt();
   const c = useColors();
+  const curatedOverlay = useCuratedFoodsOverlay();
+  const mergedPolishCatalog = useMemo(
+    () => mergeCuratedWithStaples(curatedOverlay.items, POLISH_FOOD_STAPLES),
+    [curatedOverlay.items],
+  );
   const initialBundle = draft.kind === "bundle" ? draft.bundle : null;
 
   const [title, setTitle] = useState(initialBundle?.title ?? "");
@@ -201,7 +208,7 @@ function EditMealSheetContent({
         out.push({ food: r.food, origin: r.origin, servingId: r.lastServingId, amount: r.lastAmount });
         if (out.length >= 5) break;
       }
-      for (const f of [...customFoods, ...POLISH_FOOD_STAPLES]) {
+      for (const f of [...customFoods, ...mergedPolishCatalog]) {
         if (seen.has(f.id)) continue;
         seen.add(f.id);
         out.push({ food: f, origin: "catalog", servingId: f.defaultServingId, amount: f.defaultAmount });
@@ -220,7 +227,7 @@ function EditMealSheetContent({
       .map((food) => ({ food, origin: "catalog", servingId: food.defaultServingId, amount: food.defaultAmount }));
 
     return [...loggedMatches, ...catalogMatches].slice(0, 12);
-  }, [trimmedQuery, loggedFoodCatalog, customFoods]);
+  }, [trimmedQuery, loggedFoodCatalog, customFoods, mergedPolishCatalog]);
 
   const autocompleteHits = useMemo(() => {
     const remoteHits = shouldFetchRemote && remoteState.forQuery === trimmedQuery ? remoteState.items : [];

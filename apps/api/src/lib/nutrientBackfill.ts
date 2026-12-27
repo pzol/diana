@@ -260,7 +260,7 @@ export async function backfillExtendedNutrients(client: Client, options?: Backfi
         remoteBarcodeCache.set(barcode, res);
         return res;
       }
-      const res = await lookupPolishBarcode(barcode, { skipSqlite: true });
+      const res = await lookupPolishBarcode(barcode, { skipSqlite: true, skipCurated: true });
       if (res.remoteStatus === "degraded") {
         remoteFailed += 1;
       }

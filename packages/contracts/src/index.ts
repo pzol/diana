@@ -8,6 +8,7 @@ export * from "./analytics";
 export * from "./weeklyReview";
 export * from "./polishText";
 export * from "./polishFoods";
+export * from "./curatedFoods";
 export * from "./offSearch";
 export * from "./goalPlanner";
 export * from "./activity";

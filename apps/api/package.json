@@ -11,7 +11,8 @@
     "lint": "eslint .",
     "lint:cached": "eslint . --cache --cache-location ../../.cache/eslint/api",
     "db:import-off": "uv run --with duckdb python3 scripts/import-off-sqlite.py",
-    "db:backfill-nutrients": "tsx scripts/backfill-nutrients.ts"
+    "db:backfill-nutrients": "tsx scripts/backfill-nutrients.ts",
+    "db:curated-foods": "tsx scripts/curated-foods.ts"
   },
   "dependencies": {
     "@diana/contracts": "^0.1.0",

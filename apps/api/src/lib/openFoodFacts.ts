@@ -1,11 +1,15 @@
+import type { Client } from "@libsql/client";
 import {
   OFF_SEARCH_FIELDS,
   POLISH_FOOD_STAPLES,
   buildOffBroadTokenQuery,
   buildOffSearchQuery,
+  dedupeAgainstCurated,
+  getBarcodeLookupCandidates,
   getOffFallbackBroadTokens,
   mapOffProductToFoodItem,
   matchesOffProductQuery,
+  mergeCuratedWithStaples,
   rankOffHitsPolishFirst,
   searchFoodsLocally,
   splitOffSearchTokens,
@@ -14,7 +18,9 @@ import {
   type FoodSearchResponse,
   type OffProduct,
 } from "@diana/contracts";
+import { loadActiveCuratedFoodsCached } from "./curatedFoodsDb";
 import { lookupSqliteBarcode, searchSqliteFoods } from "./sqliteFoods";
+import { getDefaultSyncDb } from "./syncDb";
 
 export { mapOffProductToFoodItem };
 
@@ -86,9 +92,11 @@ function buildOkSearchResponse(
   query: string,
   localHits: ReadonlyArray<FoodItem>,
   remoteHits: ReadonlyArray<FoodItem>,
+  curatedHits: ReadonlyArray<FoodItem>,
   limit: number,
 ): FoodSearchResponse {
-  const merged = mergeUniqueFoods(localHits, remoteHits, limit);
+  const dedupedRemote = dedupeAgainstCurated(remoteHits, curatedHits);
+  const merged = mergeUniqueFoods(localHits, dedupedRemote, limit);
   return {
     query,
     items: merged,
@@ -100,21 +108,27 @@ function buildOkSearchResponse(
   };
 }
 
-function buildDegradedSearchResponse(
-  query: string,
-  localHits: ReadonlyArray<FoodItem>,
-  limit: number,
-): FoodSearchResponse {
-  return {
-    query,
-    items: localHits.slice(0, limit),
-    sources: { localCount: localHits.length, remoteCount: 0, remoteStatus: "degraded" },
-  };
+function resolveCuratedClient(options?: { curatedClient?: Client; skipCurated?: boolean }): Client | null {
+  if (options?.skipCurated) return null;
+  if (options?.curatedClient) return options.curatedClient;
+  try {
+    return getDefaultSyncDb().client;
+  } catch {
+    return null;
+  }
 }
 
 export async function searchPolishFoods(
   query: string,
-  options?: { limit?: number; fetchImpl?: typeof fetch; now?: number; timeoutMs?: number; skipSqlite?: boolean },
+  options?: {
+    limit?: number;
+    fetchImpl?: typeof fetch;
+    now?: number;
+    timeoutMs?: number;
+    skipSqlite?: boolean;
+    curatedClient?: Client;
+    skipCurated?: boolean;
+  },
 ): Promise<FoodSearchResponse> {
   const trimmed = query.trim();
   const limit = Math.max(1, Math.min(50, options?.limit ?? 25));
@@ -122,7 +136,10 @@ export async function searchPolishFoods(
   const fetchImpl = options?.fetchImpl ?? fetch;
   const timeoutMs = options?.timeoutMs ?? DEFAULT_TIMEOUT_MS;
 
-  const localHits = searchFoodsLocally(POLISH_FOOD_STAPLES, trimmed, limit);
+  const curatedClient = resolveCuratedClient(options);
+  const activeOverlay = curatedClient ? await loadActiveCuratedFoodsCached(curatedClient) : [];
+  const mergedCatalog = mergeCuratedWithStaples(activeOverlay, POLISH_FOOD_STAPLES);
+  const localHits = searchFoodsLocally(mergedCatalog, trimmed, limit);
   if (trimmed.length < 2) {
     return {
       query: trimmed,
@@ -136,14 +153,14 @@ export async function searchPolishFoods(
   if (!options?.skipSqlite && !options?.fetchImpl) {
     const sqliteRes = searchSqliteFoods(trimmed, limit);
     if (sqliteRes.available && sqliteRes.items.length > 0) {
-      return buildOkSearchResponse(trimmed, localHits, sqliteRes.items, limit);
+      return buildOkSearchResponse(trimmed, localHits, sqliteRes.items, activeOverlay, limit);
     }
   }
 
   const cacheKey = trimmed.toLowerCase();
   const cached = getCached(searchCache, cacheKey, now);
   if (cached !== undefined) {
-    return buildOkSearchResponse(trimmed, localHits, cached, limit);
+    return buildOkSearchResponse(trimmed, localHits, cached, activeOverlay, limit);
   }
 
   const fetchRemote = () => fetchRemoteFoods(trimmed, { limit, fetchImpl, timeoutMs, now });
@@ -161,16 +178,7 @@ export async function searchPolishFoods(
     };
   }
 
-  const merged = mergeUniqueFoods(localHits, remoteItems, limit);
-  return {
-    query: trimmed,
-    items: merged,
-    sources: {
-      localCount: localHits.length,
-      remoteCount: Math.max(0, merged.length - localHits.length),
-      remoteStatus: "ok",
-    },
-  };
+  return buildOkSearchResponse(trimmed, localHits, remoteItems, activeOverlay, limit);
 }
 
 type RemoteRequest = { fetchImpl: FetchLike; timeoutMs: number; now: number };
@@ -240,11 +248,33 @@ async function fetchRemoteFoods(
 
 export async function lookupPolishBarcode(
   barcode: string,
-  options?: { fetchImpl?: typeof fetch; now?: number; timeoutMs?: number; skipSqlite?: boolean },
+  options?: {
+    fetchImpl?: typeof fetch;
+    now?: number;
+    timeoutMs?: number;
+    skipSqlite?: boolean;
+    curatedClient?: Client;
+    skipCurated?: boolean;
+  },
 ): Promise<BarcodeLookupResponse> {
   const cleanCode = barcode.replace(/\D/g, "");
   if (cleanCode.length < 4) {
     return { barcode: cleanCode || barcode, item: null, remoteStatus: "skipped" };
+  }
+
+  // Highest precedence: Diana curated SQL overlay (cached in-process with short timeout).
+  const curatedClient = resolveCuratedClient(options);
+  if (curatedClient) {
+    const activeOverlay = await loadActiveCuratedFoodsCached(curatedClient);
+    const candidates = getBarcodeLookupCandidates(cleanCode);
+    for (const candidate of candidates) {
+      const match = activeOverlay.find(
+        (item) => item.barcode !== undefined && getBarcodeLookupCandidates(item.barcode).includes(candidate),
+      );
+      if (match) {
+        return { barcode: cleanCode, item: match, remoteStatus: "ok" };
+      }
+    }
   }
 
   // Primary source: exact EAN index lookup in local SQLite.

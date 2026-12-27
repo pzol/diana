@@ -5,7 +5,8 @@ const DEFAULT_STRICT_ORIGINS = ["http://localhost:8081", "http://127.0.0.1:8081"
 const CORS_HEADERS: Record<string, string> = {
   "Access-Control-Allow-Origin": "*",
   "Access-Control-Allow-Methods": "GET, POST, DELETE, OPTIONS",
-  "Access-Control-Allow-Headers": "Content-Type, Authorization, traceparent",
+  "Access-Control-Allow-Headers": "Content-Type, Authorization, traceparent, If-None-Match",
+  "Access-Control-Expose-Headers": "ETag",
 };
 
 function resolveAllowedOrigins(): string[] | "*" {
@@ -32,7 +33,8 @@ export function corsHeadersForRequest(request?: Request): Record<string, string>
   const origin = request?.headers.get("origin")?.trim();
   const base: Record<string, string> = {
     "Access-Control-Allow-Methods": "GET, POST, DELETE, OPTIONS",
-    "Access-Control-Allow-Headers": "Content-Type, Authorization, traceparent",
+    "Access-Control-Allow-Headers": "Content-Type, Authorization, traceparent, If-None-Match",
+    "Access-Control-Expose-Headers": "ETag",
     Vary: "Origin",
   };
   if (origin && allowed.includes(origin)) {

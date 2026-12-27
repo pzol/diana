@@ -15,6 +15,7 @@ import {
   type WeightEntry,
 } from "@diana/contracts";
 import { bindGoogleAccountAndCreateSession } from "./authDb";
+import { upsertCuratedFood } from "./curatedFoodsDb";
 import { handleMcpRpc, MCP_TOOLS } from "./mcpServer";
 import { applySyncPush, createSyncDbClient, ensureSyncSchema } from "./syncDb";
 
@@ -175,6 +176,52 @@ describe("Diana MCP server", () => {
     const content = (res?.result as { structuredContent: { count: number; items: Array<{ name: string }> } })
       .structuredContent;
     expect(content.count).toBeGreaterThan(0);
+  });
+
+  it("applies curated SQL overlay precedence and staple override suppression in MCP search_foods", async () => {
+    await upsertCuratedFood(client, {
+      id: "diana-pomelo-mcp",
+      name: "Pomelo MCP",
+      category: "Owoce",
+      per100g: { kcal: 38, protein: 0.8, fat: 0, carbs: 9.6 },
+    });
+    // Override bundled staple with a different name so searching the old staple name must suppress it
+    await upsertCuratedFood(client, {
+      id: "pl-pierogi-ruskie",
+      name: "Ruskie domowe",
+      category: "Dania gotowe",
+      per100g: { kcal: 170, protein: 6, fat: 5, carbs: 25 },
+    });
+
+    const pomeloRes = await handleMcpRpc(
+      client,
+      "sqlite",
+      {
+        jsonrpc: "2.0",
+        id: 8,
+        method: "tools/call",
+        params: { name: "search_foods", arguments: { query: "pomelo mcp", limit: 5 } },
+      },
+      fixedNow,
+    );
+    const pomeloContent = (pomeloRes?.result as { structuredContent: { items: Array<{ id: string; name: string }> } })
+      .structuredContent;
+    expect(pomeloContent.items[0]?.id).toBe("diana-pomelo-mcp");
+
+    const pierogiRes = await handleMcpRpc(
+      client,
+      "sqlite",
+      {
+        jsonrpc: "2.0",
+        id: 9,
+        method: "tools/call",
+        params: { name: "search_foods", arguments: { query: "pierogi", limit: 15 } },
+      },
+      fixedNow,
+    );
+    const pierogiContent = (pierogiRes?.result as { structuredContent: { items: Array<{ id: string; name: string }> } })
+      .structuredContent;
+    expect(pierogiContent.items.some((item) => item.id === "pl-pierogi-ruskie")).toBe(false);
   });
 
   it("blocks anonymous MCP access to Google-bound owners and pins session callers to their own ownerId", async () => {

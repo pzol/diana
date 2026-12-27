@@ -1,5 +1,7 @@
 import { beforeEach, describe, expect, it } from "vitest";
+import { upsertCuratedFood } from "./curatedFoodsDb";
 import { clearFoodCaches, lookupPolishBarcode, mapOffProductToFoodItem, searchPolishFoods } from "./openFoodFacts";
+import { createSyncDbClient } from "./syncDb";
 
 describe("Open Food Facts Poland adapter", () => {
   beforeEach(() => {
@@ -51,13 +53,13 @@ describe("Open Food Facts Poland adapter", () => {
       );
     };
 
-    const first = await searchPolishFoods("twarog", { fetchImpl: stubFetch, now: 1000 });
+    const first = await searchPolishFoods("twarog", { fetchImpl: stubFetch, now: 1000, skipCurated: true });
     expect(first.sources.remoteStatus).toBe("ok");
     expect(first.sources.localCount).toBeGreaterThanOrEqual(3);
     expect(first.items.some((i) => i.id === "off-5900512999999")).toBe(true);
     expect(calls).toBe(1);
 
-    const second = await searchPolishFoods("twarog", { fetchImpl: stubFetch, now: 2000 });
+    const second = await searchPolishFoods("twarog", { fetchImpl: stubFetch, now: 2000, skipCurated: true });
     expect(second.sources.remoteStatus).toBe("ok");
     expect(calls).toBe(1);
   });
@@ -66,7 +68,7 @@ describe("Open Food Facts Poland adapter", () => {
     const failingFetch: typeof fetch = async () => {
       throw new Error("network down");
     };
-    const res = await searchPolishFoods("pierogi", { fetchImpl: failingFetch });
+    const res = await searchPolishFoods("pierogi", { fetchImpl: failingFetch, skipCurated: true });
     expect(res.sources.remoteStatus).toBe("degraded");
     expect(res.items.some((i) => i.id === "pl-pierogi-ruskie")).toBe(true);
   });
@@ -94,12 +96,12 @@ describe("Open Food Facts Poland adapter", () => {
         { status: 200, headers: { "Content-Type": "application/json" } },
       );
     };
-    const first = await lookupPolishBarcode("5900512320105", { fetchImpl: stubFetch, now: 1000 });
+    const first = await lookupPolishBarcode("5900512320105", { fetchImpl: stubFetch, now: 1000, skipCurated: true });
     expect(first.item?.name).toBe("Serek wiejski");
     expect(first.remoteStatus).toBe("ok");
     expect(calls).toBe(1);
 
-    const second = await lookupPolishBarcode("5900512320105", { fetchImpl: stubFetch, now: 2000 });
+    const second = await lookupPolishBarcode("5900512320105", { fetchImpl: stubFetch, now: 2000, skipCurated: true });
     expect(second.item?.name).toBe("Serek wiejski");
     expect(calls).toBe(1);
   });
@@ -111,7 +113,7 @@ describe("Open Food Facts Poland adapter", () => {
         headers: { "Content-Type": "application/json" },
       });
 
-    const res = await lookupPolishBarcode("5905555", { fetchImpl: notFoundFetch, now: 1000 });
+    const res = await lookupPolishBarcode("5905555", { fetchImpl: notFoundFetch, now: 1000, skipCurated: true });
     expect(res.item).toBeNull();
     expect(res.remoteStatus).toBe("ok");
   });
@@ -142,12 +144,12 @@ describe("Open Food Facts Poland adapter", () => {
       {
         name: "searchPolishFoods",
         run: async (options: { fetchImpl: typeof fetch; now?: number; timeoutMs?: number }) =>
-          (await searchPolishFoods("skyr", options)).sources.remoteStatus,
+          (await searchPolishFoods("skyr", { ...options, skipCurated: true })).sources.remoteStatus,
       },
       {
         name: "lookupPolishBarcode",
         run: async (options: { fetchImpl: typeof fetch; now?: number; timeoutMs?: number }) =>
-          (await lookupPolishBarcode("5900512999999", options)).remoteStatus,
+          (await lookupPolishBarcode("5900512999999", { ...options, skipCurated: true })).remoteStatus,
       },
     ];
 
@@ -206,8 +208,8 @@ describe("Open Food Facts Poland adapter", () => {
     it("keeps each caller's own query and limit when a search is shared", async () => {
       const { state, fetchImpl, release } = deferredFetch();
       const pending = Promise.all([
-        searchPolishFoods("SKYR", { fetchImpl, limit: 1 }),
-        searchPolishFoods("skyr", { fetchImpl, limit: 25 }),
+        searchPolishFoods("SKYR", { fetchImpl, limit: 1, skipCurated: true }),
+        searchPolishFoods("skyr", { fetchImpl, limit: 25, skipCurated: true }),
       ]);
       release();
       const [narrow, wide] = await pending;
@@ -216,6 +218,164 @@ describe("Open Food Facts Poland adapter", () => {
       expect(narrow.items).toHaveLength(1);
       expect(wide.query).toBe("skyr");
       expect(wide.items.some((item) => item.id === "off-5900512999999")).toBe(true);
+    });
+  });
+
+  describe("curated_foods SQL overlay precedence", () => {
+    it("ranks curated foods ahead of staples and OFF hits and suppresses duplicate OFF items", async () => {
+      const client = createSyncDbClient(":memory:");
+      try {
+        await upsertCuratedFood(client, {
+          id: "diana-pomelo",
+          name: "Pomelo",
+          category: "Owoce",
+          barcode: "5900000111222",
+          per100g: { kcal: 38, protein: 0.8, fat: 0, carbs: 9.6 },
+        });
+        // Override an existing bundled staple by id
+        await upsertCuratedFood(client, {
+          id: "pl-pierogi-ruskie",
+          name: "Pierogi ruskie (curated)",
+          category: "Dania gotowe",
+          per100g: { kcal: 170, protein: 6, fat: 5, carbs: 25 },
+        });
+
+        const stubFetch: typeof fetch = async () =>
+          new Response(
+            JSON.stringify({
+              hits: [
+                {
+                  code: "5900000111222",
+                  product_name_pl: "Pomelo OFF duplicate",
+                  nutriments: { "energy-kcal_100g": 99, "proteins_100g": 1, "fat_100g": 1, "carbohydrates_100g": 20 },
+                },
+                {
+                  code: "5900000999888",
+                  product_name_pl: "Pomelo w syropie",
+                  nutriments: { "energy-kcal_100g": 75, "proteins_100g": 0.5, "fat_100g": 0, "carbohydrates_100g": 18 },
+                },
+              ],
+            }),
+            { status: 200, headers: { "Content-Type": "application/json" } },
+          );
+
+        const pomeloRes = await searchPolishFoods("pomelo", {
+          curatedClient: client,
+          fetchImpl: stubFetch,
+          now: 1000,
+        });
+        expect(pomeloRes.items[0]?.id).toBe("diana-pomelo");
+        expect(pomeloRes.items.some((i) => i.id === "off-5900000111222")).toBe(false);
+        expect(pomeloRes.items.some((i) => i.id === "off-5900000999888")).toBe(true);
+
+        const pierogiRes = await searchPolishFoods("pierogi", {
+          curatedClient: client,
+          fetchImpl: stubFetch,
+          now: 1000,
+        });
+        const pierogiMatches = pierogiRes.items.filter((i) => i.id === "pl-pierogi-ruskie");
+        expect(pierogiMatches).toHaveLength(1);
+        expect(pierogiMatches[0]?.name).toBe("Pierogi ruskie (curated)");
+      } finally {
+        client.close();
+      }
+    });
+
+    it("returns curated barcode hit before hitting live OFF", async () => {
+      const client = createSyncDbClient(":memory:");
+      try {
+        await upsertCuratedFood(client, {
+          id: "diana-skyr-fix",
+          name: "Skyr poprawiony",
+          barcode: "5900512320105",
+          per100g: { kcal: 64, protein: 12, fat: 0, carbs: 4.1 },
+        });
+
+        let fetchCalls = 0;
+        const stubFetch: typeof fetch = async () => {
+          fetchCalls += 1;
+          throw new Error("should not call OFF when curated barcode matches");
+        };
+
+        const res = await lookupPolishBarcode("5900512320105", {
+          curatedClient: client,
+          fetchImpl: stubFetch,
+          now: 1000,
+        });
+        expect(res.remoteStatus).toBe("ok");
+        expect(res.item?.id).toBe("diana-skyr-fix");
+        expect(fetchCalls).toBe(0);
+      } finally {
+        client.close();
+      }
+    });
+
+    it("suppresses overridden staple when renamed and searched under the old staple name", async () => {
+      const client = createSyncDbClient(":memory:");
+      try {
+        await upsertCuratedFood(client, {
+          id: "pl-pierogi-ruskie",
+          name: "Ruskie domowe",
+          category: "Dania gotowe",
+          per100g: { kcal: 170, protein: 6, fat: 5, carbs: 25 },
+        });
+
+        const emptyFetch: typeof fetch = async () =>
+          new Response(JSON.stringify({ hits: [] }), {
+            status: 200,
+            headers: { "Content-Type": "application/json" },
+          });
+
+        const res = await searchPolishFoods("pierogi", {
+          curatedClient: client,
+          fetchImpl: emptyFetch,
+          now: 1000,
+        });
+        expect(res.items.some((i) => i.id === "pl-pierogi-ruskie")).toBe(false);
+      } finally {
+        client.close();
+      }
+    });
+
+    it("suppresses bad OFF row by barcode even when searched under the old OFF name", async () => {
+      const client = createSyncDbClient(":memory:");
+      try {
+        await upsertCuratedFood(client, {
+          id: "diana-skyr-fix",
+          name: "Skyr waniliowy poprawiony",
+          barcode: "5900512320105",
+          per100g: { kcal: 70, protein: 11, fat: 0.2, carbs: 6 },
+        });
+
+        const stubFetch: typeof fetch = async () =>
+          new Response(
+            JSON.stringify({
+              hits: [
+                {
+                  code: "5900512320105",
+                  product_name_pl: "Błędny serek wiejski",
+                  nutriments: { "energy-kcal_100g": 500, "proteins_100g": 1, "fat_100g": 50, "carbohydrates_100g": 10 },
+                },
+                {
+                  code: "5900512320999",
+                  product_name_pl: "Serek wiejski inny",
+                  nutriments: { "energy-kcal_100g": 97, "proteins_100g": 11, "fat_100g": 5, "carbohydrates_100g": 2 },
+                },
+              ],
+            }),
+            { status: 200, headers: { "Content-Type": "application/json" } },
+          );
+
+        const res = await searchPolishFoods("serek wiejski", {
+          curatedClient: client,
+          fetchImpl: stubFetch,
+          now: 1000,
+        });
+        expect(res.items.some((i) => i.id === "off-5900512320105")).toBe(false);
+        expect(res.items.some((i) => i.id === "off-5900512320999")).toBe(true);
+      } finally {
+        client.close();
+      }
     });
   });
 });

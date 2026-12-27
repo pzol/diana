@@ -11,6 +11,7 @@ import {
   formatHour,
   formatKcal,
   kcalFromMacros,
+  mergeCuratedWithStaples,
   pickExtendedNutrients,
   POLISH_FOOD_STAPLES,
   resolveServing,
@@ -38,6 +39,7 @@ import {
 } from "@/features/shared/mealFormHelpers";
 import { fetchAiCredits } from "@/lib/aiFoodClient";
 import { useAuthSession } from "@/lib/auth/authStore";
+import { useCuratedFoodsOverlay } from "@/lib/curatedFoodsCache";
 import { lookupBarcodePolish, searchLocalPolishCatalog, searchRemotePolishFoods } from "@/lib/foodSearch";
 import { buildLoggedFoodCatalog, searchLoggedFoods } from "@/lib/historicFoods";
 import { getSyncApiUrl } from "@/lib/runtimeInfo";
@@ -493,6 +495,11 @@ export function AddFoodSheet() {
 function AddFoodSheetContent({ date, initialHour, initialOpenScanner }: AddFoodSheetContentProps) {
   const { state: logState } = useFoodLog();
   const { entries, recents, customFoods, onlineFoodDbEnabled } = logState;
+  const curatedOverlay = useCuratedFoodsOverlay();
+  const mergedPolishCatalog = useMemo(
+    () => mergeCuratedWithStaples(curatedOverlay.items, POLISH_FOOD_STAPLES),
+    [curatedOverlay.items],
+  );
   const authSession = useAuthSession();
   const st = useSt();
   const c = useColors();
@@ -694,10 +701,10 @@ function AddFoodSheetContent({ date, initialHour, initialOpenScanner }: AddFoodS
   const localCatalogHits = useMemo(() => {
     const recentIds = new Set(matchingRecents.map((r) => r.food.id));
     if (!trimmedQuery) {
-      return [...customFoods, ...POLISH_FOOD_STAPLES].filter((f) => !recentIds.has(f.id)).slice(0, 18);
+      return [...customFoods, ...mergedPolishCatalog].filter((f) => !recentIds.has(f.id)).slice(0, 18);
     }
     return searchLocalPolishCatalog(trimmedQuery, customFoods, 25).filter((f) => !recentIds.has(f.id));
-  }, [trimmedQuery, customFoods, matchingRecents]);
+  }, [trimmedQuery, customFoods, matchingRecents, mergedPolishCatalog]);
 
   useEffect(() => {
     localHitCountRef.current = matchingRecents.length + localCatalogHits.length;
@@ -722,11 +729,11 @@ function AddFoodSheetContent({ date, initialHour, initialOpenScanner }: AddFoodS
 
   const knownFoodsById = useMemo(() => {
     const map = new Map<string, FoodItem>();
-    for (const f of POLISH_FOOD_STAPLES) map.set(f.id, f);
+    for (const f of mergedPolishCatalog) map.set(f.id, f);
     for (const f of customFoods) map.set(f.id, f);
     for (const r of loggedFoodCatalog) map.set(r.food.id, r.food);
     return map;
-  }, [customFoods, loggedFoodCatalog]);
+  }, [mergedPolishCatalog, customFoods, loggedFoodCatalog]);
 
   const stageMealBundle = (bundle: FrequentMealBundle) => {
     const nextItems = bundle.items.map((snap) => snapshotToStagedItem(snap, knownFoodsById));
