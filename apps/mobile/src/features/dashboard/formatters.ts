@@ -1,4 +1,4 @@
-import { parseDateKey } from "@diana/contracts";
+import { parseDateKey, type DateKey } from "@diana/contracts";
 
 export function formatShortDate(dateKey: string): string {
   try {
@@ -9,6 +9,18 @@ export function formatShortDate(dateKey: string): string {
   } catch {
     return dateKey;
   }
+}
+
+export function formatWeekDateRange(startDate: DateKey, endDate: DateKey, includeYear = false): string {
+  const s = parseDateKey(startDate);
+  const e = parseDateKey(endDate);
+  const sMonth = s.toLocaleDateString("en-GB", { month: "short" });
+  const eMonth = e.toLocaleDateString("en-GB", { month: "short" });
+  const yearSuffix = includeYear ? ` ${e.getFullYear()}` : "";
+  if (sMonth === eMonth) {
+    return `${s.getDate()} – ${e.getDate()} ${eMonth}${yearSuffix}`;
+  }
+  return `${s.getDate()} ${sMonth} – ${e.getDate()} ${eMonth}${yearSuffix}`;
 }
 
 export function formatSignedKg(delta: number | null, decimals: 1 | 2 = 1): string {

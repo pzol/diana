@@ -3,6 +3,7 @@ import { ScrollView, View } from "react-native";
 import { router, useLocalSearchParams } from "expo-router";
 import {
   buildUpdatedGoalPlanFromCheckIn,
+  buildWeeklyReviewSummary,
   computeActivityWindowSummary,
   computeDailySeriesWithEma,
   computeDynamicTdee,
@@ -10,6 +11,8 @@ import {
   evaluateWeeklyCheckIn,
   findSevenDayReferencePoint,
   formatKcal,
+  getCompletedWeekRange,
+  getTargetsForDate,
   parseDateKey,
   shiftDateKey,
   type DateKey,
@@ -43,6 +46,8 @@ import { computeGoalPlanProgress, type GoalPlanProgressTone } from "./goalPlanPr
 import { WeeklyCheckInCard } from "./WeeklyCheckInCard";
 import { WeeklyCheckInSheet } from "./WeeklyCheckInSheet";
 import { WeeklyMacrosChart } from "./WeeklyMacrosChart";
+import { WeeklyReviewCard } from "./WeeklyReviewCard";
+import { WeeklyReviewSheet } from "./WeeklyReviewSheet";
 import { WeightTrendCard } from "./WeightTrendCard";
 
 const useSt = themedStyles((c) => ({
@@ -142,7 +147,31 @@ export function DashboardScreen() {
   const [checkInSheetOpen, setCheckInSheetOpen] = useState(false);
   const [prevDeepLinkActive, setPrevDeepLinkActive] = useState(false);
   const [prevCheckInDue, setPrevCheckInDue] = useState(false);
+  const [weeklyReviewOpen, setWeeklyReviewOpen] = useState(false);
+  const todayTargets = useMemo(() => getTargetsForDate(todayKey, state.targets), [todayKey, state.targets]);
   const todayTotals = useMemo(() => dayMacros({ entries: state.entries }, todayKey), [state.entries, todayKey]);
+  const latestCompletedWeek = useMemo(() => getCompletedWeekRange(todayKey, 0), [todayKey]);
+  const latestWeeklyReview = useMemo(
+    () =>
+      buildWeeklyReviewSummary({
+        entries: state.entries,
+        baseTargets: state.targets,
+        weekStartDate: latestCompletedWeek.startDate,
+        dayFlags: state.dayFlags,
+        weightEntries: state.weightEntries,
+        activityEntries: activity.entries,
+      }),
+    [
+      state.entries,
+      state.targets,
+      latestCompletedWeek.startDate,
+      state.dayFlags,
+      state.weightEntries,
+      activity.entries,
+    ],
+  );
+  const showWeeklyReviewBanner =
+    latestWeeklyReview.loggedDays >= 3 && state.lastDismissedReviewWeekKey !== latestCompletedWeek.weekKey;
   const weekTrend = useMemo(
     () => computeDailySeriesWithEma(state.entries, todayKey, 7, 7, state.dayFlags),
     [state.entries, todayKey, state.dayFlags],
@@ -160,7 +189,10 @@ export function DashboardScreen() {
       }),
     [state.entries, state.weightEntries, todayKey, state.goalPlan, state.dayFlags],
   );
-  const dynamicTargetKcal = dynamicTdee.status === "ready" ? dynamicTdee.suggestedTargetKcal : null;
+  const dynamicTargetKcal =
+    dynamicTdee.status === "ready" && dynamicTdee.suggestedTargetKcal !== null
+      ? Math.max(500, dynamicTdee.suggestedTargetKcal + (todayTargets.kcal - state.targets.kcal))
+      : null;
 
   const weeklyCheckIn = useMemo(
     () =>
@@ -328,6 +360,12 @@ export function DashboardScreen() {
         </View>
         <View style={{ flexDirection: "row", alignItems: "center", gap: space.xs }}>
           <IconButton
+            icon="history"
+            label="Open Weekly Review"
+            variant="surface"
+            onPress={() => setWeeklyReviewOpen(true)}
+          />
+          <IconButton
             icon="sparkle"
             label="What should I eat? Macro-gap finder"
             variant="surface"
@@ -352,8 +390,16 @@ export function DashboardScreen() {
         ) : null}
 
         <Tappable label="Open today's food log" onPress={() => openFoodLogFor(todayKey)}>
-          <MacroSummaryCard totals={todayTotals} targets={state.targets} dynamicTargetKcal={dynamicTargetKcal} />
+          <MacroSummaryCard totals={todayTotals} targets={todayTargets} dynamicTargetKcal={dynamicTargetKcal} />
         </Tappable>
+
+        {showWeeklyReviewBanner ? (
+          <WeeklyReviewCard
+            summary={latestWeeklyReview}
+            onOpen={() => setWeeklyReviewOpen(true)}
+            onDismiss={() => foodLogActions.dismissWeeklyReview(latestCompletedWeek.weekKey)}
+          />
+        ) : null}
 
         <WeightTrendCard
           weightEntries={state.weightEntries}
@@ -546,6 +592,7 @@ export function DashboardScreen() {
           entries={state.entries}
           endDateKey={todayKey}
           targetKcal={state.targets.kcal}
+          targets={state.targets}
           dayFlags={state.dayFlags}
           weekTrend={weekTrend}
           onSelectDate={openFoodLogFor}
@@ -561,7 +608,6 @@ export function DashboardScreen() {
       </ScrollView>
 
       <MacroGapSheet visible={macroGapOpen} date={todayKey} onClose={() => setMacroGapOpen(false)} />
-
       {weeklyCheckIn.status === "due" ? (
         <WeeklyCheckInSheet
           visible={checkInSheetOpen}
@@ -570,6 +616,19 @@ export function DashboardScreen() {
           onAccept={handleAcceptCheckIn}
           onKeep={handleKeepCheckIn}
           onSnooze={handleSnoozeCheckIn}
+        />
+      ) : null}
+
+      {weeklyReviewOpen ? (
+        <WeeklyReviewSheet
+          visible
+          onClose={() => setWeeklyReviewOpen(false)}
+          todayKey={todayKey}
+          entries={state.entries}
+          baseTargets={state.targets}
+          dayFlags={state.dayFlags}
+          weightEntries={state.weightEntries}
+          activityEntries={activity.entries}
         />
       ) : null}
     </Screen>

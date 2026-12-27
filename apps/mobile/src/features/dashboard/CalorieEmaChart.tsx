@@ -5,7 +5,9 @@ import {
   calorieAdherence,
   computeDailySeriesWithEma,
   formatKcal,
+  getTargetsForDate,
   parseDateKey,
+  type DailyTargets,
   type DailyTrendSummary,
   type DateKey,
   type DayLogFlag,
@@ -97,6 +99,7 @@ export function CalorieEmaChart({
   entries,
   endDateKey,
   targetKcal,
+  targets,
   dayFlags,
   weekTrend,
   onSelectDate,
@@ -104,6 +107,7 @@ export function CalorieEmaChart({
   entries: readonly FoodEntry[];
   endDateKey: DateKey;
   targetKcal: number;
+  targets?: DailyTargets;
   dayFlags?: Readonly<Record<string, DayLogFlag>>;
   /** Already-computed 7-day series for the same entries, end date and flags; reused by the 7D window. */
   weekTrend?: DailyTrendSummary;
@@ -243,7 +247,8 @@ export function CalorieEmaChart({
             const x = cx - barWidth / 2;
             const y = yFor(pt.kcal);
             const h = Math.max(0, PAD_TOP + plotH - y);
-            const adherence = calorieAdherence(pt.kcal, targetKcal);
+            const dayTargetKcal = targets ? getTargetsForDate(pt.dateKey, targets).kcal : targetKcal;
+            const adherence = calorieAdherence(pt.kcal, dayTargetKcal);
             const fill =
               adherence === "over"
                 ? c.danger

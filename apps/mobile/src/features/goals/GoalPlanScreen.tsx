@@ -2,27 +2,36 @@ import { useMemo, useState } from "react";
 import { Switch, View } from "react-native";
 import {
   ACTIVITY_LEVEL_META,
+  balanceCustomOffsets,
+  buildDayBudgetSchedule,
   calibrateActivityLevel,
   computeGoalPlan,
   DailyTargetsSchema,
   daysBetweenDateKeys,
   formatKcal,
+  getWeeklyTargetBreakdown,
   GOAL_PRIORITY_META,
   goalDirectionLabel,
   isValidCalendarDateKey,
   kcalFromMacros,
+  MIN_SAFE_SHIFTED_KCAL,
   resolveGoalPlanMacroMode,
   resolveGoalPlanStartDateKey,
   shiftDateKey,
   WEEKLY_CHECK_IN_WEEKDAYS,
+  ZERO_WEEKDAY_OFFSETS,
   type ActivityCalibrationResult,
   type ActivityLevel,
   type DailyTargets,
   type DateKey,
+  type DayBudgetMode,
+  type DayBudgetSchedule,
   type GoalMacroMode,
   type GoalPlan,
   type GoalPriority,
   type MacroPercents,
+  type WeekdayIndex,
+  type WeekdayOffsetsKcal,
 } from "@diana/contracts";
 import { track } from "@/features/analytics";
 import { SettingsSubscreen } from "@/features/settings/SettingsSubscreen";
@@ -62,6 +71,12 @@ const MACRO_MODES: readonly { id: GoalMacroMode; label: string }[] = [
 ];
 
 const PRIORITIES: readonly GoalPriority[] = ["high-protein", "balanced", "low-carb", "high-carb"];
+
+const BUDGET_MODES: readonly { id: DayBudgetMode; label: string }[] = [
+  { id: "even", label: "Even" },
+  { id: "higher-weekends", label: "Higher Weekends" },
+  { id: "custom", label: "Custom" },
+];
 
 const DEFAULT_PERCENTS: MacroPercents = { protein: 35, fat: 25, carbs: 40 };
 
@@ -213,6 +228,51 @@ const useSt = themedStyles((c) => ({
     borderRadius: radius.pill,
     backgroundColor: c.primarySoft,
   },
+  weekPreviewBars: {
+    flexDirection: "row",
+    alignItems: "flex-end",
+    gap: 4,
+    paddingTop: space.xs,
+  },
+  weekBarCol: {
+    flex: 1,
+    alignItems: "center",
+    gap: 4,
+    paddingVertical: 4,
+    borderRadius: radius.sm,
+    borderWidth: 1,
+    borderColor: "transparent",
+  },
+  weekBarColSelected: {
+    borderColor: c.primary,
+    backgroundColor: c.primarySoft,
+  },
+  weekBarTrack: {
+    width: "80%",
+    height: 44,
+    borderRadius: radius.xs,
+    backgroundColor: c.surfaceMuted,
+    justifyContent: "flex-end",
+    overflow: "hidden",
+  },
+  weekBarFill: {
+    width: "100%",
+    borderRadius: radius.xs,
+  },
+  customDayControls: {
+    flexDirection: "row",
+    alignItems: "center",
+    justifyContent: "space-between",
+    gap: space.xs,
+    padding: space.sm,
+    borderRadius: radius.md,
+    backgroundColor: c.surfaceMuted,
+  },
+  customStepGroup: {
+    flexDirection: "row",
+    alignItems: "center",
+    gap: space.xs,
+  },
 }));
 
 function GoalPlanForm({
@@ -237,11 +297,13 @@ function GoalPlanForm({
   onApply: (plan: GoalPlan) => void;
 }) {
   const st = useSt();
+  const c = useColors();
 
   const initialCurrentKg = existingPlan?.currentWeightKg ?? latestWeightKg ?? 80;
   const initialTargetKg = existingPlan?.targetWeightKg ?? Math.max(40, Math.round((initialCurrentKg - 5) * 10) / 10);
   const initialDate = existingPlan?.targetDate ?? shiftDateKey(todayKey, 84);
   const initialPercents = existingPlan?.macroPercents ?? DEFAULT_PERCENTS;
+  const initialSchedule = existingPlan?.plannedTargets.dayBudgetSchedule ?? currentTargets.dayBudgetSchedule;
 
   const [currentWeightInput, setCurrentWeightInput] = useState(() => initialCurrentKg.toFixed(1));
   const [targetWeightInput, setTargetWeightInput] = useState(() => initialTargetKg.toFixed(1));
@@ -251,6 +313,13 @@ function GoalPlanForm({
     existingPlan ? resolveGoalPlanMacroMode(existingPlan, currentTargets) : "preset",
   );
   const [priority, setPriority] = useState<GoalPriority>(() => existingPlan?.priority ?? "high-protein");
+  const [budgetMode, setBudgetMode] = useState<DayBudgetMode>(() => initialSchedule?.mode ?? "even");
+  const [customOffsets, setCustomOffsets] = useState<WeekdayOffsetsKcal>(() =>
+    initialSchedule?.dayOffsetsKcal
+      ? ([...initialSchedule.dayOffsetsKcal] as WeekdayOffsetsKcal)
+      : ([...ZERO_WEEKDAY_OFFSETS] as WeekdayOffsetsKcal),
+  );
+  const [selectedWeekday, setSelectedWeekday] = useState<WeekdayIndex>(5);
 
   const [proteinPctInput, setProteinPctInput] = useState(() => String(initialPercents.protein));
   const [fatPctInput, setFatPctInput] = useState(() => String(initialPercents.fat));
@@ -355,6 +424,42 @@ function GoalPlanForm({
       });
     }
   }
+
+  const baseTargetsForDistribution = previewPlan?.plannedTargets ?? currentTargets;
+  const activeSchedule: DayBudgetSchedule = buildDayBudgetSchedule(
+    budgetMode,
+    baseTargetsForDistribution,
+    budgetMode === "custom" ? customOffsets : undefined,
+  );
+  if (previewPlan) {
+    previewPlan = {
+      ...previewPlan,
+      plannedTargets: {
+        ...previewPlan.plannedTargets,
+        dayBudgetSchedule: activeSchedule,
+      },
+    };
+  }
+  const weeklyBreakdown = getWeeklyTargetBreakdown(baseTargetsForDistribution, activeSchedule);
+  const lowestShiftedDay = weeklyBreakdown.days.reduce(
+    (min, d) => (d.targets.kcal < min.targets.kcal ? d : min),
+    weeklyBreakdown.days[0]!,
+  );
+  const lowShiftedDayWarning =
+    lowestShiftedDay.targets.kcal < MIN_SAFE_SHIFTED_KCAL
+      ? `${lowestShiftedDay.shortLabel} drops to ${formatKcal(lowestShiftedDay.targets.kcal)} kcal (below ${formatKcal(MIN_SAFE_SHIFTED_KCAL)} kcal/day).`
+      : null;
+  const maxWeekBarKcal = Math.max(1, ...weeklyBreakdown.days.map((d) => d.targets.kcal));
+  const selectedDayPreview = weeklyBreakdown.days[selectedWeekday]!;
+
+  const adjustSelectedDayOffset = (deltaKcal: number) => {
+    const nextRaw = [...weeklyBreakdown.days.map((d) => d.offsetKcal)];
+    nextRaw[selectedWeekday] = (nextRaw[selectedWeekday] ?? 0) + deltaKcal;
+    const balanced = balanceCustomOffsets(baseTargetsForDistribution.kcal, nextRaw, selectedWeekday);
+    setBudgetMode("custom");
+    setCustomOffsets(balanced);
+    onDirty();
+  };
 
   let previewMacroPercents: MacroPercents | null = null;
   if (previewPlan) {
@@ -708,6 +813,100 @@ function GoalPlanForm({
                 Enter calories (500–10 000) and valid gram targets.
               </Text>
             ) : null}
+          </View>
+        ) : null}
+      </View>
+
+      <View style={st.divider} />
+
+      <View style={{ gap: space.sm }}>
+        <View style={st.rowBetween}>
+          <Heading level={3}>Weekly Distribution</Heading>
+          <Badge label={`${formatKcal(weeklyBreakdown.weeklyKcalTotal)} kcal / wk`} tone="primary" />
+        </View>
+
+        <View style={st.segmented}>
+          {BUDGET_MODES.map((m) => {
+            const active = budgetMode === m.id;
+            return (
+              <Tappable
+                key={m.id}
+                label={`Weekly calorie distribution ${m.label}`}
+                selected={active}
+                onPress={() => {
+                  setBudgetMode(m.id);
+                  if (m.id === "custom" && customOffsets.every((v) => v === 0)) {
+                    const seed = buildDayBudgetSchedule("higher-weekends", baseTargetsForDistribution);
+                    if (seed.dayOffsetsKcal) setCustomOffsets(seed.dayOffsetsKcal);
+                  }
+                  onDirty();
+                }}
+                style={[st.segmentBtn, active ? st.segmentBtnActive : null]}
+              >
+                <Text variant="caption" color={active ? "primary" : "textMuted"} numberOfLines={1}>
+                  {m.label}
+                </Text>
+              </Tappable>
+            );
+          })}
+        </View>
+
+        <View style={st.weekPreviewBars}>
+          {weeklyBreakdown.days.map((day) => {
+            const heightPct = Math.max(24, Math.round((day.targets.kcal / maxWeekBarKcal) * 100));
+            const isSelected = budgetMode === "custom" && day.weekdayIndex === selectedWeekday;
+            const barColor = day.offsetKcal > 0 ? c.primary : day.offsetKcal < 0 ? c.carbs : c.borderStrong;
+            return (
+              <Tappable
+                key={day.shortLabel}
+                label={`${day.shortLabel}: ${formatKcal(day.targets.kcal)} kcal`}
+                selected={isSelected}
+                disabled={budgetMode !== "custom"}
+                onPress={() => setSelectedWeekday(day.weekdayIndex)}
+                style={[st.weekBarCol, isSelected ? st.weekBarColSelected : null]}
+              >
+                <View style={st.weekBarTrack}>
+                  <View style={[st.weekBarFill, { height: `${heightPct}%`, backgroundColor: barColor }]} />
+                </View>
+                <Text variant="caption" color={isSelected ? "primary" : "textMuted"}>
+                  {day.tinyLabel}
+                </Text>
+                <Text variant="caption" color={day.offsetKcal !== 0 ? "text" : "textSubtle"} numberOfLines={1} tabular>
+                  {formatKcal(day.targets.kcal)}
+                </Text>
+              </Tappable>
+            );
+          })}
+        </View>
+
+        {budgetMode === "custom" ? (
+          <View style={st.customDayControls}>
+            <View>
+              <Text variant="smallStrong" tabular>
+                {selectedDayPreview.shortLabel}: {formatKcal(selectedDayPreview.targets.kcal)} kcal
+              </Text>
+              <Text variant="caption" color="textMuted" tabular>
+                P {selectedDayPreview.targets.protein}g · F {selectedDayPreview.targets.fat}g · C{" "}
+                {selectedDayPreview.targets.carbs}g
+              </Text>
+            </View>
+            <View style={st.customStepGroup}>
+              <Button title="−100" variant="outline" size="sm" onPress={() => adjustSelectedDayOffset(-100)} />
+              <Button title="+100" variant="outline" size="sm" onPress={() => adjustSelectedDayOffset(100)} />
+            </View>
+          </View>
+        ) : (
+          <Text variant="caption" color="textMuted" tabular>
+            {budgetMode === "higher-weekends"
+              ? `Mon–Thu −9% · Fri–Sun +12% · Protein anchored at ${baseTargetsForDistribution.protein}g/day`
+              : `Same target every day · Weekly budget locked at ${formatKcal(weeklyBreakdown.weeklyKcalTotal)} kcal`}
+          </Text>
+        )}
+        {lowShiftedDayWarning ? (
+          <View style={st.warningBox}>
+            <Text variant="caption" color="warning">
+              {lowShiftedDayWarning}
+            </Text>
           </View>
         ) : null}
       </View>

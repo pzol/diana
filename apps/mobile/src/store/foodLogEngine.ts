@@ -60,6 +60,7 @@ export type FoodLogState = {
   healthConnectLastSyncedAt?: string;
   liveActivityEnabled: boolean;
   weeklyCheckIn?: WeeklyCheckInPreferences;
+  lastDismissedReviewWeekKey?: DateKey;
 };
 
 type EntriesSlice = Pick<FoodLogState, "entries">;
@@ -1914,10 +1915,19 @@ export function setDayFlag(state: FoodLogState, date: DateKey, flag: DayLogFlag 
   };
 }
 
+export function dismissWeeklyReview(state: FoodLogState, weekKey: DateKey): FoodLogState {
+  if (state.lastDismissedReviewWeekKey === weekKey) return state;
+  return {
+    ...state,
+    lastDismissedReviewWeekKey: weekKey,
+  };
+}
+
 export function syncWeightToGoalPlan(state: FoodLogState, weightKg: number, todayKey: DateKey): FoodLogState {
   if (!state.goalPlan || !Number.isFinite(weightKg)) return state;
   const clamped = roundWeightKg(Math.max(30, Math.min(300, weightKg)));
   const macroMode = resolveGoalPlanMacroMode(state.goalPlan, state.targets);
+  const existingSchedule = state.targets.dayBudgetSchedule ?? state.goalPlan.plannedTargets.dayBudgetSchedule;
   const updatedPlan = computeGoalPlan({
     currentWeightKg: clamped,
     targetWeightKg: state.goalPlan.targetWeightKg,
@@ -1929,6 +1939,7 @@ export function syncWeightToGoalPlan(state: FoodLogState, weightKg: number, toda
     macroMode,
     ...(state.goalPlan.macroPercents ? { macroPercents: state.goalPlan.macroPercents } : {}),
     ...(macroMode === "custom" ? { customTargets: state.targets } : {}),
+    ...(existingSchedule ? { dayBudgetSchedule: existingSchedule } : {}),
   });
   return {
     ...state,

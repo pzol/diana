@@ -237,3 +237,21 @@ test("widget payload cache ignores updatedAt, separates channels and can be rese
   resetWidgetPayloadCache();
   assert.equal(isWidgetPayloadDelivered("widget", later), false);
 });
+
+test("computeWidgetSnapshot resolves shifted per-date targets from dayBudgetSchedule", () => {
+  const targets = {
+    kcal: 2100,
+    protein: 160,
+    fat: 70,
+    carbs: 208,
+    dayBudgetSchedule: { mode: "higher-weekends" as const },
+  };
+  // 2026-12-14 is Monday (-9% -> 1911 kcal), 2026-12-19 is Saturday (+12% -> 2352 kcal)
+  const monSnap = computeWidgetSnapshot({ entries: [], targets, dateKey: "2026-12-14" });
+  const satSnap = computeWidgetSnapshot({ entries: [], targets, dateKey: "2026-12-19" });
+
+  assert.equal(monSnap.kcalTarget, 1911);
+  assert.equal(monSnap.proteinTarget, 160);
+  assert.equal(satSnap.kcalTarget, 2352);
+  assert.equal(satSnap.proteinTarget, 160);
+});

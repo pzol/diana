@@ -31,6 +31,7 @@ import {
   dayPlannedMacros,
   deleteEntries,
   deleteSavedMeal,
+  dismissWeeklyReview,
   eatenMacros,
   entriesByHour,
   entriesForDate,
@@ -1172,5 +1173,28 @@ describe("foodLogEngine", () => {
         }),
       );
     });
+  });
+
+  test("syncWeightToGoalPlan preserves dayBudgetSchedule and dismissWeeklyReview tracks weekKey", () => {
+    const plan = computeGoalPlan({
+      currentWeightKg: 82,
+      targetWeightKg: 76,
+      targetDate: "2027-03-20",
+      todayKey: "2026-12-20",
+      priority: "high-protein",
+      activityLevel: "moderate",
+      dayBudgetSchedule: { mode: "higher-weekends" },
+    });
+    let state = applyGoalPlan(createInitialFoodLogState(), plan);
+    assert.deepEqual(state.targets.dayBudgetSchedule, { mode: "higher-weekends" });
+
+    state = syncWeightToGoalPlan(state, 80.5, "2026-12-27");
+    assert.deepEqual(state.targets.dayBudgetSchedule, { mode: "higher-weekends" });
+    assert.deepEqual(state.goalPlan?.plannedTargets.dayBudgetSchedule, { mode: "higher-weekends" });
+
+    state = dismissWeeklyReview(state, "2026-12-14");
+    assert.equal(state.lastDismissedReviewWeekKey, "2026-12-14");
+    // Idempotent for same weekKey
+    assert.equal(dismissWeeklyReview(state, "2026-12-14"), state);
   });
 });

@@ -4,6 +4,7 @@ import {
   type ActivityLevel,
   type DailyTargets,
   type DateKey,
+  type DayBudgetSchedule,
   type GoalMacroMode,
   type GoalPlan,
   type GoalPriority,
@@ -195,6 +196,7 @@ export function computeGoalPlan(input: {
   macroMode?: GoalMacroMode;
   macroPercents?: MacroPercents;
   customTargets?: DailyTargets;
+  dayBudgetSchedule?: DayBudgetSchedule;
   updatedAt?: string;
 }): GoalPlan {
   const currentWeightKg = Math.round(Math.max(30, Math.min(300, input.currentWeightKg)) * 10) / 10;
@@ -265,6 +267,13 @@ export function computeGoalPlan(input: {
     safetyNote = "Aggressive deficit (>1,000 kcal/day). Extending your target date makes adherence easier.";
   } else if (actualDailyDelta > 700) {
     safetyNote = "Fast surplus (>700 kcal/day). A slower gain reduces excess fat accumulation.";
+  }
+
+  if (input.dayBudgetSchedule) {
+    plannedTargets = {
+      ...plannedTargets,
+      dayBudgetSchedule: input.dayBudgetSchedule,
+    };
   }
 
   return {

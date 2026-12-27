@@ -1825,4 +1825,39 @@ describe("SyncEngine.resetForAccountDeletion", () => {
     await engine.resetForAccountDeletion();
     assert.equal(base.data.get(OWNER_ID_KEY), engine.getOwnerId());
   });
+
+  it("diffs and pulls daily_targets.dayBudgetSchedule round-trip cleanly", () => {
+    const prev = createInitialFoodLogState();
+    const next: FoodLogState = {
+      ...prev,
+      targets: {
+        ...prev.targets,
+        dayBudgetSchedule: {
+          mode: "custom",
+          dayOffsetsKcal: [-150, -150, -150, -150, 200, 200, 200],
+        },
+      },
+    };
+
+    const records = diffFoodLogState(prev, next, "owner-1", "2026-12-27T12:00:00.000Z", makeCounterId("sched"));
+    const targetRec = records.find((r) => r.entityType === "daily_targets");
+    assert.ok(targetRec && targetRec.op === "upsert" && targetRec.payload);
+
+    const serverRec: SyncServerRecord = {
+      ownerId: "owner-1",
+      entityType: "daily_targets",
+      recordId: targetRec.recordId,
+      op: "upsert",
+      dateKey: null,
+      payload: targetRec.payload,
+      clientUpdatedAt: targetRec.updatedAt,
+      serverSeq: 1,
+      deviceId: "dev-2",
+      updatedAt: targetRec.updatedAt,
+    };
+
+    const pulled = applyServerSyncRecords(createInitialFoodLogState(), [serverRec]);
+    assert.equal(pulled.appliedCount, 1);
+    assert.deepEqual(pulled.state.targets.dayBudgetSchedule, next.targets.dayBudgetSchedule);
+  });
 });

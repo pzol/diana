@@ -1,7 +1,7 @@
 ---
 id: 0110-mobile-weekly-review-and-day-budgets
 title: Weekly Review summary and Day-of-Week Calorie Shifting
-status: spec
+status: built
 created: 2026-12-27
 updated: 2026-12-27
 owner: pzol
@@ -67,15 +67,38 @@ Related specs: [0107-mobile-meal-nutri-score.md](./0107-mobile-meal-nutri-score.
 
 - **No native rebuild or backend schema migration:** Day-of-week schedule fields are optional and backward-compatible on `GoalPlan` / `DailyTargets` (existing sync records without a schedule default to `even`), and Weekly Review is computed on-device from local SQLite / store data.
 - **Cross-surface target plumbing:** Updating Food Log, Macro Compliance, Calendar, What Should I Eat?, Live Activity, and Home Widgets to call `getTargetsForDate(...)` touches several UI consumers, mitigated by centralizing the resolver in `@diana/contracts`.
+- **Widget midnight rollover:** Home Widgets and Live Activity refresh shifted day targets on the next app open (matching the no-native-rebuild scope; no background midnight timeline extension is added).
 
 ## Requirements
 
-_To be written in Stage 2 (`build`)._
+1. **Day-of-Week Calorie Shifting (`@diana/contracts`):**
+   - `DayBudgetScheduleSchema` (`mode: "even" | "higher-weekends" | "custom"`, optional 7-element integer `dayOffsetsKcal` for Mon–Sun) is an optional, backward-compatible field on `DailyTargetsSchema` so existing local storage, SQLite metadata, and cloud sync (`daily_targets` / `goal_plan`) work with zero backend migration.
+   - `buildDayBudgetSchedule(mode, baseTargets, customOffsets?)` guarantees exact weekly calorie invariance (`sum(Mon..Sun) === 7 * baseTargets.kcal`) across all modes, with `higher-weekends` applying Fri–Sun `+12%` and Mon–Thu `−9%` (whole-calorie rounded to exact weekly sum).
+   - `getTargetsForDate(dateKey, baseTargets, schedule?)` returns `{ kcal, protein, fat, carbs }` for that calendar weekday with protein anchored at `baseTargets.protein` and the calorie delta distributed proportionally across fat and carbs (clamped to safe floors).
+2. **Weekly Review Summary (`@diana/contracts`):**
+   - `getCompletedWeekRange(todayKey, weekOffset = 0)` returns the Mon–Sun `DateKey[]` window for the previous completed week (`weekOffset = 0`) and earlier weeks (`weekOffset > 0`).
+   - `buildWeeklyReviewSummary(input)` computes logged consistency (complete days out of 7 excluding `partial`, counting `fasting` separately), total eaten kcal vs. 7-day weekly budget, overall P/F/C gram-percentage compliance and best-compliance day against per-date targets, 7d EMA weight trend delta (when weigh-ins exist), average steps / active burn (when `DailyActivityEntry[]` exists), top 3 protein sources by total grams, and one plain-English adherence-neutral highlight.
+3. **Cross-Surface Target Plumbing & Store (`apps/mobile`):**
+   - `FoodLogState` persists `targets.dayBudgetSchedule` (defaulting to `even`) and local `lastDismissedReviewWeekKey`.
+   - Food Log header & day scrollbar, **What Should I Eat?** (`macroGapFinder.ts`), **Macro Compliance** (`computeMacroCompliance` / `WeeklyMacrosChart`), **Calorie Calendar**, **Live Activity**, and **Home Screen Widgets** (`widgetSnapshot.ts`) all resolve per-date targets via `getTargetsForDate`.
+4. **Mobile UI (`apps/mobile`):**
+   - **Goal Plan & Macros** includes a compact **Weekly Distribution** card (`Even` / `Higher Weekends` / `Custom`) with a 7-bar Mon–Sun preview and live locked weekly calorie total.
+   - **Dashboard** displays a dismissible **Your Week in Review** card (`WeeklyReviewCard`) on Mondays / first open of a new week when at least 3 complete days were logged in the prior week, plus a compact button to open **Weekly Review** (`WeeklyReviewSheet`) anytime with previous/next week navigation.
 
 ## Implementation plan
 
-_To be written in Stage 2 (`build`)._
+- [x] **Slice 1 — Contracts schemas, day-budget math, and weekly review builder**
+  - Files: `packages/contracts/src/schemas.ts`, `packages/contracts/src/dayBudgets.ts`, `packages/contracts/src/dayBudgets.test.ts`, `packages/contracts/src/weeklyReview.ts`, `packages/contracts/src/weeklyReview.test.ts`, `packages/contracts/src/analytics.ts`, `packages/contracts/src/index.ts`
+  - Interfaces: `DayBudgetModeSchema`, `WeekdayOffsetsKcalSchema`, `DayBudgetScheduleSchema`, `DailyTargets.dayBudgetSchedule`, `buildDayBudgetSchedule`, `balanceCustomOffsets`, `getTargetsForDate`, `getWeeklyTargetBreakdown`, `getCompletedWeekRange`, `buildWeeklyReviewSummary`, per-date target resolution in `computeMacroCompliance`
+- [x] **Slice 2 — Mobile store persistence and cross-surface per-date target plumbing**
+  - Files: `apps/mobile/src/store/foodLogEngine.ts`, `apps/mobile/src/store/foodLogStore.ts`, `apps/mobile/src/store/foodLogSqliteCore.ts`, `apps/mobile/src/store/macroGapFinder.ts`, `apps/mobile/src/lib/widgetSnapshot.ts`, `apps/mobile/src/features/timeline/TimelineScreen.tsx`, `apps/mobile/src/features/timeline/DayScrollbar.tsx`, `apps/mobile/src/features/calendar/CalendarScreen.tsx`, `apps/mobile/src/features/dashboard/WeeklyMacrosChart.tsx`, `apps/mobile/src/features/dashboard/DashboardScreen.tsx`
+  - Interfaces: `FoodLogState.lastDismissedReviewWeekKey`, `dismissWeeklyReview`, `foodLogActions.dismissWeeklyReview`, `getTargetsForDate` wired into Food Log, DayScrollbar, MacroGapFinder, Macro Compliance, Calendar, Dashboard, and Widget/Live Activity snapshot
+- [x] **Slice 3 — Weekly Distribution UI in Goal Plan and Weekly Review Card & Sheet**
+  - Files: `apps/mobile/src/features/goals/GoalPlanScreen.tsx`, `apps/mobile/src/features/dashboard/WeeklyReviewCard.tsx`, `apps/mobile/src/features/dashboard/WeeklyReviewSheet.tsx`, `apps/mobile/src/features/dashboard/DashboardScreen.tsx`
+  - Interfaces: Weekly Distribution selector (`Even` / `Higher Weekends` / `Custom` with 7-bar Mon–Sun preview and weekly budget lock), `WeeklyReviewCard`, `WeeklyReviewSheet` with prev/next week navigation, auto-show & dismissal on Dashboard
 
 ## Shipped
 
-_To be filled in Stage 4 (`built`)._
+- Added backward-compatible `DayBudgetScheduleSchema` (`even`, `higher-weekends`, `custom` locked to `7 × baseKcal` with protein-anchored macro scaling and 1,200 kcal floor clamping) in `packages/contracts/src/dayBudgets.ts`, plus `buildWeeklyReviewSummary` (counted-day calorie balance, macro compliance, 7d EMA weight trend, steps, top 3 protein sources, and adherence-neutral highlights) in `packages/contracts/src/weeklyReview.ts` with unit and property tests.
+- Wired per-date targets via `getTargetsForDate` consistently across `computeMacroCompliance`, Food Log, What Should I Eat?, Macro Compliance charts, Dashboard `CalorieEmaChart` & today summary, Calorie Calendar, Home Widgets / Live Activity, and MCP `get_day_summary`.
+- Added the **Weekly Distribution** card in `GoalPlanScreen.tsx` and the dismissible **Your Week in Review** card + browsable `WeeklyReviewSheet.tsx` on `DashboardScreen.tsx`.

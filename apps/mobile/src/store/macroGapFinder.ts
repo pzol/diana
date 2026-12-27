@@ -2,6 +2,7 @@ import {
   ceilMacro,
   computeEntryNutrition,
   computeTotalGrams,
+  getTargetsForDate,
   POLISH_FOOD_STAPLES,
   resolveServing,
   roundKcal,
@@ -218,12 +219,13 @@ export function findMacroGapSuggestions(input: {
   const usedFat = eaten.fat + planned.fat;
   const usedCarbs = eaten.carbs + planned.carbs;
 
-  const rawRemainingKcal = roundKcal(state.targets.kcal - usedKcal);
+  const dayTargets = getTargetsForDate(date, state.targets);
+  const rawRemainingKcal = roundKcal(dayTargets.kcal - usedKcal);
   const remaining: MacroGapRemaining = {
     kcal: Math.max(0, rawRemainingKcal),
-    protein: Math.max(0, ceilMacro(state.targets.protein - usedProtein)),
-    fat: Math.max(0, ceilMacro(state.targets.fat - usedFat)),
-    carbs: Math.max(0, ceilMacro(state.targets.carbs - usedCarbs)),
+    protein: Math.max(0, ceilMacro(dayTargets.protein - usedProtein)),
+    fat: Math.max(0, ceilMacro(dayTargets.fat - usedFat)),
+    carbs: Math.max(0, ceilMacro(dayTargets.carbs - usedCarbs)),
   };
 
   const overKcal = rawRemainingKcal <= OVER_KCAL_THRESHOLD;

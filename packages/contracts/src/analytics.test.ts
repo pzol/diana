@@ -107,6 +107,34 @@ describe("7d and 30d macro compliance", () => {
     assert.equal(comp.overallCompliancePct, 100);
   });
 
+  test("computeMacroCompliance accumulates per-day shifted targets when dayBudgetSchedule is active (M1)", () => {
+    const shiftedTargets = {
+      kcal: 2100,
+      protein: 160,
+      fat: 70,
+      carbs: 208,
+      dayBudgetSchedule: { mode: "higher-weekends" as const },
+    };
+    // 2026-12-18 (Fri), 2026-12-19 (Sat), 2026-12-20 (Sun) -> shifted targets are 2352 kcal, 160P, 82F, 244C
+    const entries: FoodEntry[] = [
+      makeEntry("2026-12-18", 2352, 160, 82, 244),
+      makeEntry("2026-12-19", 2352, 160, 82, 244),
+      makeEntry("2026-12-20", 2352, 160, 82, 244),
+    ];
+
+    const comp = computeMacroCompliance(entries, shiftedTargets, "2026-12-20", 7);
+    assert.equal(comp.loggedDays, 3);
+    assert.equal(comp.kcal.target, 2352);
+    assert.equal(comp.kcal.avgPctOfTarget, 100);
+    assert.equal(comp.kcal.compliancePct, 100);
+    assert.equal(comp.protein.avgPctOfTarget, 100);
+    assert.equal(comp.fat.target, 82);
+    assert.equal(comp.fat.avgPctOfTarget, 100);
+    assert.equal(comp.carbs.target, 244);
+    assert.equal(comp.carbs.avgPctOfTarget, 100);
+    assert.equal(comp.overallCompliancePct, 100);
+  });
+
   test("property: compliance percentages are always integers within [0, 100]", () => {
     fc.assert(
       fc.property(
