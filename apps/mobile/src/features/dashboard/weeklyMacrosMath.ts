@@ -1,10 +1,12 @@
 import {
+  MACRO_COMPLIANCE_BOUNDS,
   evaluateMacroComplianceStatus,
   shiftDateKey,
   type ComplianceStatus,
   type DailyTargets,
   type DailyTrendPoint,
   type DateKey,
+  type MacroMetricCompliance,
 } from "@diana/contracts";
 
 export type MacroKind = "protein" | "fat" | "carbs";
@@ -148,17 +150,60 @@ export function complianceTone(pct: number, denom: number): ComplianceTone {
   return "danger";
 }
 
+const MACRO_KINDS: readonly MacroKind[] = ["protein", "fat", "carbs"];
+const GRAM_WARNING_TOLERANCE_PCT = 15;
+
 /**
- * Overall P / F / C compliance percentage matching the 3 macro rows displayed in the card.
+ * Semantic tone for a per-macro cumulative gram percentage pill evaluated against
+ * `MACRO_COMPLIANCE_BOUNDS` (green inside band, amber within 15pp, red beyond 15pp).
  */
-export function computePfcOverallCompliancePct(
-  proteinHits: number,
-  fatHits: number,
-  carbsHits: number,
-  denom: number,
-): number {
-  if (denom <= 0) return 0;
-  return Math.round(((proteinHits + fatHits + carbsHits) / (3 * denom)) * 100);
+export function macroGramComplianceTone(
+  kind: MacroKind,
+  pctOfTarget: number,
+  loggedDays: number,
+  target: number,
+): ComplianceTone {
+  if (loggedDays <= 0 || target <= 0) return "neutral";
+  const bounds = MACRO_COMPLIANCE_BOUNDS[kind];
+  const minPct = Math.round(bounds.minRatio * 100);
+  const maxPct = bounds.maxRatio !== null ? Math.round(bounds.maxRatio * 100) : Infinity;
+  if (pctOfTarget >= minPct && pctOfTarget <= maxPct) {
+    return "success";
+  }
+  const distance = pctOfTarget < minPct ? minPct - pctOfTarget : pctOfTarget - maxPct;
+  return distance <= GRAM_WARNING_TOLERANCE_PCT ? "warning" : "danger";
+}
+
+/**
+ * Per-macro gram adherence score in `[0, 1]`.
+ * Protein is floor-only (exceeding target is 100% adherent); fat and carbs are symmetric around 100%.
+ */
+export function computeMacroGramAdherence(kind: MacroKind, pctOfTarget: number): number {
+  const ratio = Math.max(0, pctOfTarget) / 100;
+  if (kind === "protein") return Math.min(1, ratio);
+  return Math.max(0, 1 - Math.abs(ratio - 1));
+}
+
+/**
+ * Overall P / F / C cumulative gram compliance percentage across active macro targets (`target > 0`).
+ * Returns `null` when there are no logged days or no active targets.
+ */
+export function computePfcOverallGramCompliancePct(
+  metrics: Readonly<Record<MacroKind, Pick<MacroMetricCompliance, "avgPctOfTarget" | "target">>>,
+  loggedDays: number,
+): number | null {
+  if (loggedDays <= 0) return null;
+  let sumAdherence = 0;
+  let activeCount = 0;
+  for (const kind of MACRO_KINDS) {
+    const metric = metrics[kind];
+    if (metric.target > 0) {
+      sumAdherence += computeMacroGramAdherence(kind, metric.avgPctOfTarget);
+      activeCount += 1;
+    }
+  }
+  if (activeCount === 0) return null;
+  return Math.round((sumAdherence / activeCount) * 100);
 }
 
 /**

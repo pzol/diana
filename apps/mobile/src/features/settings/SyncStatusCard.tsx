@@ -1,12 +1,17 @@
 import { useEffect, useRef, useState } from "react";
 import { Platform, View } from "react-native";
+import * as AppleAuthentication from "expo-apple-authentication";
 import * as Google from "expo-auth-session/providers/google";
+import * as Crypto from "expo-crypto";
 import * as WebBrowser from "expo-web-browser";
 import type { AuthUser } from "@diana/contracts";
 import {
+  exchangeAppleIdentityToken,
   exchangeGoogleIdToken,
+  formatAppleFullName,
+  getAuthDisplayLabel,
   getGoogleAuthClientIds,
-  signOutGoogleAccount,
+  signOutAccount,
   useAuthSession,
   type GoogleAuthClientIds,
 } from "@/lib/auth/authStore";
@@ -18,7 +23,7 @@ import {
   useSyncStatus,
 } from "@/lib/sync/syncClient";
 import { applyPulledSyncRecords, getFoodLogStateSnapshot } from "@/store/foodLogStore";
-import { Badge, Button, Card, Heading, Text, themedStyles, radius, space, type BadgeTone } from "@/ui";
+import { Badge, Button, Card, Heading, Text, themedStyles, radius, space, useScheme, type BadgeTone } from "@/ui";
 import { DeleteAccountSheet } from "./DeleteAccountSheet";
 
 WebBrowser.maybeCompleteAuthSession();
@@ -59,6 +64,13 @@ const useSt = themedStyles((c) => ({
   accountDivider: {
     height: 1,
     backgroundColor: c.border,
+  },
+  signInButtons: {
+    gap: space.sm,
+  },
+  appleButton: {
+    width: "100%",
+    height: 44,
   },
   statsRow: {
     flexDirection: "row",
@@ -127,14 +139,128 @@ function hasConfiguredClientId(clientIds: GoogleAuthClientIds): boolean {
   return Boolean(clientIds.webClientId);
 }
 
+function isAppleCancelError(err: unknown): boolean {
+  return (
+    typeof err === "object" &&
+    err !== null &&
+    "code" in err &&
+    (err as { code?: unknown }).code === "ERR_REQUEST_CANCELED"
+  );
+}
+
+function AppleSignInButton({
+  disabled,
+  mode = "signin",
+  onSuccess,
+  onError,
+}: {
+  disabled: boolean;
+  mode?: "signin" | "link";
+  onSuccess: (user: AuthUser) => void;
+  onError: (message: string) => void;
+}) {
+  const st = useSt();
+  const scheme = useScheme();
+  const [exchanging, setExchanging] = useState(false);
+  const mountedRef = useRef(true);
+
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+    };
+  }, []);
+
+  const handlePress = async () => {
+    if (disabled || exchanging) return;
+    onError("");
+    setExchanging(true);
+    try {
+      const randomBytes = await Crypto.getRandomBytesAsync(32);
+      const rawNonce = Array.from(randomBytes, (b) => b.toString(16).padStart(2, "0")).join("");
+      const hashedNonce = await Crypto.digestStringAsync(Crypto.CryptoDigestAlgorithm.SHA256, rawNonce);
+
+      const credential = await AppleAuthentication.signInAsync({
+        requestedScopes: [
+          AppleAuthentication.AppleAuthenticationScope.FULL_NAME,
+          AppleAuthentication.AppleAuthenticationScope.EMAIL,
+        ],
+        nonce: hashedNonce,
+      });
+
+      if (!credential.identityToken) {
+        if (mountedRef.current) {
+          onError("Apple sign-in did not return an identity token.");
+        }
+        return;
+      }
+
+      const user = await exchangeAppleIdentityToken({
+        identityToken: credential.identityToken,
+        rawNonce,
+        fullName: formatAppleFullName(credential.fullName),
+      });
+
+      if (mountedRef.current) {
+        onSuccess(user);
+      }
+    } catch (err: unknown) {
+      if (isAppleCancelError(err)) {
+        return;
+      }
+      if (mountedRef.current) {
+        onError(err instanceof Error ? err.message : "Apple sign-in failed.");
+      }
+    } finally {
+      if (mountedRef.current) {
+        setExchanging(false);
+      }
+    }
+  };
+
+  const isDisabled = disabled || exchanging;
+
+  if (mode === "link") {
+    return (
+      <Button
+        title="Link Apple account"
+        variant="secondary"
+        size="sm"
+        loading={exchanging}
+        disabled={isDisabled}
+        onPress={() => void handlePress()}
+      />
+    );
+  }
+
+  return (
+    <AppleAuthentication.AppleAuthenticationButton
+      buttonType={AppleAuthentication.AppleAuthenticationButtonType.SIGN_IN}
+      buttonStyle={
+        scheme === "dark"
+          ? AppleAuthentication.AppleAuthenticationButtonStyle.WHITE
+          : AppleAuthentication.AppleAuthenticationButtonStyle.BLACK
+      }
+      cornerRadius={radius.md}
+      pointerEvents={isDisabled ? "none" : "auto"}
+      style={[st.appleButton, isDisabled ? { opacity: 0.6 } : null]}
+      onPress={() => void handlePress()}
+    />
+  );
+}
+
 function GoogleSignInButton({
   clientIds,
   disabled,
+  title = "Sign in with Google",
+  variant = "primary",
   onSuccess,
   onError,
 }: {
   clientIds: GoogleAuthClientIds;
   disabled: boolean;
+  title?: string;
+  variant?: "primary" | "secondary";
   onSuccess: (user: AuthUser) => void;
   onError: (message: string) => void;
 }) {
@@ -215,8 +341,8 @@ function GoogleSignInButton({
 
   return (
     <Button
-      title="Sign in with Google"
-      variant="primary"
+      title={title}
+      variant={variant}
       size="sm"
       loading={exchanging}
       disabled={disabled || !request || exchanging}
@@ -232,6 +358,7 @@ export function SyncStatusCard() {
   const clientIds = getGoogleAuthClientIds();
   const canSignInWithGoogle = hasConfiguredClientId(clientIds);
 
+  const [appleSignInAvailable, setAppleSignInAvailable] = useState(false);
   const [busyAction, setBusyAction] = useState<"sync" | "restore" | "backfill" | "signout" | null>(null);
   const [authNotice, setAuthNotice] = useState<string | null>(null);
   const [authError, setAuthError] = useState<string | null>(null);
@@ -242,6 +369,25 @@ export function SyncStatusCard() {
     mountedRef.current = true;
     return () => {
       mountedRef.current = false;
+    };
+  }, []);
+
+  useEffect(() => {
+    if (Platform.OS !== "ios") return;
+    let active = true;
+    void AppleAuthentication.isAvailableAsync()
+      .then((available) => {
+        if (active && mountedRef.current) {
+          setAppleSignInAvailable(available);
+        }
+      })
+      .catch(() => {
+        if (active && mountedRef.current) {
+          setAppleSignInAvailable(false);
+        }
+      });
+    return () => {
+      active = false;
     };
   }, []);
 
@@ -302,7 +448,7 @@ export function SyncStatusCard() {
     setAuthError(null);
     setAuthNotice(null);
     try {
-      await signOutGoogleAccount();
+      await signOutAccount();
     } catch (err) {
       if (mountedRef.current) {
         setAuthError(err instanceof Error ? err.message : "Failed to sign out.");
@@ -312,9 +458,14 @@ export function SyncStatusCard() {
     }
   };
 
-  const handleAuthSuccess = (user: AuthUser) => {
+  const handleAuthSuccess = (user: AuthUser, linkedProvider?: "apple" | "google") => {
     setAuthError(null);
-    setAuthNotice(`Bound ownerId to ${user.email}`);
+    if (linkedProvider) {
+      const providerLabel = linkedProvider === "apple" ? "Apple" : "Google";
+      setAuthNotice(`Linked ${providerLabel} account (${getAuthDisplayLabel(user)})`);
+      return;
+    }
+    setAuthNotice(`Bound ownerId to ${getAuthDisplayLabel(user)}`);
   };
 
   const handleAuthError = (message: string) => {
@@ -329,6 +480,13 @@ export function SyncStatusCard() {
   };
 
   const isBusy = busyAction !== null || status.flushing || status.pulling;
+
+  const signedInBadgeLabel = auth.user
+    ? `${auth.user.provider === "apple" ? "Apple" : "Google"} · ${getAuthDisplayLabel(auth.user)}`
+    : null;
+  const signedInSecondaryLine = auth.user
+    ? (auth.user.email ?? (auth.user.name ? undefined : getAuthDisplayLabel(auth.user)))
+    : undefined;
 
   return (
     <Card style={st.card}>
@@ -345,10 +503,10 @@ export function SyncStatusCard() {
       <View style={st.accountBox}>
         <View style={st.accountHeader}>
           <Text variant="caption" color="textMuted">
-            GOOGLE ACCOUNT
+            ACCOUNT
           </Text>
-          {auth.user ? (
-            <Badge label={`Bound · ${auth.user.email}`} tone="success" />
+          {signedInBadgeLabel ? (
+            <Badge label={signedInBadgeLabel} tone="success" />
           ) : (
             <Badge label={auth.loading ? "Checking…" : "Not signed in"} tone="neutral" />
           )}
@@ -362,54 +520,87 @@ export function SyncStatusCard() {
                   {auth.user.name}
                 </Text>
               ) : null}
-              <Text variant="small" color="textMuted" numberOfLines={1}>
-                {auth.user.email}
-              </Text>
+              {signedInSecondaryLine ? (
+                <Text variant="small" color="textMuted" numberOfLines={1}>
+                  {signedInSecondaryLine}
+                </Text>
+              ) : null}
             </View>
-            <View style={st.accountActions}>
-              <Button
-                title="Sign out"
-                variant="outline"
-                size="sm"
-                loading={busyAction === "signout"}
-                disabled={busyAction !== null}
-                style={{ flex: 1 }}
-                onPress={() => void handleSignOut()}
-              />
-              <Button
-                title="Delete Account"
-                icon="trash"
-                variant="danger"
-                size="sm"
-                disabled={busyAction !== null}
-                style={{ flex: 1 }}
-                onPress={() => {
-                  setAuthError(null);
-                  setDeleteSheetOpen(true);
-                }}
-              />
+            <View style={st.signInButtons}>
+              {auth.user.provider === "google" && Platform.OS === "ios" && appleSignInAvailable ? (
+                <AppleSignInButton
+                  mode="link"
+                  disabled={busyAction !== null}
+                  onSuccess={(user) => handleAuthSuccess(user, "apple")}
+                  onError={handleAuthError}
+                />
+              ) : null}
+              {auth.user.provider === "apple" && canSignInWithGoogle ? (
+                <GoogleSignInButton
+                  clientIds={clientIds}
+                  title="Link Google account"
+                  variant="secondary"
+                  disabled={busyAction !== null}
+                  onSuccess={(user) => handleAuthSuccess(user, "google")}
+                  onError={handleAuthError}
+                />
+              ) : null}
+              <View style={st.accountActions}>
+                <Button
+                  title="Sign out"
+                  variant="outline"
+                  size="sm"
+                  loading={busyAction === "signout"}
+                  disabled={busyAction !== null}
+                  style={{ flex: 1 }}
+                  onPress={() => void handleSignOut()}
+                />
+                <Button
+                  title="Delete Account"
+                  icon="trash"
+                  variant="danger"
+                  size="sm"
+                  disabled={busyAction !== null}
+                  style={{ flex: 1 }}
+                  onPress={() => {
+                    setAuthError(null);
+                    setDeleteSheetOpen(true);
+                  }}
+                />
+              </View>
             </View>
           </>
         ) : (
           <>
             <Text variant="small" color="textMuted">
-              Sign in with Google to bind this device&apos;s Owner ID and sync the same history across devices.
+              {appleSignInAvailable
+                ? "Sign in with Apple or Google to bind this device's Owner ID and sync the same history across devices."
+                : "Sign in with Google to bind this device's Owner ID and sync the same history across devices."}
             </Text>
-            {canSignInWithGoogle ? (
-              <GoogleSignInButton
-                clientIds={clientIds}
-                disabled={auth.loading || busyAction !== null}
-                onSuccess={handleAuthSuccess}
-                onError={handleAuthError}
-              />
-            ) : (
-              <>
-                <Button title="Sign in with Google" variant="secondary" size="sm" disabled onPress={() => {}} />
-                <Text variant="caption" color="textSubtle">
-                  Configure EXPO_PUBLIC_GOOGLE_*_CLIENT_ID to enable Google Sign-In
-                </Text>
-              </>
-            )}
+            <View style={st.signInButtons}>
+              {Platform.OS === "ios" && appleSignInAvailable ? (
+                <AppleSignInButton
+                  disabled={auth.loading || busyAction !== null}
+                  onSuccess={handleAuthSuccess}
+                  onError={handleAuthError}
+                />
+              ) : null}
+              {canSignInWithGoogle ? (
+                <GoogleSignInButton
+                  clientIds={clientIds}
+                  disabled={auth.loading || busyAction !== null}
+                  onSuccess={handleAuthSuccess}
+                  onError={handleAuthError}
+                />
+              ) : (
+                <>
+                  <Button title="Sign in with Google" variant="secondary" size="sm" disabled onPress={() => {}} />
+                  <Text variant="caption" color="textSubtle">
+                    Configure EXPO_PUBLIC_GOOGLE_*_CLIENT_ID to enable Google Sign-In
+                  </Text>
+                </>
+              )}
+            </View>
             <View style={st.accountDivider} />
             <Text variant="caption" color="textSubtle">
               Sign in to delete a cloud account, or use Clear All Logs in Data below to clear local food log entries.

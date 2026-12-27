@@ -626,8 +626,9 @@ async function lookupBoundOwnerForGoogleIdentity(
   identity: VerifiedGoogleIdentity,
   nowIso: string,
 ): Promise<string | null> {
+  await ensureAuthSchema(client);
   const existing = await client.execute({
-    sql: `SELECT owner_id FROM owner_accounts WHERE google_sub = ? LIMIT 1`,
+    sql: `SELECT owner_id FROM owner_identities WHERE provider = 'google' AND provider_sub = ? LIMIT 1`,
     args: [identity.sub],
   });
   const row = existing.rows[0];
@@ -636,7 +637,7 @@ async function lookupBoundOwnerForGoogleIdentity(
   }
   const ownerId = String(row.owner_id);
   await client.execute({
-    sql: `UPDATE owner_accounts SET email = ?, name = ?, picture = ?, updated_at = ? WHERE google_sub = ?`,
+    sql: `UPDATE owner_identities SET email = ?, name = ?, picture = ?, updated_at = ? WHERE provider = 'google' AND provider_sub = ?`,
     args: [identity.email, identity.name ?? null, identity.picture ?? null, nowIso, identity.sub],
   });
   return ownerId;

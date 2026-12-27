@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState } from "react";
 import { ScrollView, View } from "react-native";
 import type { AuthUser } from "@diana/contracts";
-import { deleteAccount, eraseLocalDeviceDataAfterAccountDeletion } from "@/lib/auth/authStore";
+import { deleteAccount, eraseLocalDeviceDataAfterAccountDeletion, getAuthDisplayLabel } from "@/lib/auth/authStore";
 import { AccountLocalWipeError, DeleteAccountAmbiguousError } from "@/lib/auth/deleteAccountCore";
 import { Button, Sheet, Text, TextField, themedStyles, radius, space } from "@/ui";
 
@@ -101,6 +101,7 @@ export function DeleteAccountSheet({
   }
 
   const canConfirm = confirmationText.trim() === DELETE_CONFIRMATION_WORD && !deleting;
+  const secondaryIdentityLine = user ? (user.email ?? (user.name ? undefined : getAuthDisplayLabel(user))) : undefined;
 
   const handleClose = () => {
     if (deleting) return;
@@ -198,9 +199,11 @@ export function DeleteAccountSheet({
                 {user.name}
               </Text>
             ) : null}
-            <Text variant="small" color="textMuted" numberOfLines={1}>
-              {user.email}
-            </Text>
+            {secondaryIdentityLine ? (
+              <Text variant="small" color="textMuted" numberOfLines={1}>
+                {secondaryIdentityLine}
+              </Text>
+            ) : null}
           </View>
         ) : null}
 

@@ -13,11 +13,13 @@ import {
   complianceTone,
   computeEnergySplit,
   computeMacroEmaSeries,
+  computeMacroGramAdherence,
   computeMacroRowScale,
-  computePfcOverallCompliancePct,
+  computePfcOverallGramCompliancePct,
   computeTargetBand,
   defaultSelectedIndex,
   evaluateMacroStatus,
+  macroGramComplianceTone,
   resolveMacroWindowConfig,
 } from "./weeklyMacrosMath";
 
@@ -85,9 +87,196 @@ describe("weeklyMacrosMath", () => {
     assert.equal(complianceTone(50, 6), "warning");
     assert.equal(complianceTone(17, 6), "danger");
     assert.equal(complianceTone(0, 0), "neutral");
+  });
 
-    assert.equal(computePfcOverallCompliancePct(1, 3, 4, 6), 44);
-    assert.equal(computePfcOverallCompliancePct(0, 0, 0, 0), 0);
+  it("evaluates macroGramComplianceTone on exact band edges and 15pp warning/danger boundaries", () => {
+    // Protein: >= 90% success, 75-89% warning, <= 74% danger, no upper cap
+    assert.equal(macroGramComplianceTone("protein", 90, 7, 187), "success");
+    assert.equal(macroGramComplianceTone("protein", 140, 7, 187), "success");
+    assert.equal(macroGramComplianceTone("protein", 89, 7, 187), "warning");
+    assert.equal(macroGramComplianceTone("protein", 75, 7, 187), "warning");
+    assert.equal(macroGramComplianceTone("protein", 74, 7, 187), "danger");
+
+    // Fat: 75-115% success, 60-74% & 116-130% warning, <= 59% & >= 131% danger
+    assert.equal(macroGramComplianceTone("fat", 75, 7, 60), "success");
+    assert.equal(macroGramComplianceTone("fat", 115, 7, 60), "success");
+    assert.equal(macroGramComplianceTone("fat", 60, 7, 60), "warning");
+    assert.equal(macroGramComplianceTone("fat", 74, 7, 60), "warning");
+    assert.equal(macroGramComplianceTone("fat", 116, 7, 60), "warning");
+    assert.equal(macroGramComplianceTone("fat", 130, 7, 60), "warning");
+    assert.equal(macroGramComplianceTone("fat", 59, 7, 60), "danger");
+    assert.equal(macroGramComplianceTone("fat", 131, 7, 60), "danger");
+
+    // Carbs: 85-115% success, 70-84% & 116-130% warning, <= 69% & >= 131% danger
+    assert.equal(macroGramComplianceTone("carbs", 85, 7, 221), "success");
+    assert.equal(macroGramComplianceTone("carbs", 115, 7, 221), "success");
+    assert.equal(macroGramComplianceTone("carbs", 70, 7, 221), "warning");
+    assert.equal(macroGramComplianceTone("carbs", 84, 7, 221), "warning");
+    assert.equal(macroGramComplianceTone("carbs", 116, 7, 221), "warning");
+    assert.equal(macroGramComplianceTone("carbs", 130, 7, 221), "warning");
+    assert.equal(macroGramComplianceTone("carbs", 69, 7, 221), "danger");
+    assert.equal(macroGramComplianceTone("carbs", 131, 7, 221), "danger");
+
+    // Zero logged days or non-positive target -> neutral
+    assert.equal(macroGramComplianceTone("protein", 100, 0, 187), "neutral");
+    assert.equal(macroGramComplianceTone("fat", 100, 7, 0), "neutral");
+    assert.equal(macroGramComplianceTone("carbs", 100, 7, -10), "neutral");
+  });
+
+  it("computes computeMacroGramAdherence with floor-only protein and symmetric fat/carbs", () => {
+    assert.equal(computeMacroGramAdherence("protein", 77), 0.77);
+    assert.equal(computeMacroGramAdherence("protein", 100), 1);
+    assert.equal(computeMacroGramAdherence("protein", 150), 1);
+    assert.equal(computeMacroGramAdherence("protein", -10), 0);
+
+    assert.equal(computeMacroGramAdherence("fat", 100), 1);
+    assert.ok(Math.abs(computeMacroGramAdherence("fat", 105) - 0.95) < 1e-9);
+    assert.ok(Math.abs(computeMacroGramAdherence("fat", 95) - 0.95) < 1e-9);
+    assert.equal(computeMacroGramAdherence("fat", 200), 0);
+    assert.equal(computeMacroGramAdherence("fat", 250), 0);
+
+    assert.equal(computeMacroGramAdherence("carbs", 85), 0.85);
+    assert.ok(Math.abs(computeMacroGramAdherence("carbs", 115) - 0.85) < 1e-9);
+    assert.equal(computeMacroGramAdherence("carbs", 200), 0);
+  });
+
+  it("computes computePfcOverallGramCompliancePct across edge cases and worked example", () => {
+    // Screenshot worked example: P 77%, F 105%, C 85% -> (0.77 + 0.95 + 0.85) / 3 = 85.67% -> 86
+    assert.equal(
+      computePfcOverallGramCompliancePct(
+        {
+          protein: { avgPctOfTarget: 77, target: 187 },
+          fat: { avgPctOfTarget: 105, target: 60 },
+          carbs: { avgPctOfTarget: 85, target: 221 },
+        },
+        7,
+      ),
+      86,
+    );
+
+    // 100% when all on target (protein excess capped at 100%)
+    assert.equal(
+      computePfcOverallGramCompliancePct(
+        {
+          protein: { avgPctOfTarget: 120, target: 187 },
+          fat: { avgPctOfTarget: 100, target: 60 },
+          carbs: { avgPctOfTarget: 100, target: 221 },
+        },
+        7,
+      ),
+      100,
+    );
+
+    // Large fat overshoot (200% -> 0 adherence) cannot mask low protein (50% -> 0.5)
+    assert.equal(
+      computePfcOverallGramCompliancePct(
+        {
+          protein: { avgPctOfTarget: 50, target: 187 },
+          fat: { avgPctOfTarget: 200, target: 60 },
+          carbs: { avgPctOfTarget: 100, target: 221 },
+        },
+        7,
+      ),
+      50,
+    );
+
+    // Zero-target macro is skipped in the unweighted mean
+    assert.equal(
+      computePfcOverallGramCompliancePct(
+        {
+          protein: { avgPctOfTarget: 80, target: 187 },
+          fat: { avgPctOfTarget: 0, target: 0 },
+          carbs: { avgPctOfTarget: 100, target: 221 },
+        },
+        7,
+      ),
+      90,
+    );
+
+    // All-zero targets -> null
+    assert.equal(
+      computePfcOverallGramCompliancePct(
+        {
+          protein: { avgPctOfTarget: 0, target: 0 },
+          fat: { avgPctOfTarget: 0, target: 0 },
+          carbs: { avgPctOfTarget: 0, target: 0 },
+        },
+        7,
+      ),
+      null,
+    );
+
+    // Zero logged days -> null
+    assert.equal(
+      computePfcOverallGramCompliancePct(
+        {
+          protein: { avgPctOfTarget: 100, target: 187 },
+          fat: { avgPctOfTarget: 100, target: 60 },
+          carbs: { avgPctOfTarget: 100, target: 221 },
+        },
+        0,
+      ),
+      null,
+    );
+  });
+
+  it("matches cumulative 7-day grams end-to-end with computeMacroCompliance", () => {
+    const today = "2026-12-27";
+    const w7 = resolveMacroWindowConfig(today, 7);
+    const makeEntry = (date: string, kcal: number, protein: number, fat: number, carbs: number): FoodEntry => ({
+      id: `gram-${date}`,
+      date,
+      hour: 12,
+      foodId: "food-1",
+      name: "Meal",
+      source: "custom",
+      servingId: "g",
+      servingLabel: "g",
+      servingGrams: 1,
+      amount: 100,
+      totalGrams: 100,
+      kcal,
+      protein,
+      fat,
+      carbs,
+      status: "eaten",
+      loggedAt: `${date}T12:00:00.000Z`,
+    });
+
+    // 7 completed days whose cumulative grams equal 1008g P (144/d), 441g F (63/d), 1316g C (188/d)
+    // even though daily values fluctuate around targets (e.g., fat high some days, low others).
+    const dailyMacros: readonly [number, number, number][] = [
+      [130, 80, 170],
+      [158, 46, 206],
+      [140, 75, 180],
+      [148, 51, 196],
+      [144, 72, 188],
+      [144, 54, 188],
+      [144, 63, 188],
+    ];
+    const entries = dailyMacros.map(([p, f, c], idx) =>
+      makeEntry(shiftDateKey(today, -(7 - idx)), p * 4 + f * 9 + c * 4, p, f, c),
+    );
+
+    const compliance = computeMacroCompliance(entries, TARGETS, w7.complianceEndDateKey, 7);
+    assert.equal(compliance.loggedDays, 7);
+    assert.equal(compliance.protein.avgPctOfTarget, 77);
+    assert.equal(compliance.fat.avgPctOfTarget, 105);
+    assert.equal(compliance.carbs.avgPctOfTarget, 85);
+
+    assert.equal(
+      macroGramComplianceTone("protein", compliance.protein.avgPctOfTarget, compliance.loggedDays, TARGETS.protein),
+      "warning",
+    );
+    assert.equal(
+      macroGramComplianceTone("fat", compliance.fat.avgPctOfTarget, compliance.loggedDays, TARGETS.fat),
+      "success",
+    );
+    assert.equal(
+      macroGramComplianceTone("carbs", compliance.carbs.avgPctOfTarget, compliance.loggedDays, TARGETS.carbs),
+      "success",
+    );
+    assert.equal(computePfcOverallGramCompliancePct(compliance, compliance.loggedDays), 86);
   });
 
   it("evaluates weekly bucket compliance on raw averages and tracks lastLoggedDateKey", () => {
