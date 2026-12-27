@@ -29,6 +29,7 @@ import {
   stepScannerAmount,
   switchScannerServing,
 } from "./barcodePortionHelpers";
+import { shouldAcceptScannedBarcode, type BarcodeScanGateState } from "./barcodeScanGate";
 
 const useSt = themedStyles((c) => ({
   body: {
@@ -345,7 +346,7 @@ function BarcodeScannerSheetContent({
     | { kind: "not-found"; code: string; message: string }
   >({ kind: "idle" });
 
-  const lockedRef = useRef(false);
+  const scanGateRef = useRef<BarcodeScanGateState>({ kind: "idle" });
   const lookupSeqRef = useRef(0);
   const autoRequestedPermRef = useRef(false);
 
@@ -364,49 +365,61 @@ function BarcodeScannerSheetContent({
   }, [permission, requestPermission]);
 
   const performLookup = async (rawCode: string, options?: { force?: boolean }) => {
-    const clean = rawCode.replace(/\D/g, "");
-    if (clean.length < 4 || (!options?.force && lockedRef.current)) return;
-    lockedRef.current = true;
+    const clean = shouldAcceptScannedBarcode(rawCode, scanGateRef.current, options);
+    if (!clean) return;
+    scanGateRef.current = { kind: "loading", code: clean };
     const seq = ++lookupSeqRef.current;
     setLookupState({ kind: "loading", code: clean });
 
-    const res = await lookupBarcodePolish(clean, { customFoods });
-    if (lookupSeqRef.current !== seq) return;
-    if (res.item) {
-      const normalizedFood = ensureGramServing(res.item);
-      const initialPortion = createInitialScannerPortion(normalizedFood);
-      setLookupState({
-        kind: "found",
-        code: clean,
-        food: normalizedFood,
-        servingId: initialPortion.servingId,
-        amountText: initialPortion.amountText,
-      });
-    } else {
+    try {
+      const res = await lookupBarcodePolish(clean, { customFoods });
+      if (lookupSeqRef.current !== seq) return;
+      if (res.item) {
+        const normalizedFood = ensureGramServing(res.item);
+        const initialPortion = createInitialScannerPortion(normalizedFood);
+        scanGateRef.current = { kind: "found", code: clean };
+        setLookupState({
+          kind: "found",
+          code: clean,
+          food: normalizedFood,
+          servingId: initialPortion.servingId,
+          amountText: initialPortion.amountText,
+        });
+      } else {
+        scanGateRef.current = { kind: "not-found", code: clean };
+        setLookupState({
+          kind: "not-found",
+          code: clean,
+          message:
+            res.status === "degraded"
+              ? "Could not reach Polish food database right now."
+              : `No product found for barcode ${clean}.`,
+        });
+      }
+    } catch {
+      if (lookupSeqRef.current !== seq) return;
+      scanGateRef.current = { kind: "not-found", code: clean };
       setLookupState({
         kind: "not-found",
         code: clean,
-        message:
-          res.status === "degraded"
-            ? "Could not reach Polish food database right now."
-            : `No product found for barcode ${clean}.`,
+        message: "Could not reach Polish food database right now.",
       });
     }
   };
 
   const resetScan = () => {
     lookupSeqRef.current += 1;
-    lockedRef.current = false;
+    scanGateRef.current = { kind: "idle" };
     setLookupState({ kind: "idle" });
   };
 
   const handleNativeScanned = (result: BarcodeScanningResult) => {
-    if (result.data) {
+    if (visible && result.data) {
       void performLookup(result.data);
     }
   };
 
-  const scannerActive = visible && lookupState.kind === "idle";
+  const webScannerActive = visible && (lookupState.kind === "idle" || lookupState.kind === "not-found");
   const isCompactCamera = lookupState.kind === "found";
 
   return (
@@ -459,7 +472,7 @@ function BarcodeScannerSheetContent({
 
         {Platform.OS === "web" ? (
           <WebCameraScanner
-            scanning={scannerActive}
+            scanning={webScannerActive}
             compact={isCompactCamera}
             onScanned={(code) => void performLookup(code)}
           />
@@ -489,7 +502,7 @@ function BarcodeScannerSheetContent({
               barcodeScannerSettings={{
                 barcodeTypes: ["ean13", "ean8", "upc_a", "upc_e", "code128"],
               }}
-              onBarcodeScanned={scannerActive ? handleNativeScanned : undefined}
+              onBarcodeScanned={handleNativeScanned}
             />
             {!isCompactCamera ? (
               <>

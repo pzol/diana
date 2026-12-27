@@ -2,6 +2,8 @@
 
 ## Build 40 — unpushed
 
+- Adopted the mandatory five-stage delivery factory (`spec` → `build` → `review` → `built` / `WRAPUP` → `release`) in `AGENTS.md`, `README.md`, `docs/five-stage-factory.svg`, `scripts/spec-gate.mjs`, and `worktree:start` / `worktree:remove` scripts.
+- Fixed barcode scanning getting stuck after a failed lookup: aiming at a different barcode now scans immediately without tapping **Scan Again**, while keeping the native camera analyzer continuously attached on Android to avoid camera rebind stalls.
 - Updated Dashboard **Macro Compliance** to show **7d + today** (8 bars) and **30d + today** (31 bars) while excluding today's in-progress intake from compliance percentages, averages, and the 30d EMA.
 - Fixed Apple Health on iOS showing as not connected (with **Auto-sync on app open** disabled) when weight access was already granted: each HealthKit read type is now checked independently, authorization prompts run on the main queue, and write-authorized Apple Health is treated as connected.
 - Hid the iOS Live Activity from the Dynamic Island (compact, minimal, and expanded views) so it only displays on the Lock Screen.
