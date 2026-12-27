@@ -249,6 +249,16 @@ export default async function DiagnosticsPage({
           </div>
           <div style={{ fontSize: 11, opacity: 0.6, marginTop: 4 }}>{summary.totals.spansLast24h} spans (24h)</div>
         </div>
+        <div style={cardStyle}>
+          <div style={{ fontSize: 12, opacity: 0.65 }}>Unrecognised Barcodes</div>
+          <div style={{ fontSize: 30, fontWeight: 700, marginTop: 6, fontVariantNumeric: "tabular-nums" }}>
+            {summary.unrecognisedBarcodes.uniqueCount}
+          </div>
+          <div style={{ fontSize: 11, opacity: 0.6, marginTop: 4 }}>
+            {summary.unrecognisedBarcodes.totalMisses} misses · {summary.unrecognisedBarcodes.seenInWindowCount} in{" "}
+            {window}
+          </div>
+        </div>
         {aiUsage && (
           <>
             <div style={cardStyle}>
@@ -490,6 +500,92 @@ export default async function DiagnosticsPage({
                       }}
                     >
                       {user.lastActiveAt.replace("T", " ").slice(0, 19)}
+                    </td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+        )}
+      </section>
+
+      {/* Unrecognised Barcodes */}
+      <section style={{ ...cardStyle, marginBottom: 24 }}>
+        <div
+          style={{
+            display: "flex",
+            flexWrap: "wrap",
+            alignItems: "baseline",
+            justifyContent: "space-between",
+            gap: 8,
+            marginBottom: 12,
+          }}
+        >
+          <h2 style={{ margin: 0, fontSize: 16, fontWeight: 600 }}>
+            Unrecognised Barcodes ({summary.unrecognisedBarcodes.uniqueCount} unique ·{" "}
+            {summary.unrecognisedBarcodes.totalMisses} misses)
+          </h2>
+          {summary.unrecognisedBarcodes.uniqueCount > summary.unrecognisedBarcodes.items.length && (
+            <span style={{ fontSize: 12, opacity: 0.65 }}>Showing top {summary.unrecognisedBarcodes.items.length}</span>
+          )}
+        </div>
+        {summary.unrecognisedBarcodes.items.length === 0 ? (
+          <p style={{ margin: 0, fontSize: 13, opacity: 0.65 }}>No unrecognised barcodes recorded yet.</p>
+        ) : (
+          <div style={{ overflowX: "auto" }}>
+            <table style={{ width: "100%", borderCollapse: "collapse", fontSize: 13 }}>
+              <thead>
+                <tr style={{ textAlign: "left", borderBottom: "1px solid rgba(128,128,128,0.22)", opacity: 0.7 }}>
+                  <th style={{ padding: "6px 6px" }}>Barcode</th>
+                  <th style={{ padding: "6px 6px", textAlign: "right" }}>Misses</th>
+                  <th style={{ padding: "6px 6px" }}>First Seen (UTC)</th>
+                  <th style={{ padding: "6px 6px" }}>Last Seen (UTC)</th>
+                </tr>
+              </thead>
+              <tbody>
+                {summary.unrecognisedBarcodes.items.map((row) => (
+                  <tr key={row.barcode} style={{ borderBottom: "1px solid rgba(128,128,128,0.12)" }}>
+                    <td
+                      style={{
+                        padding: "7px 6px",
+                        fontFamily: "ui-monospace, SFMono-Regular, monospace",
+                        whiteSpace: "nowrap",
+                        userSelect: "all",
+                      }}
+                    >
+                      {row.barcode}
+                    </td>
+                    <td
+                      style={{
+                        padding: "7px 6px",
+                        textAlign: "right",
+                        fontWeight: 600,
+                        fontVariantNumeric: "tabular-nums",
+                      }}
+                    >
+                      {row.missCount}
+                    </td>
+                    <td
+                      style={{
+                        padding: "7px 6px",
+                        whiteSpace: "nowrap",
+                        fontSize: 12,
+                        opacity: 0.75,
+                        fontVariantNumeric: "tabular-nums",
+                      }}
+                    >
+                      {row.firstSeenAt.replace("T", " ").slice(0, 19)}
+                    </td>
+                    <td
+                      style={{
+                        padding: "7px 6px",
+                        whiteSpace: "nowrap",
+                        fontSize: 12,
+                        opacity: 0.75,
+                        fontVariantNumeric: "tabular-nums",
+                      }}
+                    >
+                      {row.lastSeenAt.replace("T", " ").slice(0, 19)}
                     </td>
                   </tr>
                 ))}

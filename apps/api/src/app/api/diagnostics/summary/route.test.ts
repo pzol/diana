@@ -2,7 +2,7 @@ import crypto from "node:crypto";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { APP_ANALYTICS_SCHEMA_VERSION, DiagnosticsSummaryResponseSchema } from "@diana/contracts";
 import { bindProviderAccountAndCreateSession } from "@/lib/authDb";
-import { ingestAnalyticsBatch } from "@/lib/diagnosticsDb";
+import { ingestAnalyticsBatch, recordUnrecognisedBarcode } from "@/lib/diagnosticsDb";
 import { closeSyncDbForTests, getDefaultSyncDb } from "@/lib/syncDb";
 import { GET } from "./route";
 
@@ -121,6 +121,9 @@ describe("GET /api/diagnostics/summary", () => {
       ],
     });
 
+    const missedAtMs = Date.now() - 30_000;
+    await recordUnrecognisedBarcode(client, "5900123456789", missedAtMs);
+
     const tailscaleRes = await GET(
       new Request("http://localhost:8000/api/diagnostics/summary?window=24h", {
         headers: { "x-forwarded-for": "100.88.12.34" },
@@ -141,6 +144,19 @@ describe("GET /api/diagnostics/summary", () => {
         lastActiveAt: sessionNow.toISOString(),
       },
     ]);
+    expect(body.unrecognisedBarcodes).toEqual({
+      uniqueCount: 1,
+      totalMisses: 1,
+      seenInWindowCount: 1,
+      items: [
+        {
+          barcode: "5900123456789",
+          missCount: 1,
+          firstSeenAt: new Date(missedAtMs).toISOString(),
+          lastSeenAt: new Date(missedAtMs).toISOString(),
+        },
+      ],
+    });
 
     const externalDenied = await GET(
       new Request("http://localhost:8000/api/diagnostics/summary", {

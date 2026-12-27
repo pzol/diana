@@ -11,6 +11,7 @@ import {
 } from "@diana/contracts";
 import { deductAiCredit, grantAiCredits, refundAiCredit } from "./aiCreditsDb";
 import { ensureAuthSchema } from "./authDb";
+import { archiveCuratedFood, upsertCuratedFood } from "./curatedFoodsDb";
 import {
   ensureDiagnosticsSchema,
   getDiagnosticsSummary,
@@ -18,6 +19,8 @@ import {
   ingestTelemetryBatch,
   pruneDiagnosticsTables,
   recordAiUsageEvent,
+  recordUnrecognisedBarcode,
+  resolveUnrecognisedBarcode,
 } from "./diagnosticsDb";
 import { ensureSyncSchema } from "./syncDb";
 
@@ -675,6 +678,12 @@ describe("diagnosticsDb", () => {
         expect(summary.activeUsers).toEqual({ last24h: 0, last30d: 0, last90d: 0 });
         expect(summary.activeInstalls).toEqual({ last24h: 0, last30d: 0, last90d: 0 });
         expect(summary.recentActiveUsers).toEqual([]);
+        expect(summary.unrecognisedBarcodes).toEqual({
+          uniqueCount: 0,
+          totalMisses: 0,
+          seenInWindowCount: 0,
+          items: [],
+        });
       } finally {
         freshClient.close();
       }
@@ -1153,6 +1162,176 @@ describe("diagnosticsDb", () => {
           estimatedCostUsd: 0.0015,
         },
       ]);
+    });
+  });
+
+  describe("unrecognised barcodes", () => {
+    it("upserts misses incrementing miss_count, preserves first_seen_at, updates last_seen_at, and ignores invalid codes", async () => {
+      expect(await recordUnrecognisedBarcode(client, "123", BASE_NOW_MS)).toBe(false);
+      expect(await recordUnrecognisedBarcode(client, "abc-xyz", BASE_NOW_MS)).toBe(false);
+      expect(await recordUnrecognisedBarcode(client, "9".repeat(33), BASE_NOW_MS)).toBe(false);
+
+      const firstMs = BASE_NOW_MS - 3 * HOUR_MS;
+      const secondMs = BASE_NOW_MS - HOUR_MS;
+      expect(await recordUnrecognisedBarcode(client, "5900-1234 56789", firstMs)).toBe(true);
+      expect(await recordUnrecognisedBarcode(client, "5900123456789", secondMs)).toBe(true);
+
+      const rows = await client.execute(
+        "SELECT barcode, miss_count, first_seen_at, last_seen_at FROM unrecognised_barcodes",
+      );
+      expect(rows.rows).toHaveLength(1);
+      expect(rows.rows[0]).toEqual({
+        barcode: "5900123456789",
+        miss_count: 2,
+        first_seen_at: new Date(firstMs).toISOString(),
+        last_seen_at: new Date(secondMs).toISOString(),
+      });
+    });
+
+    it("canonicalizes 12-digit UPC-A and 0-prefixed 13-digit EAN-13 into one row and resolves equivalents", async () => {
+      await recordUnrecognisedBarcode(client, "5900123456789", BASE_NOW_MS - HOUR_MS);
+      await recordUnrecognisedBarcode(client, "012345678905", BASE_NOW_MS - 2 * HOUR_MS);
+      await recordUnrecognisedBarcode(client, "0012345678905", BASE_NOW_MS - HOUR_MS);
+      await recordUnrecognisedBarcode(client, "0765432109876", BASE_NOW_MS - HOUR_MS);
+
+      const beforeResolve = await client.execute(
+        "SELECT barcode, miss_count FROM unrecognised_barcodes ORDER BY barcode ASC",
+      );
+      expect(beforeResolve.rows).toEqual([
+        { barcode: "0012345678905", miss_count: 2 },
+        { barcode: "0765432109876", miss_count: 1 },
+        { barcode: "5900123456789", miss_count: 1 },
+      ]);
+
+      expect(await resolveUnrecognisedBarcode(client, "123")).toBe(0);
+      expect(await resolveUnrecognisedBarcode(client, "1".repeat(33))).toBe(0);
+      // Non-existent barcode returns 0 without deleting anything
+      expect(await resolveUnrecognisedBarcode(client, "5909999999998")).toBe(0);
+
+      // Exact delete
+      expect(await resolveUnrecognisedBarcode(client, "5900123456789")).toBe(1);
+      // 12-digit UPC-A resolves the canonical 0-prefixed 13-digit row
+      expect(await resolveUnrecognisedBarcode(client, "012345678905")).toBe(1);
+      // 12-digit equivalent resolves 0-prefixed 13-digit row
+      expect(await resolveUnrecognisedBarcode(client, "765432109876")).toBe(1);
+
+      const remaining = await client.execute("SELECT barcode FROM unrecognised_barcodes");
+      expect(remaining.rows).toHaveLength(0);
+    });
+
+    it("enforces maxRows safety cap by evicting lowest miss_count then oldest last_seen_at while protecting the just-written row", async () => {
+      // Barcode 1 has 2 misses (older) — should be protected over 1-miss rows
+      await recordUnrecognisedBarcode(client, "5900000000001", BASE_NOW_MS - 5 * HOUR_MS, 2);
+      await recordUnrecognisedBarcode(client, "5900000000001", BASE_NOW_MS - 4 * HOUR_MS, 2);
+      // Barcode 2 has 1 miss (newer than barcode 1)
+      await recordUnrecognisedBarcode(client, "5900000000002", BASE_NOW_MS - 2 * HOUR_MS, 2);
+      // Insert barcode 3 (1 miss, newest) with cap=2 -> barcode 2 (1 miss, older) is evicted; barcode 1 (2 misses) and barcode 3 (just written) stay
+      await recordUnrecognisedBarcode(client, "5900000000003", BASE_NOW_MS - HOUR_MS, 2);
+
+      const remaining = await client.execute(
+        "SELECT barcode, miss_count FROM unrecognised_barcodes ORDER BY barcode ASC",
+      );
+      expect(remaining.rows).toEqual([
+        { barcode: "5900000000001", miss_count: 2 },
+        { barcode: "5900000000003", miss_count: 1 },
+      ]);
+    });
+
+    it("is exempt from pruneDiagnosticsTables 30-day TTL pruning", async () => {
+      const oldMs = BASE_NOW_MS - 120 * DAY_MS;
+      await recordUnrecognisedBarcode(client, "5909999999999", oldMs);
+
+      await pruneDiagnosticsTables(client, BASE_NOW_MS, {
+        analyticsRetentionDays: 100,
+        diagnosticsRetentionDays: 30,
+        maxRows: 10,
+      });
+
+      const remaining = await client.execute("SELECT barcode, miss_count FROM unrecognised_barcodes");
+      expect(remaining.rows).toEqual([{ barcode: "5909999999999", miss_count: 1 }]);
+    });
+
+    it("ranks by miss_count DESC, last_seen_at DESC, caps items at 100, computes seenInWindowCount per window, and excludes active curated_foods barcodes", async () => {
+      // Top missed barcode (3 misses, recent)
+      await recordUnrecognisedBarcode(client, "5900000000101", BASE_NOW_MS - 5 * DAY_MS);
+      await recordUnrecognisedBarcode(client, "5900000000101", BASE_NOW_MS - 2 * DAY_MS);
+      await recordUnrecognisedBarcode(client, "5900000000101", BASE_NOW_MS - 2 * HOUR_MS);
+
+      // Tie on miss_count (2 misses): newer last_seen_at should rank ahead of older
+      await recordUnrecognisedBarcode(client, "5900000000102", BASE_NOW_MS - 10 * DAY_MS);
+      await recordUnrecognisedBarcode(client, "5900000000102", BASE_NOW_MS - 4 * HOUR_MS);
+      await recordUnrecognisedBarcode(client, "5900000000103", BASE_NOW_MS - 20 * DAY_MS);
+      await recordUnrecognisedBarcode(client, "5900000000103", BASE_NOW_MS - 15 * DAY_MS);
+
+      // Seen 60 days ago (in 90d window, not 24h or 30d)
+      await recordUnrecognisedBarcode(client, "5900000000104", BASE_NOW_MS - 60 * DAY_MS);
+
+      // Seen 120 days ago (outside 90d window, still counted in uniqueCount & totalMisses)
+      await recordUnrecognisedBarcode(client, "5900000000105", BASE_NOW_MS - 120 * DAY_MS);
+
+      // Active curated food exact match -> must be excluded
+      await recordUnrecognisedBarcode(client, "5900000000201", BASE_NOW_MS - HOUR_MS);
+      await upsertCuratedFood(client, {
+        id: "curated-exact",
+        name: "Curated Exact",
+        barcode: "5900000000201",
+        per100g: { kcal: 100, protein: 10, fat: 2, carbs: 10 },
+      });
+
+      // Active curated food 12-digit UPC-A -> must exclude 0-prefixed 13-digit EAN-13 miss
+      await recordUnrecognisedBarcode(client, "012345678905", BASE_NOW_MS - HOUR_MS);
+      await recordUnrecognisedBarcode(client, "0012345678905", BASE_NOW_MS - HOUR_MS);
+      await upsertCuratedFood(client, {
+        id: "curated-upc",
+        name: "Curated UPC",
+        barcode: "012345678905",
+        per100g: { kcal: 120, protein: 8, fat: 4, carbs: 12 },
+      });
+
+      // Archived curated food -> must remain visible in unrecognised barcodes
+      await recordUnrecognisedBarcode(client, "5900000000202", BASE_NOW_MS - 3 * HOUR_MS);
+      await upsertCuratedFood(client, {
+        id: "curated-archived",
+        name: "Curated Archived",
+        barcode: "5900000000202",
+        per100g: { kcal: 90, protein: 5, fat: 3, carbs: 10 },
+      });
+      await archiveCuratedFood(client, "curated-archived");
+
+      const summary24h = await getDiagnosticsSummary(client, "24h", BASE_NOW_MS);
+      expect(() => DiagnosticsSummaryResponseSchema.parse(summary24h)).not.toThrow();
+      expect(summary24h.unrecognisedBarcodes.uniqueCount).toBe(6);
+      expect(summary24h.unrecognisedBarcodes.totalMisses).toBe(10); // 3 + 2 + 2 + 1 + 1 + 1
+      expect(summary24h.unrecognisedBarcodes.seenInWindowCount).toBe(3); // 101, 102, 202
+      expect(summary24h.unrecognisedBarcodes.items.map((row) => row.barcode)).toEqual([
+        "5900000000101",
+        "5900000000102",
+        "5900000000103",
+        "5900000000202",
+        "5900000000104",
+        "5900000000105",
+      ]);
+
+      const summary30d = await getDiagnosticsSummary(client, "30d", BASE_NOW_MS);
+      expect(summary30d.unrecognisedBarcodes.seenInWindowCount).toBe(4); // + 103
+
+      const summary90d = await getDiagnosticsSummary(client, "90d", BASE_NOW_MS);
+      expect(summary90d.unrecognisedBarcodes.seenInWindowCount).toBe(5); // + 104
+
+      // Add 100 more unique barcodes so total unresolved = 106 -> items capped at 100, counts stay exact
+      for (let i = 0; i < 100; i++) {
+        const code = `5901000000${String(i).padStart(3, "0")}`;
+        await recordUnrecognisedBarcode(client, code, BASE_NOW_MS - (50 + i) * HOUR_MS);
+      }
+
+      const cappedSummary = await getDiagnosticsSummary(client, "30d", BASE_NOW_MS);
+      expect(() => DiagnosticsSummaryResponseSchema.parse(cappedSummary)).not.toThrow();
+      expect(cappedSummary.unrecognisedBarcodes.uniqueCount).toBe(106);
+      expect(cappedSummary.unrecognisedBarcodes.totalMisses).toBe(110);
+      expect(cappedSummary.unrecognisedBarcodes.items).toHaveLength(100);
+      expect(cappedSummary.unrecognisedBarcodes.items[0]?.barcode).toBe("5900000000101");
+      expect(cappedSummary.unrecognisedBarcodes.items[1]?.barcode).toBe("5900000000102");
+      expect(cappedSummary.unrecognisedBarcodes.items[2]?.barcode).toBe("5900000000103");
     });
   });
 });
