@@ -227,11 +227,13 @@ function NutritionLabelScannerSheetContent({
         track("nutrition_label_ocr", { result: "ai_fallback_offered" });
       }
 
-      const message = hasAnyCoreMacro(parsed.per100g)
-        ? "On-device OCR could only read part of this label. Use AI to read this photo for free?"
-        : ocr.lines.length === 0
-          ? "No text detected on-device. Use AI to read this photo for free, or move closer and retake."
-          : "On-device OCR couldn't find per-100 g macros. Use AI to read this photo for free?";
+      const message = parsed.atwaterWarning
+        ? "On-device calories and macros didn't match. Use AI to re-read this label for free?"
+        : hasAnyCoreMacro(parsed.per100g)
+          ? "On-device OCR could only read part of this label. Use AI to read this photo for free?"
+          : ocr.lines.length === 0
+            ? "No text detected on-device. Use AI to read this photo for free, or move closer and retake."
+            : "On-device OCR couldn't find per-100 g macros. Use AI to read this photo for free?";
 
       setScanState({
         kind: "low_confidence",
@@ -481,7 +483,10 @@ function NutritionLabelScannerSheetContent({
         ) : scanState.kind === "low_confidence" ? (
           <Card style={st.statusCard}>
             <View style={{ flexDirection: "row", alignItems: "center", gap: space.sm }}>
-              <Badge label="Low Confidence" tone="warning" />
+              <Badge
+                label={scanState.parsed?.confidence === "medium" ? "Medium Confidence" : "Low Confidence"}
+                tone="warning"
+              />
               {barcode ? <Badge label={`EAN ${barcode}`} tone="neutral" /> : null}
             </View>
             <Text variant="small" color="textBody">

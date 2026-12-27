@@ -28,9 +28,9 @@ Related specs: [0102-mobile-nutrition-label-ocr.md](./0102-mobile-nutrition-labe
 ```text
 apps/mobile (NutritionLabelScannerSheet)
   ├─ Capture label photo → run on-device OCR (recognizeTextFromImage + parseNutritionLabelText)
-  ├─ If confidence is "high" or "medium":
+  ├─ If confidence is "high":
   │    └─ Delete temp photo immediately → onLabelParsed(parsed) → Custom Food review (unchanged)
-  └─ If confidence is "low" (0–1 core macros parsed, or OCR error):
+  └─ If confidence is not "high" ("medium" or "low", or OCR error):
        ├─ Hold temp photo briefly in memory/cache (never persisted)
        └─ Show opt-in prompt card asking the user:
             ├─ [Use AI (Free)]  ──▶ Downscale JPEG (≤ 1024 px, base64)
@@ -61,7 +61,7 @@ apps/mobile (NutritionLabelScannerSheet)
 └───────────────────────────────────────────────────────────┘
 ```
 
-- **Strict opt-in with privacy disclosure:** The app never uploads a nutrition label photo automatically. When `parsed.confidence === "low"` (covering both 0-field failures and 1-field partial parses), `NutritionLabelScannerSheet` pauses and asks the user before calling AI, explicitly noting that it is **free (0 AI credits)** and that the photo is discarded immediately after analysis.
+- **Strict opt-in with privacy disclosure:** The app never uploads a nutrition label photo automatically. When `parsed.confidence !== "high"` (covering `"low"` and `"medium"` parses, such as missing core macros or an Atwater mismatch), `NutritionLabelScannerSheet` pauses and asks the user before calling AI, explicitly noting that it is **free (0 AI credits)** and that the photo is discarded immediately after analysis.
 - **Signed-out handling:** If the user is not signed in (no Bearer session token), the prompt disables or replaces the AI button with a short note ("Sign in to use free AI label reading") while keeping **Retake Photo**, **Use OCR** (if partial), and **Enter Manually** working offline.
 - **Strict temp-photo cleanup:** The captured temp photo (and any downscaled copy from `expo-image-manipulator`) is always deleted on AI completion, retake, manual entry, sheet close, or unmount — never saved to the photo library or persisted across sessions.
 - **Seamless Custom Food handoff:** A successful AI read produces a standard `ParsedNutritionLabel` (including `kcal`, `protein`, `fat`, `carbs`, optional extended nutrients `fiber`, `sugars`, `saturatedFat`, `salt`, optional `servingGrams`/`servingLabel`, and any `atwaterWarning`) and hands it directly to `AddFoodSheet`'s existing `onLabelParsed` flow for user review and editing.
@@ -95,8 +95,8 @@ apps/mobile (NutritionLabelScannerSheet)
   - Record token usage and estimated USD cost in `ai_usage_events` with `feature: "nutrition_label"` (never storing images or PII).
 - **Mobile opt-in low-confidence fallback (`@diana/mobile`):**
   - Add `recognizeNutritionLabel` to `apps/mobile/src/lib/aiFoodClient.ts`.
-  - High- and medium-confidence on-device OCR scans continue to delete the temp photo immediately and invoke `onLabelParsed` without network calls.
-  - When on-device OCR returns `confidence === "low"` (0 or 1 core macro parsed) or fails after photo capture, `NutritionLabelScannerSheet` retains the temp photo in memory/cache and prompts the user with **"Use AI (Free)"** (0 AI credits + explicit privacy disclosure), **"Retake Photo"**, and **"Use OCR"** (when ≥ 1 macro parsed) or **"Enter Manually"**.
+  - High-confidence on-device OCR scans continue to delete the temp photo immediately and invoke `onLabelParsed` without network calls.
+  - When on-device OCR returns non-high confidence (`confidence !== "high"`, i.e. `"medium"` or `"low"`) or fails after photo capture, `NutritionLabelScannerSheet` retains the temp photo in memory/cache and prompts the user with **"Use AI (Free)"** (0 AI credits + explicit privacy disclosure), **"Retake Photo"**, and **"Use OCR"** (when ≥ 1 macro parsed) or **"Enter Manually"**.
   - When the user is signed out, display a clear sign-in note instead of an active AI button while keeping Retake, Use OCR, and Enter Manually working offline.
   - On **"Use AI (Free)"**, downscale the captured photo via `expo-image-manipulator` (`≤ 1024 px` longest edge, JPEG, base64), call `recognizeNutritionLabel`, map the result to `ParsedNutritionLabel`, and pass it to `AddFoodSheet`'s `onLabelParsed`.
   - Delete all temporary photo files on AI completion, retake, manual entry, OCR acceptance, sheet close, or unmount.
@@ -123,4 +123,4 @@ apps/mobile (NutritionLabelScannerSheet)
 - Added `AiNutritionLabelRequestSchema`, `AiNutritionLabelPer100gSchema`, `AiNutritionLabelResponseSchema`, `AiUsageFeatureBreakdownSchema`, and `normalizeAiNutritionLabel` (bounds, rounding, `>105 g` macro-sum guard, Atwater warning, confidence capping) in `packages/contracts/src/aiFoodRecognition.ts`, and extended `nutrition_label_ocr` analytics events in `packages/contracts/src/telemetry.ts`.
 - Extracted shared Gemini structured-JSON plumbing and added `recognizeNutritionLabelWithGemini` in `apps/api/src/lib/aiGateway.ts`, plus the free `POST /api/ai/recognize-nutrition-label` endpoint (0 AI credits deducted, Bearer auth, per-IP `"ai-label"` rate limit, per-owner daily cap `DIANA_AI_LABEL_DAILY_LIMIT`, and `nutrition_label` cost telemetry).
 - Updated `apps/api/src/lib/diagnosticsDb.ts` and `apps/api/src/app/diagnostics/page.tsx` with a per-feature `byFeature` AI usage breakdown and isolated paid `food_photo` unit economics from free `nutrition_label` fallback calls while keeping total AI cost and net profit accurate across all features.
-- Added `recognizeNutritionLabel` in `apps/mobile/src/lib/aiFoodClient.ts`, extracted shared photo downscaling/cleanup (`aiPhotoPrep.ts`) and `detectAiLocale` (`aiFoodHelpers.ts`), added fallback helpers (`nutritionLabelFallbackHelpers.ts`), and updated `NutritionLabelScannerSheet` and `AddFoodSheet` to keep high/medium OCR 100% on-device while offering an opt-in **"Use AI (Free)"** prompt on low-confidence scans with privacy disclosure, request abort on close/unmount, and guaranteed temp-file cleanup.
+- Added `recognizeNutritionLabel` in `apps/mobile/src/lib/aiFoodClient.ts`, extracted shared photo downscaling/cleanup (`aiPhotoPrep.ts`) and `detectAiLocale` (`aiFoodHelpers.ts`), added fallback helpers (`nutritionLabelFallbackHelpers.ts`), and updated `NutritionLabelScannerSheet` and `AddFoodSheet` to keep high-confidence OCR 100% on-device while offering an opt-in **"Use AI (Free)"** prompt on non-high-confidence (`medium` / `low`) scans with privacy disclosure, request abort on close/unmount, and guaranteed temp-file cleanup.

@@ -10,7 +10,7 @@ export function hasAnyCoreMacro(per100g: Partial<Macros>): boolean {
 }
 
 export function shouldOfferAiLabelFallback(parsed: ParsedNutritionLabel): boolean {
-  return parsed.confidence === "low";
+  return parsed.confidence !== "high";
 }
 
 export function aiNutritionLabelToParsedLabel(response: AiNutritionLabelResponse): ParsedNutritionLabel {

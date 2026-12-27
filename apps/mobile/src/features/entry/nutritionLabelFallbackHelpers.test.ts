@@ -24,7 +24,7 @@ describe("nutritionLabelFallbackHelpers", () => {
   });
 
   describe("shouldOfferAiLabelFallback", () => {
-    it("returns true only when confidence is low", () => {
+    it("returns true whenever confidence is not high", () => {
       const lowEmpty: ParsedNutritionLabel = { per100g: {}, confidence: "low", rawLines: [] };
       const lowPartial: ParsedNutritionLabel = { per100g: { kcal: 200 }, confidence: "low", rawLines: ["200 kcal"] };
       const medium: ParsedNutritionLabel = {
@@ -40,7 +40,7 @@ describe("nutritionLabelFallbackHelpers", () => {
 
       assert.equal(shouldOfferAiLabelFallback(lowEmpty), true);
       assert.equal(shouldOfferAiLabelFallback(lowPartial), true);
-      assert.equal(shouldOfferAiLabelFallback(medium), false);
+      assert.equal(shouldOfferAiLabelFallback(medium), true);
       assert.equal(shouldOfferAiLabelFallback(high), false);
     });
   });
