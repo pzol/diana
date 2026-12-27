@@ -1,5 +1,9 @@
 # Changelog
 
+## Build 45 — unpushed
+
+- Added daily step-count hints (`<5k`, `5–7.5k`, `7.5–10k`, `10k+` steps/day) to the **Activity Level** selector on **Goal Plan & Macros**.
+
 ## Build 44 — 2026-12-27
 
 - Reorganized **More & Settings** into a compact single-viewport hub with five dedicated subscreens (**Account & Server Sync**, **Weight & Health Connect**, **Appearance & Display**, **Polish Food Database**, and **Import, Export & Data**), removed **Seed Sample PL Days**, moved a unified **Goal Plan & Macros** screen (with week presets plus **Presets**, **By %**, and **Custom (g)** macro modes) behind Dashboard **Edit** / **Plan**, and added a live plan progress indicator (status badge, progress bar with expected-by-today marker, pace, and projected finish date) to the Dashboard Goal Plan card.

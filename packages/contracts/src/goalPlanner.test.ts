@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import { describe, it } from "node:test";
 import * as fc from "fast-check";
 import {
+  ACTIVITY_LEVEL_META,
   allocateMacrosFromPercents,
   computeGoalPlan,
   daysBetweenDateKeys,
@@ -32,6 +33,13 @@ describe("Weight & Calorie Goal Planner", () => {
     assert.ok(plan.plannedTargets.protein >= 170);
     assert.equal(goalDirectionLabel(plan), "Steady Cut");
     assert.equal(plan.safetyNote, undefined);
+  });
+
+  it("exposes daily step hints for every activity level", () => {
+    for (const meta of Object.values(ACTIVITY_LEVEL_META)) {
+      assert.ok(meta.stepsShort.length > 0);
+      assert.ok(meta.stepsHint.includes("steps/day"));
+    }
   });
 
   it("applies safe calorie floor and coaching note for unrealistic cut dates", () => {

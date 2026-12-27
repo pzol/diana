@@ -130,6 +130,14 @@ const useSt = themedStyles((c) => ({
     justifyContent: "center",
     paddingHorizontal: space.xs,
   },
+  activitySegmentBtn: {
+    paddingVertical: 6,
+    gap: 1,
+  },
+  segmentHint: {
+    fontSize: 10,
+    lineHeight: 13,
+  },
   segmentBtnActive: {
     backgroundColor: c.surface,
   },
@@ -433,25 +441,40 @@ function GoalPlanForm({
       </View>
 
       <View style={{ gap: space.xs }}>
-        <Text variant="smallStrong" color="textMuted">
-          Activity Level
-        </Text>
+        <View style={st.rowBetween}>
+          <Text variant="smallStrong" color="textMuted">
+            Activity Level
+          </Text>
+          <Text variant="caption" color="textMuted" tabular>
+            {ACTIVITY_LEVEL_META[activityLevel].stepsHint}
+          </Text>
+        </View>
         <View style={st.segmented}>
           {ACTIVITY_LEVELS.map((level) => {
+            const meta = ACTIVITY_LEVEL_META[level];
             const active = activityLevel === level;
             return (
               <Tappable
                 key={level}
-                label={`Activity level ${ACTIVITY_LEVEL_META[level].label}`}
+                label={`Activity level ${meta.label}, ${meta.stepsHint}`}
                 selected={active}
                 onPress={() => {
                   setActivityLevel(level);
                   onDirty();
                 }}
-                style={[st.segmentBtn, active ? st.segmentBtnActive : null]}
+                style={[st.segmentBtn, st.activitySegmentBtn, active ? st.segmentBtnActive : null]}
               >
-                <Text variant="caption" color={active ? "primary" : "textMuted"}>
-                  {ACTIVITY_LEVEL_META[level].label}
+                <Text variant="caption" color={active ? "primary" : "textMuted"} numberOfLines={1}>
+                  {meta.label}
+                </Text>
+                <Text
+                  variant="caption"
+                  color={active ? "primary" : "textSubtle"}
+                  tabular
+                  numberOfLines={1}
+                  style={st.segmentHint}
+                >
+                  {meta.stepsShort}
                 </Text>
               </Tappable>
             );
