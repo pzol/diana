@@ -33,3 +33,29 @@ npm run lint
 npm run format:check
 npm run test
 ```
+
+## Development Workflow (Five-Stage Factory)
+
+Every feature or non-trivial change moves through five mandatory stages (`spec` → `build` → `review` → `built` → `release`), enforced by `spec:gate` and dedicated per-spec worktrees:
+
+```mermaid
+flowchart TD
+    S1["1. spec\nAssign NNNN number\nWrite Brief & run spec:index / spec:gate\nCommit spec on main"]
+    A{"Operator approves?"}
+    S2["2. build\nCreate sibling worktree (worktree:start)\nReview spec + ADRs & write plan\nBuild slices with subagents & targeted tests"]
+    S3["3. review\nRead-only Opus review of full diff\nCheck: regressions, AI slop, duplication,\nsecurity, obsolete & dead code"]
+    R{"Findings?"}
+    FIX["Fix findings in worktree\n& re-verify checks"]
+    S4["4. built (WRAPUP)\nTick plan, fill Shipped, update CHANGELOG\nCommit open files & merge to main\nRun full test suite & remove worktree"]
+    S5["5. release\nFinalize build.json & CHANGELOG, push main\n1) Android APK + Taildrop to phone\n2) iOS archive & TestFlight beta"]
+
+    S1 --> A
+    A -- "Revise" --> S1
+    A -- "Approved" --> S2
+    S2 --> S3
+    S3 --> R
+    R -- "Yes" --> FIX
+    FIX --> S3
+    R -- "Clean" --> S4
+    S4 -- "Release requested" --> S5
+```

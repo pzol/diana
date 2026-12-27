@@ -23,7 +23,9 @@
     "db:import-off": "npm run db:import-off --workspace @diana/api",
     "spec:index": "node scripts/rebuild-spec-logs.mjs",
     "spec:find": "node scripts/spec-find.mjs",
-    "spec:gate": "node scripts/spec-gate.mjs"
+    "spec:gate": "node scripts/spec-gate.mjs",
+    "worktree:start": "node scripts/worktree-start.mjs",
+    "worktree:remove": "node scripts/worktree-remove.mjs"
   },
   "devDependencies": {
     "prettier": "^3.10.3"

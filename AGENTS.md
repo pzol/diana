@@ -24,38 +24,134 @@ npm workspaces. Install from the root: `npm install`. Add mobile dependencies wi
 `react-dom` at the same version in both apps. Expo native modules break on duplicates;
 `npx expo-doctor` checks this.
 
+# Mandatory Five-Stage Factory
+
+Every feature or non-trivial change moves forward through five mandatory stages (`status` in spec
+front matter):
+
+```text
+spec ──▶ build ──▶ review ──▶ built (WRAPUP) ──▶ release
+```
+
+Do not skip a stage or implement a spec directly on `main`. Legacy statuses (`brief`, `plan`,
+`reviewed`, `in-progress`, `shipped`, `obsolete`, `deferred`) remain recognized by `spec:gate` for
+historical specs, but all new work uses `spec` → `build` → `review` → `built` → `release`.
+
+Each stage has a matching global skill available to all agents: `factory-1-spec`, `factory-2-build`,
+`factory-3-review`, `factory-4-built`, and `factory-5-release`.
+
+## Stage 1 — `spec`
+
+- Search existing specs and ADRs first: `npm run --silent spec:find -- <terms>`.
+- Assign the next unique 4-digit spec number (`spec/NNNN-<short-name>.md`: `01xx-mobile-*` for
+  mobile, `02xx-api-*` for API; never reuse a gap).
+- Write front matter (`id`, `title`, `status: spec`, `created`, `updated`, `owner`, `tags`) and
+  `## Brief` (`### Why`, `### What`, `### What it costs`), leaving `## Requirements`,
+  `## Implementation plan`, and `## Shipped` as placeholders for later stages.
+- Rebuild indexes (`npm run --silent spec:index`) and verify the gate
+  (`npm run --silent spec:gate -- NNNN`).
+- **Commit the spec on `main`** (stage `spec/NNNN-*.md` and `spec/SPEC.log` by name; spec-only
+  commits skip `CHANGELOG.md`). Stop for operator approval before entering Stage 2.
+
+## Stage 2 — `build`
+
+- **Always work in a separate worktree for the spec.** Never implement a spec directly on `main`.
+  From the `main` checkout, run:
+  ```sh
+  npm run --silent worktree:start -- NNNN <short-name>
+  ```
+  This verifies `spec/NNNN-*.md` is committed on `main`, creates a dedicated sibling worktree
+  (`../diana-NNNN` on branch `spec/NNNN-<short-name>`), links local `.env.local` files if present
+  (never `.env.production`), and installs dependencies if needed.
+- **Review the spec first, then plan.** Before writing any code in the worktree:
+  - Read the spec and every applicable ADR (`npm run --silent spec:find -- --adr <terms>`).
+    Resolve all `!!!` operator comments and surface any contradictions before coding.
+  - Set `status: build`, bump `updated`, and write concise `## Requirements` (observable
+    acceptance) and `## Implementation plan` (one unticked `- [ ]` checkbox per independently
+    deliverable slice naming its `Files` and `Interfaces`, ordered so tests stay green after each
+    slice). Run `npm run --silent spec:gate -- NNNN`.
+- **Use subagents to build in slices.** Delegate independent implementation slices to subagents
+  working inside the spec's worktree. Run targeted tests and workspace typecheck per slice, tick
+  completed plan boxes as slices land, and keep the spec reconciled if implementation changes a
+  decision.
+
+## Stage 3 — `review`
+
+- Once all slices are built and plan boxes are ticked, set `status: review` and run a dedicated,
+  read-only review of the full worktree diff by **Claude Opus at medium effort**.
+- Nothing merges unreviewed — neither a delegate's diff nor your own.
+- Every review must explicitly check for:
+  1. **Regressions** (broken existing behavior, edge cases, contract/API/sync/persistence drift,
+     missing tests).
+  2. **AI slop** (over-engineering, speculative abstractions, redundant comments or wrappers,
+     out-of-scope churn).
+  3. **Duplication** (copy-pasted helpers or repeated logic across mobile, API, and contracts).
+  4. **Security problems** (auth/owner-isolation gaps, injection, secret/token leaks, unsafe input
+     handling, rate-limit or body-limit bypasses).
+  5. **Obsolete and dead code** (unused exports, orphaned files/components, stale flags, leftover
+     shims).
+- Fix valid findings in the worktree and re-verify affected checks before entering Stage 4.
+
+## Stage 4 — `built` (`WRAPUP`)
+
+When the user says **WRAPUP** (or **wrapup**), take care of **all open issues** and bring all open
+work to a release-ready state on `main`. Handle routine fixes autonomously; ask structured
+**multi-select / multiple-choice questions** whenever a non-trivial decision is needed (e.g.
+ambiguous conflict intent, destructive cleanup, or product/scope tradeoffs):
+
+- Verify Stage 3 review is complete, every plan box is ticked, `## Shipped` lists what was built in
+  past tense, and `status: built` (with `updated` bumped) passes `npm run --silent spec:gate -- NNNN`.
+- Update `CHANGELOG.md` with one plain-language entry under `## Build N — unpushed` (matching
+  `build.json`).
+- Commit all remaining open files (staging files explicitly by name; `WRAPUP` explicitly overrides
+  the single-task commit-only-when-asked restriction below).
+- Merge the spec branch into `main` if not already merged, resolving any conflicts cleanly while
+  preserving unrelated work on `main`.
+- Run the release test & quality gates (`npm run typecheck`, `npm run lint`, `npm run format:check`,
+  `npm run test`, and `npx expo-doctor` in `apps/mobile`).
+- Remove merged-and-clean spec worktrees (`npm run --silent worktree:remove -- ../diana-NNNN` and
+  `git branch -d <branch>`), prune prunable worktrees, and close any superseded or merged PRs.
+- Leave `main` clean and ready to release (do not push unless asked).
+
+## Stage 5 — `release`
+
+When the user asks to **release** (or **ship**), publish the current `built` work to mobile:
+
+- Verify `main` is clean and release quality gates pass.
+- Finalize the release metadata: confirm/bump `build.json`, close `## Build N — unpushed` in
+  `CHANGELOG.md` to `## Build N — YYYY-MM-DD`, set any released specs to `status: release` with
+  `build: N` (and `updated` bumped, passing `npm run --silent spec:gate -- NNNN`), commit by name,
+  and push `main` to `origin`.
+- Run native release builds **sequentially** (never run Android Gradle and iOS `pod install` /
+  `xcodebuild` concurrently on the same host):
+  1. **Android APK + Taildrop to mobile:** run `npm run android:apk -- --send pzf8:` (or the
+     operator's current Tailscale mobile peer) to build the `arm64-v8a` release APK and Taildrop
+     it to the user's phone.
+  2. **iOS TestFlight beta:** run `npm run ios:testflight` to archive, sign, export, and submit
+     the new beta build to TestFlight (refresh iOS prebuild first if `build.json` or native config
+     changed).
+- Report the released build number, APK + Taildrop delivery status, TestFlight submission status,
+  and pushed commit SHA.
+
 # Commit only when asked
 
 Never run `git commit` unless the current user message asks for it. Permission is per commit and
-does not carry forward from an earlier message, a finished task or a green suite.
+does not carry forward from an earlier message, a finished task or a green suite. Stage 1 (`spec`
+commit on `main`), Stage 4 (`WRAPUP`), and Stage 5 (`release`, including push) explicitly authorize
+their own commits.
 
 Several agents may share the checkout. Preserve unrelated changes; never stash, amend, reset or
 rebase another session's work. Stage only files edited for the task, by name. Never use
 `git add -A`, `git add .` or `git commit -a`.
 
-# Wrapup
-
-When the user says **wrapup**, bring all open work to a release-ready state on `main`:
-
-- Run the release quality gates (`npm run typecheck`, `npm run lint`, `npm run format:check`,
-  `npm run test`, and `npx expo-doctor` in `apps/mobile`) and ensure the diff is reviewed by Claude
-  Opus at medium effort before landing.
-- Commit all remaining open changes (staging files explicitly by name; wrapup explicitly overrides
-  the single-task staging restriction above), merge the current branch into `main` if on a
-  feature/worktree branch, prune prunable worktrees and remove only merged-and-clean worktrees, and
-  close any superseded or merged PRs.
-- Leave `main` clean and ready to release.
-
 # Subagents
 
-Delegate to Antigravity `gemini-4-neon` with `thought_level: medium` and runtime mode
-`full-access` by default, or the parent session's own mode when that is narrower. If the model is
-not available, use Claude Opus at medium effort. Use another model or effort only when the operator
-asks for it.
+Delegate Stage 2 build slices to Antigravity `gemini-4-neon` with `thought_level: medium` and
+runtime mode `full-access` by default, or the parent session's own mode when that is narrower. If
+the model is not available, use Claude Opus at medium effort. Use another model or effort only when
+the operator asks for it.
 
-Nothing merges unreviewed: Claude Opus at medium effort reviews every diff before its merge, a
-delegate's and your own, read-only, for bugs, regressions, breaks of these rules and missing
-tests.
+Stage 3 reviews always use Claude Opus at medium effort, read-only.
 
 # Tests & Quality Gates
 
