@@ -42,8 +42,8 @@ export function getAutoSyncControlState(params: {
 
 /**
  * Returns true when a persisted `healthConnectEnabled` flag should be turned off because
- * the native health integration on Android or iOS is not connected (e.g. permissions not
- * granted/revoked or SDK unavailable).
+ * the native health integration SDK is available on Android or iOS and read permission is
+ * confirmed missing/revoked.
  */
 export function shouldDisableAutoSyncForStatus(
   status: HealthConnectionStatus | null,

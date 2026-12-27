@@ -417,21 +417,38 @@ describe("foodLogSqliteCore", () => {
     assert.equal(loaded.status, "empty");
 
     // Persisting an empty initial state must not set MIGRATED_KEY
-    await store.persistState(createInitialFoodLogState());
+    const initial = createInitialFoodLogState();
+    await store.persistState(initial);
     const migratedBefore = await adapter.getFirst<{ value: string }>("SELECT value FROM kv_meta WHERE key = ?", [
       "migrated_from_async_v1",
     ]);
     assert.equal(migratedBefore, null);
 
+    // Metadata/settings edits with zero entries must survive relaunch even while MIGRATED_KEY stays unset
+    const updatedSettings = {
+      ...initial,
+      targets: { ...initial.targets, kcal: 2345 },
+    };
+    await store.persistState(updatedSettings);
+    const migratedAfterSettings = await adapter.getFirst<{ value: string }>("SELECT value FROM kv_meta WHERE key = ?", [
+      "migrated_from_async_v1",
+    ]);
+    assert.equal(migratedAfterSettings, null);
+
+    const relaunchedStore = createSqliteFoodLogPersistence(adapter, overflowLegacy);
+    const reloaded = await relaunchedStore.loadState();
+    assert.equal(reloaded.status, "ok");
+    assert.equal(reloaded.state.targets.kcal, 2345);
+
     // Once real entries are synced/logged, MIGRATED_KEY is set and entries persist
     const food = POLISH_FOOD_STAPLES[0]!;
-    const synced = logFoodItem(createInitialFoodLogState(), {
+    const synced = logFoodItem(reloaded.state, {
       food,
       date: "2026-12-26",
       hour: 12,
       id: "e-restored",
     }).state;
-    await store.persistState(synced);
+    await relaunchedStore.persistState(synced);
     const migratedAfter = await adapter.getFirst<{ value: string }>("SELECT value FROM kv_meta WHERE key = ?", [
       "migrated_from_async_v1",
     ]);

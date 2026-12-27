@@ -313,48 +313,49 @@ export function createSqliteFoodLogPersistence(
       } catch (err) {
         if (isCursorWindowOverflowError(err)) {
           // On Android, reading a >2 MB legacy AsyncStorage row throws CursorWindow overflow.
-          // Allow SQLite to initialize cleanly so server sync can restore the full history,
-          // without setting MIGRATED_KEY until non-empty data is persisted.
-          loadCompleted = true;
+          // Fall through to SQLite so any metadata/entries already saved after a prior overflow
+          // survive relaunch, without setting MIGRATED_KEY until non-empty entries are persisted.
           legacyOverflowSkipped = true;
-          return { status: "empty" };
+        } else {
+          // Transient legacy read error: leave loadCompleted false so MIGRATED_KEY is never
+          // set and legacy AsyncStorage migration is retried on the next launch.
+          throw err;
         }
-        // Transient legacy read error: leave loadCompleted false so MIGRATED_KEY is never
-        // set and legacy AsyncStorage migration is retried on the next launch.
-        throw err;
       }
-      if (legacyRaw) {
-        let parsedJson: unknown;
-        try {
-          parsedJson = JSON.parse(legacyRaw);
-        } catch {
-          return { status: "corrupt" };
+      if (!legacyOverflowSkipped) {
+        if (legacyRaw) {
+          let parsedJson: unknown;
+          try {
+            parsedJson = JSON.parse(legacyRaw);
+          } catch {
+            return { status: "corrupt" };
+          }
+          const recovered = legacy.parseLegacyState(parsedJson);
+          if (!recovered) {
+            return { status: "corrupt" };
+          }
+          loadCompleted = true;
+          try {
+            await writeFullState(recovered);
+            lastPersistedState = recovered;
+            pendingLegacyCleanup = false;
+            await legacy.removeLegacyRaw().catch(() => {
+              // Non-fatal cleanup error; SQLite already holds the migrated data.
+            });
+          } catch {
+            // Migration write failed (e.g. transient SQLITE_BUSY / disk full): still return
+            // the valid recovered state so the user never sees an empty log, and retry full
+            // persistence + legacy cleanup on the next persistState call.
+            lastPersistedState = null;
+            pendingLegacyCleanup = true;
+          }
+          return { status: "ok", state: recovered };
         }
-        const recovered = legacy.parseLegacyState(parsedJson);
-        if (!recovered) {
-          return { status: "corrupt" };
-        }
-        loadCompleted = true;
-        try {
-          await writeFullState(recovered);
-          lastPersistedState = recovered;
-          pendingLegacyCleanup = false;
-          await legacy.removeLegacyRaw().catch(() => {
-            // Non-fatal cleanup error; SQLite already holds the migrated data.
-          });
-        } catch {
-          // Migration write failed (e.g. transient SQLITE_BUSY / disk full): still return
-          // the valid recovered state so the user never sees an empty log, and retry full
-          // persistence + legacy cleanup on the next persistState call.
-          lastPersistedState = null;
-          pendingLegacyCleanup = true;
-        }
-        return { status: "ok", state: recovered };
-      }
 
-      // Fresh install (no SQLite state and no legacy AsyncStorage state).
-      loadCompleted = true;
-      return { status: "empty" };
+        // Fresh install (no SQLite state and no legacy AsyncStorage state).
+        loadCompleted = true;
+        return { status: "empty" };
+      }
     }
 
     const metaRow = await adapter.getFirst<MetaRow>("SELECT value FROM kv_meta WHERE key = ?", [META_KEY]);

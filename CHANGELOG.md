@@ -2,7 +2,7 @@
 
 ## Build 39 — 2026-12-26
 
-- Disabled the **Auto-sync on app open** toggle (and automatically turned off persisted auto-sync) whenever Health Connect on Android or Apple Health on iOS is not connected.
+- Disabled the **Auto-sync on app open** toggle whenever Health Connect on Android or Apple Health on iOS is not connected, and automatically turned off persisted auto-sync when read permission is confirmed missing.
 - Added gramage and serving-unit controls (unit chips, `−`/`+` steppers, numeric input, and quick presets with live calorie/macro updates) directly inside the **Scan Barcode** result card before tapping **Add & Scan Next** or **Add & Done**.
 - Unified the Dashboard **Last 7d Macros** and **Macro Compliance** cards into a single **Macro Compliance** panel with **7d / 30d / 90d** views (daily bars on 7d, slim bars with a 7-day EMA line on 30d, and weekly average bars on 90d), semantic compliance colors, an overall P/F/C on-target pill (dropping the duplicate Calories compliance row since Calories has its own chart above), and a single date strip.
 - Simplified the Dashboard **Calories You Actually Burn** (Dynamic TDEE) card into a plain-English 3-step equation (`Burned − Avg Ate = Deficit/Surplus`) with an actionable pace takeaway, and aligned the **More** sheet's recent estimates into a 4-column table (`Date`, `Burned`, `Avg Ate`, `Balance`).
