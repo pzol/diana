@@ -2,6 +2,7 @@
 
 ## Build 48 — unpushed
 
+- Fixed missing inner padding in bottom sheets (**What Should I Eat?**, **Daily Burn Over Time**, **Body Fat % Over Time**, and **What's New**) so cards and controls are no longer flush against the sheet edges.
 - Fixed the startup **Add Apple Health / Health Connect Permissions** popup getting swallowed on iOS when **What's New** opens on a new build, and only mark missing permissions dismissed after you tap **Not Now** or **Add Permissions**.
 
 ## Build 47 — 2026-12-27

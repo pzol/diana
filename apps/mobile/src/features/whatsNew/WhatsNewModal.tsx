@@ -31,8 +31,8 @@ const useSt = themedStyles((c) => ({
     maxHeight: 360,
   },
   list: {
+    padding: space.lg,
     gap: space.md,
-    paddingBottom: space.sm,
   },
   row: {
     flexDirection: "row",

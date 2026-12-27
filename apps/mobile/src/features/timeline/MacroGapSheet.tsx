@@ -7,6 +7,7 @@ import { Badge, Button, Icon, Sheet, Tappable, Text, themedStyles, radius, space
 
 const useSt = themedStyles((c) => ({
   content: {
+    padding: space.lg,
     gap: space.md,
     paddingBottom: space.xl,
   },

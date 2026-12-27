@@ -16,6 +16,7 @@ const PAD_RIGHT = 12;
 
 const useSt = themedStyles((c) => ({
   content: {
+    padding: space.lg,
     gap: space.md,
   },
   rangeRow: {
