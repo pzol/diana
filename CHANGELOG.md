@@ -2,9 +2,8 @@
 
 ## Build 40 — unpushed
 
-- Fixed Apple Health on iOS showing as not connected (with **Auto-sync on app open** disabled) when weight access was already granted but a newer body-composition permission had not been requested yet.
+- Fixed Apple Health on iOS showing as not connected (with **Auto-sync on app open** disabled) when weight access was already granted: each HealthKit read type is now checked independently, authorization prompts run on the main queue, and write-authorized Apple Health is treated as connected.
 - Hid the iOS Live Activity from the Dynamic Island (compact, minimal, and expanded views) so it only displays on the Lock Screen.
-- Fixed iOS Apple Health permission detection by checking each HealthKit read type independently, running authorization prompts on the main queue, and treating write-authorized Apple Health as connected so the auto-sync toggle does not stay stuck disabled.
 
 ## Build 39 — 2026-12-26
 
@@ -27,7 +26,12 @@
 - Added an interactive progress overlay (spinner, progress bar, processed entry count, and sheet dismissal lock) when confirming a CSV import in More & Settings, backed by chunked async row processing so large MacroFactor imports stay responsive.
 - Consolidated shared Open Food Facts food mapping, barcode lookup, calendar-date/7-day reference helpers, mobile meal-form/undo/formatter utilities, and native iOS/Android widget plumbing, eliminating duplicated logic and dead code across mobile, API, contracts, and widgets.
 - Fixed 46 bugs uncovered by a full-codebase audit (including pre-hydration AsyncStorage data-loss protection, serialized persistence writes, copied meal `mealId` remapping, offline SQLite search visibility on native when online search is off, meal unit cycling, EU 3-decimal CSV parsing, web CSV download Blob revocation, barcode scanner camera cleanup, and safe Python SQLite importer failure handling) and removed low-risk redundant code and comments across mobile, API, contracts, and native widgets.
-- Optimized build, lint, typecheck, deploy, and database compute: defaulted local Android APK builds to `arm64-v8a` with Gradle build caching & 4 GB heap (`withAndroidBuildPerf`), enabled incremental ESLint/TypeScript/Prettier caches and fixed mobile ESLint ignores (`.expo/**`, `dist/**`), parallelized workspace quality gates (`scripts/run-workspaces.mjs`), added compute guardrails to `AGENTS.md`, enabled Next.js `output: "standalone"` with GitHub Pages path filters, and added DuckDB RAM/thread caps plus SQLite prepared statement caching.
+- Optimized build, lint, typecheck, deploy, and database compute: defaulted local Android APK builds to `arm64-v8a` with Gradle build caching & 4 GB heap (`withFastAndroidBuild`), enabled incremental ESLint/TypeScript/Prettier caches and fixed mobile ESLint ignores (`.expo/**`, `dist/**`), parallelized workspace quality gates (`scripts/run-workspaces.mjs`, `scripts/check.mjs`), added compute guardrails to `AGENTS.md`, enabled Next.js `output: "standalone"` with GitHub Pages path filters, and added DuckDB RAM/thread caps plus SQLite prepared statement caching.
+- Purged redundant, framework-only, and schema-only unit tests, trimmed slow duplicate search loops, parallelized `npm run test` across workspaces, and optimized GitHub Actions CI with Expo/Metro caching, path filtering, and a fast PR test workflow.
+- Added a test that verifies mobile sync retries both pages after a later page fails, without saving partial results.
+- Faster server sync: pushes now batch database reads and writes into a few round-trips instead of two per record.
+- Made the server sync status check faster by fetching record counts, sequence and last sync time in one database round-trip instead of three.
+- Made the **Estimated Expenditure (Dynamic TDEE)** history chart faster to calculate for long food and weight logs, with identical results.
 - Fixed Nutrition Label OCR losing the scanned EAN barcode when switching via the top **Barcode | Label** toggle, and made the **Linked Barcode (EAN)** field always visible in Custom Food.
 - Removed the compact **Quick Plan Another Frequent Meal** bar from the Food Log timeline in favor of the **"What Should I Eat?"** sparkle button, and moved **Partially Logged** / **Fasting Day** toggles to the bottom of the timeline.
 

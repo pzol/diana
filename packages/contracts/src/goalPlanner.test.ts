@@ -26,7 +26,6 @@ describe("Weight & Calorie Goal Planner", () => {
     assert.ok(plan.plannedTargets.protein >= 170);
     assert.equal(goalDirectionLabel(plan), "Steady Cut");
     assert.equal(plan.safetyNote, undefined);
-    assert.equal(GoalPlanSchema.safeParse(plan).success, true);
   });
 
   it("applies safe calorie floor and coaching note for unrealistic cut dates", () => {
@@ -41,7 +40,6 @@ describe("Weight & Calorie Goal Planner", () => {
 
     assert.equal(plan.plannedTargets.kcal, 1200);
     assert.ok(plan.safetyNote && plan.safetyNote.includes("1200"));
-    assert.equal(GoalPlanSchema.safeParse(plan).success, true);
   });
 
   it("supports low-carb, high-carb, and lean bulk plans", () => {

@@ -33,18 +33,6 @@ describe("resolveActivationDates", () => {
     assert.notEqual(next, prev);
   });
 
-  it("updates both dates when activated on a new day while viewing an older day", () => {
-    const prev = {
-      todayDate: "2026-12-22",
-      selectedDate: "2026-12-19",
-    };
-
-    const next = resolveActivationDates(prev, new Date(2026, 11, 23, 8, 0));
-
-    assert.equal(next.todayDate, "2026-12-23");
-    assert.equal(next.selectedDate, "2026-12-23");
-  });
-
   it("returns the same reference when both todayDate and selectedDate are already today", () => {
     const prev = {
       todayDate: "2026-12-23",

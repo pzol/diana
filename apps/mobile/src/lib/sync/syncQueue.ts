@@ -154,11 +154,19 @@ export class SyncOutboxQueue {
           return;
         }
 
+        // Tracks whether the on-disk layout differs from what persistFullNow would write: missing,
+        // corrupted or invalid items, or chunks that are not exactly CHUNK_SIZE (except the last).
+        // Tail persists assume chunk i holds items [i*CHUNK_SIZE, (i+1)*CHUNK_SIZE).
+        let needsRewrite = false;
         const loaded: SyncRecordEnvelope[] = [];
-        for (const id of validIds) {
+        for (const [chunkIdx, id] of validIds.entries()) {
           const raw = await this.storage.getItem(chunkKey(id)).catch(() => null);
           if (gen !== this.generation) return;
-          if (!raw) continue;
+          if (!raw) {
+            needsRewrite = true;
+            continue;
+          }
+          let validInChunk = 0;
           try {
             const parsed = JSON.parse(raw) as unknown;
             if (Array.isArray(parsed)) {
@@ -166,11 +174,21 @@ export class SyncOutboxQueue {
                 const validated = SyncRecordEnvelopeSchema.safeParse(item);
                 if (validated.success) {
                   loaded.push(validated.data);
+                  validInChunk += 1;
+                } else {
+                  needsRewrite = true;
                 }
               }
+            } else {
+              needsRewrite = true;
             }
           } catch {
             // Ignore corrupted chunk.
+            needsRewrite = true;
+          }
+          const isLast = chunkIdx === validIds.length - 1;
+          if (isLast ? validInChunk === 0 || validInChunk > CHUNK_SIZE : validInChunk !== CHUNK_SIZE) {
+            needsRewrite = true;
           }
         }
 
@@ -194,12 +212,17 @@ export class SyncOutboxQueue {
         };
 
         for (const rec of loaded) applyItem(rec);
+        // Items enqueued before hydration finished are not on disk yet, so they force a rewrite.
+        const hadInMemoryItems = this.items.length > 0;
         for (const rec of this.items) applyItem(rec);
 
         this.items = merged;
         this.indexByKey = mergedIndex;
         this.hydrated = true;
-        await this.persistFullNow(gen);
+        // Duplicate keys across persisted chunks shift the layout, so they also force a rewrite.
+        if (hadInMemoryItems || needsRewrite || merged.length !== loaded.length) {
+          await this.persistFullNow(gen);
+        }
       } catch {
         this.hydrated = true;
       }

@@ -39,27 +39,83 @@ export function normalizePolish(input: string): string {
     .trim();
 }
 
-export function scoreFoodMatch(item: FoodItem, rawQuery: string): number {
-  const query = normalizePolish(rawQuery);
-  if (!query) return 1;
+type CachedNorm = {
+  // Raw values the entry was built from; a mismatch means the item was mutated in place.
+  nameRef: FoodItem["name"];
+  brandRef: FoodItem["brand"];
+  categoryRef: FoodItem["category"];
+  aliasesRef: FoodItem["aliases"];
+  /** Copy of the alias elements, since `aliases.push(...)` leaves `aliasesRef` unchanged. */
+  aliasesSnapshot: ReadonlyArray<string>;
+  name: string;
+  nameTokens: ReadonlyArray<string>;
+  brand: string;
+  aliases: ReadonlyArray<string>;
+  haystack: string;
+};
+
+const normCache = new WeakMap<FoodItem, CachedNorm>();
+
+function isFresh(cached: CachedNorm, item: FoodItem): boolean {
+  if (
+    cached.nameRef !== item.name ||
+    cached.brandRef !== item.brand ||
+    cached.categoryRef !== item.category ||
+    cached.aliasesRef !== item.aliases
+  ) {
+    return false;
+  }
+  const aliases = item.aliases;
+  if (!aliases) return true;
+  const snapshot = cached.aliasesSnapshot;
+  return aliases.length === snapshot.length && aliases.every((alias, i) => alias === snapshot[i]);
+}
+
+function getNormalizedFields(item: FoodItem): CachedNorm {
+  const cached = normCache.get(item);
+  if (cached && isFresh(cached, item)) return cached;
 
   const name = normalizePolish(item.name);
   const brand = item.brand ? normalizePolish(item.brand) : "";
   const category = item.category ? normalizePolish(item.category) : "";
   const aliases = (item.aliases ?? []).map(normalizePolish);
+  const entry: CachedNorm = {
+    nameRef: item.name,
+    brandRef: item.brand,
+    categoryRef: item.category,
+    aliasesRef: item.aliases,
+    aliasesSnapshot: [...(item.aliases ?? [])],
+    name,
+    nameTokens: name.split(" "),
+    brand,
+    aliases,
+    haystack: [name, brand, category, ...aliases].filter(Boolean).join(" "),
+  };
+  normCache.set(item, entry);
+  return entry;
+}
+
+type PreparedQuery = { raw: string; normalized: string; tokens: ReadonlyArray<string> };
+
+function prepareQuery(rawQuery: string): PreparedQuery {
+  const normalized = normalizePolish(rawQuery);
+  return { raw: rawQuery.trim(), normalized, tokens: normalized.split(" ").filter(Boolean) };
+}
+
+function scorePrepared(item: FoodItem, { raw, normalized, tokens }: PreparedQuery): number {
+  if (!normalized) return 1;
+
   const barcode = item.barcode?.trim() ?? "";
+  if (barcode && barcode === raw) return 200;
 
-  if (barcode && barcode === rawQuery.trim()) return 200;
-  if (name === query) return 150;
-  if (name.startsWith(query)) return 120;
+  const { name, nameTokens, brand, aliases, haystack } = getNormalizedFields(item);
+  if (name === normalized) return 150;
+  if (name.startsWith(normalized)) return 120;
 
-  const tokens = query.split(" ").filter(Boolean);
-  const haystack = [name, brand, category, ...aliases].filter(Boolean).join(" ");
   const allMatch = tokens.every((token) => haystack.includes(token));
   if (!allMatch) return 0;
 
   let score = 50;
-  const nameTokens = name.split(" ");
   for (const token of tokens) {
     if (nameTokens.some((nt) => nt.startsWith(token))) score += 20;
     else if (name.includes(token)) score += 10;
@@ -69,12 +125,17 @@ export function scoreFoodMatch(item: FoodItem, rawQuery: string): number {
   return score;
 }
 
+export function scoreFoodMatch(item: FoodItem, rawQuery: string): number {
+  return scorePrepared(item, prepareQuery(rawQuery));
+}
+
 export function searchFoodsLocally(items: ReadonlyArray<FoodItem>, query: string, limit = 30): FoodItem[] {
   const trimmed = query.trim();
   if (!trimmed) return items.slice(0, limit);
 
+  const prepared = prepareQuery(trimmed);
   return items
-    .map((item) => ({ item, score: scoreFoodMatch(item, trimmed) }))
+    .map((item) => ({ item, score: scorePrepared(item, prepared) }))
     .filter((hit) => hit.score > 0)
     .sort((a, b) => b.score - a.score || a.item.name.localeCompare(b.item.name, "pl"))
     .slice(0, limit)

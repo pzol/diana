@@ -137,7 +137,7 @@ export function maybeInitialBackfill(getState: () => FoodLogState): Promise<void
 
 export function pullSyncIfNewer(
   applyRecords: (records: readonly SyncServerRecord[], pendingKeys: ReadonlySet<string>) => number,
-  options?: { forceFullPull?: boolean },
+  options?: { force?: boolean; forceFullPull?: boolean },
 ): Promise<{ pulled: number; serverSeq: number }> {
   return getEngine().pullIfNewer(applyRecords, options);
 }
@@ -145,7 +145,7 @@ export function pullSyncIfNewer(
 export function pullAllFromServer(
   applyRecords: (records: readonly SyncServerRecord[], pendingKeys: ReadonlySet<string>) => number,
 ): Promise<{ pulled: number; serverSeq: number }> {
-  return getEngine().pullIfNewer(applyRecords, { forceFullPull: true });
+  return getEngine().pullIfNewer(applyRecords, { force: true, forceFullPull: true });
 }
 
 export function triggerSyncNow(): Promise<void> {

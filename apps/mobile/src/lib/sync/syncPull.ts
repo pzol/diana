@@ -29,10 +29,38 @@ const PreferencesPayloadSchema = z.object({
   dayFlags: DayLogFlagsMapSchema.optional(),
 });
 
-function toIdMap<T extends { id: string }>(list: readonly T[]): Map<string, T> {
-  const map = new Map<string, T>();
-  for (const item of list) map.set(item.id, item);
-  return map;
+/**
+ * Batches upserts/deletes for one collection in a `Map` built on first mutation, so a pull costs
+ * O(existing + incoming) instead of copying the list per record. `Map` ordering matches list
+ * semantics: updates stay in place, inserts append, and a re-insert after a delete goes last.
+ */
+class CollectionMerger<T extends { id: string }> {
+  private byId: Map<string, T> | undefined;
+
+  constructor(private readonly initial: T[]) {}
+
+  upsert(item: T): void {
+    this.mutable().set(item.id, item);
+  }
+
+  delete(id: string): void {
+    this.mutable().delete(id);
+  }
+
+  /** Returns the original array reference when the collection was never mutated. */
+  toArray(): T[] {
+    return this.byId ? Array.from(this.byId.values()) : this.initial;
+  }
+
+  /** Returns the original array reference when untouched, or a sorted copy when mutated. */
+  toSortedArray(compare: (a: T, b: T) => number): T[] {
+    return this.byId ? Array.from(this.byId.values()).sort(compare) : this.initial;
+  }
+
+  private mutable(): Map<string, T> {
+    this.byId ??= new Map(this.initial.map((item) => [item.id, item]));
+    return this.byId;
+  }
 }
 
 /**
@@ -51,12 +79,12 @@ export function applyServerSyncRecords(
     return { state: prev, appliedCount: 0 };
   }
 
-  let entriesMap: Map<string, FoodEntry> | null = null;
-  let weightMap: Map<string, WeightEntry> | null = null;
-  let bodyFatMap: Map<string, BodyFatEntry> | null = null;
-  let leanMassMap: Map<string, LeanBodyMassEntry> | null = null;
-  let savedMealsMap: Map<string, SavedMeal> | null = null;
-  let customFoodsMap: Map<string, FoodItem> | null = null;
+  const entries = new CollectionMerger<FoodEntry>(prev.entries);
+  const weightEntries = new CollectionMerger<WeightEntry>(prev.weightEntries);
+  const bodyFatEntries = new CollectionMerger<BodyFatEntry>(prev.bodyFatEntries);
+  const leanBodyMassEntries = new CollectionMerger<LeanBodyMassEntry>(prev.leanBodyMassEntries);
+  const savedMeals = new CollectionMerger<SavedMeal>(prev.savedMeals);
+  const customFoods = new CollectionMerger<FoodItem>(prev.customFoods);
   let targets = prev.targets;
   let goalPlan = prev.goalPlan;
   let timelineStartHour = prev.timelineStartHour;
@@ -75,14 +103,12 @@ export function applyServerSyncRecords(
     switch (rec.entityType) {
       case "food_entry": {
         if (rec.op === "delete") {
-          entriesMap ??= toIdMap(prev.entries);
-          entriesMap.delete(rec.recordId);
+          entries.delete(rec.recordId);
           appliedCount += 1;
         } else if (rec.payload) {
           const parsed = FoodEntrySchema.safeParse(rec.payload);
           if (parsed.success) {
-            entriesMap ??= toIdMap(prev.entries);
-            entriesMap.set(parsed.data.id, parsed.data);
+            entries.upsert(parsed.data);
             appliedCount += 1;
           }
         }
@@ -90,14 +116,12 @@ export function applyServerSyncRecords(
       }
       case "weight_entry": {
         if (rec.op === "delete") {
-          weightMap ??= toIdMap(prev.weightEntries);
-          weightMap.delete(rec.recordId);
+          weightEntries.delete(rec.recordId);
           appliedCount += 1;
         } else if (rec.payload) {
           const parsed = WeightEntrySchema.safeParse(rec.payload);
           if (parsed.success) {
-            weightMap ??= toIdMap(prev.weightEntries);
-            weightMap.set(parsed.data.id, parsed.data);
+            weightEntries.upsert(parsed.data);
             appliedCount += 1;
           }
         }
@@ -105,14 +129,12 @@ export function applyServerSyncRecords(
       }
       case "body_fat_entry": {
         if (rec.op === "delete") {
-          bodyFatMap ??= toIdMap(prev.bodyFatEntries);
-          bodyFatMap.delete(rec.recordId);
+          bodyFatEntries.delete(rec.recordId);
           appliedCount += 1;
         } else if (rec.payload) {
           const parsed = BodyFatEntrySchema.safeParse(rec.payload);
           if (parsed.success) {
-            bodyFatMap ??= toIdMap(prev.bodyFatEntries);
-            bodyFatMap.set(parsed.data.id, parsed.data);
+            bodyFatEntries.upsert(parsed.data);
             appliedCount += 1;
           }
         }
@@ -120,14 +142,12 @@ export function applyServerSyncRecords(
       }
       case "lean_body_mass_entry": {
         if (rec.op === "delete") {
-          leanMassMap ??= toIdMap(prev.leanBodyMassEntries);
-          leanMassMap.delete(rec.recordId);
+          leanBodyMassEntries.delete(rec.recordId);
           appliedCount += 1;
         } else if (rec.payload) {
           const parsed = LeanBodyMassEntrySchema.safeParse(rec.payload);
           if (parsed.success) {
-            leanMassMap ??= toIdMap(prev.leanBodyMassEntries);
-            leanMassMap.set(parsed.data.id, parsed.data);
+            leanBodyMassEntries.upsert(parsed.data);
             appliedCount += 1;
           }
         }
@@ -135,14 +155,12 @@ export function applyServerSyncRecords(
       }
       case "saved_meal": {
         if (rec.op === "delete") {
-          savedMealsMap ??= toIdMap(prev.savedMeals);
-          savedMealsMap.delete(rec.recordId);
+          savedMeals.delete(rec.recordId);
           appliedCount += 1;
         } else if (rec.payload) {
           const parsed = SavedMealSchema.safeParse(rec.payload);
           if (parsed.success) {
-            savedMealsMap ??= toIdMap(prev.savedMeals);
-            savedMealsMap.set(parsed.data.id, parsed.data);
+            savedMeals.upsert(parsed.data);
             appliedCount += 1;
           }
         }
@@ -150,14 +168,12 @@ export function applyServerSyncRecords(
       }
       case "custom_food": {
         if (rec.op === "delete") {
-          customFoodsMap ??= toIdMap(prev.customFoods);
-          customFoodsMap.delete(rec.recordId);
+          customFoods.delete(rec.recordId);
           appliedCount += 1;
         } else if (rec.payload) {
           const parsed = FoodItemSchema.safeParse(rec.payload);
           if (parsed.success) {
-            customFoodsMap ??= toIdMap(prev.customFoods);
-            customFoodsMap.set(parsed.data.id, parsed.data);
+            customFoods.upsert(parsed.data);
             appliedCount += 1;
           }
         }
@@ -222,18 +238,12 @@ export function applyServerSyncRecords(
 
   const nextState: FoodLogState = {
     ...prev,
-    entries: entriesMap ? [...entriesMap.values()] : prev.entries,
-    weightEntries: weightMap
-      ? [...weightMap.values()].sort((a, b) => a.date.localeCompare(b.date))
-      : prev.weightEntries,
-    bodyFatEntries: bodyFatMap
-      ? [...bodyFatMap.values()].sort((a, b) => a.date.localeCompare(b.date))
-      : prev.bodyFatEntries,
-    leanBodyMassEntries: leanMassMap
-      ? [...leanMassMap.values()].sort((a, b) => a.date.localeCompare(b.date))
-      : prev.leanBodyMassEntries,
-    savedMeals: savedMealsMap ? [...savedMealsMap.values()] : prev.savedMeals,
-    customFoods: customFoodsMap ? [...customFoodsMap.values()] : prev.customFoods,
+    entries: entries.toArray(),
+    weightEntries: weightEntries.toSortedArray((a, b) => a.date.localeCompare(b.date)),
+    bodyFatEntries: bodyFatEntries.toSortedArray((a, b) => a.date.localeCompare(b.date)),
+    leanBodyMassEntries: leanBodyMassEntries.toSortedArray((a, b) => a.date.localeCompare(b.date)),
+    savedMeals: savedMeals.toArray(),
+    customFoods: customFoods.toArray(),
     targets,
     timelineStartHour,
     timelineEndHour,

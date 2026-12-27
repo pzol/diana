@@ -556,14 +556,22 @@ function AddFoodSheetContent({ date, initialHour, initialOpenScanner }: AddFoodS
     if (!shouldFetchRemote) return;
     const seq = ++searchSeqRef.current;
     const activeQuery = trimmedQuery;
+    const controller = new AbortController();
     const timer = setTimeout(() => {
-      void searchRemotePolishFoods(activeQuery, { enabled: onlineFoodDbEnabled, limit: 15 }).then((res) => {
-        if (searchSeqRef.current !== seq) return;
+      void searchRemotePolishFoods(activeQuery, {
+        enabled: onlineFoodDbEnabled,
+        limit: 15,
+        signal: controller.signal,
+      }).then((res) => {
+        if (controller.signal.aborted || searchSeqRef.current !== seq) return;
         setRemoteState({ forQuery: activeQuery, items: res.items, status: res.status });
       });
     }, 240);
 
-    return () => clearTimeout(timer);
+    return () => {
+      clearTimeout(timer);
+      controller.abort();
+    };
   }, [shouldFetchRemote, trimmedQuery, onlineFoodDbEnabled]);
 
   const remoteLoading = shouldFetchRemote && remoteState.forQuery !== trimmedQuery;

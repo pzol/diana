@@ -254,6 +254,7 @@ type UndoMealAction = {
 export function PlanScreen() {
   const st = useSt();
   const { state, todayDate: todayKey } = useFoodLog();
+  const { entries, savedMeals, hiddenMealSignatures } = state;
   const tomorrowKey = shiftDateKey(todayKey, 1);
 
   const weekDates = useMemo<DateKey[]>(
@@ -286,7 +287,10 @@ export function PlanScreen() {
   const activeAdvancedCount = useMemo(() => countActiveAdvancedFilters(filters), [filters]);
   const filtersActive = useMemo(() => hasAnyActiveFilter(filters), [filters]);
 
-  const frequentMeals = useMemo(() => extractFrequentMeals(state, 15), [state]);
+  const frequentMeals = useMemo(
+    () => extractFrequentMeals({ entries, savedMeals, hiddenMealSignatures }, 15),
+    [entries, savedMeals, hiddenMealSignatures],
+  );
   const visibleMeals = useMemo(
     () => sortFrequentMeals(filterFrequentMeals(frequentMeals, filters), sortMode),
     [frequentMeals, filters, sortMode],

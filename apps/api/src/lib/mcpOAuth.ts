@@ -87,6 +87,11 @@ const OAUTH_SCHEMA_STATEMENTS = [
     created_at TEXT NOT NULL
   )`,
   `CREATE INDEX IF NOT EXISTS idx_oauth_refresh_owner ON oauth_refresh_tokens (owner_id)`,
+  // Back the `DELETE ... WHERE expires_at <= ?` cleanups that run on every authorize/token request.
+  `CREATE INDEX IF NOT EXISTS idx_oauth_auth_requests_expires ON oauth_auth_requests (expires_at)`,
+  `CREATE INDEX IF NOT EXISTS idx_oauth_auth_codes_expires ON oauth_auth_codes (expires_at)`,
+  // Must stay last: its result tells ensureMcpOAuthSchema whether the legacy migration is needed.
+  `SELECT 1 AS present FROM pragma_table_info('oauth_auth_requests') WHERE name = 'browser_token_hash'`,
 ] as const;
 
 const initializedOAuthClients = new WeakMap<Client, Promise<void>>();
@@ -96,15 +101,24 @@ export async function ensureMcpOAuthSchema(client: Client): Promise<void> {
   let initPromise = initializedOAuthClients.get(client);
   if (!initPromise) {
     initPromise = (async () => {
-      await client.batch(
+      const results = await client.batch(
         OAUTH_SCHEMA_STATEMENTS.map((sql) => ({ sql, args: [] })),
         "write",
       );
-      // Migrate older oauth_auth_requests tables if browser_token_hash was missing.
-      try {
-        await client.execute(`ALTER TABLE oauth_auth_requests ADD COLUMN browser_token_hash TEXT NOT NULL DEFAULT ''`);
-      } catch {
-        // Column already exists.
+      // Migrate older oauth_auth_requests tables only when browser_token_hash is actually missing, so
+      // cold starts don't pay for an ALTER TABLE that fails on every up-to-date database.
+      const columnCheck = results[results.length - 1];
+      if (!columnCheck || columnCheck.rows.length === 0) {
+        try {
+          await client.execute(
+            `ALTER TABLE oauth_auth_requests ADD COLUMN browser_token_hash TEXT NOT NULL DEFAULT ''`,
+          );
+        } catch (error) {
+          // A concurrent cold start may have added the column between our check and the ALTER.
+          if (!/duplicate column/i.test(String(error))) {
+            throw error;
+          }
+        }
       }
     })();
     initializedOAuthClients.set(client, initPromise);
@@ -916,9 +930,6 @@ export async function exchangeOAuthToken(client: Client, params: TokenRequestPar
         await tx.rollback();
         throw new OAuthError("invalid_grant", "Invalid or already-used authorization code", 400);
       }
-      // Single-use: burn code even on validation failure.
-      await tx.execute({ sql: `DELETE FROM oauth_auth_codes WHERE code_hash = ?`, args: [codeHash] });
-
       const rowClientId = String(row.client_id);
       const rowRedirectUri = String(row.redirect_uri);
       const rowChallenge = String(row.code_challenge);
@@ -927,36 +938,41 @@ export async function exchangeOAuthToken(client: Client, params: TokenRequestPar
       const scope = String(row.scope);
       const expiresAt = String(row.expires_at);
 
+      let validationError: string | undefined;
       if (Date.parse(expiresAt) <= now.getTime()) {
-        await tx.commit();
-        throw new OAuthError("invalid_grant", "Authorization code has expired", 400);
-      }
-      if (rowClientId !== storedClient.clientId) {
-        await tx.commit();
-        throw new OAuthError("invalid_grant", "Authorization code was not issued to this client", 400);
-      }
-      if (rowRedirectUri !== redirectUri) {
-        await tx.commit();
-        throw new OAuthError("invalid_grant", "redirect_uri mismatch", 400);
-      }
-      if (!verifyPkceS256(codeVerifier, rowChallenge)) {
-        await tx.commit();
-        throw new OAuthError("invalid_grant", "Invalid PKCE code_verifier", 400);
+        validationError = "Authorization code has expired";
+      } else if (rowClientId !== storedClient.clientId) {
+        validationError = "Authorization code was not issued to this client";
+      } else if (rowRedirectUri !== redirectUri) {
+        validationError = "redirect_uri mismatch";
+      } else if (!verifyPkceS256(codeVerifier, rowChallenge)) {
+        validationError = "Invalid PKCE code_verifier";
       }
 
-      await tx.execute({ sql: `DELETE FROM oauth_access_tokens WHERE expires_at <= ?`, args: [nowIso] });
-      await tx.execute({
-        sql: `INSERT INTO oauth_access_tokens (
+      const deleteCode = { sql: `DELETE FROM oauth_auth_codes WHERE code_hash = ?`, args: [codeHash] };
+      if (validationError) {
+        // A failed validation still consumes the single-use authorization code.
+        await tx.execute(deleteCode);
+        await tx.commit();
+        throw new OAuthError("invalid_grant", validationError, 400);
+      }
+
+      await tx.batch([
+        deleteCode,
+        { sql: `DELETE FROM oauth_access_tokens WHERE expires_at <= ?`, args: [nowIso] },
+        {
+          sql: `INSERT INTO oauth_access_tokens (
                 token_hash, client_id, owner_id, google_sub, scope, expires_at, created_at, last_used_at
               ) VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
-        args: [accessHash, storedClient.clientId, ownerId, googleSub, scope, accessExpiresAt, nowIso, nowIso],
-      });
-      await tx.execute({
-        sql: `INSERT INTO oauth_refresh_tokens (
+          args: [accessHash, storedClient.clientId, ownerId, googleSub, scope, accessExpiresAt, nowIso, nowIso],
+        },
+        {
+          sql: `INSERT INTO oauth_refresh_tokens (
                 token_hash, client_id, owner_id, google_sub, scope, expires_at, created_at
               ) VALUES (?, ?, ?, ?, ?, ?, ?)`,
-        args: [refreshHash, storedClient.clientId, ownerId, googleSub, scope, refreshExpiresAt, nowIso],
-      });
+          args: [refreshHash, storedClient.clientId, ownerId, googleSub, scope, refreshExpiresAt, nowIso],
+        },
+      ]);
       await tx.commit();
 
       return {
@@ -1016,30 +1032,33 @@ export async function exchangeOAuthToken(client: Client, params: TokenRequestPar
         throw new OAuthError("invalid_grant", "refresh_token was not issued to this client", 400);
       }
 
-      await tx.execute({ sql: `DELETE FROM oauth_refresh_tokens WHERE token_hash = ?`, args: [refreshHash] });
-
+      const deleteRefresh = { sql: `DELETE FROM oauth_refresh_tokens WHERE token_hash = ?`, args: [refreshHash] };
       if (Date.parse(expiresAt) <= now.getTime()) {
+        await tx.execute(deleteRefresh);
         await tx.commit();
         throw new OAuthError("invalid_grant", "refresh_token has expired", 400);
       }
 
-      // Revoke prior MCP access tokens for this (client, owner) pair on rotation.
-      await tx.execute({
-        sql: `DELETE FROM oauth_access_tokens WHERE client_id = ? AND owner_id = ?`,
-        args: [storedClient.clientId, ownerId],
-      });
-      await tx.execute({
-        sql: `INSERT INTO oauth_access_tokens (
+      await tx.batch([
+        deleteRefresh,
+        // Revoke prior MCP access tokens for this (client, owner) pair on rotation.
+        {
+          sql: `DELETE FROM oauth_access_tokens WHERE client_id = ? AND owner_id = ?`,
+          args: [storedClient.clientId, ownerId],
+        },
+        {
+          sql: `INSERT INTO oauth_access_tokens (
                 token_hash, client_id, owner_id, google_sub, scope, expires_at, created_at, last_used_at
               ) VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
-        args: [accessHash, storedClient.clientId, ownerId, googleSub, scope, accessExpiresAt, nowIso, nowIso],
-      });
-      await tx.execute({
-        sql: `INSERT INTO oauth_refresh_tokens (
+          args: [accessHash, storedClient.clientId, ownerId, googleSub, scope, accessExpiresAt, nowIso, nowIso],
+        },
+        {
+          sql: `INSERT INTO oauth_refresh_tokens (
                 token_hash, client_id, owner_id, google_sub, scope, expires_at, created_at
               ) VALUES (?, ?, ?, ?, ?, ?, ?)`,
-        args: [nextRefreshHash, storedClient.clientId, ownerId, googleSub, scope, nextRefreshExpiresAt, nowIso],
-      });
+          args: [nextRefreshHash, storedClient.clientId, ownerId, googleSub, scope, nextRefreshExpiresAt, nowIso],
+        },
+      ]);
       await tx.commit();
 
       return {

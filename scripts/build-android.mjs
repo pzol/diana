@@ -6,6 +6,9 @@
  * cutting local compile time and APK size (~3-4x smaller for Taildrop transfers).
  * Pass `--universal` for a full 4-ABI store/distribution APK.
  *
+ * Automatically triggers `expo prebuild --platform android` when `android/gradlew` is missing
+ * or when `versionCode` in `android/app/build.gradle` does not match `build.json`.
+ *
  * Usage:
  *   npm run android:apk                         # arm64-v8a release APK
  *   npm run android:apk -- --send pzf8:         # build + Taildrop to device
@@ -16,6 +19,7 @@ import { execFileSync, spawnSync } from "node:child_process";
 import { copyFileSync, existsSync, mkdirSync, readFileSync, statSync } from "node:fs";
 import { homedir } from "node:os";
 import { delimiter, join, resolve } from "node:path";
+import { pathToFileURL } from "node:url";
 
 const ROOT = resolve(import.meta.dirname, "..");
 const MOBILE_DIR = join(ROOT, "apps/mobile");
@@ -29,13 +33,14 @@ function usage() {
   return "Usage: node scripts/build-android.mjs [--universal | --abi <abis>] [--prebuild] [--no-daemon] [--send <tailscale-peer>]";
 }
 
-function parseArgs(argv) {
+export function parseArgs(argv) {
   const opts = {
     universal: false,
     abi: null,
     prebuild: false,
     noDaemon: false,
     sendPeer: null,
+    help: false,
   };
   for (let i = 0; i < argv.length; i += 1) {
     const arg = argv[i];
@@ -60,8 +65,7 @@ function parseArgs(argv) {
       opts.sendPeer = val;
       i += 1;
     } else if (arg === "--help" || arg === "-h") {
-      console.log(usage());
-      process.exit(0);
+      opts.help = true;
     } else {
       throw new Error(`Unknown argument: ${arg}\n${usage()}`);
     }
@@ -73,6 +77,29 @@ function parseArgs(argv) {
     ...opts,
     abi: opts.abi ?? "arm64-v8a",
   };
+}
+
+export function parseGradleVersionCode(buildGradleText) {
+  const match = /^\s*versionCode\s+(\d+)\b/m.exec(buildGradleText);
+  if (!match?.[1]) return null;
+  const parsed = Number.parseInt(match[1], 10);
+  return Number.isInteger(parsed) && parsed > 0 ? parsed : null;
+}
+
+export function shouldRunPrebuild({ forcePrebuild, gradlewExists, gradleVersionCode, expectedBuildNumber }) {
+  if (forcePrebuild) {
+    return { run: true, reason: "--prebuild requested" };
+  }
+  if (!gradlewExists) {
+    return { run: true, reason: "android/gradlew not found" };
+  }
+  if (gradleVersionCode !== expectedBuildNumber) {
+    return {
+      run: true,
+      reason: `versionCode mismatch (android/app/build.gradle has ${gradleVersionCode ?? "unknown"}, build.json has ${expectedBuildNumber})`,
+    };
+  }
+  return { run: false, reason: "android project up to date" };
 }
 
 function detectJavaHome() {
@@ -124,6 +151,16 @@ function readBuildNumber() {
   }
 }
 
+function readGradleVersionCode() {
+  const buildGradlePath = join(ANDROID_DIR, "app/build.gradle");
+  if (!existsSync(buildGradlePath)) return null;
+  try {
+    return parseGradleVersionCode(readFileSync(buildGradlePath, "utf8"));
+  } catch {
+    return null;
+  }
+}
+
 function runStep(label, command, args, cwd, env) {
   const t0 = Date.now();
   console.log(`\n==> ${label}`);
@@ -140,56 +177,79 @@ function runStep(label, command, args, cwd, env) {
   console.log(`DONE (${elapsed}s): ${label}`);
 }
 
-const opts = parseArgs(process.argv.slice(2));
-const abis = opts.universal ? "armeabi-v7a,arm64-v8a,x86,x86_64" : opts.abi;
-const javaHome = detectJavaHome();
-const androidHome = detectAndroidHome();
-const buildNumber = readBuildNumber();
+function main() {
+  const opts = parseArgs(process.argv.slice(2));
+  if (opts.help) {
+    console.log(usage());
+    process.exit(0);
+  }
 
-const env = {
-  ...process.env,
-  JAVA_HOME: javaHome,
-  ANDROID_HOME: androidHome,
-  ANDROID_SDK_ROOT: androidHome,
-  PATH: [join(javaHome, "bin"), join(androidHome, "platform-tools"), process.env.PATH ?? ""]
-    .filter(Boolean)
-    .join(delimiter),
-};
+  const abis = opts.universal ? "armeabi-v7a,arm64-v8a,x86,x86_64" : opts.abi;
+  const javaHome = detectJavaHome();
+  const androidHome = detectAndroidHome();
+  const buildNumber = readBuildNumber();
 
-const totalStart = Date.now();
-const gradlewPath = join(ANDROID_DIR, IS_WIN ? "gradlew.bat" : "gradlew");
-const needsPrebuild = opts.prebuild || !existsSync(gradlewPath);
-if (needsPrebuild) {
-  runStep("Expo Android prebuild", "npx", ["expo", "prebuild", "--platform", "android"], MOBILE_DIR, env);
+  const env = {
+    ...process.env,
+    JAVA_HOME: javaHome,
+    ANDROID_HOME: androidHome,
+    ANDROID_SDK_ROOT: androidHome,
+    PATH: [join(javaHome, "bin"), join(androidHome, "platform-tools"), process.env.PATH ?? ""]
+      .filter(Boolean)
+      .join(delimiter),
+  };
+
+  const totalStart = Date.now();
+  const gradlewPath = join(ANDROID_DIR, IS_WIN ? "gradlew.bat" : "gradlew");
+  const prebuildDecision = shouldRunPrebuild({
+    forcePrebuild: opts.prebuild,
+    gradlewExists: existsSync(gradlewPath),
+    gradleVersionCode: readGradleVersionCode(),
+    expectedBuildNumber: buildNumber,
+  });
+
+  if (prebuildDecision.run) {
+    runStep(
+      `Expo Android prebuild (${prebuildDecision.reason})`,
+      "npx",
+      ["expo", "prebuild", "--platform", "android"],
+      MOBILE_DIR,
+      env,
+    );
+  }
+
+  const gradleArgs = [
+    "assembleRelease",
+    "--build-cache",
+    "--parallel",
+    `-PreactNativeArchitectures=${abis}`,
+    ...(opts.noDaemon ? ["--no-daemon"] : []),
+  ];
+
+  runStep(`Gradle assembleRelease (${abis})`, GRADLEW_BIN, gradleArgs, ANDROID_DIR, env);
+
+  const apkSource = join(ANDROID_DIR, "app/build/outputs/apk/release/app-release.apk");
+  if (!existsSync(apkSource)) {
+    console.error(`Expected APK not found at ${apkSource}`);
+    process.exit(1);
+  }
+
+  mkdirSync(BUILDS_DIR, { recursive: true });
+  const tag = opts.universal ? "universal" : abis.replace(/[^a-z0-9_-]+/gi, "-");
+  const apkDest = join(BUILDS_DIR, `diana-build-${buildNumber}-${tag}.apk`);
+  copyFileSync(apkSource, apkDest);
+
+  const sizeMb = (statSync(apkDest).size / (1024 * 1024)).toFixed(1);
+  console.log(`\nAPK ready: ${apkDest} (${sizeMb} MB)`);
+
+  if (opts.sendPeer) {
+    runStep(`Taildrop APK to ${opts.sendPeer}`, "tailscale", ["file", "cp", apkDest, opts.sendPeer], ROOT, env);
+  }
+
+  const totalElapsed = ((Date.now() - totalStart) / 1000).toFixed(1);
+  console.log(`Total elapsed: ${totalElapsed}s`);
 }
 
-const gradleArgs = [
-  "assembleRelease",
-  "--build-cache",
-  "--parallel",
-  `-PreactNativeArchitectures=${abis}`,
-  ...(opts.noDaemon ? ["--no-daemon"] : []),
-];
-
-runStep(`Gradle assembleRelease (${abis})`, GRADLEW_BIN, gradleArgs, ANDROID_DIR, env);
-
-const apkSource = join(ANDROID_DIR, "app/build/outputs/apk/release/app-release.apk");
-if (!existsSync(apkSource)) {
-  console.error(`Expected APK not found at ${apkSource}`);
-  process.exit(1);
+if (process.argv[1] && import.meta.url === pathToFileURL(resolve(process.argv[1])).href) {
+  main();
 }
-
-mkdirSync(BUILDS_DIR, { recursive: true });
-const tag = opts.universal ? "universal" : abis.replace(/[^a-z0-9_-]+/gi, "-");
-const apkDest = join(BUILDS_DIR, `diana-build-${buildNumber}-${tag}.apk`);
-copyFileSync(apkSource, apkDest);
-
-const sizeMb = (statSync(apkDest).size / (1024 * 1024)).toFixed(1);
-console.log(`\nAPK ready: ${apkDest} (${sizeMb} MB)`);
-
-if (opts.sendPeer) {
-  runStep(`Taildrop APK to ${opts.sendPeer}`, "tailscale", ["file", "cp", apkDest, opts.sendPeer], ROOT, env);
-}
-
-const totalElapsed = ((Date.now() - totalStart) / 1000).toFixed(1);
-console.log(`Total elapsed: ${totalElapsed}s`);

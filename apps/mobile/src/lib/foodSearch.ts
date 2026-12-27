@@ -24,6 +24,66 @@ const OFF_PL_BASE = "https://pl.openfoodfacts.org";
 const OFF_SEARCH_BASE = "https://search.openfoodfacts.org/search";
 const USER_AGENT = "DianaCalorieTracker/1.0 (Expo Mobile)";
 
+const RESULT_CACHE_MAX_ENTRIES = 50;
+const RESULT_CACHE_TTL_MS = 5 * 60 * 1000;
+
+type RemoteSearchResult = { items: FoodItem[]; status: RemoteSourceStatus };
+type BarcodeResult = { item: FoodItem | null; status: RemoteSourceStatus };
+type CacheEntry<T> = { value: T; expiresAt: number };
+
+// Maps iterate in insertion order, so the first key is always the least recently used one.
+const searchCache = new Map<string, CacheEntry<RemoteSearchResult>>();
+const barcodeCache = new Map<string, CacheEntry<BarcodeResult>>();
+const searchInFlight = new Map<string, Promise<RemoteSearchResult>>();
+const barcodeInFlight = new Map<string, Promise<BarcodeResult>>();
+const statsCache = new Map<boolean, FoodDatabaseStatus>();
+let statsGeneration = 0;
+
+function readCache<T>(cache: Map<string, CacheEntry<T>>, key: string): T | null {
+  const entry = cache.get(key);
+  if (!entry) return null;
+  cache.delete(key);
+  if (entry.expiresAt <= Date.now()) return null;
+  cache.set(key, entry);
+  return entry.value;
+}
+
+/** Only complete `"ok"` answers may be stored; degraded or skipped ones must be retried next time. */
+function writeCache<T extends { status: RemoteSourceStatus }>(
+  cache: Map<string, CacheEntry<T>>,
+  key: string,
+  value: T,
+): void {
+  if (value.status !== "ok") return;
+  cache.delete(key);
+  cache.set(key, { value, expiresAt: Date.now() + RESULT_CACHE_TTL_MS });
+  while (cache.size > RESULT_CACHE_MAX_ENTRIES) {
+    const oldest = cache.keys().next();
+    if (oldest.done) break;
+    cache.delete(oldest.value);
+  }
+}
+
+function dedupeInFlight<T>(inFlight: Map<string, Promise<T>>, key: string, load: () => Promise<T>): Promise<T> {
+  const pending = inFlight.get(key);
+  if (pending) return pending;
+  const next = load().finally(() => {
+    if (inFlight.get(key) === next) inFlight.delete(key);
+  });
+  inFlight.set(key, next);
+  return next;
+}
+
+/** Drops every cached search, barcode and database-status answer (used by tests). */
+export function clearFoodSearchCaches(): void {
+  searchCache.clear();
+  barcodeCache.clear();
+  searchInFlight.clear();
+  barcodeInFlight.clear();
+  statsCache.clear();
+  statsGeneration += 1;
+}
+
 export function resolveApiBaseUrl(): string {
   const configured =
     process.env.EXPO_PUBLIC_API_URL?.trim() ||
@@ -55,8 +115,13 @@ async function fetchJsonWithTimeout(
   url: string,
   timeoutMs: number,
   headers?: Record<string, string>,
+  signal?: AbortSignal,
 ): Promise<unknown> {
+  if (signal?.aborted) throw new Error("Request aborted");
+  // Linked by hand because React Native's AbortSignal does not reliably provide `any` / `timeout`.
   const controller = new AbortController();
+  const abortFromCaller = () => controller.abort();
+  signal?.addEventListener("abort", abortFromCaller);
   const timer = setTimeout(() => controller.abort(), timeoutMs);
   try {
     const res = await fetch(url, { signal: controller.signal, headers });
@@ -64,20 +129,46 @@ async function fetchJsonWithTimeout(
     return (await res.json()) as unknown;
   } finally {
     clearTimeout(timer);
+    signal?.removeEventListener("abort", abortFromCaller);
   }
 }
 
+/**
+ * Never rejects. Aborting `options.signal` cancels the in-flight request and resolves with an uncached
+ * `"skipped"` result.
+ */
 export async function searchRemotePolishFoods(
   query: string,
-  options?: { enabled?: boolean; limit?: number },
-): Promise<{ items: FoodItem[]; status: RemoteSourceStatus }> {
+  options?: { enabled?: boolean; limit?: number; signal?: AbortSignal },
+): Promise<RemoteSearchResult> {
   const trimmed = query.trim();
   const onlineEnabled = options?.enabled ?? true;
   if (trimmed.length < 2) {
     return { items: [], status: "skipped" };
   }
   const limit = options?.limit ?? 20;
+  const signal = options?.signal;
+  if (signal?.aborted) return { items: [], status: "skipped" };
 
+  const key = `${onlineEnabled ? 1 : 0}|${limit}|${trimmed}`;
+  const cached = readCache(searchCache, key);
+  if (cached) return cached;
+
+  const load = async (): Promise<RemoteSearchResult> => {
+    const { partial, ...result } = await loadRemotePolishFoods(trimmed, onlineEnabled, limit, signal);
+    if (!partial) writeCache(searchCache, key, result);
+    return result;
+  };
+  // Abortable calls own their request, so one caller's abort can never cancel a request someone else awaits.
+  return signal ? load() : dedupeInFlight(searchInFlight, key, load);
+}
+
+async function loadRemotePolishFoods(
+  trimmed: string,
+  onlineEnabled: boolean,
+  limit: number,
+  signal: AbortSignal | undefined,
+): Promise<RemoteSearchResult & { partial?: boolean }> {
   // 1. On native APK (Android/iOS), ALWAYS query the bundled offline on-device SQLite Polish DB first (~5ms),
   // even if online Open Food Facts lookups are disabled in Settings.
   if (Platform.OS !== "web") {
@@ -91,7 +182,7 @@ export async function searchRemotePolishFoods(
     }
   }
 
-  if (!onlineEnabled) {
+  if (!onlineEnabled || signal?.aborted) {
     return { items: [], status: "skipped" };
   }
 
@@ -102,6 +193,8 @@ export async function searchRemotePolishFoods(
       const raw = await fetchJsonWithTimeout(
         `${apiBase}/api/foods/search?q=${encodeURIComponent(trimmed)}&limit=${limit}`,
         1800,
+        undefined,
+        signal,
       );
       const parsed = FoodSearchResponseSchema.safeParse(raw);
       if (parsed.success) {
@@ -111,6 +204,7 @@ export async function searchRemotePolishFoods(
     } catch {
       // BFF not running; fall through directly to Open Food Facts Search-a-licious.
     }
+    if (signal?.aborted) return { items: [], status: "skipped" };
   }
 
   // 3. Direct Open Food Facts Search-a-licious API (supports multi-word + manufacturer/store queries)
@@ -124,6 +218,7 @@ export async function searchRemotePolishFoods(
       `${OFF_SEARCH_BASE}?${params.toString()}`,
       5500,
       offRequestHeaders(),
+      signal,
     )) as { hits?: OffProduct[]; products?: OffProduct[] };
     return payload.hits ?? payload.products ?? [];
   };
@@ -133,6 +228,7 @@ export async function searchRemotePolishFoods(
     const luceneQuery = buildOffSearchQuery(trimmed);
     if (!luceneQuery) return { items: [], status: "ok" };
 
+    let partial = false;
     const collected: OffProduct[] = await fetchOffHits(luceneQuery, Math.max(limit, 20));
 
     // For multi-word queries where a brand/store uses Polish diacritics omitted by the user
@@ -149,7 +245,9 @@ export async function searchRemotePolishFoods(
             }
           }
         } catch {
-          // Ignore fallback timeout if primary query succeeded.
+          // Ignore fallback timeout if primary query succeeded, but don't cache the incomplete list.
+          if (signal?.aborted) return { items: [], status: "skipped" };
+          partial = true;
         }
         if (collected.length >= 6) break;
       }
@@ -160,16 +258,16 @@ export async function searchRemotePolishFoods(
       .map(mapOffProductToFoodItem)
       .filter((x): x is FoodItem => x !== null)
       .slice(0, limit);
-    return { items, status: "ok" };
+    return { items, status: "ok", partial };
   } catch {
-    return { items: [], status: "degraded" };
+    return { items: [], status: signal?.aborted ? "skipped" : "degraded" };
   }
 }
 
 export async function lookupBarcodePolish(
   barcode: string,
   options?: { customFoods?: readonly FoodItem[] },
-): Promise<{ item: FoodItem | null; status: RemoteSourceStatus }> {
+): Promise<BarcodeResult> {
   const clean = barcode.replace(/\D/g, "");
   if (clean.length < 4) return { item: null, status: "skipped" };
 
@@ -180,6 +278,17 @@ export async function lookupBarcodePolish(
     }
   }
 
+  // Custom foods are matched above, outside the cache, so a cached miss never hides a newly created food.
+  const cached = readCache(barcodeCache, clean);
+  if (cached) return cached;
+  return dedupeInFlight(barcodeInFlight, clean, async () => {
+    const result = await loadBarcodePolish(clean);
+    writeCache(barcodeCache, clean, result);
+    return result;
+  });
+}
+
+async function loadBarcodePolish(clean: string): Promise<BarcodeResult> {
   if (Platform.OS !== "web") {
     try {
       const localHit = await lookupLocalSqliteBarcode(clean);
@@ -246,11 +355,32 @@ export async function getPolishFoodDatabaseStats(options?: {
   forceRefresh?: boolean;
   onlineEnabled?: boolean;
 }): Promise<FoodDatabaseStatus> {
-  const checkedAt = new Date().toISOString();
-  const staplesCount = POLISH_FOOD_STAPLES.length;
   const forceRefresh = Boolean(options?.forceRefresh);
   const onlineEnabled = options?.onlineEnabled ?? true;
 
+  if (forceRefresh) {
+    // A refresh can reload the on-device DB, so it outdates both entries and any check still in flight.
+    statsCache.clear();
+    statsGeneration += 1;
+  } else {
+    const cached = statsCache.get(onlineEnabled);
+    if (cached) return cached;
+  }
+
+  const generation = statsGeneration;
+  const status = await loadPolishFoodDatabaseStats(forceRefresh, onlineEnabled);
+  // "staples-only" means nothing was reachable; keep retrying instead of remembering the failure.
+  if (status.source !== "staples-only" && generation === statsGeneration) {
+    statsCache.set(onlineEnabled, status);
+  }
+  return status;
+}
+
+async function loadPolishFoodDatabaseStats(forceRefresh: boolean, onlineEnabled: boolean): Promise<FoodDatabaseStatus> {
+  const checkedAt = new Date().toISOString();
+  const staplesCount = POLISH_FOOD_STAPLES.length;
+
+  // 1. On native APK (Android/iOS), inspect the bundled on-device SQLite database first.
   if (Platform.OS !== "web") {
     try {
       const stats = await getLocalSqliteFoodStats(forceRefresh);

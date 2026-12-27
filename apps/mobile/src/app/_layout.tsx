@@ -83,7 +83,10 @@ export default function RootLayout() {
     void initMobileSync();
     void Promise.all([hydrateFoodLog(), authReady]).then(async () => {
       const forceFullPull = getFoodLogStateSnapshot().entries.length === 0;
-      await pullSyncIfNewer(applyPulledSyncRecords, forceFullPull ? { forceFullPull: true } : undefined);
+      await pullSyncIfNewer(applyPulledSyncRecords, {
+        force: true,
+        ...(forceFullPull ? { forceFullPull: true } : {}),
+      });
       void maybeInitialBackfill(getFoodLogStateSnapshot);
       return maybeAutoSyncHealthConnectWeights();
     });
