@@ -2,6 +2,7 @@
 
 ## Build 40 — unpushed
 
+- Updated Dashboard **Macro Compliance** to show **7d + today** (8 bars) and **30d + today** (31 bars) while excluding today's in-progress intake from compliance percentages, averages, and the 30d EMA.
 - Fixed Apple Health on iOS showing as not connected (with **Auto-sync on app open** disabled) when weight access was already granted but a newer body-composition permission had not been requested yet.
 - Hid the iOS Live Activity from the Dynamic Island (compact, minimal, and expanded views) so it only displays on the Lock Screen.
 - Fixed iOS Apple Health permission detection by checking each HealthKit read type independently, running authorization prompts on the main queue, and treating write-authorized Apple Health as connected so the auto-sync toggle does not stay stuck disabled.

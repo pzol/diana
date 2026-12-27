@@ -1,6 +1,13 @@
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
-import { shiftDateKey, type DailyTargets, type DailyTrendPoint } from "@diana/contracts";
+import {
+  computeDailySeriesWithEma,
+  computeMacroCompliance,
+  shiftDateKey,
+  type DailyTargets,
+  type DailyTrendPoint,
+  type FoodEntry,
+} from "@diana/contracts";
 import {
   buildWeeklyMacroBuckets,
   complianceTone,
@@ -11,6 +18,7 @@ import {
   computeTargetBand,
   defaultSelectedIndex,
   evaluateMacroStatus,
+  resolveMacroWindowConfig,
 } from "./weeklyMacrosMath";
 
 const TARGETS: DailyTargets = { kcal: 2170, protein: 187, fat: 60, carbs: 221 };
@@ -147,5 +155,121 @@ describe("weeklyMacrosMath", () => {
     assert.equal(defaultSelectedIndex([true, true, false]), 1);
     assert.equal(defaultSelectedIndex([false, false, false]), 2);
     assert.equal(defaultSelectedIndex([]), 0);
+  });
+
+  it("resolves 7d+today, 30d+today, and 90d completed windows with today excluded from compliance", () => {
+    const today = "2026-12-27";
+
+    const w7 = resolveMacroWindowConfig(today, 7);
+    assert.deepEqual(w7, {
+      complianceEndDateKey: "2026-12-26",
+      seriesEndDateKey: "2026-12-27",
+      seriesWindowDays: 8,
+      includesToday: true,
+    });
+
+    const w30 = resolveMacroWindowConfig(today, 30);
+    assert.deepEqual(w30, {
+      complianceEndDateKey: "2026-12-26",
+      seriesEndDateKey: "2026-12-27",
+      seriesWindowDays: 31,
+      includesToday: true,
+    });
+
+    const w90 = resolveMacroWindowConfig(today, 90);
+    assert.deepEqual(w90, {
+      complianceEndDateKey: "2026-12-26",
+      seriesEndDateKey: "2026-12-26",
+      seriesWindowDays: 90,
+      includesToday: false,
+    });
+
+    // End-to-end check: 7 completed compliant days + low-intake today still yields 100% compliance across 7/7d
+    // while the chart series exposes all 8 days (7 completed + today).
+    const makeEntry = (date: string, kcal: number, protein: number, fat: number, carbs: number): FoodEntry => ({
+      id: `entry-${date}`,
+      date,
+      hour: 12,
+      foodId: "food-1",
+      name: "Meal",
+      source: "custom",
+      servingId: "g",
+      servingLabel: "g",
+      servingGrams: 1,
+      amount: 100,
+      totalGrams: 100,
+      kcal,
+      protein,
+      fat,
+      carbs,
+      status: "eaten",
+      loggedAt: `${date}T12:00:00.000Z`,
+    });
+
+    const entries: FoodEntry[] = [];
+    for (let offset = -7; offset <= -1; offset += 1) {
+      entries.push(makeEntry(shiftDateKey(today, offset), 2170, 187, 60, 221));
+    }
+    // Today has partial mid-morning intake that would fail every macro band if counted
+    entries.push(makeEntry(today, 532, 65, 8, 53));
+
+    const trend = computeDailySeriesWithEma(entries, w7.seriesEndDateKey, w7.seriesWindowDays, 7);
+    const compliance = computeMacroCompliance(entries, TARGETS, w7.complianceEndDateKey, 7);
+
+    assert.equal(trend.points.length, 8);
+    assert.equal(trend.points[0]?.dateKey, "2026-12-20");
+    assert.equal(trend.points[6]?.dateKey, "2026-12-26");
+    assert.equal(trend.points[7]?.dateKey, today);
+    assert.equal(trend.points[7]?.protein, 65);
+
+    assert.equal(compliance.loggedDays, 7);
+    assert.equal(compliance.protein.compliantDays, 7);
+    assert.equal(compliance.protein.compliancePct, 100);
+    assert.equal(compliance.fat.compliancePct, 100);
+    assert.equal(compliance.carbs.compliancePct, 100);
+    assert.equal(compliance.protein.avg, 187);
+
+    // Alignment: indices 0..6 in trend.points match compliance.protein.days[0..6]
+    for (let i = 0; i < 7; i += 1) {
+      assert.equal(trend.points[i]?.dateKey, compliance.protein.days[i]?.dateKey);
+    }
+
+    // 30d alignment (31 series points vs 30 compliance days) + EMA carries yesterday's value forward across today
+    const entries30: FoodEntry[] = [];
+    for (let offset = -30; offset <= -1; offset += 1) {
+      entries30.push(makeEntry(shiftDateKey(today, offset), 2170, 187, 60, 221));
+    }
+    entries30.push(makeEntry(today, 532, 65, 8, 53));
+
+    const trend30 = computeDailySeriesWithEma(entries30, w30.seriesEndDateKey, w30.seriesWindowDays, 7);
+    const compliance30 = computeMacroCompliance(entries30, TARGETS, w30.complianceEndDateKey, 30);
+    assert.equal(trend30.points.length, 31);
+    assert.equal(compliance30.protein.days.length, 30);
+    assert.equal(trend30.points[30]?.dateKey, today);
+    for (let i = 0; i < 30; i += 1) {
+      assert.equal(trend30.points[i]?.dateKey, compliance30.protein.days[i]?.dateKey);
+    }
+
+    const mask30 = trend30.points.map(
+      (pt, idx) => pt.dateKey !== today && compliance30.protein.days[idx]?.status !== "empty",
+    );
+    const ema30 = computeMacroEmaSeries(
+      trend30.points.map((p) => p.protein),
+      mask30,
+      7,
+    );
+    assert.equal(mask30[30], false);
+    assert.equal(ema30[29], 187);
+    assert.equal(ema30[30], ema30[29]); // today's 65g does not pull EMA down
+
+    // 90d alignment (90 completed days ending yesterday)
+    const trend90 = computeDailySeriesWithEma(entries30, w90.seriesEndDateKey, w90.seriesWindowDays, 7);
+    const compliance90 = computeMacroCompliance(entries30, TARGETS, w90.complianceEndDateKey, 90);
+    assert.equal(trend90.points.length, 90);
+    assert.equal(compliance90.protein.days.length, 90);
+    assert.equal(trend90.points[89]?.dateKey, "2026-12-26");
+    for (let i = 0; i < 90; i += 1) {
+      assert.equal(trend90.points[i]?.dateKey, compliance90.protein.days[i]?.dateKey);
+    }
   });
 });

@@ -24,6 +24,7 @@ import {
   computePfcOverallCompliancePct,
   computeTargetBand,
   defaultSelectedIndex,
+  resolveMacroWindowConfig,
   type ComplianceTone,
   type MacroKind,
   type MacroWindow,
@@ -52,6 +53,7 @@ type ChartSlot = {
   inspectorTitle: string;
   badgeText: string | null;
   dayFlag: DayLogFlag | null;
+  isToday: boolean;
   kcal: number;
   protein: number;
   fat: number;
@@ -129,6 +131,7 @@ const useSt = themedStyles((c) => ({
   summaryDateWrap: {
     flexDirection: "row",
     alignItems: "center",
+    flexWrap: "wrap",
     gap: space.xs,
     flexShrink: 1,
   },
@@ -358,13 +361,15 @@ export function WeeklyMacrosChart({
   const [rowChartWidth, setRowChartWidth] = useState(300);
   const [stackChartWidth, setStackChartWidth] = useState(320);
 
+  const windowConfig = useMemo(() => resolveMacroWindowConfig(endDateKey, windowDays), [endDateKey, windowDays]);
+
   const trend = useMemo(
-    () => computeDailySeriesWithEma(entries, endDateKey, windowDays, 7, dayFlags),
-    [entries, endDateKey, windowDays, dayFlags],
+    () => computeDailySeriesWithEma(entries, windowConfig.seriesEndDateKey, windowConfig.seriesWindowDays, 7, dayFlags),
+    [entries, windowConfig.seriesEndDateKey, windowConfig.seriesWindowDays, dayFlags],
   );
   const compliance = useMemo(
-    () => computeMacroCompliance(entries, targets, endDateKey, windowDays, dayFlags),
-    [entries, targets, endDateKey, windowDays, dayFlags],
+    () => computeMacroCompliance(entries, targets, windowConfig.complianceEndDateKey, windowDays, dayFlags),
+    [entries, targets, windowConfig.complianceEndDateKey, windowDays, dayFlags],
   );
 
   const dailyLoggedMask = useMemo(
@@ -383,6 +388,7 @@ export function WeeklyMacrosChart({
         badgeText:
           idx === buckets.length - 1 ? `${b.loggedDays}/${b.totalDays}d · Last 7d` : `${b.loggedDays}/${b.totalDays}d`,
         dayFlag: null,
+        isToday: false,
         kcal: b.avgKcal,
         protein: b.avgProtein,
         fat: b.avgFat,
@@ -393,9 +399,10 @@ export function WeeklyMacrosChart({
     }
 
     return trend.points.map((pt, idx) => {
-      const pStatus = compliance.protein.days[idx]?.status ?? "empty";
-      const fStatus = compliance.fat.days[idx]?.status ?? "empty";
-      const cStatus = compliance.carbs.days[idx]?.status ?? "empty";
+      const isToday = windowConfig.includesToday && pt.dateKey === endDateKey;
+      const pStatus: ComplianceStatus = isToday ? "empty" : (compliance.protein.days[idx]?.status ?? "empty");
+      const fStatus: ComplianceStatus = isToday ? "empty" : (compliance.fat.days[idx]?.status ?? "empty");
+      const cStatus: ComplianceStatus = isToday ? "empty" : (compliance.carbs.days[idx]?.status ?? "empty");
       const splitKcal = computeEnergySplit(pt.protein, pt.fat, pt.carbs).totalKcal;
       const flag = dayFlags?.[pt.dateKey] ?? null;
       return {
@@ -403,17 +410,27 @@ export function WeeklyMacrosChart({
         dateKey: pt.dateKey,
         openDateKey: pt.dateKey,
         inspectorTitle: formatSelectedDate(pt.dateKey),
-        badgeText: pt.dateKey === endDateKey ? "TODAY" : null,
+        badgeText: isToday ? "TODAY" : null,
         dayFlag: flag,
+        isToday,
         kcal: Math.round(pt.kcal > 0 ? pt.kcal : splitKcal),
         protein: pt.protein,
         fat: pt.fat,
         carbs: pt.carbs,
-        hasData: pStatus !== "empty",
+        hasData: !isToday && pStatus !== "empty",
         status: { protein: pStatus, fat: fStatus, carbs: cStatus },
       };
     });
-  }, [windowDays, trend.points, dailyLoggedMask, targets, compliance, endDateKey, dayFlags]);
+  }, [
+    windowDays,
+    windowConfig.includesToday,
+    trend.points,
+    dailyLoggedMask,
+    targets,
+    compliance,
+    endDateKey,
+    dayFlags,
+  ]);
 
   const fallbackIdx = useMemo(() => defaultSelectedIndex(slots.map((s) => s.hasData)), [slots]);
   const rawIdx =
@@ -545,7 +562,13 @@ export function WeeklyMacrosChart({
     >
       {slots.map((slot, idx) => {
         const isSelected = idx === safeIdx;
-        const flagNote = slot.dayFlag === "partial" ? "partial day" : slot.dayFlag === "fasting" ? "fasting day" : null;
+        const flagNote = slot.isToday
+          ? "today, not counted in compliance"
+          : slot.dayFlag === "partial"
+            ? "partial day"
+            : slot.dayFlag === "fasting"
+              ? "fasting day"
+              : null;
         let a11yLabel: string;
         if (options?.macroKind && options.macroLabel) {
           const val = slot[options.macroKind];
@@ -580,7 +603,7 @@ export function WeeklyMacrosChart({
           <Text variant="caption" color="textMuted" tabular>
             {windowDays === 90
               ? `Last 90d · ${compliance.loggedDays}/90 days logged (weekly avg)`
-              : `Last ${windowDays}d · ${compliance.loggedDays}/${windowDays} days logged`}
+              : `Last ${windowDays}d + today · ${compliance.loggedDays}/${windowDays} days logged`}
           </Text>
         </View>
 
@@ -641,7 +664,7 @@ export function WeeklyMacrosChart({
 
       {selectedSlot ? (
         <Tappable
-          label={`${selectedSlot.inspectorTitle}${selectedSlot.badgeText ? `, ${selectedSlot.badgeText}` : ""}${selectedSlot.dayFlag ? `, ${selectedSlot.dayFlag} day excluded from compliance` : ""}, ${windowDays === 90 ? "Average " : ""}${formatKcal(selectedSlot.kcal)} kcal, Protein ${formatGrams(selectedSlot.protein)}g ${selectedSlot.status.protein}, Fat ${formatGrams(selectedSlot.fat)}g ${selectedSlot.status.fat}, Carbs ${formatGrams(selectedSlot.carbs)}g ${selectedSlot.status.carbs}. Open in Food Log`}
+          label={`${selectedSlot.inspectorTitle}${selectedSlot.badgeText ? `, ${selectedSlot.badgeText}` : ""}${selectedSlot.isToday ? (selectedSlot.dayFlag ? `, ${selectedSlot.dayFlag} day, not counted in compliance` : ", not counted in compliance") : selectedSlot.dayFlag ? `, ${selectedSlot.dayFlag} day excluded from compliance` : ""}, ${windowDays === 90 ? "Average " : ""}${formatKcal(selectedSlot.kcal)} kcal, Protein ${formatGrams(selectedSlot.protein)}g${selectedSlot.status.protein !== "empty" ? ` ${selectedSlot.status.protein}` : ""}, Fat ${formatGrams(selectedSlot.fat)}g${selectedSlot.status.fat !== "empty" ? ` ${selectedSlot.status.fat}` : ""}, Carbs ${formatGrams(selectedSlot.carbs)}g${selectedSlot.status.carbs !== "empty" ? ` ${selectedSlot.status.carbs}` : ""}. Open in Food Log`}
           onPress={handleOpenSelected}
           disabled={!onSelectDate}
           style={st.summaryBox}
@@ -653,6 +676,13 @@ export function WeeklyMacrosChart({
                 <View style={st.todayPill}>
                   <Text variant="caption" color="primaryText">
                     {selectedSlot.badgeText}
+                  </Text>
+                </View>
+              ) : null}
+              {selectedSlot.isToday ? (
+                <View style={st.excludedPill}>
+                  <Text variant="caption" color="textMuted">
+                    NOT COUNTED
                   </Text>
                 </View>
               ) : null}
@@ -852,8 +882,9 @@ export function WeeklyMacrosChart({
                       const x = cx - barW / 2;
                       const isSelected = idx === safeIdx;
                       const slot = slots[idx];
+                      const isTodaySlot = slot?.isToday ?? false;
                       const status = slot?.status[row.kind] ?? "empty";
-                      const isExcluded = !slot?.hasData && val > 0;
+                      const isExcluded = !isTodaySlot && !slot?.hasData && val > 0;
                       const isOutOfBand = status === "under" || status === "over";
                       const rawY = yFor(val);
                       const barH = Math.max(3, baseY - rawY);
@@ -865,15 +896,15 @@ export function WeeklyMacrosChart({
                         );
                       }
 
-                      if (isExcluded) {
+                      if (isTodaySlot || isExcluded) {
                         return (
                           <Path
                             key={idx}
                             d={topRoundedRectPath(x, barY, barW, barH, barRadius)}
-                            fill={c.borderStrong}
-                            fillOpacity={isSelected ? 0.45 : 0.28}
-                            stroke={c.textSubtle}
-                            strokeOpacity={0.7}
+                            fill={isTodaySlot ? row.color : c.borderStrong}
+                            fillOpacity={isTodaySlot ? (isSelected ? 0.55 : 0.28) : isSelected ? 0.45 : 0.28}
+                            stroke={isTodaySlot ? row.color : c.textSubtle}
+                            strokeOpacity={isTodaySlot ? (isSelected ? 0.95 : 0.7) : 0.7}
                             strokeWidth={1}
                             strokeDasharray="2,2"
                           />
@@ -1120,10 +1151,11 @@ export function WeeklyMacrosChart({
         <View style={[st.bottomDateStrip, { paddingLeft: activePadLeft, paddingRight: activePadRight }]}>
           {dayMeta7.map((d, idx) => {
             const isSelected = idx === safeIdx;
+            const isTodayCell = d.dateKey === endDateKey;
             return (
               <Tappable
                 key={`bottom-${d.dateKey}`}
-                label={`Select ${d.weekdayShort} ${d.dayNum}`}
+                label={`Select ${d.weekdayShort} ${d.dayNum}${isTodayCell ? ", today" : ""}`}
                 selected={isSelected}
                 onPress={() => handleSelectSlot(idx)}
                 style={[st.bottomDateCell, isSelected ? st.bottomDateCellSelected : null]}
