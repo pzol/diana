@@ -72,7 +72,7 @@ class DianaWidgetProvider : AppWidgetProvider() {
       }
     }
 
-    private fun todayDateKey(): String {
+    internal fun todayDateKey(): String {
       return SimpleDateFormat("yyyy-MM-dd", Locale.US).format(Date())
     }
 

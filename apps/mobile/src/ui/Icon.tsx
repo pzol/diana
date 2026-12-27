@@ -25,6 +25,7 @@ const ICONS = {
   barcode: "barcode-scan",
   camera: "camera-outline",
   bolt: "lightning-bolt",
+  fire: "fire",
   history: "history",
   copy: "content-copy",
   move: "arrow-right-bold-box-outline",

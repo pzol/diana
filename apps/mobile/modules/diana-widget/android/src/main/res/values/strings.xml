@@ -11,4 +11,7 @@
   <string name="diana_trend_widget_label">Diana Weight Trend</string>
   <string name="diana_trend_widget_description">Track your 7-day EMA weight trend and recent weigh-in progress chart.</string>
   <string name="diana_trend_widget_weight_hdr">WEIGHT TREND</string>
+  <string name="diana_streak_widget_label">Diana Logging Streak</string>
+  <string name="diana_streak_widget_description">Track your consecutive logging streak with fasting and partial day exemptions.</string>
+  <string name="diana_streak_widget_hdr">DIANA STREAK</string>
 </resources>

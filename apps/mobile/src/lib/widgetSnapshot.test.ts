@@ -7,6 +7,7 @@ import {
   computeWidgetSnapshot,
   isWidgetPayloadDelivered,
   markWidgetPayloadDelivered,
+  parseWidgetDateParam,
   parseWidgetScanParam,
   resetWidgetPayloadCache,
 } from "./widgetSnapshot";
@@ -160,6 +161,111 @@ test("parseWidgetScanParam accepts truthy widget deep-link scan values", () => {
   assert.equal(parseWidgetScanParam("0"), false);
   assert.equal(parseWidgetScanParam("false"), false);
   assert.equal(parseWidgetScanParam(undefined), false);
+});
+
+test("parseWidgetDateParam validates calendar DateKeys and rejects malformed values", () => {
+  assert.equal(parseWidgetDateParam("2026-12-25"), "2026-12-25");
+  assert.equal(parseWidgetDateParam(" 2026-02-28 "), "2026-02-28");
+  assert.equal(parseWidgetDateParam(["2026-12-25", "2026-12-24"]), "2026-12-25");
+  assert.equal(parseWidgetDateParam("2026-02-30"), null);
+  assert.equal(parseWidgetDateParam("not-a-date"), null);
+  assert.equal(parseWidgetDateParam(undefined), null);
+});
+
+test("computeWidgetSnapshot populates streak fields, 7-day strip, and recoverable gap status line", () => {
+  const snap = computeWidgetSnapshot({
+    entries: [
+      makeEntry({ id: "s1", date: "2026-12-22" }),
+      makeEntry({ id: "s2", date: "2026-12-23" }),
+      makeEntry({ id: "s3", date: "2026-12-24" }),
+      // 2026-12-25 missed
+      makeEntry({ id: "s4", date: "2026-12-26" }),
+      makeEntry({ id: "s5", date: "2026-12-27" }),
+    ],
+    targets: DEFAULT_TARGETS,
+    dateKey: "2026-12-27",
+    updatedAt: "2026-12-27T12:00:00.000Z",
+  });
+
+  assert.equal(snap.streakCurrent, 2);
+  assert.equal(snap.streakLongest, 3);
+  assert.equal(snap.streakTodayStatus, "logged");
+  assert.equal(snap.streakRecent7Days.length, 7);
+  assert.equal(snap.streakRecoverableGapDate, "2026-12-25");
+  assert.equal(snap.streakStatusLine, "Backfill 25 Dec to restore 6d");
+
+  // Pending today with active streak and no gap
+  const pendingSnap = computeWidgetSnapshot({
+    entries: [makeEntry({ id: "p1", date: "2026-12-25" }), makeEntry({ id: "p2", date: "2026-12-26" })],
+    targets: DEFAULT_TARGETS,
+    dateKey: "2026-12-27",
+    dayFlags: { "2026-12-24": "fasting" },
+    updatedAt: "2026-12-27T08:00:00.000Z",
+  });
+  assert.equal(pendingSnap.streakCurrent, 2);
+  assert.equal(pendingSnap.streakTodayStatus, "pending");
+  assert.equal(pendingSnap.streakRecoverableGapDate, null);
+  assert.equal(pendingSnap.streakStatusLine, "Log today to reach 3d");
+});
+
+test("computeWidgetSnapshot precomputes +1 day, +2 days, and stale rollover streak snapshots", () => {
+  // Case A: day 0 (Dec 27) was logged -> +1 day keeps streak 3 pending; +2 days breaks with Dec 28 recoverable gap
+  const loggedSnap = computeWidgetSnapshot({
+    entries: [
+      makeEntry({ id: "l1", date: "2026-12-25" }),
+      makeEntry({ id: "l2", date: "2026-12-26" }),
+      makeEntry({ id: "l3", date: "2026-12-27" }),
+    ],
+    targets: DEFAULT_TARGETS,
+    dateKey: "2026-12-27",
+    updatedAt: "2026-12-27T18:00:00.000Z",
+  });
+  assert.equal(loggedSnap.streakRollover.plus1Day.current, 3);
+  assert.equal(loggedSnap.streakRollover.plus1Day.todayStatus, "pending");
+  assert.equal(loggedSnap.streakRollover.plus1Day.recoverableGapDate, null);
+  assert.equal(loggedSnap.streakRollover.plus1Day.statusLine, "Log today to reach 4d");
+  assert.equal(loggedSnap.streakRollover.plus1Day.recent7Days[6]?.date, "2026-12-28");
+
+  assert.equal(loggedSnap.streakRollover.plus2Days.current, 0);
+  assert.equal(loggedSnap.streakRollover.plus2Days.todayStatus, "pending");
+  assert.equal(loggedSnap.streakRollover.plus2Days.recoverableGapDate, "2026-12-28");
+  assert.equal(loggedSnap.streakRollover.plus2Days.statusLine, "Backfill 28 Dec to restore 4d");
+
+  assert.equal(loggedSnap.streakRollover.stale.current, 0);
+  assert.equal(loggedSnap.streakRollover.stale.longest, 3);
+  assert.equal(loggedSnap.streakRollover.stale.todayStatus, "pending");
+  assert.equal(loggedSnap.streakRollover.stale.recoverableGapDate, null);
+  assert.equal(loggedSnap.streakRollover.stale.statusLine, "Start a streak today");
+  assert.deepEqual(
+    loggedSnap.streakRollover.stale.recent7Days.map((d) => d.status),
+    ["missed", "missed", "missed", "missed", "missed", "missed", "pending"],
+  );
+
+  // Case B: day 0 (Dec 27) was exempt -> +1 day keeps streak 2 pending (bridged through exempt Dec 27)
+  const exemptSnap = computeWidgetSnapshot({
+    entries: [makeEntry({ id: "e1", date: "2026-12-25" }), makeEntry({ id: "e2", date: "2026-12-26" })],
+    dayFlags: { "2026-12-27": "fasting" },
+    targets: DEFAULT_TARGETS,
+    dateKey: "2026-12-27",
+    updatedAt: "2026-12-27T18:00:00.000Z",
+  });
+  assert.equal(exemptSnap.streakRollover.plus1Day.current, 2);
+  assert.equal(exemptSnap.streakRollover.plus1Day.todayStatus, "pending");
+  assert.equal(exemptSnap.streakRollover.plus1Day.statusLine, "Log today to reach 3d");
+
+  // Case C: day 0 (Dec 27) was pending -> +1 day breaks streak to 0 with Dec 27 recoverable gap; +2 days has no 1-day gap
+  const pendingSnap = computeWidgetSnapshot({
+    entries: [makeEntry({ id: "p1", date: "2026-12-25" }), makeEntry({ id: "p2", date: "2026-12-26" })],
+    targets: DEFAULT_TARGETS,
+    dateKey: "2026-12-27",
+    updatedAt: "2026-12-27T08:00:00.000Z",
+  });
+  assert.equal(pendingSnap.streakRollover.plus1Day.current, 0);
+  assert.equal(pendingSnap.streakRollover.plus1Day.recoverableGapDate, "2026-12-27");
+  assert.equal(pendingSnap.streakRollover.plus1Day.statusLine, "Backfill 27 Dec to restore 3d");
+  assert.equal(pendingSnap.streakRollover.plus2Days.current, 0);
+  assert.equal(pendingSnap.streakRollover.plus2Days.recoverableGapDate, null);
+  assert.equal(pendingSnap.streakRollover.plus2Days.statusLine, "Start a streak today");
 });
 
 test("property: computeWidgetSnapshot always yields [0,1] progress and non-negative integers", () => {

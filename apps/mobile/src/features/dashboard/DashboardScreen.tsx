@@ -5,6 +5,7 @@ import {
   computeActivityWindowSummary,
   computeDailySeriesWithEma,
   computeDynamicTdee,
+  computeLoggingStreak,
   daysBetweenDateKeys,
   findSevenDayReferencePoint,
   formatKcal,
@@ -35,6 +36,8 @@ import { ActivityCard } from "./ActivityCard";
 import { CalorieEmaChart } from "./CalorieEmaChart";
 import { DynamicTdeeCard } from "./DynamicTdeeCard";
 import { computeGoalPlanProgress, type GoalPlanProgressTone } from "./goalPlanProgress";
+import { LoggingStreakPill } from "./LoggingStreakPill";
+import { LoggingStreakSheet } from "./LoggingStreakSheet";
 import { WeeklyMacrosChart } from "./WeeklyMacrosChart";
 import { WeightTrendCard } from "./WeightTrendCard";
 
@@ -130,6 +133,11 @@ export function DashboardScreen() {
     return summary90.hasAnySteps || summary90.hasAnyActiveKcal;
   }, [activity.entries, todayKey]);
   const [macroGapOpen, setMacroGapOpen] = useState(false);
+  const [streakSheetOpen, setStreakSheetOpen] = useState(false);
+  const loggingStreak = useMemo(
+    () => computeLoggingStreak(state.entries, state.dayFlags, todayKey),
+    [state.entries, state.dayFlags, todayKey],
+  );
   const todayTotals = useMemo(() => dayMacros({ entries: state.entries }, todayKey), [state.entries, todayKey]);
   const weekTrend = useMemo(
     () => computeDailySeriesWithEma(state.entries, todayKey, 7, 7, state.dayFlags),
@@ -232,6 +240,7 @@ export function DashboardScreen() {
           </Text>
         </View>
         <View style={{ flexDirection: "row", alignItems: "center", gap: space.xs }}>
+          <LoggingStreakPill streak={loggingStreak} onPress={() => setStreakSheetOpen(true)} />
           <IconButton
             icon="sparkle"
             label="What should I eat? Macro-gap finder"
@@ -458,6 +467,12 @@ export function DashboardScreen() {
       </ScrollView>
 
       <MacroGapSheet visible={macroGapOpen} date={todayKey} onClose={() => setMacroGapOpen(false)} />
+      <LoggingStreakSheet
+        visible={streakSheetOpen}
+        streak={loggingStreak}
+        onClose={() => setStreakSheetOpen(false)}
+        onOpenDate={openFoodLogFor}
+      />
     </Screen>
   );
 }

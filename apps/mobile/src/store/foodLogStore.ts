@@ -42,7 +42,7 @@ import {
   type WidgetPayload,
 } from "@/lib/widgetSnapshot";
 import { endLiveActivity, startLiveActivity, syncWidgetSnapshot, updateLiveActivity } from "../../modules/diana-widget";
-import { resolveActivationDates } from "./activeDate";
+import { markDeepLinkDateSelection, resolveActivationDates } from "./activeDate";
 import { createFoodLogRuntime } from "./foodLogRuntime";
 import { createNativeFoodLogPersistence } from "./foodLogSqlite";
 import {
@@ -317,6 +317,11 @@ export function setSelectedDate(date: DateKey): void {
   if (snapshot.selectedDate === date) return;
   snapshot = { ...snapshot, selectedDate: date };
   emit();
+}
+
+export function setFoodLogDateFromDeepLink(date: DateKey, nowMs: number = Date.now()): void {
+  markDeepLinkDateSelection(date, nowMs);
+  setSelectedDate(date);
 }
 
 export function resetDatesToToday(now: Date = new Date()): void {
