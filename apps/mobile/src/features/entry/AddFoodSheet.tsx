@@ -35,6 +35,8 @@ import {
 } from "@diana/contracts";
 import { track } from "@/features/analytics";
 import { formatExtendedNutrientsSummary } from "@/features/shared/extendedNutrientsHelpers";
+import { parseOptionalGlycemicIndex, resolveFoodItemGlycemic } from "@/features/shared/glycemicHelpers";
+import { GlycemicPill } from "@/features/shared/GlycemicPill";
 import { DAYTIME_HOURS, formatServingChipLabel, sourceBadgeLabel } from "@/features/shared/mealFormHelpers";
 import {
   fetchAndCacheAiCredits,
@@ -430,6 +432,7 @@ function snapshotToStagedItem(
       fat: snap.fat,
       carbs: snap.carbs,
       ...pickExtendedNutrients(snap),
+      ...(snap.glycemicIndex !== undefined ? { glycemicIndex: snap.glycemicIndex } : {}),
       name: snap.name,
     };
   }
@@ -457,6 +460,7 @@ function snapshotToStagedItem(
       carbs: roundMacro(snap.carbs * per100Factor),
       ...scaleExtendedNutrients(snap, per100Factor),
     },
+    ...(snap.glycemicIndex !== undefined ? { glycemicIndex: snap.glycemicIndex } : {}),
     servings:
       snap.servingId === "g"
         ? [{ id: "g", label: "g", grams: 1 }]
@@ -497,7 +501,16 @@ export function AddFoodSheet() {
 
 function AddFoodSheetContent({ date, initialHour, initialOpenScanner }: AddFoodSheetContentProps) {
   const { state: logState } = useFoodLog();
-  const { entries, recents, customFoods, recipes, onlineFoodDbEnabled, usOnlineFoodDbEnabled } = logState;
+  const {
+    entries,
+    recents,
+    customFoods,
+    recipes,
+    onlineFoodDbEnabled,
+    usOnlineFoodDbEnabled,
+    showGlycemicIndex,
+    showAlcohol,
+  } = logState;
   const curatedOverlay = useCuratedFoodsOverlay();
   const mergedPolishCatalog = useMemo(
     () => mergeCuratedWithStaples(curatedOverlay.items, POLISH_FOOD_STAPLES),
@@ -600,6 +613,8 @@ function AddFoodSheetContent({ date, initialHour, initialOpenScanner }: AddFoodS
   const [customSugars, setCustomSugars] = useState("");
   const [customSaturatedFat, setCustomSaturatedFat] = useState("");
   const [customSalt, setCustomSalt] = useState("");
+  const [customGlycemicIndex, setCustomGlycemicIndex] = useState("");
+  const [customAlcohol, setCustomAlcohol] = useState("");
   const [moreNutrientsOpen, setMoreNutrientsOpen] = useState(false);
   const [customServingLabel, setCustomServingLabel] = useState("porcja");
   const [customServingGrams, setCustomServingGrams] = useState("100");
@@ -900,7 +915,7 @@ function AddFoodSheetContent({ date, initialHour, initialOpenScanner }: AddFoodS
     if (fat === undefined) missingFields.push("Fat");
     if (carbs === undefined) missingFields.push("Carbs");
 
-    const extendedSummary = formatExtendedNutrientsSummary(parsed.per100g);
+    const extendedSummary = formatExtendedNutrientsSummary(parsed.per100g, { showAlcohol });
 
     setOcrNotice({
       confidence: parsed.confidence,
@@ -924,6 +939,11 @@ function AddFoodSheetContent({ date, initialHour, initialOpenScanner }: AddFoodS
     const sugars = parseOptionalNutrient(customSugars);
     const saturatedFat = parseOptionalNutrient(customSaturatedFat);
     const salt = parseOptionalNutrient(customSalt, roundSalt);
+    const parsedGi = showGlycemicIndex
+      ? parseOptionalGlycemicIndex(customGlycemicIndex)
+      : { value: undefined, valid: true };
+    if (!parsedGi.valid) return;
+    const alcohol = showAlcohol ? parseOptionalNutrient(customAlcohol) : undefined;
     const servingGrams = Math.max(1, Number(customServingGrams.replace(",", ".")) || 100);
     const servingLabel = customServingLabel.trim() || "porcja";
     const cleanBarcode = customBarcode.replace(/\D/g, "");
@@ -939,8 +959,9 @@ function AddFoodSheetContent({ date, initialHour, initialOpenScanner }: AddFoodS
         protein,
         fat,
         carbs,
-        ...pickExtendedNutrients({ fiber, sugars, saturatedFat, salt }),
+        ...pickExtendedNutrients({ fiber, sugars, saturatedFat, salt, alcohol }),
       },
+      ...(parsedGi.value !== undefined ? { glycemicIndex: parsedGi.value } : {}),
       servings: [
         { id: "g", label: "g", grams: 1 },
         { id: "custom-serving", label: servingLabel, grams: servingGrams },
@@ -962,6 +983,8 @@ function AddFoodSheetContent({ date, initialHour, initialOpenScanner }: AddFoodS
     setCustomSugars("");
     setCustomSaturatedFat("");
     setCustomSalt("");
+    setCustomGlycemicIndex("");
+    setCustomAlcohol("");
     setMoreNutrientsOpen(false);
     setOcrNotice(null);
     setMode("search");
@@ -975,6 +998,7 @@ function AddFoodSheetContent({ date, initialHour, initialOpenScanner }: AddFoodS
         customFoods={customFoods}
         onlineFoodDbEnabled={onlineFoodDbEnabled}
         usOnlineFoodDbEnabled={usOnlineFoodDbEnabled}
+        showGlycemicIndex={showGlycemicIndex}
         onClose={() => setScannerOpen(false)}
         onFoodFound={(food, servingId, amount) => stageFoodItem(food, servingId, amount, "barcode")}
         onScanNutritionLabel={(code) => {
@@ -1025,6 +1049,7 @@ function AddFoodSheetContent({ date, initialHour, initialOpenScanner }: AddFoodS
         sessionToken={authSession.sessionToken}
         creditsRemaining={aiCredits}
         hasStagedItems={plate.length > 0}
+        showGlycemicIndex={showGlycemicIndex}
         onCreditsChange={(balance) => {
           if (authOwnerId) {
             updateCachedAiCreditsBalance(authOwnerId, balance);
@@ -1073,8 +1098,9 @@ function AddFoodSheetContent({ date, initialHour, initialOpenScanner }: AddFoodS
     const amount = Math.max(0.1, Number(amountText.replace(",", ".")) || food.defaultAmount);
     const totalGrams = computeTotalGrams(serving.grams, amount);
     const nutrition = computeEntryNutrition(food.per100g, totalGrams);
-    const portionExtendedSummary = formatExtendedNutrientsSummary(nutrition);
-    const per100gExtendedSummary = formatExtendedNutrientsSummary(food.per100g);
+    const portionExtendedSummary = formatExtendedNutrientsSummary(nutrition, { showAlcohol });
+    const per100gExtendedSummary = formatExtendedNutrientsSummary(food.per100g, { showAlcohol });
+    const foodGlycemic = showGlycemicIndex ? resolveFoodItemGlycemic(food, totalGrams) : null;
     const presets = serving.id === "g" ? [50, 100, 150, 200, 250] : [0.5, 1, 1.5, 2, 3];
 
     return (
@@ -1111,16 +1137,40 @@ function AddFoodSheetContent({ date, initialHour, initialOpenScanner }: AddFoodS
               <Badge label={`Protein ${formatGrams(nutrition.protein)}g`} tone="protein" />
               <Badge label={`Fat ${formatGrams(nutrition.fat)}g`} tone="fat" />
               <Badge label={`Carbs ${formatGrams(nutrition.carbs)}g`} tone="carbs" />
+              {showAlcohol && (nutrition.alcohol ?? 0) > 0 ? (
+                <Badge label={`Alcohol ${roundMacro(nutrition.alcohol ?? 0)}g`} tone="alcohol" />
+              ) : null}
             </View>
             {portionExtendedSummary !== null ? (
               <Text variant="small" color="textBody" tabular>
                 {portionExtendedSummary}
               </Text>
             ) : null}
+            {foodGlycemic !== null ? (
+              <View style={st.macroSummaryRow}>
+                <GlycemicPill
+                  kind="gi"
+                  value={foodGlycemic.gi}
+                  band={foodGlycemic.giBand}
+                  isEstimated={foodGlycemic.isEstimated}
+                  showBandLabel
+                  size="sm"
+                />
+                <GlycemicPill
+                  kind="gl"
+                  value={foodGlycemic.gl}
+                  band={foodGlycemic.glBand}
+                  isEstimated={foodGlycemic.isEstimated}
+                  showBandLabel
+                  size="sm"
+                />
+              </View>
+            ) : null}
             <Text variant="caption" color="textMuted" tabular>
               Per 100g: {formatKcal(food.per100g.kcal)} kcal · P {formatGrams(food.per100g.protein)}g · F{" "}
               {formatGrams(food.per100g.fat)}g · C {formatGrams(food.per100g.carbs)}g
               {per100gExtendedSummary !== null ? ` · ${per100gExtendedSummary}` : ""}
+              {showGlycemicIndex && food.glycemicIndex !== undefined ? ` · GI ${Math.round(food.glycemicIndex)}` : ""}
             </Text>
           </Card>
 
@@ -1193,10 +1243,18 @@ function AddFoodSheetContent({ date, initialHour, initialOpenScanner }: AddFoodS
     Number(quickCarbs.replace(",", ".")) || 0,
   );
   const canStageQuick = (Number(quickKcal.replace(",", ".")) || macroEstimatedKcal) > 0;
-  const canCreateCustom = Boolean(customName.trim() && customKcal.trim());
-  const filledExtendedCount = [customFiber, customSugars, customSaturatedFat, customSalt].filter(
-    (v) => v.trim().length > 0,
-  ).length;
+  const customGiParsed = showGlycemicIndex
+    ? parseOptionalGlycemicIndex(customGlycemicIndex)
+    : { value: undefined, valid: true };
+  const canCreateCustom = Boolean(customName.trim() && customKcal.trim() && customGiParsed.valid);
+  const filledExtendedCount = [
+    customFiber,
+    customSugars,
+    customSaturatedFat,
+    customSalt,
+    ...(showGlycemicIndex ? [customGlycemicIndex] : []),
+    ...(showAlcohol ? [customAlcohol] : []),
+  ].filter((v) => v.trim().length > 0).length;
   const isEnteringFood = mode === "search" && (keyboardOpen || searchFocused || trimmedQuery.length > 0);
   const showRecipesAboveRecents = recipesOnly || trimmedQuery.length > 0;
   const recipesSection =
@@ -1819,6 +1877,31 @@ function AddFoodSheetContent({ date, initialHour, initialOpenScanner }: AddFoodS
                       style={{ flex: 1 }}
                     />
                   </View>
+                  {showGlycemicIndex ? (
+                    <View style={{ gap: 4 }}>
+                      <TextField
+                        label="GI (0–100)"
+                        value={customGlycemicIndex}
+                        onChangeText={setCustomGlycemicIndex}
+                        placeholder="—"
+                        keyboardType="numeric"
+                      />
+                      {!customGiParsed.valid ? (
+                        <Text variant="caption" color="danger">
+                          Enter a value between 0 and 100, or leave blank.
+                        </Text>
+                      ) : null}
+                    </View>
+                  ) : null}
+                  {showAlcohol ? (
+                    <TextField
+                      label="Alcohol (g) /100g"
+                      value={customAlcohol}
+                      onChangeText={setCustomAlcohol}
+                      placeholder="—"
+                      keyboardType="decimal-pad"
+                    />
+                  ) : null}
                 </View>
               ) : null}
             </View>

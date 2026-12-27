@@ -4,7 +4,7 @@ import { themedStyles } from "./theme";
 import { radius, space, type ColorToken } from "./tokens";
 
 export type BadgeTone =
-  "neutral" | "primary" | "success" | "warning" | "danger" | "protein" | "fat" | "carbs" | "fiber";
+  "neutral" | "primary" | "success" | "warning" | "danger" | "protein" | "fat" | "carbs" | "fiber" | "alcohol";
 
 const useSt = themedStyles((c) => ({
   base: {
@@ -22,6 +22,7 @@ const useSt = themedStyles((c) => ({
   fat: { backgroundColor: c.fatSoft },
   carbs: { backgroundColor: c.carbsSoft },
   fiber: { backgroundColor: c.fiberSoft },
+  alcohol: { backgroundColor: c.alcoholSoft },
 }));
 
 function fgFor(tone: BadgeTone): ColorToken {
@@ -44,6 +45,8 @@ function fgFor(tone: BadgeTone): ColorToken {
       return "carbs";
     case "fiber":
       return "fiber";
+    case "alcohol":
+      return "alcohol";
   }
 }
 

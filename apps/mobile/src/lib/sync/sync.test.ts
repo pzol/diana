@@ -478,6 +478,57 @@ describe("applyServerSyncRecords", () => {
     assert.equal(unknownSystem.state.nutriScoreSystem, "nutriscore-2023");
   });
 
+  it("diffs and pulls showGlycemicIndex in preferences and glycemicIndex on food_entry and saved_meal", () => {
+    const base = createInitialFoodLogState();
+    const giEntry: FoodEntry = {
+      ...sampleFoodEntry("e-gi", 185),
+      glycemicIndex: 55,
+    };
+    const giMeal: SavedMeal = {
+      ...sampleSavedMeal("sm-gi"),
+      items: [
+        {
+          ...sampleSavedMeal("sm-gi").items[0]!,
+          glycemicIndex: 42,
+        },
+      ],
+    };
+
+    const next: FoodLogState = {
+      ...base,
+      showGlycemicIndex: false,
+      entries: [giEntry],
+      savedMeals: [giMeal],
+    };
+
+    const diff = diffFoodLogState(base, next, "owner-1", "2026-12-27T10:00:00.000Z", makeCounterId());
+    const prefsRec = diff.find((r) => r.entityType === "preferences");
+    assert.equal(prefsRec?.payload?.showGlycemicIndex, false);
+
+    const entryRec = diff.find((r) => r.entityType === "food_entry" && r.recordId === "e-gi");
+    assert.equal(entryRec?.payload?.glycemicIndex, 55);
+
+    const mealRec = diff.find((r) => r.entityType === "saved_meal" && r.recordId === "sm-gi");
+    assert.equal((mealRec?.payload?.items as { glycemicIndex?: number }[])[0]?.glycemicIndex, 42);
+
+    const pulled = applyServerSyncRecords(base, [
+      serverUpsert("preferences", { showGlycemicIndex: false }, "singleton"),
+      serverUpsert("food_entry", giEntry),
+      serverUpsert("saved_meal", giMeal),
+    ]);
+    assert.equal(pulled.appliedCount, 3);
+    assert.equal(pulled.state.showGlycemicIndex, false);
+    assert.equal(pulled.state.entries[0]?.glycemicIndex, 55);
+    assert.equal(pulled.state.savedMeals[0]?.items[0]?.glycemicIndex, 42);
+
+    // Older remote payload omitting showGlycemicIndex preserves local setting
+    const olderPayload = applyServerSyncRecords(pulled.state, [
+      serverUpsert("preferences", { showAllHours: true }, "singleton"),
+    ]);
+    assert.equal(olderPayload.state.showAllHours, true);
+    assert.equal(olderPayload.state.showGlycemicIndex, false);
+  });
+
   it("diffs and pulls weeklyCheckIn preferences while staying backward-compatible with payloads omitting it", () => {
     const base = createInitialFoodLogState();
     const prefs = {

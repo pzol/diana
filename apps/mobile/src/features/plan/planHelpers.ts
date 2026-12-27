@@ -199,6 +199,7 @@ export function bundleItemsToSavedMealItems(items: readonly FrequentMealItemSnap
     fat: item.fat,
     carbs: item.carbs,
     ...pickExtendedNutrients(item),
+    ...(item.glycemicIndex !== undefined ? { glycemicIndex: item.glycemicIndex } : {}),
   }));
 }
 
@@ -224,6 +225,7 @@ export function foodToSavedMealItem(food: FoodItem, servingId?: string, amountOv
     fat: macros.fat,
     carbs: macros.carbs,
     ...pickExtendedNutrients(macros),
+    ...(food.glycemicIndex !== undefined ? { glycemicIndex: food.glycemicIndex } : {}),
   };
 }
 

@@ -267,6 +267,68 @@ describe("weeklyReview", () => {
     assert.equal(summary.weightTrendDeltaKg, null);
     assert.equal(summary.avgSteps, null);
     assert.deepEqual(summary.topProteinSources, []);
+    assert.equal(summary.totalAlcohol, 0);
+    assert.equal(summary.alcoholDays, 0);
     assert.match(summary.highlight, /fasting/i);
+  });
+
+  test("aggregates weekly totalAlcohol and alcoholDays from eaten entries only", () => {
+    const weekStart: DateKey = "2026-12-14";
+    const entries: FoodEntry[] = [
+      makeEntry({
+        id: "beer-1",
+        date: "2026-12-15",
+        foodId: "beer",
+        name: "Piwo",
+        kcal: 215,
+        protein: 2,
+        fat: 0,
+        carbs: 18,
+        alcohol: 19.5,
+      }),
+      makeEntry({
+        id: "wine-1",
+        date: "2026-12-18",
+        foodId: "wine",
+        name: "Wino",
+        kcal: 123,
+        protein: 0.2,
+        fat: 0,
+        carbs: 3.9,
+        alcohol: 14.9,
+      }),
+      makeEntry({
+        id: "wine-2",
+        date: "2026-12-18",
+        foodId: "wine",
+        name: "Wino",
+        kcal: 123,
+        protein: 0.2,
+        fat: 0,
+        carbs: 3.9,
+        alcohol: 14.9,
+      }),
+      makeEntry({
+        id: "planned-beer",
+        date: "2026-12-19",
+        status: "planned",
+        foodId: "beer",
+        name: "Piwo",
+        kcal: 215,
+        protein: 2,
+        fat: 0,
+        carbs: 18,
+        alcohol: 19.5,
+      }),
+    ];
+
+    const summary = buildWeeklyReviewSummary({
+      entries,
+      baseTargets: { kcal: 2000, protein: 150, fat: 65, carbs: 200 },
+      weekStartDate: weekStart,
+    });
+
+    assert.equal(summary.totalAlcohol, 49.3);
+    assert.equal(summary.alcoholDays, 2);
   });
 });

@@ -11,8 +11,24 @@ import { shiftDateKey } from "./nutrition";
 import type { FoodEntry } from "./schemas";
 import { makeFoodEntry } from "./testFixtures";
 
-function makeEntry(date: string, kcal: number, protein = 100, fat = 60, carbs = 200, fiber?: number): FoodEntry {
-  return makeFoodEntry({ date, kcal, protein, fat, carbs, ...(fiber !== undefined ? { fiber } : {}) });
+function makeEntry(
+  date: string,
+  kcal: number,
+  protein = 100,
+  fat = 60,
+  carbs = 200,
+  fiber?: number,
+  alcohol?: number,
+): FoodEntry {
+  return makeFoodEntry({
+    date,
+    kcal,
+    protein,
+    fat,
+    carbs,
+    ...(fiber !== undefined ? { fiber } : {}),
+    ...(alcohol !== undefined ? { alcohol } : {}),
+  });
 }
 
 describe("7d EMA and daily macro series", () => {
@@ -53,6 +69,49 @@ describe("7d EMA and daily macro series", () => {
     assert.equal(byDate.get("2026-12-19")?.fiber, 0);
     assert.equal(byDate.get("2026-12-20")?.fiber, 24.6);
     assert.equal(res.avgFiber, 18.2);
+  });
+
+  test("tracks daily alcohol, totalAlcohol, avgAlcohol, alcoholDays, and alcoholFreeDays consistently over logged days", () => {
+    const entries = [
+      makeEntry("2026-12-18", 2000, 150, 60, 200, 25, 14.3),
+      makeEntry("2026-12-19", 2100, 155, 65, 210, 20), // logged, no alcohol
+      makeEntry("2026-12-20", 2200, 145, 55, 190, 22, 19.7),
+    ];
+    const res = computeDailySeriesWithEma(entries, "2026-12-20", 7, 7);
+    const byDate = new Map(res.points.map((p) => [p.dateKey, p]));
+    assert.equal(byDate.get("2026-12-18")?.alcohol, 14.3);
+    assert.equal(byDate.get("2026-12-19")?.alcohol, 0);
+    assert.equal(byDate.get("2026-12-20")?.alcohol, 19.7);
+    assert.equal(res.loggedDays, 3);
+    assert.equal(res.totalAlcohol, 34);
+    assert.equal(res.alcoholDays, 2);
+    // Only the 1 logged day without alcohol counts as alcohol-free (the 4 unlogged days do not).
+    assert.equal(res.alcoholFreeDays, 1);
+    assert.equal(res.avgAlcohol, 11.3);
+
+    // Partial days are excluded from loggedPoints summary totals while keeping per-day alcohol for chart bars.
+    const withPartial = computeDailySeriesWithEma(
+      [...entries, makeEntry("2026-12-17", 400, 10, 5, 30, 0, 20)],
+      "2026-12-20",
+      7,
+      7,
+      { "2026-12-17": "partial" },
+    );
+    const partialPoint = withPartial.points.find((p) => p.dateKey === "2026-12-17");
+    assert.equal(partialPoint?.hasEntries, false);
+    assert.equal(partialPoint?.alcohol, 20);
+    assert.equal(withPartial.loggedDays, 3);
+    assert.equal(withPartial.totalAlcohol, 34);
+    assert.equal(withPartial.alcoholDays, 2);
+    assert.equal(withPartial.alcoholFreeDays, 1);
+    assert.equal(withPartial.avgAlcohol, 11.3);
+
+    const empty = computeDailySeriesWithEma([], "2026-12-20", 7, 7);
+    assert.equal(empty.totalAlcohol, 0);
+    assert.equal(empty.avgAlcohol, 0);
+    assert.equal(empty.alcoholDays, 0);
+    assert.equal(empty.alcoholFreeDays, 0);
+    assert.equal(empty.loggedDays, 0);
   });
 
   test("property: constant daily intake always yields identical EMA", () => {

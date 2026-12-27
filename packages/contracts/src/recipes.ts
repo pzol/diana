@@ -1,7 +1,8 @@
 import { z } from "zod";
+import { computeAvailableCarbs, normalizeGlycemicIndex } from "./glycemicIndex";
 import { roundKcal, roundMacro } from "./nutrition";
 import { POLISH_FOOD_STAPLES } from "./polishFoods";
-import { FoodSourceSchema, MacrosSchema } from "./schemas";
+import { FoodSourceSchema, GlycemicIndexSchema, MacrosSchema } from "./schemas";
 import type { FoodItem, FoodSource, Macros, ServingOption } from "./schemas";
 
 // ---------------------------------------------------------------------------
@@ -18,6 +19,7 @@ export const RecipeIngredientSchema = z.object({
   brand: z.string().min(1).optional(),
   source: FoodSourceSchema,
   per100g: MacrosSchema,
+  glycemicIndex: GlycemicIndexSchema.optional(),
   grams: z.number().positive(),
   servingLabel: z.string().min(1).optional(),
   servingGrams: z.number().positive().optional(),
@@ -36,6 +38,7 @@ export const BakersFlourItemSchema = z.object({
   foodId: z.string().min(1),
   name: z.string().min(1),
   per100g: MacrosSchema,
+  glycemicIndex: GlycemicIndexSchema.optional(),
   pct: z.number().positive().max(100),
 });
 export type BakersFlourItem = z.infer<typeof BakersFlourItemSchema>;
@@ -45,6 +48,7 @@ export const BakersAddInSchema = z.object({
   foodId: z.string().min(1),
   name: z.string().min(1),
   per100g: MacrosSchema,
+  glycemicIndex: GlycemicIndexSchema.optional(),
   pct: z.number().min(0).max(100),
 });
 export type BakersAddIn = z.infer<typeof BakersAddInSchema>;
@@ -120,6 +124,7 @@ type RawMacros = {
   sugars?: number;
   saturatedFat?: number;
   salt?: number;
+  alcohol?: number;
 };
 
 const ZERO_MACROS: Macros = { kcal: 0, protein: 0, fat: 0, carbs: 0 };
@@ -180,10 +185,12 @@ function accumulateRawMacros(items: ReadonlyArray<{ per100g: Macros; grams: numb
   let sugars = 0;
   let saturatedFat = 0;
   let salt = 0;
+  let alcohol = 0;
   let hasFiber = false;
   let hasSugars = false;
   let hasSaturatedFat = false;
   let hasSalt = false;
+  let hasAlcohol = false;
 
   for (const { per100g, grams } of items) {
     const factor = Math.max(0, grams) / 100;
@@ -207,6 +214,10 @@ function accumulateRawMacros(items: ReadonlyArray<{ per100g: Macros; grams: numb
       salt += per100g.salt * factor;
       hasSalt = true;
     }
+    if (per100g.alcohol !== undefined) {
+      alcohol += per100g.alcohol * factor;
+      hasAlcohol = true;
+    }
   }
 
   const out: RawMacros = { kcal, protein, fat, carbs };
@@ -214,6 +225,7 @@ function accumulateRawMacros(items: ReadonlyArray<{ per100g: Macros; grams: numb
   if (hasSugars) out.sugars = sugars;
   if (hasSaturatedFat) out.saturatedFat = saturatedFat;
   if (hasSalt) out.salt = salt;
+  if (hasAlcohol) out.alcohol = alcohol;
   return out;
 }
 
@@ -230,6 +242,7 @@ function scaleRawMacros(raw: RawMacros, numerator: number, denominator = 1): Raw
   if (raw.sugars !== undefined) out.sugars = apply(raw.sugars);
   if (raw.saturatedFat !== undefined) out.saturatedFat = apply(raw.saturatedFat);
   if (raw.salt !== undefined) out.salt = apply(raw.salt);
+  if (raw.alcohol !== undefined) out.alcohol = apply(raw.alcohol);
   return out;
 }
 
@@ -251,6 +264,9 @@ function addRawMacros(a: RawMacros, b: RawMacros): RawMacros {
   }
   if (a.salt !== undefined || b.salt !== undefined) {
     out.salt = (a.salt ?? 0) + (b.salt ?? 0);
+  }
+  if (a.alcohol !== undefined || b.alcohol !== undefined) {
+    out.alcohol = (a.alcohol ?? 0) + (b.alcohol ?? 0);
   }
   return out;
 }
@@ -276,6 +292,7 @@ function roundMacros(raw: RawMacros): Macros {
   if (raw.sugars !== undefined) out.sugars = roundMacroClean(raw.sugars);
   if (raw.saturatedFat !== undefined) out.saturatedFat = roundMacroClean(raw.saturatedFat);
   if (raw.salt !== undefined) out.salt = roundSaltClean(raw.salt);
+  if (raw.alcohol !== undefined) out.alcohol = roundMacroClean(raw.alcohol);
   return out;
 }
 
@@ -358,6 +375,7 @@ export type BakersToppingBatchItem = {
   foodId: string;
   name: string;
   per100g: Macros;
+  glycemicIndex?: number;
   source: FoodSource;
   perUnitGrams: number;
   batchGrams: number;
@@ -571,6 +589,7 @@ function computeBakersDoughInternal(bakers: BakersConfig, overrides?: BakersDoug
       foodId: t.foodId,
       name: t.name,
       per100g: t.per100g,
+      ...(t.glycemicIndex !== undefined ? { glycemicIndex: t.glycemicIndex } : {}),
       source: t.source,
       perUnitGrams,
       batchGrams,
@@ -805,10 +824,103 @@ export function scaleStandardRecipe(recipe: StandardRecipe, mode: StandardRecipe
 // FoodItem Adapter (Search & Logging Integration)
 // ---------------------------------------------------------------------------
 
+function computeRecipeGlycemicIndex(recipe: Recipe, options?: RecipeNutritionOptions): number | undefined {
+  type GiComponent = {
+    grams: number;
+    per100g: Macros;
+    source?: FoodSource;
+    glycemicIndex?: number;
+  };
+
+  const components: GiComponent[] = [];
+  if (recipe.kind === "standard") {
+    for (const ing of recipe.ingredients) {
+      components.push({
+        grams: ing.grams,
+        per100g: ing.per100g,
+        source: ing.source,
+        glycemicIndex: ing.glycemicIndex,
+      });
+    }
+  } else {
+    const scope = options?.bakersScope ?? "full";
+    const computed = computeBakersDoughInternal(recipe.bakers);
+    const flourPctSum = recipe.bakers.flours.reduce((sum, f) => sum + f.pct, 0);
+    const safeFlourPctSum = flourPctSum > 0 ? flourPctSum : 100;
+
+    for (const flour of recipe.bakers.flours) {
+      components.push({
+        grams: computed.totalFlourGrams * (flour.pct / safeFlourPctSum),
+        per100g: flour.per100g,
+        glycemicIndex: flour.glycemicIndex,
+      });
+    }
+    if (computed.yeastGrams > 0 && recipe.bakers.yeastType !== "none") {
+      components.push({
+        grams: computed.yeastGrams,
+        per100g: BAKERS_DEFAULT_YEAST_PER_100G[recipe.bakers.yeastType],
+        glycemicIndex: 35,
+      });
+    }
+    if (computed.sugarGrams > 0) {
+      components.push({
+        grams: computed.sugarGrams,
+        per100g: BAKERS_DEFAULT_SUGAR_PER_100G,
+        glycemicIndex: 65,
+      });
+    }
+    for (const addIn of recipe.bakers.otherDoughIngredients ?? []) {
+      components.push({
+        grams: computed.totalFlourGrams * (addIn.pct / 100),
+        per100g: addIn.per100g,
+        glycemicIndex: addIn.glycemicIndex,
+      });
+    }
+    if (scope === "full") {
+      for (const topping of computed.toppingsBatch) {
+        components.push({
+          grams: topping.batchGrams,
+          per100g: topping.per100g,
+          source: topping.source,
+          glycemicIndex: topping.glycemicIndex,
+        });
+      }
+    }
+  }
+
+  let totalAvailCarbs = 0;
+  let coveredAvailCarbs = 0;
+  let weightedGiSum = 0;
+  let hasExplicitGi = false;
+
+  for (const item of components) {
+    if (item.grams <= 0) continue;
+    const factor = item.grams / 100;
+    const availCarbs = computeAvailableCarbs(
+      item.per100g.carbs * factor,
+      item.per100g.fiber !== undefined ? item.per100g.fiber * factor : undefined,
+      item.source,
+    );
+    totalAvailCarbs += availCarbs;
+    const gi = normalizeGlycemicIndex(item.glycemicIndex);
+    if (gi !== undefined) {
+      hasExplicitGi = true;
+      coveredAvailCarbs += availCarbs;
+      weightedGiSum += gi * availCarbs;
+    }
+  }
+
+  if (!hasExplicitGi) return undefined;
+  if (totalAvailCarbs < 1) return 0;
+  if (coveredAvailCarbs < 1) return undefined;
+  return Math.min(100, Math.max(0, Math.round(weightedGiSum / coveredAvailCarbs)));
+}
+
 export function recipeToFoodItem(recipe: Recipe, options?: RecipeNutritionOptions): FoodItem {
   const scope = options?.bakersScope ?? "full";
   const nutrition = computeRecipeNutrition(recipe, { bakersScope: scope });
   const servingGrams = Math.max(0.1, roundWeight(nutrition.gramsPerServing));
+  const glycemicIndex = computeRecipeGlycemicIndex(recipe, { bakersScope: scope });
 
   const servings: ServingOption[] = [{ id: "serving", label: nutrition.servingLabel, grams: servingGrams }];
 
@@ -831,6 +943,7 @@ export function recipeToFoodItem(recipe: Recipe, options?: RecipeNutritionOption
     source: "custom",
     category: "Recipes",
     per100g: nutrition.per100gMacros,
+    ...(glycemicIndex !== undefined ? { glycemicIndex } : {}),
     servings,
     defaultServingId: "serving",
     defaultAmount: 1,
@@ -865,6 +978,7 @@ function makeTopping(id: string, food: FoodItem, grams: number): RecipeIngredien
     ...(food.brand ? { brand: food.brand } : {}),
     source: food.source,
     per100g: { ...food.per100g },
+    ...(food.glycemicIndex !== undefined ? { glycemicIndex: food.glycemicIndex } : {}),
     grams,
   };
 }
@@ -888,6 +1002,7 @@ export const BAKERS_RECIPE_TEMPLATES: ReadonlyArray<BakersRecipe> = [
           foodId: FLOUR_00.id,
           name: FLOUR_00.name,
           per100g: { ...FLOUR_00.per100g },
+          ...(FLOUR_00.glycemicIndex !== undefined ? { glycemicIndex: FLOUR_00.glycemicIndex } : {}),
           pct: 100,
         },
       ],
@@ -927,6 +1042,7 @@ export const BAKERS_RECIPE_TEMPLATES: ReadonlyArray<BakersRecipe> = [
           foodId: FLOUR_00.id,
           name: FLOUR_00.name,
           per100g: { ...FLOUR_00.per100g },
+          ...(FLOUR_00.glycemicIndex !== undefined ? { glycemicIndex: FLOUR_00.glycemicIndex } : {}),
           pct: 100,
         },
       ],
@@ -966,6 +1082,7 @@ export const BAKERS_RECIPE_TEMPLATES: ReadonlyArray<BakersRecipe> = [
           foodId: FLOUR_00.id,
           name: FLOUR_00.name,
           per100g: { ...FLOUR_00.per100g },
+          ...(FLOUR_00.glycemicIndex !== undefined ? { glycemicIndex: FLOUR_00.glycemicIndex } : {}),
           pct: 80,
         },
         {
@@ -973,6 +1090,7 @@ export const BAKERS_RECIPE_TEMPLATES: ReadonlyArray<BakersRecipe> = [
           foodId: FLOUR_SEMOLINA.id,
           name: FLOUR_SEMOLINA.name,
           per100g: { ...FLOUR_SEMOLINA.per100g },
+          ...(FLOUR_SEMOLINA.glycemicIndex !== undefined ? { glycemicIndex: FLOUR_SEMOLINA.glycemicIndex } : {}),
           pct: 20,
         },
       ],
@@ -1013,6 +1131,7 @@ export const BAKERS_RECIPE_TEMPLATES: ReadonlyArray<BakersRecipe> = [
           foodId: FLOUR_750.id,
           name: FLOUR_750.name,
           per100g: { ...FLOUR_750.per100g },
+          ...(FLOUR_750.glycemicIndex !== undefined ? { glycemicIndex: FLOUR_750.glycemicIndex } : {}),
           pct: 70,
         },
         {
@@ -1020,6 +1139,7 @@ export const BAKERS_RECIPE_TEMPLATES: ReadonlyArray<BakersRecipe> = [
           foodId: FLOUR_RYE_2000.id,
           name: FLOUR_RYE_2000.name,
           per100g: { ...FLOUR_RYE_2000.per100g },
+          ...(FLOUR_RYE_2000.glycemicIndex !== undefined ? { glycemicIndex: FLOUR_RYE_2000.glycemicIndex } : {}),
           pct: 30,
         },
       ],

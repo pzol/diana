@@ -1,10 +1,12 @@
 import {
+  ALCOHOL_KCAL_PER_GRAM,
   computeMacroGramAdherence,
   computePfcOverallGramCompliancePct,
   evaluateMacroComplianceStatus,
   getTargetsForDate,
   MACRO_COMPLIANCE_BOUNDS,
   resolveFiberTarget,
+  roundMacro,
   shiftDateKey,
   type ComplianceStatus,
   type DailyTargets,
@@ -51,10 +53,12 @@ export type EnergySplit = {
   proteinKcal: number;
   fatKcal: number;
   carbsKcal: number;
+  alcoholKcal: number;
   totalKcal: number;
   proteinPct: number;
   fatPct: number;
   carbsPct: number;
+  alcoholPct: number;
 };
 
 export type WeeklyMacroBucket = {
@@ -68,41 +72,57 @@ export type WeeklyMacroBucket = {
   avgFat: number;
   avgCarbs: number;
   avgFiber: number;
+  avgAlcohol: number;
   status: Record<MacroKind, ComplianceStatus>;
 };
 
 /**
- * Computes calorie-weighted macro percentages (P×4, F×9, C×4) that always sum to 100
+ * Computes calorie-weighted macro percentages (P×4, F×9, C×4, optional Alc×7) that always sum to 100
  * whenever totalKcal > 0 (using largest-remainder rounding).
  */
-export function computeEnergySplit(protein: number, fat: number, carbs: number): EnergySplit {
+export function computeEnergySplit(
+  protein: number,
+  fat: number,
+  carbs: number,
+  alcohol = 0,
+  includeAlcohol = true,
+): EnergySplit {
   const p = Math.max(0, protein);
   const f = Math.max(0, fat);
   const c = Math.max(0, carbs);
+  const a = includeAlcohol ? Math.max(0, alcohol) : 0;
   const proteinKcal = p * 4;
   const fatKcal = f * 9;
   const carbsKcal = c * 4;
-  const totalKcal = proteinKcal + fatKcal + carbsKcal;
+  const alcoholKcal = a * ALCOHOL_KCAL_PER_GRAM;
+  const totalKcal = proteinKcal + fatKcal + carbsKcal + alcoholKcal;
 
   if (totalKcal <= 0) {
     return {
       proteinKcal: 0,
       fatKcal: 0,
       carbsKcal: 0,
+      alcoholKcal: 0,
       totalKcal: 0,
       proteinPct: 0,
       fatPct: 0,
       carbsPct: 0,
+      alcoholPct: 0,
     };
   }
 
-  const raw = [(proteinKcal / totalKcal) * 100, (fatKcal / totalKcal) * 100, (carbsKcal / totalKcal) * 100] as const;
+  const raw = [
+    (proteinKcal / totalKcal) * 100,
+    (fatKcal / totalKcal) * 100,
+    (carbsKcal / totalKcal) * 100,
+    (alcoholKcal / totalKcal) * 100,
+  ] as const;
 
   const floors = raw.map((v) => Math.floor(v));
-  const remainder = 100 - (floors[0]! + floors[1]! + floors[2]!);
-  const order = [0, 1, 2].sort((a, b) => raw[b]! - floors[b]! - (raw[a]! - floors[a]!));
+  const remainder = 100 - (floors[0]! + floors[1]! + floors[2]! + floors[3]!);
+  const order = [0, 1, 2, 3].sort((aIdx, bIdx) => raw[bIdx]! - floors[bIdx]! - (raw[aIdx]! - floors[aIdx]!));
   for (let i = 0; i < remainder; i += 1) {
-    const idx = order[i % 3]!;
+    const idx = order[i % 4]!;
     floors[idx] = floors[idx]! + 1;
   }
 
@@ -110,10 +130,12 @@ export function computeEnergySplit(protein: number, fat: number, carbs: number):
     proteinKcal,
     fatKcal,
     carbsKcal,
+    alcoholKcal,
     totalKcal,
     proteinPct: floors[0]!,
     fatPct: floors[1]!,
     carbsPct: floors[2]!,
+    alcoholPct: floors[3]!,
   };
 }
 
@@ -254,6 +276,7 @@ export function buildWeeklyMacroBuckets(
     let sumF = 0;
     let sumC = 0;
     let sumFiber = 0;
+    let sumAlcohol = 0;
     let sumTargetP = 0;
     let sumTargetF = 0;
     let sumTargetC = 0;
@@ -270,6 +293,7 @@ export function buildWeeklyMacroBuckets(
         sumF += pt.fat;
         sumC += pt.carbs;
         sumFiber += pt.fiber;
+        sumAlcohol += pt.alcohol;
         sumTargetP += dayTargets.protein;
         sumTargetF += dayTargets.fat;
         sumTargetC += dayTargets.carbs;
@@ -282,6 +306,7 @@ export function buildWeeklyMacroBuckets(
     const rawAvgFat = loggedDays > 0 ? sumF / loggedDays : 0;
     const rawAvgCarbs = loggedDays > 0 ? sumC / loggedDays : 0;
     const rawAvgFiber = loggedDays > 0 ? sumFiber / loggedDays : 0;
+    const rawAvgAlcohol = loggedDays > 0 ? sumAlcohol / loggedDays : 0;
     const avgTargetP = loggedDays > 0 ? sumTargetP / loggedDays : targets.protein;
     const avgTargetF = loggedDays > 0 ? sumTargetF / loggedDays : targets.fat;
     const avgTargetC = loggedDays > 0 ? sumTargetC / loggedDays : targets.carbs;
@@ -299,6 +324,7 @@ export function buildWeeklyMacroBuckets(
       avgFat: Math.round(rawAvgFat),
       avgCarbs: Math.round(rawAvgCarbs),
       avgFiber: Math.round(rawAvgFiber),
+      avgAlcohol: roundMacro(rawAvgAlcohol),
       status: {
         protein: evaluateMacroStatus("protein", rawAvgProtein, avgTargetP, hasData),
         fat: evaluateMacroStatus("fat", rawAvgFat, avgTargetF, hasData),
@@ -322,4 +348,21 @@ export function defaultSelectedIndex(loggedMask: readonly boolean[]): number {
     if (loggedMask[i]) return i;
   }
   return Math.max(0, loggedMask.length - 1);
+}
+
+/**
+ * Builds an SVG path for a bar with rounded top corners and a flat bottom edge.
+ */
+export function topRoundedRectPath(x: number, y: number, w: number, h: number, r: number): string {
+  if (h <= 0 || w <= 0) return "";
+  const cr = Math.min(r, w / 2, h);
+  return [
+    `M ${x} ${y + h}`,
+    `L ${x} ${y + cr}`,
+    `Q ${x} ${y} ${x + cr} ${y}`,
+    `L ${x + w - cr} ${y}`,
+    `Q ${x + w} ${y} ${x + w} ${y + cr}`,
+    `L ${x + w} ${y + h}`,
+    "Z",
+  ].join(" ");
 }

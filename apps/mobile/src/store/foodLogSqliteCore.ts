@@ -1,9 +1,13 @@
 import {
   DateKeySchema,
   DEFAULT_NUTRI_SCORE_SYSTEM,
+  DEFAULT_SHOW_GLYCEMIC_INDEX,
+  DEFAULT_STANDARD_DRINK_GRAMS,
   EntryStatusSchema,
   FoodSourceSchema,
+  normalizeGlycemicIndex,
   NutriScoreSystemSchema,
+  StandardDrinkGramsSchema,
   type FoodEntry,
   type Hour,
 } from "@diana/contracts";
@@ -65,6 +69,8 @@ type EntryRow = {
   sugars: number | null;
   saturated_fat: number | null;
   salt: number | null;
+  glycemic_index?: number | null;
+  alcohol?: number | null;
   logged_at: string;
 };
 
@@ -85,6 +91,8 @@ const MIGRATED_ENTRY_COLUMNS = [
   { name: "sugars", type: "REAL" },
   { name: "saturated_fat", type: "REAL" },
   { name: "salt", type: "REAL" },
+  { name: "glycemic_index", type: "INTEGER" },
+  { name: "alcohol", type: "REAL" },
 ] as const;
 
 const SCHEMA_SQL = `
@@ -115,6 +123,8 @@ CREATE TABLE IF NOT EXISTS entries (
   sugars REAL,
   saturated_fat REAL,
   salt REAL,
+  glycemic_index INTEGER,
+  alcohol REAL,
   logged_at TEXT NOT NULL
 );
 CREATE INDEX IF NOT EXISTS idx_entries_date ON entries(date);
@@ -129,8 +139,8 @@ const UPSERT_ENTRY_SQL = `
 INSERT INTO entries (
   id, date, hour, status, meal_id, meal_label, food_id, name, brand, source, ai_recognized,
   serving_id, serving_label, serving_grams, amount, total_grams,
-  kcal, protein, fat, carbs, fiber, sugars, saturated_fat, salt, logged_at
-) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+  kcal, protein, fat, carbs, fiber, sugars, saturated_fat, salt, glycemic_index, alcohol, logged_at
+) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
 ON CONFLICT(id) DO UPDATE SET
   date = excluded.date,
   hour = excluded.hour,
@@ -155,6 +165,8 @@ ON CONFLICT(id) DO UPDATE SET
   sugars = excluded.sugars,
   saturated_fat = excluded.saturated_fat,
   salt = excluded.salt,
+  glycemic_index = excluded.glycemic_index,
+  alcohol = excluded.alcohol,
   logged_at = excluded.logged_at
 `;
 
@@ -187,6 +199,8 @@ function entryToParams(e: FoodEntry): SqlBindValue[] {
     e.sugars ?? null,
     e.saturatedFat ?? null,
     e.salt ?? null,
+    e.glycemicIndex ?? null,
+    e.alcohol ?? null,
     e.loggedAt,
   ];
 }
@@ -207,6 +221,8 @@ function rowToEntry(row: EntryRow): FoodEntry | null {
   const sugars = optionalNonNegNumber(row.sugars);
   const saturatedFat = optionalNonNegNumber(row.saturated_fat);
   const salt = optionalNonNegNumber(row.salt);
+  const glycemicIndex = normalizeGlycemicIndex(row.glycemic_index);
+  const alcohol = optionalNonNegNumber(row.alcohol);
 
   return {
     id: row.id,
@@ -233,6 +249,8 @@ function rowToEntry(row: EntryRow): FoodEntry | null {
     ...(sugars !== undefined ? { sugars } : {}),
     ...(saturatedFat !== undefined ? { saturatedFat } : {}),
     ...(salt !== undefined ? { salt } : {}),
+    ...(glycemicIndex !== undefined ? { glycemicIndex } : {}),
+    ...(alcohol !== undefined ? { alcohol } : {}),
     loggedAt: row.logged_at,
   };
 }
@@ -259,6 +277,9 @@ function hasMetaChanged(prev: FoodLogState | null, next: FoodLogState): boolean 
     prev.onlineFoodDbEnabled !== next.onlineFoodDbEnabled ||
     prev.usOnlineFoodDbEnabled !== next.usOnlineFoodDbEnabled ||
     prev.nutriScoreSystem !== next.nutriScoreSystem ||
+    prev.showGlycemicIndex !== next.showGlycemicIndex ||
+    prev.showAlcohol !== next.showAlcohol ||
+    prev.standardDrinkGrams !== next.standardDrinkGrams ||
     prev.weightEntries !== next.weightEntries ||
     prev.bodyFatEntries !== next.bodyFatEntries ||
     prev.leanBodyMassEntries !== next.leanBodyMassEntries ||
@@ -442,6 +463,7 @@ export function createSqliteFoodLogPersistence(
       return { status: "corrupt" };
     }
     const parsedNutriScoreSystem = NutriScoreSystemSchema.safeParse(baseState.nutriScoreSystem);
+    const parsedStandardDrinkGrams = StandardDrinkGramsSchema.safeParse(baseState.standardDrinkGrams);
 
     const rows = await adapter.getAll<EntryRow>("SELECT * FROM entries ORDER BY rowid ASC");
     const entries: FoodEntry[] = [];
@@ -453,6 +475,12 @@ export function createSqliteFoodLogPersistence(
     const state: FoodLogState = {
       ...baseState,
       nutriScoreSystem: parsedNutriScoreSystem.success ? parsedNutriScoreSystem.data : DEFAULT_NUTRI_SCORE_SYSTEM,
+      showGlycemicIndex:
+        typeof baseState.showGlycemicIndex === "boolean" ? baseState.showGlycemicIndex : DEFAULT_SHOW_GLYCEMIC_INDEX,
+      showAlcohol: typeof baseState.showAlcohol === "boolean" ? baseState.showAlcohol : true,
+      standardDrinkGrams: parsedStandardDrinkGrams.success
+        ? parsedStandardDrinkGrams.data
+        : DEFAULT_STANDARD_DRINK_GRAMS,
       entries,
     };
     lastPersistedState = state;

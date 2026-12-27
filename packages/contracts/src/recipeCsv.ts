@@ -61,6 +61,8 @@ export const RECIPE_CSV_HEADERS = [
   "Serving Label",
   "Serving Grams",
   "Serving Amount",
+  "Alcohol / 100g",
+  "GI",
 ] as const;
 
 type RecipeCsvRowRole = "ingredient" | "flour" | "dough-add-in" | "topping";
@@ -278,6 +280,8 @@ export function exportRecipesToCsv(recipes: readonly Recipe[]): string {
           formatNum(ing.grams),
           ...macroCells(ing.per100g),
           ...ingredientMetaCells(ing),
+          formatNum(ing.per100g.alcohol),
+          formatNum(ing.glycemicIndex),
         ];
         lines.push(row.map(escapeCsvCell).join(","));
       }
@@ -317,6 +321,8 @@ export function exportRecipesToCsv(recipes: readonly Recipe[]): string {
           formatNum(flour.pct),
           ...macroCells(flour.per100g),
           ...ingredientMetaCells(),
+          formatNum(flour.per100g.alcohol),
+          formatNum(flour.glycemicIndex),
         ];
         lines.push(row.map(escapeCsvCell).join(","));
       }
@@ -331,6 +337,8 @@ export function exportRecipesToCsv(recipes: readonly Recipe[]): string {
           formatNum(addIn.pct),
           ...macroCells(addIn.per100g),
           ...ingredientMetaCells(),
+          formatNum(addIn.per100g.alcohol),
+          formatNum(addIn.glycemicIndex),
         ];
         lines.push(row.map(escapeCsvCell).join(","));
       }
@@ -345,6 +353,8 @@ export function exportRecipesToCsv(recipes: readonly Recipe[]): string {
           formatNum(topping.grams),
           ...macroCells(topping.per100g),
           ...ingredientMetaCells(topping),
+          formatNum(topping.per100g.alcohol),
+          formatNum(topping.glycemicIndex),
         ];
         lines.push(row.map(escapeCsvCell).join(","));
       }
@@ -404,6 +414,7 @@ type MacroColIndices = {
   sugars: number | undefined;
   satFat: number | undefined;
   salt: number | undefined;
+  alcohol: number | undefined;
 };
 
 function parseMacrosFromRow(
@@ -429,13 +440,15 @@ function parseMacrosFromRow(
     carbs: pCarbs.kind === "valid" ? pCarbs.value : 0,
   };
 
-  const optionalFields: Array<[keyof Pick<Macros, "fiber" | "sugars" | "saturatedFat" | "salt">, number | undefined]> =
-    [
-      ["fiber", cols.fiber],
-      ["sugars", cols.sugars],
-      ["saturatedFat", cols.satFat],
-      ["salt", cols.salt],
-    ];
+  const optionalFields: Array<
+    [keyof Pick<Macros, "fiber" | "sugars" | "saturatedFat" | "salt" | "alcohol">, number | undefined]
+  > = [
+    ["fiber", cols.fiber],
+    ["sugars", cols.sugars],
+    ["saturatedFat", cols.satFat],
+    ["salt", cols.salt],
+    ["alcohol", cols.alcohol],
+  ];
 
   for (const [field, idx] of optionalFields) {
     if (idx === undefined) continue;
@@ -494,6 +507,7 @@ function parseDianaRecipesCsv(
   const idxServingLabel = colIndex.get("serving label");
   const idxServingGrams = colIndex.get("serving grams");
   const idxServingAmount = colIndex.get("serving amount");
+  const idxGi = colIndex.get("gi");
 
   const macroCols: MacroColIndices = {
     kcal: colIndex.get("kcal / 100g"),
@@ -504,6 +518,7 @@ function parseDianaRecipesCsv(
     sugars: colIndex.get("sugars / 100g"),
     satFat: colIndex.get("sat fat / 100g"),
     salt: colIndex.get("salt / 100g"),
+    alcohol: colIndex.get("alcohol / 100g"),
   };
 
   const groups = new Map<string, DianaRecipeRow[]>();
@@ -635,12 +650,18 @@ function parseDianaRecipesCsv(
         }
         const itemFoodId = getCell(row, idxItemFoodId) || `custom-${makeSlug(itemName)}-${ingredients.length + 1}`;
         const meta = parseIngredientMeta(row, rowNumber);
+        const pGi = parseStrictNonNegNumber(idxGi !== undefined ? row[idxGi] : undefined);
+        const glycemicIndex = pGi.kind === "valid" && pGi.value <= 100 ? Math.round(pGi.value) : undefined;
+        if (pGi.kind !== "empty" && glycemicIndex === undefined) {
+          warnings.push(`Row ${rowNumber}: ignored invalid GI value.`);
+        }
         ingredients.push({
           id: `ing-${ingredients.length + 1}`,
           foodId: itemFoodId,
           name: itemName,
           ...meta,
           per100g,
+          ...(glycemicIndex !== undefined ? { glycemicIndex } : {}),
           grams: pAmount.value,
         });
       }
@@ -800,6 +821,12 @@ function parseDianaRecipesCsv(
         continue;
       }
 
+      const pGi = parseStrictNonNegNumber(idxGi !== undefined ? row[idxGi] : undefined);
+      const glycemicIndex = pGi.kind === "valid" && pGi.value <= 100 ? Math.round(pGi.value) : undefined;
+      if (pGi.kind !== "empty" && glycemicIndex === undefined) {
+        warnings.push(`Row ${rowNumber}: ignored invalid GI value.`);
+      }
+
       if (role === "flour") {
         if (pAmount.value <= 0 || pAmount.value > 100) {
           skippedRows += 1;
@@ -812,6 +839,7 @@ function parseDianaRecipesCsv(
           foodId: itemFoodId,
           name: itemName,
           per100g,
+          ...(glycemicIndex !== undefined ? { glycemicIndex } : {}),
           pct: pAmount.value,
         });
         acceptedRowsInGroup += 1;
@@ -828,6 +856,7 @@ function parseDianaRecipesCsv(
           foodId: itemFoodId,
           name: itemName,
           per100g,
+          ...(glycemicIndex !== undefined ? { glycemicIndex } : {}),
           pct: pAmount.value,
         });
         acceptedRowsInGroup += 1;
@@ -845,6 +874,7 @@ function parseDianaRecipesCsv(
           name: itemName,
           ...meta,
           per100g,
+          ...(glycemicIndex !== undefined ? { glycemicIndex } : {}),
           grams: pAmount.value,
         });
         acceptedRowsInGroup += 1;
@@ -1071,6 +1101,7 @@ function parseMacroFactorRecipesCsv(
   const idxSugars = findColumnIndex(colIndex, ["sugars (g)", "sugars"]);
   const idxSatFat = findColumnIndex(colIndex, ["saturated fat (g)", "sat fat (g)", "saturated fat"]);
   const idxSodium = findColumnIndex(colIndex, ["sodium (mg)", "sodium"]);
+  const idxAlcohol = findColumnIndex(colIndex, ["alcohol (g)", "alcohol"]);
 
   const recipes: Recipe[] = [];
   const warnings: string[] = [];
@@ -1126,11 +1157,13 @@ function parseMacroFactorRecipesCsv(
     const pSugars = parseStrictNonNegNumber(idxSugars !== undefined ? row[idxSugars] : undefined);
     const pSatFat = parseStrictNonNegNumber(idxSatFat !== undefined ? row[idxSatFat] : undefined);
     const pSodium = parseStrictNonNegNumber(idxSodium !== undefined ? row[idxSodium] : undefined);
+    const pAlcohol = parseStrictNonNegNumber(idxAlcohol !== undefined ? row[idxAlcohol] : undefined);
 
     const batchFiber = pFiber.kind === "valid" ? pFiber.value : undefined;
     const batchSugars = pSugars.kind === "valid" ? pSugars.value : undefined;
     const batchSatFat = pSatFat.kind === "valid" ? pSatFat.value : undefined;
     const batchSalt = pSodium.kind === "valid" ? (pSodium.value * 2.5) / 1000 : undefined;
+    const batchAlcohol = pAlcohol.kind === "valid" ? pAlcohol.value : undefined;
 
     const rawIngredientsText = getCell(row, idxIngredients);
     const { ingredients: parsedIngs, unparsedSegments } = parseMacroFactorIngredients(rawIngredientsText);
@@ -1153,6 +1186,7 @@ function parseMacroFactorRecipesCsv(
       ...(batchSugars !== undefined ? { sugars: batchSugars * scaleTo100g } : {}),
       ...(batchSatFat !== undefined ? { saturatedFat: batchSatFat * scaleTo100g } : {}),
       ...(batchSalt !== undefined ? { salt: batchSalt * scaleTo100g } : {}),
+      ...(batchAlcohol !== undefined ? { alcohol: batchAlcohol * scaleTo100g } : {}),
     };
 
     const ingredients: RecipeIngredient[] = effectiveIngs.map((item, idx) => ({
@@ -1224,6 +1258,7 @@ function parseSimpleRecipesCsv(
   const idxItemName = findColumnIndex(colIndex, ["item name", "ingredient name", "ingredient"]);
   const idxItemFoodId = findColumnIndex(colIndex, ["item food id", "food id"]);
   const idxAmount = findColumnIndex(colIndex, ["amount (g or %)", "amount (g)", "amount", "grams", "weight (g)"]);
+  const idxGi = findColumnIndex(colIndex, ["gi", "glycemic index"]);
 
   const macroCols: MacroColIndices = {
     kcal: findColumnIndex(colIndex, ["kcal / 100g", "kcal", "calories / 100g", "calories (kcal)", "calories"]),
@@ -1234,6 +1269,7 @@ function parseSimpleRecipesCsv(
     sugars: findColumnIndex(colIndex, ["sugars / 100g", "sugars (g)", "sugars"]),
     satFat: findColumnIndex(colIndex, ["sat fat / 100g", "saturated fat / 100g", "sat fat", "saturated fat"]),
     salt: findColumnIndex(colIndex, ["salt / 100g", "salt (g)", "salt"]),
+    alcohol: findColumnIndex(colIndex, ["alcohol / 100g", "alcohol (g)", "alcohol"]),
   };
 
   const groups = new Map<string, DianaRecipeRow[]>();
@@ -1313,12 +1349,18 @@ function parseSimpleRecipesCsv(
         continue;
       }
       const itemFoodId = getCell(row, idxItemFoodId) || `custom-${makeSlug(itemName)}-${ingredients.length + 1}`;
+      const pGi = parseStrictNonNegNumber(idxGi !== undefined ? row[idxGi] : undefined);
+      const glycemicIndex = pGi.kind === "valid" && pGi.value <= 100 ? Math.round(pGi.value) : undefined;
+      if (pGi.kind !== "empty" && glycemicIndex === undefined) {
+        warnings.push(`Row ${rowNumber}: ignored invalid GI value.`);
+      }
       ingredients.push({
         id: `ing-${ingredients.length + 1}`,
         foodId: itemFoodId,
         name: itemName,
         source: "custom",
         per100g,
+        ...(glycemicIndex !== undefined ? { glycemicIndex } : {}),
         grams: pAmount.value,
       });
     }

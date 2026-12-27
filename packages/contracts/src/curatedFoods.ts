@@ -1,7 +1,7 @@
 import { z } from "zod";
 import { getBarcodeLookupCandidates } from "./offSearch";
 import { normalizePolish } from "./polishText";
-import { FoodItemSchema, ServingOptionSchema, type FoodItem, type ServingOption } from "./schemas";
+import { FoodItemSchema, GlycemicIndexSchema, ServingOptionSchema, type FoodItem, type ServingOption } from "./schemas";
 
 const BASE_GRAM_SERVING: ServingOption = { id: "g", label: "g", grams: 1 };
 
@@ -15,6 +15,7 @@ const CuratedMacrosSchema = z
     sugars: z.number().finite().min(0).max(100).optional(),
     saturatedFat: z.number().finite().min(0).max(100).optional(),
     salt: z.number().finite().min(0).max(100).optional(),
+    alcohol: z.number().finite().min(0).max(100).optional(),
   })
   .strict();
 
@@ -36,6 +37,7 @@ export const CuratedFoodUpsertInputSchema = z
       .optional(),
     aliases: z.array(z.string().trim().min(1).max(120)).max(30).optional(),
     per100g: CuratedMacrosSchema,
+    glycemicIndex: GlycemicIndexSchema.optional(),
     servings: z.array(ServingOptionSchema).max(20).optional(),
     defaultServingId: z.string().trim().min(1).max(60).optional(),
     defaultAmount: z.number().finite().positive().max(10_000).optional(),
@@ -101,6 +103,7 @@ export function normalizeCuratedFoodItem(raw: CuratedFoodUpsertInput): FoodItem 
     ...(parsed.category ? { category: parsed.category } : {}),
     ...(aliases ? { aliases } : {}),
     per100g: parsed.per100g,
+    ...(parsed.glycemicIndex !== undefined ? { glycemicIndex: parsed.glycemicIndex } : {}),
     servings,
     defaultServingId: parsed.defaultServingId ?? "g",
     defaultAmount: parsed.defaultAmount ?? 100,

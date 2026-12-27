@@ -7,6 +7,8 @@ import {
   computeGoalPlan,
   computeRecipeNutrition,
   DEFAULT_NUTRI_SCORE_SYSTEM,
+  DEFAULT_SHOW_GLYCEMIC_INDEX,
+  DEFAULT_STANDARD_DRINK_GRAMS,
   parseMacroFactorCsv,
   POLISH_FOOD_STAPLES,
   shiftDateKey,
@@ -70,6 +72,9 @@ import {
   saveRecipes,
   setDayFlag,
   setNutriScoreSystem,
+  setShowGlycemicIndex,
+  setShowAlcohol,
+  setStandardDrinkGrams,
   stagedItemsToSavedMealItems,
   syncWeightToGoalPlan,
   unhideFrequentMeal,
@@ -1988,5 +1993,257 @@ describe("foodLogEngine", () => {
         `expected exploded dough kcal (${doughTotals.kcal}) to match dough-only (${doughNutrition.perServingMacros.kcal})`,
       );
     });
+
+    test("logRecipe propagates alcohol and glycemicIndex in both single and explode modes", () => {
+      const wineBolognese: StandardRecipe = {
+        kind: "standard",
+        id: "rec-wine-bolognese",
+        name: "Bolognese with Wine",
+        servingsCount: 2,
+        servingLabel: "portion",
+        cookedWeightGrams: 500,
+        ingredients: [
+          {
+            id: "ing-passata",
+            foodId: "pl-passata-pomidorowa",
+            name: "Passata",
+            source: "polish-staples",
+            per100g: { kcal: 24, protein: 1.2, fat: 0.2, carbs: 4.2 },
+            glycemicIndex: 38,
+            grams: 300,
+          },
+          {
+            id: "ing-wine",
+            foodId: "pl-wino-czerwone",
+            name: "Red Wine",
+            source: "polish-staples",
+            per100g: { kcal: 85, protein: 0.1, fat: 0, carbs: 2.6, alcohol: 10.3 },
+            glycemicIndex: 15,
+            grams: 200,
+          },
+        ],
+        updatedAt: "2026-12-27T12:00:00.000Z",
+      };
+
+      const singleRes = logRecipe(createInitialFoodLogState(), {
+        recipe: wineBolognese,
+        date: "2026-12-27",
+        hour: 19,
+        unit: "serving",
+        amount: 1,
+        mode: "single",
+      });
+      assert.equal(singleRes.entries.length, 1);
+      assert.equal(singleRes.entries[0]?.alcohol, 10.3);
+      assert.equal(singleRes.entries[0]?.glycemicIndex, 31);
+
+      const explodeRes = logRecipe(createInitialFoodLogState(), {
+        recipe: wineBolognese,
+        date: "2026-12-27",
+        hour: 19,
+        unit: "serving",
+        amount: 1,
+        mode: "explode",
+      });
+      assert.equal(explodeRes.entries.length, 2);
+      const wineEntry = explodeRes.entries.find((e) => e.foodId === "pl-wino-czerwone");
+      const passataEntry = explodeRes.entries.find((e) => e.foodId === "pl-passata-pomidorowa");
+      assert.equal(wineEntry?.alcohol, 10.3);
+      assert.equal(wineEntry?.glycemicIndex, 15);
+      assert.equal(passataEntry?.alcohol, undefined);
+      assert.equal(passataEntry?.glycemicIndex, 38);
+    });
+  });
+
+  test("setShowGlycemicIndex defaults to true, toggles cleanly, and ignores no-ops", () => {
+    const initial = createInitialFoodLogState();
+    assert.equal(initial.showGlycemicIndex, DEFAULT_SHOW_GLYCEMIC_INDEX);
+    assert.equal(initial.showGlycemicIndex, true);
+
+    const same = setShowGlycemicIndex(initial, true);
+    assert.equal(same, initial);
+
+    const disabled = setShowGlycemicIndex(initial, false);
+    assert.equal(disabled.showGlycemicIndex, false);
+
+    const reenabled = setShowGlycemicIndex(disabled, true);
+    assert.equal(reenabled.showGlycemicIndex, true);
+
+    const invalid = setShowGlycemicIndex(reenabled, "yes" as unknown as boolean);
+    assert.equal(invalid, reenabled);
+  });
+
+  test("preserves intrinsic glycemicIndex across log, edit, copy, move, saved meals, plan, and shared meal import", () => {
+    const oats: FoodItem = {
+      id: "test-gi-oats",
+      name: "Płatki owsiane",
+      source: "custom",
+      glycemicIndex: 55,
+      per100g: { kcal: 370, protein: 13, fat: 7, carbs: 60, fiber: 10 },
+      servings: [
+        { id: "g", label: "g", grams: 1 },
+        { id: "porcja", label: "porcja", grams: 50 },
+      ],
+      defaultServingId: "porcja",
+      defaultAmount: 1,
+    };
+
+    // 1. logFoodItem copies intrinsic GI without scaling by portion
+    let state = createInitialFoodLogState();
+    const logged = logFoodItem(state, { food: oats, date: "2026-12-20", hour: 8, servingId: "porcja", amount: 1 });
+    state = logged.state;
+    assert.equal(logged.entry.glycemicIndex, 55);
+
+    // 2. updateEntry portion change preserves GI (does NOT scale it)
+    state = updateEntry(state, logged.entry.id, { amount: 2 });
+    assert.equal(state.entries[0]?.glycemicIndex, 55);
+    assert.equal(state.entries[0]?.totalGrams, 100);
+
+    // 3. updateEntry with food also preserves GI and allows explicit override or null clear
+    state = updateEntry(state, logged.entry.id, { food: oats, amount: 1.5, glycemicIndex: 48 });
+    assert.equal(state.entries[0]?.glycemicIndex, 48);
+
+    // 4. copyEntries & moveEntries preserve GI
+    const copied = copyEntriesWithIds(state, [logged.entry.id], "2026-12-21", 9, {
+      todayKey: "2026-12-20",
+      currentHour: 10,
+    });
+    const copiedEntry = copied.state.entries.find((e) => e.id === copied.createdIds[0]);
+    assert.equal(copiedEntry?.glycemicIndex, 48);
+
+    const moved = moveEntries(copied.state, [copied.createdIds[0]!], "2026-12-21", 10);
+    assert.equal(moved.entries.find((e) => e.id === copied.createdIds[0])?.glycemicIndex, 48);
+
+    // 5. Clearing GI with null removes the property
+    const cleared = updateEntry(state, logged.entry.id, { glycemicIndex: null });
+    assert.equal(cleared.entries[0]?.glycemicIndex, undefined);
+    assert.equal("glycemicIndex" in (cleared.entries[0] ?? {}), false);
+
+    // 6. stagedItemsToSavedMealItems, buildMealBundleFromEntries, saveMeal, and planMealBundle preserve GI
+    const savedItems = stagedItemsToSavedMealItems([
+      { kind: "food", key: "k1", food: oats, servingId: "porcja", amount: 1 },
+    ]);
+    assert.equal(savedItems[0]?.glycemicIndex, 55);
+
+    const bundle = buildMealBundleFromEntries(state.entries, "2026-12-20", 8);
+    assert.equal(bundle.items[0]?.glycemicIndex, 48);
+
+    const planned = planMealBundle(state, { date: "2026-12-22", bundle });
+    assert.equal(planned.entries[0]?.glycemicIndex, 48);
+
+    // 7. importSharedMeal preserves GI on both entries and savedMeal items
+    const imported = importSharedMeal(createInitialFoodLogState(), {
+      meal: {
+        title: "Owsianka",
+        typicalHour: 8,
+        items: [
+          {
+            foodId: oats.id,
+            name: oats.name,
+            source: "custom",
+            servingId: "porcja",
+            servingLabel: "porcja",
+            servingGrams: 50,
+            amount: 1,
+            totalGrams: 50,
+            kcal: 185,
+            protein: 6.5,
+            fat: 3.5,
+            carbs: 30,
+            fiber: 5,
+            glycemicIndex: 55,
+          },
+        ],
+      },
+      mode: "eaten",
+      date: "2026-12-23",
+      hour: 8,
+      alsoSave: true,
+    });
+    assert.equal(imported.entries[0]?.glycemicIndex, 55);
+    assert.equal(imported.savedMeal?.items[0]?.glycemicIndex, 55);
+  });
+
+  test("defaults and updates showAlcohol and standardDrinkGrams preferences", () => {
+    const initial = createInitialFoodLogState();
+    assert.equal(initial.showAlcohol, true);
+    assert.equal(initial.standardDrinkGrams, DEFAULT_STANDARD_DRINK_GRAMS);
+
+    // No-op returns identical reference
+    assert.equal(setShowAlcohol(initial, true), initial);
+    assert.equal(setStandardDrinkGrams(initial, 10), initial);
+
+    const hidden = setShowAlcohol(initial, false);
+    assert.equal(hidden.showAlcohol, false);
+
+    const usDrink = setStandardDrinkGrams(hidden, 14);
+    assert.equal(usDrink.standardDrinkGrams, 14);
+
+    const ukDrink = setStandardDrinkGrams(usDrink, 8);
+    assert.equal(ukDrink.standardDrinkGrams, 8);
+
+    // Invalid drink size is ignored
+    assert.equal(setStandardDrinkGrams(ukDrink, 12 as unknown as 10), ukDrink);
+  });
+
+  test("updateEntry sets, scales, and clears alcohol cleanly", () => {
+    const paleAle: FoodItem = {
+      id: "custom-pale-ale",
+      name: "Pale Ale 4.3%",
+      source: "custom",
+      per100g: { kcal: 42, protein: 0.4, fat: 0, carbs: 3.5, alcohol: 3.4 },
+      servings: [{ id: "g", label: "g", grams: 1 }],
+      defaultServingId: "g",
+      defaultAmount: 100,
+    };
+
+    let state = createInitialFoodLogState();
+    const logged = logFoodItem(state, {
+      food: paleAle,
+      date: "2026-12-27",
+      hour: 20,
+      amount: 420,
+      id: "e-ale",
+    });
+    state = logged.state;
+    assert.equal(state.entries[0]?.alcohol, 14.3);
+
+    // Direct patch rounds alcohol
+    state = updateEntry(state, "e-ale", { alcohol: 15.66 });
+    assert.equal(state.entries[0]?.alcohol, 15.7);
+
+    // Portion change scales alcohol proportionally
+    state = updateEntry(state, "e-ale", { amount: 210 });
+    assert.equal(state.entries[0]?.alcohol, 7.9);
+
+    // Passing null clears alcohol
+    state = updateEntry(state, "e-ale", { alcohol: null });
+    assert.equal(state.entries[0]?.alcohol, undefined);
+    assert.equal("alcohol" in state.entries[0]!, false);
+
+    // Recomputing from a non-alcoholic food strips prior alcohol
+    state = updateEntry(state, "e-ale", { alcohol: 10 });
+    assert.equal(state.entries[0]?.alcohol, 10);
+    state = updateEntry(state, "e-ale", { food: skyr, amount: 150 });
+    assert.equal(state.entries[0]?.alcohol, undefined);
+  });
+
+  test("importMacroFactorRows propagates optional alcohol onto entries and recents", () => {
+    const csv = [
+      "Date,Time,Food Name,Serving Size,Serving Qty,Serving Weight (g),Calories (kcal),Fat (g),Carbs (g),Protein (g),Fiber (g),Alcohol (g)",
+      "2026-12-26,20:00,Hazy Pale Ale,pint,1,420,176,0,14.7,1.7,0,14.3",
+      "2026-12-26,08:00,Skyr Naturalny,g,150,1,96,0,6,18,0,",
+    ].join("\n");
+    const parsed = parseMacroFactorCsv(csv);
+    const res = importMacroFactorRows(createInitialFoodLogState(), parsed.rows, "merge");
+    assert.equal(res.importedCount, 2);
+
+    const ale = res.state.entries.find((e) => e.name === "Hazy Pale Ale");
+    const skyrEntry = res.state.entries.find((e) => e.name === "Skyr Naturalny");
+    assert.equal(ale?.alcohol, 14.3);
+    assert.equal(skyrEntry?.alcohol, undefined);
+
+    const aleRecent = res.state.recents.find((r) => r.food.name === "Hazy Pale Ale");
+    assert.equal(aleRecent?.food.per100g.alcohol, 3.4);
   });
 });

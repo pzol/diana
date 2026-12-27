@@ -24,6 +24,7 @@ type SqliteFoodRow = {
   sugars_100g: number | null;
   saturated_fat_100g: number | null;
   salt_100g: number | null;
+  alcohol_100g: number | null;
   serving_grams: number | null;
   serving_label: string | null;
 };
@@ -46,7 +47,7 @@ type CachedDb = {
 const openDbs = new Map<string, CachedDb>();
 
 function buildExtendedColumnsSql(columns: ReadonlySet<string>, prefix = ""): string {
-  const cols = ["fiber_100g", "sugars_100g", "saturated_fat_100g", "salt_100g"] as const;
+  const cols = ["fiber_100g", "sugars_100g", "saturated_fat_100g", "salt_100g", "alcohol_100g"] as const;
   return cols.map((col) => (columns.has(col) ? `${prefix}${col}` : `NULL AS ${col}`)).join(",\n    ");
 }
 
@@ -158,6 +159,7 @@ function rowToFoodItem(row: SqliteFoodRow): FoodItem {
   const sugars = optionalNutrient(row.sugars_100g, roundMacro);
   const saturatedFat = optionalNutrient(row.saturated_fat_100g, roundMacro);
   const salt = optionalNutrient(row.salt_100g, roundSalt);
+  const alcohol = optionalNutrient(row.alcohol_100g, roundMacro);
 
   return {
     id: `off-${row.code}`,
@@ -175,6 +177,7 @@ function rowToFoodItem(row: SqliteFoodRow): FoodItem {
       ...(sugars !== undefined ? { sugars } : {}),
       ...(saturatedFat !== undefined ? { saturatedFat } : {}),
       ...(salt !== undefined ? { salt } : {}),
+      ...(alcohol !== undefined ? { alcohol } : {}),
     },
     servings,
     defaultServingId: servings.length > 1 ? "porcja" : "g",

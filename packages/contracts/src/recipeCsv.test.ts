@@ -567,4 +567,55 @@ describe("Recipe CSV export & import", () => {
     assert.equal(simpleParsed.recipes[0]?.servingsCount, 1);
     assert.ok(simpleParsed.warnings.some((w) => w.includes("Servings / Units")));
   });
+
+  test("round-trips alcohol and GI in Diana Recipe CSV and imports Alcohol (g) from MacroFactor Recipes CSV", () => {
+    const bolognese: StandardRecipe = {
+      kind: "standard",
+      id: "std-bolognese-alc",
+      name: "Wine Bolognese",
+      servingsCount: 2,
+      servingLabel: "bowl",
+      cookedWeightGrams: 500,
+      ingredients: [
+        {
+          id: "ing-1",
+          foodId: "pl-wino-czerwone",
+          name: "Dry Red Wine",
+          source: "polish-staples",
+          per100g: { kcal: 85, protein: 0.1, fat: 0, carbs: 2.6, alcohol: 10.3 },
+          glycemicIndex: 15,
+          grams: 150,
+        },
+        {
+          id: "ing-2",
+          foodId: "pl-passata-pomidorowa",
+          name: "Tomato Passata",
+          source: "polish-staples",
+          per100g: { kcal: 24, protein: 1.2, fat: 0.2, carbs: 4.2, fiber: 1.2 },
+          glycemicIndex: 38,
+          grams: 350,
+        },
+      ],
+      updatedAt: FIXED_NOW,
+    };
+
+    const csv = exportRecipesToCsv([bolognese]);
+    const roundTripped = parseRecipesCsv(csv, FIXED_NOW);
+    assert.equal(roundTripped.error, undefined);
+    assert.equal(roundTripped.recipes.length, 1);
+    assert.deepEqual(roundTripped.recipes[0], bolognese);
+
+    const mfCsv = [
+      '"Recipe Name","Total Weight (g)","Serving Qty","Ingredients","Calories (kcal)","Protein (g)","Fat (g)","Carbs (g)","Alcohol (g)"',
+      '"Red Wine Ragù","500","2","Ground Beef | 300 g | 300 g\nRed Wine | 200 ml | 200 g","680","60","30","6","20.6"',
+    ].join("\n");
+
+    const mfParsed = parseRecipesCsv(mfCsv, FIXED_NOW);
+    assert.equal(mfParsed.error, undefined);
+    assert.equal(mfParsed.format, "macrofactor");
+    assert.equal(mfParsed.recipes.length, 1);
+    const mfNutrition = computeRecipeNutrition(mfParsed.recipes[0]!);
+    assert.equal(mfNutrition.batchMacros.alcohol, 20.6);
+    assert.equal(mfNutrition.perServingMacros.alcohol, 10.3);
+  });
 });

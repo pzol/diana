@@ -19,22 +19,30 @@ export function bundleToSharedMealPayload(bundle: FrequentMealBundle): SharedMea
   return SharedMealPayloadSchema.parse({
     title: bundle.title,
     typicalHour: bundle.typicalHour,
-    items: bundle.items.map((item) => ({
-      foodId: item.foodId,
-      name: item.name,
-      ...(item.brand ? { brand: item.brand } : {}),
-      source: item.source,
-      servingId: item.servingId,
-      servingLabel: item.servingLabel,
-      servingGrams: item.servingGrams,
-      amount: item.amount,
-      totalGrams: item.totalGrams,
-      kcal: item.kcal,
-      protein: item.protein,
-      fat: item.fat,
-      carbs: item.carbs,
-      ...pickExtendedNutrients(item),
-    })),
+    items: bundle.items.map((item) => {
+      const extended = pickExtendedNutrients(item);
+      // Omit alcohol when 0 so older app builds with `.strict()` still open non-alcoholic shares cleanly.
+      if (extended.alcohol === 0) {
+        delete extended.alcohol;
+      }
+      return {
+        foodId: item.foodId,
+        name: item.name,
+        ...(item.brand ? { brand: item.brand } : {}),
+        source: item.source,
+        servingId: item.servingId,
+        servingLabel: item.servingLabel,
+        servingGrams: item.servingGrams,
+        amount: item.amount,
+        totalGrams: item.totalGrams,
+        kcal: item.kcal,
+        protein: item.protein,
+        fat: item.fat,
+        carbs: item.carbs,
+        ...extended,
+        ...(item.glycemicIndex !== undefined ? { glycemicIndex: item.glycemicIndex } : {}),
+      };
+    }),
   });
 }
 

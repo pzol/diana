@@ -354,6 +354,10 @@ describe("AI food photo recognition contracts", () => {
 
     assert.equal(computeAtwaterWarning({ kcal: 165, protein: 31, fat: 3.6, carbs: 0 }), undefined);
     assert.equal(computeAtwaterWarning({ kcal: 0, protein: 0, fat: 0, carbs: 0 }), undefined);
+    // Alcoholic beverage (4.3% ABV pale ale): 4*0.4 + 0 + 4*3.5 + 7*3.4 = 39.4 kcal vs 42 kcal -> no warning
+    assert.equal(computeAtwaterWarning({ kcal: 42, protein: 0.4, fat: 0, carbs: 3.5, alcohol: 3.4 }), undefined);
+    // Same drink without alcohol triggers Atwater warning (~16 kcal vs 42 kcal)
+    assert.equal(typeof computeAtwaterWarning({ kcal: 42, protein: 0.4, fat: 0, carbs: 3.5 }), "string");
     const warning = computeAtwaterWarning({ kcal: 400, protein: 10, fat: 5, carbs: 10 });
     assert.equal(typeof warning, "string");
     assert.ok(warning?.includes("400"));
@@ -483,6 +487,43 @@ describe("AI food photo recognition contracts", () => {
     assert.equal("fiber" in (items[5]?.per100g ?? {}), false);
   });
 
+  it("preserves bounded per100g.alcohol, omits invalid alcohol, and uses 7 kcal/g in Atwater check", () => {
+    const items = normalizeAiRecognizedItems([
+      {
+        name: "Hazy Day Pale Ale",
+        estimatedGrams: 420,
+        per100g: { kcal: 42, protein: 0.4, fat: 0, carbs: 3.5, alcohol: 3.39 },
+        confidence: "high",
+      },
+      {
+        name: "Over-proof alcohol clamped",
+        estimatedGrams: 50,
+        per100g: { kcal: 700, protein: 0, fat: 0, carbs: 0, alcohol: 150 },
+        confidence: "medium",
+      },
+      {
+        name: "Non-alcoholic beer",
+        estimatedGrams: 500,
+        per100g: { kcal: 24, protein: 0.3, fat: 0, carbs: 5.5, alcohol: 0 },
+        confidence: "high",
+      },
+      {
+        name: "Invalid alcohol",
+        estimatedGrams: 100,
+        per100g: { kcal: 100, protein: 5, fat: 2, carbs: 15, alcohol: -2 },
+        confidence: "medium",
+      },
+    ]);
+
+    assert.equal(items.length, 4);
+    assert.equal(items[0]?.per100g.alcohol, 3.4);
+    assert.equal(items[0]?.atwaterWarning, undefined);
+    assert.equal(items[1]?.per100g.alcohol, 100);
+    assert.equal(items[1]?.atwaterWarning, undefined);
+    assert.equal(items[2]?.per100g.alcohol, 0);
+    assert.equal("alcohol" in (items[3]?.per100g ?? {}), false);
+  });
+
   it("computes AI profit and unit economics safely including zero/edge cases", () => {
     const worked = computeAiProfitSummary({
       requests: 10,
@@ -570,6 +611,11 @@ describe("AI food photo recognition contracts", () => {
           fat: fc.double({ min: -10, max: 120, noNaN: false }),
           carbs: fc.double({ min: -10, max: 120, noNaN: false }),
           fiber: fc.oneof(fc.double({ min: -10, max: 150, noNaN: false }), fc.constant(undefined), fc.constant("bad")),
+          alcohol: fc.oneof(
+            fc.double({ min: -10, max: 150, noNaN: false }),
+            fc.constant(undefined),
+            fc.constant("bad"),
+          ),
         }),
         fc.constant(null),
       ),
@@ -590,8 +636,12 @@ describe("AI food photo recognition contracts", () => {
           if (item.per100g.fiber !== undefined) {
             assert.ok(item.per100g.fiber >= 0 && item.per100g.fiber <= 100);
           }
+          if (item.per100g.alcohol !== undefined) {
+            assert.ok(item.per100g.alcohol >= 0 && item.per100g.alcohol <= 100);
+          }
 
-          const expected = 4 * item.per100g.protein + 9 * item.per100g.fat + 4 * item.per100g.carbs;
+          const expected =
+            4 * item.per100g.protein + 9 * item.per100g.fat + 4 * item.per100g.carbs + 7 * (item.per100g.alcohol ?? 0);
           const violated = Math.abs(item.per100g.kcal - expected) / Math.max(item.per100g.kcal, 1) > 0.25;
           assert.equal(item.atwaterWarning !== undefined, violated);
         }

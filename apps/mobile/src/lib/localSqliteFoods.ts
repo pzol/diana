@@ -13,7 +13,7 @@ import bundledFoodsDbAsset from "../../assets/data/foods-pl.db";
 
 // Bump filename suffix whenever the bundled Polish SQLite catalog is rebuilt so upgrading
 // users automatically copy the fresh catalog instead of keeping an older DB file.
-const DB_NAME = "diana-foods-pl-b54.db";
+const DB_NAME = "diana-foods-pl-b57.db";
 
 export type LocalSqliteFoodStats = {
   available: boolean;
@@ -33,6 +33,7 @@ type SqliteFoodRow = {
   sugars_100g: number | null;
   saturated_fat_100g: number | null;
   salt_100g: number | null;
+  alcohol_100g: number | null;
   serving_grams: number | null;
   serving_label: string | null;
 };
@@ -42,7 +43,13 @@ type OpenedNativeDb = {
   foodSelectCols: string;
 };
 
-const EXTENDED_SQLITE_COLUMNS = ["fiber_100g", "sugars_100g", "saturated_fat_100g", "salt_100g"] as const;
+const EXTENDED_SQLITE_COLUMNS = [
+  "fiber_100g",
+  "sugars_100g",
+  "saturated_fat_100g",
+  "salt_100g",
+  "alcohol_100g",
+] as const;
 
 let activeDb: OpenedNativeDb | null = null;
 let dbPromise: Promise<OpenedNativeDb | null> | null = null;
@@ -157,6 +164,10 @@ function mapRowToFoodItem(row: SqliteFoodRow): FoodItem | null {
     typeof row.salt_100g === "number" && Number.isFinite(row.salt_100g) && row.salt_100g >= 0
       ? roundSalt(row.salt_100g)
       : undefined;
+  const alcohol =
+    typeof row.alcohol_100g === "number" && Number.isFinite(row.alcohol_100g) && row.alcohol_100g >= 0
+      ? roundMacro(row.alcohol_100g)
+      : undefined;
 
   return {
     id: `off-${code}`,
@@ -169,7 +180,7 @@ function mapRowToFoodItem(row: SqliteFoodRow): FoodItem | null {
       protein: roundMacro(protein),
       fat: roundMacro(fat),
       carbs: roundMacro(carbs),
-      ...pickExtendedNutrients({ fiber, sugars, saturatedFat, salt }),
+      ...pickExtendedNutrients({ fiber, sugars, saturatedFat, salt, alcohol }),
     },
     servings,
     defaultServingId: servings.length > 1 ? "porcja" : "g",

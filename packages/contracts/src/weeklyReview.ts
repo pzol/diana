@@ -110,6 +110,10 @@ export type WeeklyReviewSummary = {
   avgSteps: number | null;
   /** Average active calories burned across days with recorded active kcal in this week. */
   avgActiveKcal: number | null;
+  /** Total grams of pure alcohol across eaten entries in the reviewed week. */
+  totalAlcohol: number;
+  /** Number of days in the reviewed week with eaten alcohol > 0 g. */
+  alcoholDays: number;
   /** Top 3 foods by total protein grams across the week. */
   topProteinSources: WeeklyReviewProteinSource[];
   /** Concise, adherence-neutral plain-English takeaway for the week. */
@@ -313,6 +317,8 @@ export function buildWeeklyReviewSummary(input: WeeklyReviewInput): WeeklyReview
   let sumTargetC = 0;
   let proteinHitDays = 0;
   let bestDay: WeeklyReviewBestDay | null = null;
+  let totalAlcoholRaw = 0;
+  let alcoholDays = 0;
 
   const days: WeeklyReviewDay[] = [];
 
@@ -323,6 +329,12 @@ export function buildWeeklyReviewSummary(input: WeeklyReviewInput): WeeklyReview
     const flag = dayFlags?.[dateKey] ?? null;
     const dayEntries = groupedByDate.get(dateKey) ?? [];
     const macros = dayEntries.length > 0 ? sumMacros(dayEntries) : { kcal: 0, protein: 0, fat: 0, carbs: 0 };
+
+    const dayAlcohol = macros.alcohol ?? 0;
+    if (dayAlcohol > 0) {
+      totalAlcoholRaw += dayAlcohol;
+      alcoholDays += 1;
+    }
 
     if (flag === "fasting") fastingDays += 1;
     if (flag === "partial") partialDays += 1;
@@ -471,6 +483,8 @@ export function buildWeeklyReviewSummary(input: WeeklyReviewInput): WeeklyReview
     endTrendWeightKg,
     avgSteps,
     avgActiveKcal,
+    totalAlcohol: roundMacro(totalAlcoholRaw),
+    alcoholDays,
     topProteinSources,
     highlight,
     days,

@@ -1,13 +1,33 @@
-import type { DateKey, FoodItem, Hour, Macros, ServingOption } from "./schemas";
+import type { DateKey, FoodItem, Hour, Macros, ServingOption, StandardDrinkGrams } from "./schemas";
 
-export const EXTENDED_NUTRIENT_KEYS = ["fiber", "sugars", "saturatedFat", "salt"] as const;
+export const LABEL_EXTENDED_NUTRIENT_KEYS = ["fiber", "sugars", "saturatedFat", "salt"] as const;
+export type LabelExtendedNutrientKey = (typeof LABEL_EXTENDED_NUTRIENT_KEYS)[number];
+export const EXTENDED_NUTRIENT_KEYS = [...LABEL_EXTENDED_NUTRIENT_KEYS, "alcohol"] as const;
 export type ExtendedNutrientKey = (typeof EXTENDED_NUTRIENT_KEYS)[number];
 export type ExtendedNutrients = {
   fiber?: number;
   sugars?: number;
   saturatedFat?: number;
   salt?: number;
+  alcohol?: number;
 };
+
+export const ALCOHOL_KCAL_PER_GRAM = 7;
+export const DEFAULT_STANDARD_DRINK_GRAMS: StandardDrinkGrams = 10;
+
+export function alcoholGramsToStandardDrinks(grams: number, drinkGrams: number = DEFAULT_STANDARD_DRINK_GRAMS): number {
+  if (!Number.isFinite(grams) || grams <= 0 || !Number.isFinite(drinkGrams) || drinkGrams <= 0) {
+    return 0;
+  }
+  return Math.round((grams / drinkGrams) * 10) / 10;
+}
+
+export function abvToAlcoholGramsPer100ml(abvPercent: number): number {
+  if (!Number.isFinite(abvPercent) || abvPercent <= 0) {
+    return 0;
+  }
+  return roundMacro(Math.min(100, abvPercent) * 0.789);
+}
 
 export function roundMacro(value: number): number {
   return Math.round(Math.max(0, value) * 10) / 10;
@@ -83,10 +103,12 @@ export function sumMacros(items: ReadonlyArray<Macros>): Macros {
   let sugars = 0;
   let saturatedFat = 0;
   let salt = 0;
+  let alcohol = 0;
   let hasFiber = false;
   let hasSugars = false;
   let hasSaturatedFat = false;
   let hasSalt = false;
+  let hasAlcohol = false;
   for (const item of items) {
     kcal += item.kcal;
     protein += item.protein;
@@ -108,6 +130,10 @@ export function sumMacros(items: ReadonlyArray<Macros>): Macros {
       salt += item.salt;
       hasSalt = true;
     }
+    if (item.alcohol !== undefined) {
+      alcohol += item.alcohol;
+      hasAlcohol = true;
+    }
   }
   const result: Macros = {
     kcal: roundKcal(kcal),
@@ -127,11 +153,19 @@ export function sumMacros(items: ReadonlyArray<Macros>): Macros {
   if (hasSalt) {
     result.salt = roundSalt(salt);
   }
+  if (hasAlcohol) {
+    result.alcohol = roundMacro(alcohol);
+  }
   return result;
 }
 
-export function kcalFromMacros(protein: number, fat: number, carbs: number): number {
-  return roundKcal(Math.max(0, protein) * 4 + Math.max(0, fat) * 9 + Math.max(0, carbs) * 4);
+export function kcalFromMacros(protein: number, fat: number, carbs: number, alcohol = 0): number {
+  return roundKcal(
+    Math.max(0, protein) * 4 +
+      Math.max(0, fat) * 9 +
+      Math.max(0, carbs) * 4 +
+      Math.max(0, alcohol) * ALCOHOL_KCAL_PER_GRAM,
+  );
 }
 
 export function formatHour(hour: Hour): string {

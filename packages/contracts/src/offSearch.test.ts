@@ -174,6 +174,44 @@ describe("Open Food Facts multi-word + manufacturer/store search helpers", () =>
     assert.equal(mapped.per100g.fiber, undefined);
   });
 
+  it("parses alcohol_100g (% vol / ABV) into g/100ml and omits out-of-range values", () => {
+    const beer = mapOffProductToFoodItem({
+      code: "5901234567893",
+      product_name_pl: "Piwo jasne 5%",
+      nutriments: {
+        "energy-kcal_100g": 43,
+        proteins_100g: 0.5,
+        fat_100g: 0,
+        carbohydrates_100g: 3.6,
+        alcohol_100g: 5,
+      },
+    });
+    assert.ok(beer);
+    assert.equal(beer.per100g.alcohol, 3.9);
+
+    const zeroBeer = mapOffProductToFoodItem({
+      code: "5901234567894",
+      product_name_pl: "Piwo 0%",
+      nutriments: {
+        "energy-kcal_100g": 24,
+        alcohol_100g: 0,
+      },
+    });
+    assert.ok(zeroBeer);
+    assert.equal(zeroBeer.per100g.alcohol, 0);
+
+    const invalidAlcohol = mapOffProductToFoodItem({
+      code: "5901234567895",
+      product_name_pl: "Invalid alcohol",
+      nutriments: {
+        "energy-kcal_100g": 100,
+        alcohol_100g: 150,
+      },
+    });
+    assert.ok(invalidAlcohol);
+    assert.equal(invalidAlcohol.per100g.alcohol, undefined);
+  });
+
   it("accepts openfoodfacts-us in FoodSourceSchema", () => {
     assert.equal(FoodSourceSchema.parse("openfoodfacts-us"), "openfoodfacts-us");
     assert.equal(FoodSourceSchema.parse("openfoodfacts-pl"), "openfoodfacts-pl");

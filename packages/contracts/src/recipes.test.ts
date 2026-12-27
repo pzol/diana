@@ -385,4 +385,59 @@ describe("recipes & baker's mode", () => {
     assert.equal(BAKERS_DEFAULT_YEAST_PER_100G.ady.kcal, 325);
     assert.equal(BAKERS_DEFAULT_YEAST_PER_100G.fresh.kcal, 105);
   });
+
+  test("preserves alcohol and computes carb-weighted glycemicIndex through computeRecipeNutrition and recipeToFoodItem", () => {
+    const bolognese: StandardRecipe = {
+      kind: "standard",
+      id: "rec-bolognese-wine",
+      name: "Beef Bolognese with Red Wine",
+      servingsCount: 4,
+      servingLabel: "portion",
+      cookedWeightGrams: 800,
+      ingredients: [
+        {
+          id: "ing-beef",
+          foodId: "pl-mielone-wolowe",
+          name: "Lean Ground Beef",
+          source: "polish-staples",
+          per100g: { kcal: 176, protein: 20.4, fat: 10.2, carbs: 0 },
+          glycemicIndex: 0,
+          grams: 400,
+        },
+        {
+          id: "ing-passata",
+          foodId: "pl-passata-pomidorowa",
+          name: "Tomato Passata",
+          source: "polish-staples",
+          per100g: { kcal: 24, protein: 1.2, fat: 0.2, carbs: 4.2, fiber: 1.2, sugars: 3.6 },
+          glycemicIndex: 38,
+          grams: 400,
+        },
+        {
+          id: "ing-wine",
+          foodId: "pl-wino-czerwone",
+          name: "Dry Red Wine",
+          source: "polish-staples",
+          per100g: { kcal: 85, protein: 0.1, fat: 0, carbs: 2.6, alcohol: 10.3 },
+          glycemicIndex: 15,
+          grams: 200,
+        },
+      ],
+      updatedAt: "2026-12-27T12:00:00.000Z",
+    };
+
+    const nutr = computeRecipeNutrition(bolognese);
+    assert.equal(nutr.batchMacros.alcohol, 20.6);
+    assert.equal(nutr.perServingMacros.alcohol, 5.2);
+    assert.equal(nutr.per100gMacros.alcohol, 2.6);
+
+    const foodItem = recipeToFoodItem(bolognese);
+    assert.equal(foodItem.per100g.alcohol, 2.6);
+    // Carb-weighted GI: passata = 16.8g * 38 = 638.4, wine = 5.2g * 15 = 78 -> 716.4 / 22 = 32.56 -> 33
+    assert.equal(foodItem.glycemicIndex, 33);
+
+    // Baker's templates also carry carb-weighted GI onto recipeToFoodItem
+    const pizzaFood = recipeToFoodItem(BAKERS_RECIPE_TEMPLATES[0]!);
+    assert.ok(pizzaFood.glycemicIndex !== undefined && pizzaFood.glycemicIndex > 50 && pizzaFood.glycemicIndex <= 75);
+  });
 });

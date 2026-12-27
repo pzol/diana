@@ -31,19 +31,52 @@ describe("weeklyMacrosMath", () => {
     assert.equal(split.proteinKcal, 696);
     assert.equal(split.fatKcal, 396);
     assert.equal(split.carbsKcal, 864);
+    assert.equal(split.alcoholKcal, 0);
     assert.equal(split.totalKcal, 1956);
-    assert.equal(split.proteinPct + split.fatPct + split.carbsPct, 100);
+    assert.equal(split.proteinPct + split.fatPct + split.carbsPct + split.alcoholPct, 100);
     assert.equal(split.proteinPct, 36);
     assert.equal(split.fatPct, 20);
     assert.equal(split.carbsPct, 44);
+    assert.equal(split.alcoholPct, 0);
+  });
+
+  it("includes alcohol at 7 kcal/g when enabled and excludes it when disabled", () => {
+    const withAlcohol = computeEnergySplit(150, 50, 200, 20, true);
+    assert.equal(withAlcohol.proteinKcal, 600);
+    assert.equal(withAlcohol.fatKcal, 450);
+    assert.equal(withAlcohol.carbsKcal, 800);
+    assert.equal(withAlcohol.alcoholKcal, 140);
+    assert.equal(withAlcohol.totalKcal, 1990);
+    assert.equal(withAlcohol.proteinPct + withAlcohol.fatPct + withAlcohol.carbsPct + withAlcohol.alcoholPct, 100);
+    assert.equal(withAlcohol.alcoholPct, 7);
+
+    const zeroAlcohol = computeEnergySplit(150, 50, 200, 0, true);
+    assert.equal(zeroAlcohol.alcoholKcal, 0);
+    assert.equal(zeroAlcohol.alcoholPct, 0);
+    assert.equal(zeroAlcohol.proteinPct + zeroAlcohol.fatPct + zeroAlcohol.carbsPct, 100);
+
+    const excludedAlcohol = computeEnergySplit(150, 50, 200, 20, false);
+    assert.equal(excludedAlcohol.alcoholKcal, 0);
+    assert.equal(excludedAlcohol.alcoholPct, 0);
+    assert.equal(excludedAlcohol.totalKcal, 1850);
+    assert.equal(excludedAlcohol.proteinPct + excludedAlcohol.fatPct + excludedAlcohol.carbsPct, 100);
+
+    const alcoholOnly = computeEnergySplit(0, 0, 0, 15, true);
+    assert.equal(alcoholOnly.alcoholKcal, 105);
+    assert.equal(alcoholOnly.alcoholPct, 100);
+    assert.equal(alcoholOnly.proteinPct, 0);
+    assert.equal(alcoholOnly.fatPct, 0);
+    assert.equal(alcoholOnly.carbsPct, 0);
   });
 
   it("handles zero or negative macro inputs safely", () => {
-    const split = computeEnergySplit(0, 0, 0);
+    const split = computeEnergySplit(0, 0, 0, -5);
     assert.equal(split.totalKcal, 0);
     assert.equal(split.proteinPct, 0);
     assert.equal(split.fatPct, 0);
     assert.equal(split.carbsPct, 0);
+    assert.equal(split.alcoholKcal, 0);
+    assert.equal(split.alcoholPct, 0);
   });
 
   it("computes independent Y-axis scales with headroom above values and target", () => {
@@ -317,6 +350,7 @@ describe("weeklyMacrosMath", () => {
         fat: 60,
         carbs: 210,
         fiber: 30,
+        alcohol: 10,
         emaKcal: 2000,
         hasEntries: true,
       },
@@ -327,6 +361,7 @@ describe("weeklyMacrosMath", () => {
         fat: 60,
         carbs: 210,
         fiber: 30,
+        alcohol: 0,
         emaKcal: 2000,
         hasEntries: true,
       },
@@ -337,6 +372,7 @@ describe("weeklyMacrosMath", () => {
         fat: 60,
         carbs: 210,
         fiber: 30,
+        alcohol: 0,
         emaKcal: 2000,
         hasEntries: true,
       },
@@ -347,6 +383,7 @@ describe("weeklyMacrosMath", () => {
         fat: 60,
         carbs: 210,
         fiber: 30,
+        alcohol: 15,
         emaKcal: 2000,
         hasEntries: true,
       },
@@ -357,16 +394,38 @@ describe("weeklyMacrosMath", () => {
         fat: 60,
         carbs: 210,
         fiber: 30,
+        alcohol: 0,
         emaKcal: 2000,
         hasEntries: true,
       },
-      { dateKey: "2026-12-26", kcal: 0, protein: 0, fat: 0, carbs: 0, fiber: 0, emaKcal: 2000, hasEntries: false },
-      { dateKey: "2026-12-27", kcal: 0, protein: 0, fat: 0, carbs: 0, fiber: 0, emaKcal: 2000, hasEntries: false },
+      {
+        dateKey: "2026-12-26",
+        kcal: 0,
+        protein: 0,
+        fat: 0,
+        carbs: 0,
+        fiber: 0,
+        alcohol: 0,
+        emaKcal: 2000,
+        hasEntries: false,
+      },
+      {
+        dateKey: "2026-12-27",
+        kcal: 0,
+        protein: 0,
+        fat: 0,
+        carbs: 0,
+        fiber: 0,
+        alcohol: 0,
+        emaKcal: 2000,
+        hasEntries: false,
+      },
     ];
     const buckets = buildWeeklyMacroBuckets(points, [true, true, true, true, true, false, false], TARGETS);
     assert.equal(buckets.length, 1);
     assert.equal(buckets[0]?.avgProtein, 168);
     assert.equal(buckets[0]?.avgFiber, 30);
+    assert.equal(buckets[0]?.avgAlcohol, 5);
     assert.equal(buckets[0]?.status.protein, "hit");
     assert.equal(buckets[0]?.status.fiber, "hit");
     assert.equal(buckets[0]?.lastLoggedDateKey, "2026-12-25");
@@ -399,6 +458,7 @@ describe("weeklyMacrosMath", () => {
         fat: isLogged ? 60 : 0,
         carbs: isLogged ? 210 : 0,
         fiber: isLogged ? 32 : 0,
+        alcohol: 0,
         emaKcal: 2100,
         hasEntries: isLogged,
       });

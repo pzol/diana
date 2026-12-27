@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
 import { describe, test } from "node:test";
+import { computeAtwaterWarning } from "./aiFoodRecognition";
 import { POLISH_FOOD_STAPLES } from "./polishFoods";
 import { normalizePolish, searchFoodsLocally } from "./polishText";
 import { FoodItemSchema } from "./schemas";
@@ -27,6 +28,29 @@ describe("Polish food catalog & search", () => {
       assert.ok(salt !== undefined && salt >= 0 && Number.isFinite(salt), `${item.id} invalid salt: ${salt}`);
       assert.ok(sugars <= carbs, `${item.id} sugars (${sugars}) > carbs (${carbs})`);
       assert.ok(saturatedFat <= fat, `${item.id} saturatedFat (${saturatedFat}) > fat (${fat})`);
+    }
+  });
+
+  test("every bundled Polish staple has an integer glycemicIndex in 0..100", () => {
+    for (const item of POLISH_FOOD_STAPLES) {
+      assert.ok(
+        typeof item.glycemicIndex === "number" &&
+          Number.isInteger(item.glycemicIndex) &&
+          item.glycemicIndex >= 0 &&
+          item.glycemicIndex <= 100,
+        `${item.id} invalid glycemicIndex: ${String(item.glycemicIndex)}`,
+      );
+    }
+  });
+
+  test("no bundled Polish staple with carbs >= 1 g/100g has glycemicIndex === 0", () => {
+    for (const item of POLISH_FOOD_STAPLES) {
+      if (item.per100g.carbs >= 1) {
+        assert.ok(
+          (item.glycemicIndex ?? 0) > 0,
+          `${item.id} has carbs=${item.per100g.carbs} g/100g but glycemicIndex=${String(item.glycemicIndex)}`,
+        );
+      }
     }
   });
 
@@ -58,5 +82,32 @@ describe("Polish food catalog & search", () => {
 
     const pomelo = searchFoodsLocally(POLISH_FOOD_STAPLES, "pomelo");
     assert.equal(pomelo[0]?.id, "pl-pomelo");
+  });
+
+  test("includes curated alcoholic beverage staples with accurate alcohol and clean Atwater math", () => {
+    const expectedIds = [
+      "pl-piwo-jasne",
+      "pl-piwo-ipa",
+      "pl-piwo-bezalkoholowe",
+      "pl-wino-czerwone",
+      "pl-wino-biale",
+      "pl-prosecco",
+      "pl-cydr",
+      "pl-wodka",
+      "pl-whisky",
+    ];
+    for (const id of expectedIds) {
+      const item = POLISH_FOOD_STAPLES.find((f) => f.id === id);
+      assert.ok(item, `Missing staple ${id}`);
+      assert.equal(typeof item.per100g.alcohol, "number", `${id} missing per100g.alcohol`);
+      assert.equal(computeAtwaterWarning(item.per100g), undefined, `${id} failed Atwater check`);
+    }
+
+    const piwo = POLISH_FOOD_STAPLES.find((f) => f.id === "pl-piwo-jasne");
+    assert.equal(piwo?.per100g.alcohol, 3.9);
+    const zeroBeer = POLISH_FOOD_STAPLES.find((f) => f.id === "pl-piwo-bezalkoholowe");
+    assert.equal(zeroBeer?.per100g.alcohol, 0);
+    const wodka = searchFoodsLocally(POLISH_FOOD_STAPLES, "wodka");
+    assert.equal(wodka[0]?.id, "pl-wodka");
   });
 });

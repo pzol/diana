@@ -1,16 +1,21 @@
 import { useMemo, useState } from "react";
 import { ScrollView, View } from "react-native";
 import {
+  ALCOHOL_KCAL_PER_GRAM,
+  alcoholGramsToStandardDrinks,
   buildWeeklyReviewSummary,
+  DEFAULT_STANDARD_DRINK_GRAMS,
   formatKcal,
   getCompletedWeekRange,
   parseDateKey,
+  roundKcal,
   WEEKDAY_TINY_LABELS,
   type DailyActivityEntry,
   type DailyTargets,
   type DateKey,
   type DayLogFlag,
   type FoodEntry,
+  type StandardDrinkGrams,
   type WeightEntry,
 } from "@diana/contracts";
 import { Badge, Card, Heading, Icon, IconButton, Sheet, Text, themedStyles, useColors, radius, space } from "@/ui";
@@ -93,6 +98,15 @@ const useSt = themedStyles((c) => ({
     backgroundColor: c.surfaceMuted,
     gap: 2,
   },
+  alcoholSummaryRow: {
+    flexDirection: "row",
+    alignItems: "center",
+    justifyContent: "space-between",
+    gap: space.sm,
+    padding: space.sm,
+    borderRadius: radius.md,
+    backgroundColor: c.alcoholSoft,
+  },
   badgeRow: {
     flexDirection: "row",
     flexWrap: "wrap",
@@ -136,6 +150,8 @@ export function WeeklyReviewSheet({
   dayFlags,
   weightEntries,
   activityEntries,
+  showAlcohol = true,
+  standardDrinkGrams = DEFAULT_STANDARD_DRINK_GRAMS,
 }: {
   visible: boolean;
   onClose: () => void;
@@ -145,6 +161,8 @@ export function WeeklyReviewSheet({
   dayFlags?: Readonly<Record<string, DayLogFlag>>;
   weightEntries: readonly WeightEntry[];
   activityEntries: readonly DailyActivityEntry[];
+  showAlcohol?: boolean;
+  standardDrinkGrams?: StandardDrinkGrams;
 }) {
   const st = useSt();
   const c = useColors();
@@ -178,6 +196,8 @@ export function WeeklyReviewSheet({
     summary.endTrendWeightKg !== null ||
     summary.avgSteps !== null ||
     summary.avgActiveKcal !== null;
+  const alcoholDrinks = alcoholGramsToStandardDrinks(summary.totalAlcohol, standardDrinkGrams);
+  const alcoholKcal = roundKcal(summary.totalAlcohol * ALCOHOL_KCAL_PER_GRAM);
 
   return (
     <Sheet visible={visible} onClose={onClose} title="Weekly Review" subtitle={rangeTitle} variant="bottom">
@@ -329,6 +349,24 @@ export function WeeklyReviewSheet({
                   tone="success"
                 />
               ) : null}
+            </View>
+          ) : null}
+
+          {showAlcohol && summary.totalAlcohol > 0 ? (
+            <View style={st.alcoholSummaryRow}>
+              <View style={{ flex: 1, gap: 2 }}>
+                <Text variant="caption" color="alcohol">
+                  ALCOHOL
+                </Text>
+                <Text variant="smallStrong" color="text" tabular>
+                  {summary.totalAlcohol} g · {alcoholDrinks} {alcoholDrinks === 1 ? "drink" : "drinks"} ·{" "}
+                  {formatKcal(alcoholKcal)} kcal
+                </Text>
+              </View>
+              <Badge
+                label={`${summary.alcoholDays} ${summary.alcoholDays === 1 ? "drinking day" : "drinking days"}`}
+                tone="alcohol"
+              />
             </View>
           ) : null}
         </Card>

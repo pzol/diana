@@ -7,6 +7,7 @@ import {
   getBarcodeLookupCandidates,
   normalizeCuratedFoodItem,
   normalizePolish,
+  roundMacro,
   searchFoodsLocally,
   type CuratedFoodCatalogResponse,
   type CuratedFoodUpsertInput,
@@ -45,6 +46,8 @@ const CURATED_FOODS_SCHEMA_STATEMENTS = [
     sugars_100g REAL,
     saturated_fat_100g REAL,
     salt_100g REAL,
+    alcohol_100g REAL,
+    glycemic_index INTEGER,
     servings_json TEXT NOT NULL,
     default_serving_id TEXT NOT NULL,
     default_amount REAL NOT NULL,
@@ -54,6 +57,8 @@ const CURATED_FOODS_SCHEMA_STATEMENTS = [
   )`,
   `CREATE INDEX IF NOT EXISTS idx_curated_foods_barcode ON curated_foods (barcode)`,
   `CREATE INDEX IF NOT EXISTS idx_curated_foods_active ON curated_foods (archived, updated_at)`,
+  // Must stay last: its result tells ensureCuratedFoodsSchema whether the legacy alcohol_100g migration is needed.
+  `SELECT 1 AS present FROM pragma_table_info('curated_foods') WHERE name = 'alcohol_100g'`,
 ] as const;
 
 const SELECT_COLUMNS = `
@@ -71,6 +76,8 @@ const SELECT_COLUMNS = `
   sugars_100g,
   saturated_fat_100g,
   salt_100g,
+  alcohol_100g,
+  glycemic_index,
   servings_json,
   default_serving_id,
   default_amount,
@@ -81,10 +88,10 @@ const SELECT_COLUMNS = `
 const UPSERT_SQL = `INSERT INTO curated_foods (
     id, name, brand, category, barcode, aliases_json,
     kcal_100g, protein_100g, fat_100g, carbs_100g,
-    fiber_100g, sugars_100g, saturated_fat_100g, salt_100g,
+    fiber_100g, sugars_100g, saturated_fat_100g, salt_100g, alcohol_100g, glycemic_index,
     servings_json, default_serving_id, default_amount,
     search_text, archived, updated_at
-  ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, ?)
+  ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, ?)
   ON CONFLICT (id) DO UPDATE SET
     name = excluded.name,
     brand = excluded.brand,
@@ -99,6 +106,8 @@ const UPSERT_SQL = `INSERT INTO curated_foods (
     sugars_100g = excluded.sugars_100g,
     saturated_fat_100g = excluded.saturated_fat_100g,
     salt_100g = excluded.salt_100g,
+    alcohol_100g = excluded.alcohol_100g,
+    glycemic_index = excluded.glycemic_index,
     servings_json = excluded.servings_json,
     default_serving_id = excluded.default_serving_id,
     default_amount = excluded.default_amount,
@@ -126,15 +135,48 @@ function invalidateActiveOverlayCache(client: Client): void {
   activeOverlayInflight.delete(client);
 }
 
+async function ensureGlycemicIndexColumn(client: Client): Promise<void> {
+  const tableInfo = await client.execute({
+    sql: `PRAGMA table_info(curated_foods)`,
+    args: [],
+  });
+  const hasColumn = tableInfo.rows.some((row) => String(row.name ?? "") === "glycemic_index");
+  if (!hasColumn) {
+    try {
+      await client.execute({
+        sql: `ALTER TABLE curated_foods ADD COLUMN glycemic_index INTEGER`,
+        args: [],
+      });
+    } catch (error) {
+      const message = error instanceof Error ? error.message : String(error);
+      if (!/duplicate column name/i.test(message)) {
+        throw error;
+      }
+    }
+  }
+}
+
 export async function ensureCuratedFoodsSchema(client: Client): Promise<void> {
   let initPromise = initializedClients.get(client);
   if (!initPromise) {
     initPromise = (async () => {
       await ensureLocalSqlitePragmas(client);
-      await client.batch(
+      const results = await client.batch(
         CURATED_FOODS_SCHEMA_STATEMENTS.map((sql) => ({ sql, args: [] })),
         "write",
       );
+      const alcoholCheck = results[results.length - 1];
+      if (!alcoholCheck || alcoholCheck.rows.length === 0) {
+        try {
+          await client.execute(`ALTER TABLE curated_foods ADD COLUMN alcohol_100g REAL`);
+        } catch (error) {
+          // A concurrent cold start may have added the column between our check and the ALTER.
+          if (!/duplicate column/i.test(String(error))) {
+            throw error;
+          }
+        }
+      }
+      await ensureGlycemicIndexColumn(client);
     })();
     initializedClients.set(client, initPromise);
     initPromise.catch(() => {
@@ -179,6 +221,9 @@ function rowToCuratedFoodRecord(row: Row): CuratedFoodRecord | null {
   const sugars = optionalFiniteNumber(row.sugars_100g);
   const saturatedFat = optionalFiniteNumber(row.saturated_fat_100g);
   const salt = optionalFiniteNumber(row.salt_100g);
+  const alcoholRaw = optionalFiniteNumber(row.alcohol_100g);
+  const alcohol = alcoholRaw !== undefined ? (alcoholRaw >= 0 ? roundMacro(alcoholRaw) : alcoholRaw) : undefined;
+  const glycemicIndex = optionalFiniteNumber(row.glycemic_index);
 
   const parsed = FoodItemSchema.safeParse({
     id: String(row.id),
@@ -197,7 +242,9 @@ function rowToCuratedFoodRecord(row: Row): CuratedFoodRecord | null {
       ...(sugars !== undefined ? { sugars } : {}),
       ...(saturatedFat !== undefined ? { saturatedFat } : {}),
       ...(salt !== undefined ? { salt } : {}),
+      ...(alcohol !== undefined ? { alcohol } : {}),
     },
+    ...(glycemicIndex !== undefined ? { glycemicIndex } : {}),
     servings,
     defaultServingId: String(row.default_serving_id),
     defaultAmount: Number(row.default_amount),
@@ -238,6 +285,8 @@ function buildUpsertStatement(item: FoodItem, nowIso: string): InStatement {
       item.per100g.sugars ?? null,
       item.per100g.saturatedFat ?? null,
       item.per100g.salt ?? null,
+      item.per100g.alcohol ?? null,
+      item.glycemicIndex ?? null,
       JSON.stringify(item.servings),
       item.defaultServingId,
       item.defaultAmount,

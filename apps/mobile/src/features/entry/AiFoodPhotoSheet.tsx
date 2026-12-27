@@ -6,14 +6,23 @@ import * as ImagePicker from "expo-image-picker";
 import {
   AI_DEFAULT_INITIAL_FREE_CREDITS,
   AI_PHOTO_MAX_NOTE_LENGTH,
+  alcoholGramsToStandardDrinks,
+  classifyFoodGlBand,
+  classifyGiBand,
+  computeAvailableCarbs,
+  computeFoodGlycemicLoad,
   formatGrams,
   formatKcal,
+  resolveMealItemGi,
+  roundMacro,
   toAnalyticsCountBucket,
 } from "@diana/contracts";
 import { track } from "@/features/analytics";
+import { GlycemicPill } from "@/features/shared/GlycemicPill";
 import { AiFoodClientError, recognizeFoodPhoto } from "@/lib/aiFoodClient";
 import { getSyncApiUrl } from "@/lib/runtimeInfo";
 import type { StagedMealItem } from "@/store/foodLogEngine";
+import { useFoodLog } from "@/store/foodLogStore";
 import {
   Badge,
   Button,
@@ -33,6 +42,7 @@ import {
   buildEditableAiItems,
   computeEditableItemMacros,
   detectAiLocale,
+  parseEditableGrams,
   pickBoundedPictureSize,
   resolveAiSheetView,
   shouldDeleteSourcePhotoUri,
@@ -178,6 +188,7 @@ export type AiFoodPhotoSheetProps = {
   sessionToken: string | null;
   creditsRemaining: number | null;
   hasStagedItems?: boolean;
+  showGlycemicIndex?: boolean;
   onCreditsChange: (balance: number) => void;
   onClose: () => void;
   onRequestSignIn: () => void;
@@ -194,6 +205,7 @@ function AiFoodPhotoSheetContent({
   sessionToken,
   creditsRemaining,
   hasStagedItems = false,
+  showGlycemicIndex = false,
   onCreditsChange,
   onClose,
   onRequestSignIn,
@@ -201,6 +213,8 @@ function AiFoodPhotoSheetContent({
 }: AiFoodPhotoSheetProps) {
   const st = useSt();
   const c = useColors();
+  const { state: foodLogState } = useFoodLog();
+  const { showAlcohol, standardDrinkGrams } = foodLogState;
   const cameraRef = useRef<ComponentRef<typeof CameraView>>(null);
   const [permission, requestPermission] = useCameraPermissions();
   const [torch, setTorch] = useState(false);
@@ -691,6 +705,12 @@ function AiFoodPhotoSheetContent({
               {(reviewSummary.macros.fiber ?? 0) > 0 ? (
                 <Badge label={`Fiber ${formatGrams(reviewSummary.macros.fiber ?? 0)}g`} tone="fiber" />
               ) : null}
+              {showAlcohol && (reviewSummary.macros.alcohol ?? 0) > 0 ? (
+                <Badge
+                  label={`Alcohol ${roundMacro(reviewSummary.macros.alcohol ?? 0)}g · ${alcoholGramsToStandardDrinks(reviewSummary.macros.alcohol ?? 0, standardDrinkGrams)} drinks`}
+                  tone="alcohol"
+                />
+              ) : null}
             </View>
           </Card>
 
@@ -710,6 +730,36 @@ function AiFoodPhotoSheetContent({
           {viewState.items.map((item) => {
             const macros = computeEditableItemMacros(item);
             const showWarningBadge = Boolean(item.atwaterWarning) || item.confidence === "low";
+            const itemGlycemic = (() => {
+              if (!showGlycemicIndex) return null;
+              const grams = parseEditableGrams(item.gramsText);
+              const availableCarbs = computeAvailableCarbs(macros.carbs, macros.fiber, "custom");
+              const resolved = resolveMealItemGi(
+                {
+                  name: item.name,
+                  totalGrams: grams,
+                  carbs: macros.carbs,
+                  ...(macros.fiber !== undefined ? { fiber: macros.fiber } : {}),
+                  ...(item.per100g.sugars !== undefined && grams > 0
+                    ? { sugars: (item.per100g.sugars * grams) / 100 }
+                    : {}),
+                  kcal: macros.kcal,
+                  protein: macros.protein,
+                  fat: macros.fat,
+                  source: "custom",
+                  ...(item.glycemicIndex !== undefined ? { glycemicIndex: item.glycemicIndex } : {}),
+                },
+                availableCarbs,
+              );
+              if (!resolved) return null;
+              const gl = computeFoodGlycemicLoad(resolved.gi, availableCarbs);
+              return {
+                gi: resolved.gi,
+                gl,
+                giBand: classifyGiBand(resolved.gi),
+                glBand: classifyFoodGlBand(gl),
+              };
+            })();
             return (
               <Card key={item.id} style={[st.itemCard, !item.selected ? st.itemCardUnselected : null]}>
                 <View style={st.itemTopRow}>
@@ -728,17 +778,42 @@ function AiFoodPhotoSheetContent({
                       {formatKcal(macros.kcal)} kcal · P {formatGrams(macros.protein)}g · F {formatGrams(macros.fat)}g ·
                       C {formatGrams(macros.carbs)}g
                       {(macros.fiber ?? 0) > 0 ? ` · Fi ${formatGrams(macros.fiber ?? 0)}g` : ""}
+                      {showAlcohol && (macros.alcohol ?? 0) > 0 ? ` · Alc ${roundMacro(macros.alcohol ?? 0)}g` : ""}
                     </Text>
                     <Text variant="caption" color="textSubtle" tabular>
                       Per 100g: {formatKcal(item.per100g.kcal)} kcal · P {formatGrams(item.per100g.protein)}g · F{" "}
                       {formatGrams(item.per100g.fat)}g · C {formatGrams(item.per100g.carbs)}g
                       {(item.per100g.fiber ?? 0) > 0 ? ` · Fi ${formatGrams(item.per100g.fiber ?? 0)}g` : ""}
+                      {showAlcohol && (item.per100g.alcohol ?? 0) > 0
+                        ? ` · Alc ${roundMacro(item.per100g.alcohol ?? 0)}g`
+                        : ""}
                     </Text>
                   </View>
                   {showWarningBadge ? (
                     <Badge label={item.atwaterWarning ? "Check macros" : "Low confidence"} tone="warning" />
                   ) : null}
                 </View>
+
+                {itemGlycemic ? (
+                  <View style={st.macroRow}>
+                    <GlycemicPill
+                      kind="gi"
+                      value={itemGlycemic.gi}
+                      band={itemGlycemic.giBand}
+                      isEstimated
+                      showBandLabel
+                      size="sm"
+                    />
+                    <GlycemicPill
+                      kind="gl"
+                      value={itemGlycemic.gl}
+                      band={itemGlycemic.glBand}
+                      isEstimated
+                      showBandLabel
+                      size="sm"
+                    />
+                  </View>
+                ) : null}
 
                 <View style={st.itemEditRow}>
                   <TextField
@@ -777,6 +852,18 @@ function AiFoodPhotoSheetContent({
                     keyboardType="decimal-pad"
                     style={{ flex: 1 }}
                   />
+                  {showAlcohol ? (
+                    <TextField
+                      label="Alcohol (g)"
+                      value={item.alcoholText}
+                      placeholder="—"
+                      onChangeText={(next) =>
+                        transformReviewItem(item.id, (cur) => updateEditableItemMacro(cur, "alcohol", next))
+                      }
+                      keyboardType="decimal-pad"
+                      style={{ flex: 1 }}
+                    />
+                  ) : null}
                 </View>
 
                 <View style={st.itemMacroEditRow}>

@@ -231,6 +231,7 @@ function foodToRecipeIngredient(food: FoodItem, defaultGrams = 100): RecipeIngre
     ...(food.brand ? { brand: food.brand } : {}),
     source: food.source,
     per100g: { ...food.per100g },
+    ...(food.glycemicIndex !== undefined ? { glycemicIndex: food.glycemicIndex } : {}),
     grams,
   };
 }
@@ -725,6 +726,7 @@ function BakersRecipeEditor({
       foodId: food.id,
       name: food.name,
       per100g: { ...food.per100g },
+      ...(food.glycemicIndex !== undefined ? { glycemicIndex: food.glycemicIndex } : {}),
       pct: nextPct,
     };
     setFlours((prev) => [...prev, nextFlour]);
@@ -755,6 +757,7 @@ function BakersRecipeEditor({
       foodId: food.id,
       name: food.name,
       per100g: { ...food.per100g },
+      ...(food.glycemicIndex !== undefined ? { glycemicIndex: food.glycemicIndex } : {}),
       pct: 5,
     };
     setOtherDoughIngredients((prev) => [...prev, nextAddIn]);

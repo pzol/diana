@@ -4,6 +4,7 @@ import { router } from "expo-router";
 import {
   aggregateMealNutriScoreInput,
   BAKERS_RECIPE_TEMPLATES,
+  computeMealGlycemicSummary,
   computeMealNutriScore,
   computeRecipeNutrition,
   formatGrams,
@@ -26,6 +27,9 @@ import {
   formatRecipeSummaryLine,
   type RecipeKindFilter,
 } from "@/features/recipes/recipeHelpers";
+import { GlycemicBreakdownSheet, type GlycemicBreakdownData } from "@/features/shared/GlycemicBreakdownSheet";
+import { toGlycemicMealItems } from "@/features/shared/glycemicHelpers";
+import { GlycemicPill } from "@/features/shared/GlycemicPill";
 import { NutriScoreBadge } from "@/features/shared/NutriScoreBadge";
 import { NutriScoreBreakdownSheet } from "@/features/shared/NutriScoreBreakdownSheet";
 import { useTimedUndo } from "@/features/shared/useTimedUndo";
@@ -391,6 +395,7 @@ export function PlanScreen() {
   const [notice, setNotice] = useState<{ text: string; openDate: DateKey } | null>(null);
   const [editDraft, setEditDraft] = useState<EditMealDraft | null>(null);
   const [nutriScoreSheet, setNutriScoreSheet] = useState<{ title: string; result: MealNutriScoreResult } | null>(null);
+  const [glycemicSheet, setGlycemicSheet] = useState<GlycemicBreakdownData | null>(null);
   const { undoItem: undoAction, scheduleUndo, clearUndo } = useTimedUndo<UndoMealAction>();
 
   const selectedBundles = useMemo(() => getSelectedBundles(visibleMeals, selectedIds), [visibleMeals, selectedIds]);
@@ -935,6 +940,9 @@ export function PlanScreen() {
                   state.nutriScoreSystem !== "off"
                     ? computeMealNutriScore(aggregateMealNutriScoreInput(bundle.items), state.nutriScoreSystem)
                     : null;
+                const mealGlycemic = state.showGlycemicIndex
+                  ? computeMealGlycemicSummary(toGlycemicMealItems(bundle.items, state.recents, state.customFoods))
+                  : null;
 
                 const cardContent = (
                   <Card style={[st.mealCard, isChecked ? st.mealCardSelected : null]}>
@@ -958,6 +966,25 @@ export function PlanScreen() {
                                 selectionMode
                                   ? undefined
                                   : () => setNutriScoreSheet({ title: bundle.title, result: nutriScore })
+                              }
+                            />
+                          ) : null}
+                          {mealGlycemic ? (
+                            <GlycemicPill
+                              kind="gi"
+                              value={mealGlycemic.mealGI}
+                              band={mealGlycemic.giBand}
+                              isEstimated={mealGlycemic.isEstimated}
+                              size="sm"
+                              onPress={
+                                selectionMode
+                                  ? undefined
+                                  : () =>
+                                      setGlycemicSheet({
+                                        mode: "meal",
+                                        title: bundle.title,
+                                        summary: mealGlycemic,
+                                      })
                               }
                             />
                           ) : null}
@@ -1144,6 +1171,7 @@ export function PlanScreen() {
         customFoods={state.customFoods}
         onlineFoodDbEnabled={state.onlineFoodDbEnabled}
         usOnlineFoodDbEnabled={state.usOnlineFoodDbEnabled}
+        showGlycemicIndex={state.showGlycemicIndex}
         onClose={() => setEditDraft(null)}
         onSave={(meal) => {
           foodLogActions.saveMeal(meal);
@@ -1160,6 +1188,12 @@ export function PlanScreen() {
         title={nutriScoreSheet?.title ?? ""}
         result={nutriScoreSheet?.result ?? null}
         onClose={() => setNutriScoreSheet(null)}
+      />
+
+      <GlycemicBreakdownSheet
+        visible={glycemicSheet !== null}
+        data={glycemicSheet}
+        onClose={() => setGlycemicSheet(null)}
       />
 
       <Sheet

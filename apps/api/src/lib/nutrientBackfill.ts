@@ -1,6 +1,7 @@
 import type { Client, InStatement, InValue, ResultSet } from "@libsql/client";
 import {
   EXTENDED_NUTRIENT_KEYS,
+  LABEL_EXTENDED_NUTRIENT_KEYS,
   POLISH_FOOD_STAPLES,
   pickExtendedNutrients,
   scaleExtendedNutrients,
@@ -154,6 +155,15 @@ function isPlainObject(value: unknown): value is Record<string, unknown> {
 function hasAnyExtendedNutrient(source: ExtendedNutrients | undefined): boolean {
   if (!source) return false;
   return Object.keys(pickExtendedNutrients(source)).length > 0;
+}
+
+function hasAllLabelNutrients(target: Record<string, unknown>): boolean {
+  for (const key of LABEL_EXTENDED_NUTRIENT_KEYS) {
+    if (target[key] === undefined) {
+      return false;
+    }
+  }
+  return true;
 }
 
 function hasAllExtendedNutrients(target: Record<string, unknown>): boolean {
@@ -310,7 +320,9 @@ export async function backfillExtendedNutrients(client: Client, options?: Backfi
         matchedSources.push("localSqlite");
       }
     }
-    if (hasAllExtendedNutrients(target)) {
+    // Keep the 4-key nutrition-label gate for remote Open Food Facts lookups so non-alcoholic foods
+    // that legitimately omit `alcohol` do not trigger unnecessary remote fetches.
+    if (hasAllLabelNutrients(target)) {
       return matchedSources;
     }
 
