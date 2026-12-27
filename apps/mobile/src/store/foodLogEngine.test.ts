@@ -37,6 +37,7 @@ import {
   entriesForDate,
   extractFrequentMeals,
   extractSimilarTimeMealBundles,
+  getInferredMealCopySuggestions,
   getRepeatDayOptions,
   groupEntriesByHour,
   hideFrequentMeal,
@@ -1265,5 +1266,235 @@ describe("foodLogEngine", () => {
 
     const planned = planMealBundle(state, { date: "2026-12-22", bundle: savedBundle! });
     assert.equal(planned.entries[0]?.aiRecognized, true);
+  });
+
+  test("getInferredMealCopySuggestions matches exact yesterday hour with mealLabel and multi-item summaries", () => {
+    const today: DateKey = "2026-12-27";
+    const yesterday: DateKey = "2026-12-26";
+    let state = createInitialFoodLogState();
+
+    // Seed 4 prior days (Dec 22-25) with habitual meals at 8:00, 13:00, and 19:00
+    for (let offset = -5; offset <= -2; offset += 1) {
+      const date = shiftDateKey(today, offset);
+      state = logQuickAdd(state, { date, hour: 8, kcal: 400, name: "Owsianka" }).state;
+      state = logQuickAdd(state, { date, hour: 13, kcal: 600, name: "Kurczak" }).state;
+      state = logQuickAdd(state, { date, hour: 19, kcal: 500, name: "Kolacja" }).state;
+    }
+
+    // Yesterday 08:00: two items without explicit mealLabel -> "Owsianka + 1", 520 kcal
+    const y8a = logQuickAdd(state, { date: yesterday, hour: 8, kcal: 350, name: "Owsianka" });
+    state = y8a.state;
+    const y8b = logQuickAdd(state, { date: yesterday, hour: 8, kcal: 170, name: "Skyr" });
+    state = y8b.state;
+
+    // Yesterday 13:00: batch with explicit mealLabel -> "Obiad białkowy"
+    const y13 = logMealBatch(state, {
+      date: yesterday,
+      hour: 13,
+      mealLabel: "  Obiad białkowy  ",
+      items: [
+        { kind: "quick", key: "1", kcal: 420, protein: 40, fat: 10, carbs: 40, name: "Kurczak" },
+        { kind: "quick", key: "2", kcal: 220, protein: 6, fat: 2, carbs: 45, name: "Ryż" },
+      ],
+    });
+    state = y13.state;
+
+    // Yesterday 19:00: single item without mealLabel -> "Twaróg"
+    const y19 = logQuickAdd(state, { date: yesterday, hour: 19, kcal: 310, name: "Twaróg" });
+    state = y19.state;
+
+    const suggestions = getInferredMealCopySuggestions(state, today, today);
+    assert.equal(suggestions.size, 3);
+
+    const s8 = suggestions.get(8);
+    assert.ok(s8);
+    assert.equal(s8.targetHour, 8);
+    assert.equal(s8.sourceDate, yesterday);
+    assert.equal(s8.sourceHour, 8);
+    assert.deepEqual(s8.entryIds, [y8a.entry.id, y8b.entry.id]);
+    assert.equal(s8.questionLabel, "Copy from yesterday?");
+    assert.equal(s8.shortSourceLabel, "yesterday");
+    assert.equal(s8.mealSummary, "Owsianka + 1");
+    assert.equal(s8.totalKcal, 520);
+
+    const s13 = suggestions.get(13);
+    assert.ok(s13);
+    assert.equal(s13.mealSummary, "Obiad białkowy");
+    assert.equal(s13.totalKcal, 640);
+    assert.deepEqual(
+      s13.entryIds,
+      y13.entries.map((e) => e.id),
+    );
+
+    const s19 = suggestions.get(19);
+    assert.ok(s19);
+    assert.equal(s19.mealSummary, "Twaróg");
+    assert.equal(s19.totalKcal, 310);
+  });
+
+  test("getInferredMealCopySuggestions prefers h - 1 over h + 1 when exact h is empty on prevDate", () => {
+    const today: DateKey = "2026-12-27";
+    const yesterday: DateKey = "2026-12-26";
+    let state = createInitialFoodLogState();
+
+    // Establish habitual hours 8 and 13 over 4 days (Dec 22-25)
+    for (let offset = -5; offset <= -2; offset += 1) {
+      const date = shiftDateKey(today, offset);
+      state = logQuickAdd(state, { date, hour: 8, kcal: 400, name: "Breakfast" }).state;
+      state = logQuickAdd(state, { date, hour: 13, kcal: 600, name: "Lunch" }).state;
+    }
+
+    // Yesterday: 8 is empty, both 7 (h-1) and 9 (h+1) are populated -> must pick 7
+    const y7 = logQuickAdd(state, { date: yesterday, hour: 7, kcal: 300, name: "Early Oats" });
+    state = y7.state;
+    state = logQuickAdd(state, { date: yesterday, hour: 9, kcal: 350, name: "Late Eggs" }).state;
+
+    // Yesterday: 13 and 12 are empty, 14 (h+1) is populated -> must pick 14
+    const y14 = logQuickAdd(state, { date: yesterday, hour: 14, kcal: 640, name: "Late Lunch" });
+    state = y14.state;
+
+    const suggestions = getInferredMealCopySuggestions(state, today, today);
+    assert.equal(suggestions.get(8)?.sourceHour, 7);
+    assert.deepEqual(suggestions.get(8)?.entryIds, [y7.entry.id]);
+    assert.equal(suggestions.get(8)?.mealSummary, "Early Oats");
+
+    assert.equal(suggestions.get(13)?.sourceHour, 14);
+    assert.deepEqual(suggestions.get(13)?.entryIds, [y14.entry.id]);
+    assert.equal(suggestions.get(13)?.mealSummary, "Late Lunch");
+  });
+
+  test("getInferredMealCopySuggestions suppresses when selectedDate has eaten or planned entry in [h - 1, h + 1]", () => {
+    const today: DateKey = "2026-12-27";
+    const yesterday: DateKey = "2026-12-26";
+    let state = createInitialFoodLogState();
+
+    for (let offset = -5; offset <= -1; offset += 1) {
+      const date = shiftDateKey(today, offset);
+      state = logQuickAdd(state, { date, hour: 8, kcal: 400, name: "Breakfast" }).state;
+      state = logQuickAdd(state, { date, hour: 13, kcal: 600, name: "Lunch" }).state;
+      state = logQuickAdd(state, { date, hour: 19, kcal: 500, name: "Dinner" }).state;
+    }
+
+    // Eaten entry at 09:00 suppresses inferred 08:00
+    state = logQuickAdd(state, { date: today, hour: 9, kcal: 250, name: "Late Breakfast" }).state;
+
+    // Planned entry at 12:00 suppresses inferred 13:00
+    const plannedLunch = logQuickAdd(state, { date: today, hour: 12, kcal: 500, name: "Planned Lunch" });
+    state = {
+      ...plannedLunch.state,
+      entries: plannedLunch.state.entries.map((e) =>
+        e.id === plannedLunch.entry.id ? { ...e, status: "planned" as const } : e,
+      ),
+    };
+
+    const suggestions = getInferredMealCopySuggestions(state, today, today);
+    assert.equal(suggestions.has(8), false);
+    assert.equal(suggestions.has(13), false);
+    assert.equal(suggestions.has(19), true);
+    assert.equal(suggestions.get(19)?.sourceDate, yesterday);
+  });
+
+  test("getInferredMealCopySuggestions suppresses on fasting days and excludes planned entries on prevDate", () => {
+    const today: DateKey = "2026-12-27";
+    const yesterday: DateKey = "2026-12-26";
+    let state = createInitialFoodLogState();
+
+    for (let offset = -5; offset <= -2; offset += 1) {
+      const date = shiftDateKey(today, offset);
+      state = logQuickAdd(state, { date, hour: 8, kcal: 400, name: "Breakfast" }).state;
+      state = logQuickAdd(state, { date, hour: 13, kcal: 600, name: "Lunch" }).state;
+    }
+
+    // Yesterday 08:00 is planned-only -> must NOT be suggested
+    const y8Planned = logQuickAdd(state, { date: yesterday, hour: 8, kcal: 400, name: "Unconfirmed Breakfast" });
+    state = {
+      ...y8Planned.state,
+      entries: y8Planned.state.entries.map((e) =>
+        e.id === y8Planned.entry.id ? { ...e, status: "planned" as const } : e,
+      ),
+    };
+
+    // Yesterday 13:00 is planned, 14:00 is eaten -> must skip 13:00 and suggest 14:00
+    const y13Planned = logQuickAdd(state, { date: yesterday, hour: 13, kcal: 600, name: "Planned Lunch" });
+    state = {
+      ...y13Planned.state,
+      entries: y13Planned.state.entries.map((e) =>
+        e.id === y13Planned.entry.id ? { ...e, status: "planned" as const } : e,
+      ),
+    };
+    const y14Eaten = logQuickAdd(state, { date: yesterday, hour: 14, kcal: 550, name: "Eaten Lunch" });
+    state = y14Eaten.state;
+
+    const normal = getInferredMealCopySuggestions(state, today, today);
+    assert.equal(normal.has(8), false);
+    assert.equal(normal.get(13)?.sourceHour, 14);
+    assert.deepEqual(normal.get(13)?.entryIds, [y14Eaten.entry.id]);
+
+    // Fasting day suppresses everything
+    const fasting = getInferredMealCopySuggestions(state, today, today, { isFastingDay: true });
+    assert.equal(fasting.size, 0);
+  });
+
+  test("getInferredMealCopySuggestions uses relative day labels and returns empty with fewer than 4 logged days", () => {
+    const today: DateKey = "2026-12-27";
+    const tomorrow: DateKey = "2026-12-28";
+    let state = createInitialFoodLogState();
+
+    // Only 3 logged days in lookback -> empty
+    for (let offset = -3; offset <= -1; offset += 1) {
+      const date = shiftDateKey(today, offset);
+      state = logQuickAdd(state, { date, hour: 8, kcal: 400, name: "Breakfast" }).state;
+    }
+    assert.equal(getInferredMealCopySuggestions(state, today, today).size, 0);
+
+    // Add 4th logged day in lookback + an eaten entry today
+    state = logQuickAdd(state, { date: shiftDateKey(today, -4), hour: 8, kcal: 400, name: "Breakfast" }).state;
+    state = logQuickAdd(state, { date: today, hour: 8, kcal: 420, name: "Today Oats" }).state;
+
+    // Viewing tomorrow (prevDate === today) -> "Copy from today?"
+    const forTomorrow = getInferredMealCopySuggestions(state, tomorrow, today);
+    assert.equal(forTomorrow.get(8)?.questionLabel, "Copy from today?");
+    assert.equal(forTomorrow.get(8)?.shortSourceLabel, "today");
+    assert.equal(forTomorrow.get(8)?.sourceDate, today);
+
+    // Viewing a past date (2026-12-22, prevDate === 2026-12-21) -> "Copy from previous day?"
+    const olderTarget: DateKey = "2026-12-22";
+    const prevOfOlder: DateKey = "2026-12-21";
+    const withOlder = logQuickAdd(state, { date: prevOfOlder, hour: 8, kcal: 390, name: "Older Oats" }).state;
+    const forOlder = getInferredMealCopySuggestions(withOlder, olderTarget, today);
+    assert.equal(forOlder.get(8)?.questionLabel, "Copy from previous day?");
+    assert.equal(forOlder.get(8)?.shortSourceLabel, "previous day");
+    assert.equal(forOlder.get(8)?.sourceDate, prevOfOlder);
+  });
+
+  test("getInferredMealCopySuggestions clamps boundary hours 0 and 23 without wrapping across midnight", () => {
+    const today: DateKey = "2026-12-27";
+    const yesterday: DateKey = "2026-12-26";
+    let state = createInitialFoodLogState();
+
+    // Establish habitual hours 0 and 23 over 4 days (Dec 22-25)
+    for (let offset = -5; offset <= -2; offset += 1) {
+      const date = shiftDateKey(today, offset);
+      state = logQuickAdd(state, { date, hour: 0, kcal: 200, name: "Midnight Shake" }).state;
+      state = logQuickAdd(state, { date, hour: 23, kcal: 300, name: "Late Snack" }).state;
+    }
+
+    // Yesterday has 01:00 (h+1 for 0) and 22:00 (h-1 for 23); exact 0 and 23 are empty
+    const y1 = logQuickAdd(state, { date: yesterday, hour: 1, kcal: 210, name: "After Midnight" });
+    state = y1.state;
+    const y22 = logQuickAdd(state, { date: yesterday, hour: 22, kcal: 310, name: "Before Midnight" });
+    state = y22.state;
+
+    const suggestions = getInferredMealCopySuggestions(state, today, today);
+    assert.equal(suggestions.get(0)?.sourceHour, 1);
+    assert.deepEqual(suggestions.get(0)?.entryIds, [y1.entry.id]);
+    assert.equal(suggestions.get(23)?.sourceHour, 22);
+    assert.deepEqual(suggestions.get(23)?.entryIds, [y22.entry.id]);
+
+    // Logging at 23:00 today must suppress 23:00 only — never wrap to suppress 00:00
+    const withLateToday = logQuickAdd(state, { date: today, hour: 23, kcal: 280, name: "Tonight Snack" }).state;
+    const afterLate = getInferredMealCopySuggestions(withLateToday, today, today);
+    assert.equal(afterLate.has(23), false);
+    assert.equal(afterLate.has(0), true);
   });
 });

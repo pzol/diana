@@ -55,7 +55,7 @@ import {
   confirmEntriesEaten as engineConfirmEntriesEaten,
   confirmHourEaten as engineConfirmHourEaten,
   copyDayWithIds as engineCopyDayWithIds,
-  copyEntries as engineCopyEntries,
+  copyEntriesWithIds as engineCopyEntriesWithIds,
   copyHour as engineCopyHour,
   createInitialFoodLogState,
   deleteEntries as engineDeleteEntries,
@@ -359,6 +359,20 @@ export function resetDatesToToday(now: Date = new Date()): void {
   emit();
 }
 
+function commitCopyWithIds(runCopy: (prev: FoodLogState) => { state: FoodLogState; createdIds: string[] }): string[] {
+  let createdEntries: FoodEntry[] = [];
+  commit(
+    (prev) => {
+      const res = runCopy(prev);
+      const idSet = new Set(res.createdIds);
+      createdEntries = res.state.entries.filter((e) => idSet.has(e.id));
+      return res.state;
+    },
+    (prev) => (createdEntries.length > 0 ? engineRestoreEntries(prev, createdEntries) : runCopy(prev).state),
+  );
+  return createdEntries.map((e) => e.id);
+}
+
 export const foodLogActions = {
   setSelectedDate,
   logFoodItem(input: { food: FoodItem; date: DateKey; hour: Hour; servingId?: string; amount?: number }) {
@@ -433,8 +447,8 @@ export const foodLogActions = {
   moveEntries(entryIds: readonly string[], targetDate: DateKey, targetHour: Hour | "keep") {
     commit((prev) => engineMoveEntries(prev, entryIds, targetDate, targetHour));
   },
-  copyEntries(entryIds: readonly string[], targetDate: DateKey, targetHour: Hour | "keep") {
-    commit((prev) => engineCopyEntries(prev, entryIds, targetDate, targetHour));
+  copyEntries(entryIds: readonly string[], targetDate: DateKey, targetHour: Hour | "keep"): string[] {
+    return commitCopyWithIds((prev) => engineCopyEntriesWithIds(prev, entryIds, targetDate, targetHour));
   },
   copyHour(sourceDate: DateKey, sourceHour: Hour, targetDate: DateKey, targetHour: Hour) {
     commit((prev) => engineCopyHour(prev, sourceDate, sourceHour, targetDate, targetHour));
@@ -443,20 +457,7 @@ export const foodLogActions = {
     commit((prev) => engineMoveHour(prev, sourceDate, sourceHour, targetDate, targetHour));
   },
   copyDay(sourceDate: DateKey, targetDate: DateKey): string[] {
-    let createdEntries: FoodEntry[] = [];
-    commit(
-      (prev) => {
-        const res = engineCopyDayWithIds(prev, sourceDate, targetDate);
-        const idSet = new Set(res.createdIds);
-        createdEntries = res.state.entries.filter((e) => idSet.has(e.id));
-        return res.state;
-      },
-      (prev) =>
-        createdEntries.length > 0
-          ? engineRestoreEntries(prev, createdEntries)
-          : engineCopyDayWithIds(prev, sourceDate, targetDate).state,
-    );
-    return createdEntries.map((e) => e.id);
+    return commitCopyWithIds((prev) => engineCopyDayWithIds(prev, sourceDate, targetDate));
   },
   saveCustomFood(food: FoodItem) {
     commit((prev) => engineSaveCustomFood(prev, food));
