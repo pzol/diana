@@ -7,6 +7,10 @@
 0105-mobile-more-subscreens	Organize More & Settings into a hub with dedicated subscreens	[mobile, settings, navigation, ux]	0105-mobile-more-subscreens.md
 0106-mobile-health-steps-activity-calibration	Health steps & active calories for Dashboard Activity panel and Goal Plan calibration	[mobile, health-connect, healthkit, dashboard, goals, tdee]	0106-mobile-health-steps-activity-calibration.md
 0107-mobile-meal-nutri-score	Automatic A–E Meal Nutri-Score with selectable scoring system	[mobile, api, contracts, meals, food-log, plan, settings, ocr, sync]	0107-mobile-meal-nutri-score.md
+0108-mobile-weekly-checkin-adaptive-targets	Weekly Check-In with adaptive Dynamic TDEE target updates	[mobile, contracts, dashboard, goals, tdee, checkin, sync]	0108-mobile-weekly-checkin-adaptive-targets.md
+0109-mobile-smart-local-reminders	Smart adherence-neutral local reminders for meals, evening close-out, and weigh-ins	[mobile, contracts, notifications, reminders, engagement, settings, tdee]	0109-mobile-smart-local-reminders.md
+0110-mobile-weekly-review-and-day-budgets	Weekly Review summary and Day-of-Week Calorie Shifting	[mobile, contracts, dashboard, goals, calendar, widgets, engagement, sync]	0110-mobile-weekly-review-and-day-budgets.md
+0111-mobile-logging-streak-counter	Recoverable logging streak counter with fasting and partial day exemptions	[mobile, contracts, dashboard, calendar, streak, widgets, engagement]	0111-mobile-logging-streak-counter.md
 0201-api-and-mobile-record-sync	Idempotent record-level sync backend (Turso / SQLite) and Xenia-style mobile sync queue	[api, mobile, contracts, sync, turso, sqlite, tailscale]	0201-api-and-mobile-record-sync.md
 0202-google-auth-and-owner-binding	Google Sign-In authentication and binding ownerId to Google accounts	[api, mobile, contracts, auth, google, sync]	0202-google-auth-and-owner-binding.md
 0203-apple-auth-and-owner-binding	Sign in with Apple authentication and ownerId binding alongside Google Sign-In	[api, mobile, contracts, auth, apple, ios, sync]	0203-apple-auth-and-owner-binding.md
