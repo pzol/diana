@@ -33,7 +33,7 @@ function DailyActiveChart({ series }: { series: readonly DiagnosticsDailyActiveR
     <svg
       viewBox={`0 0 ${width} ${height}`}
       role="img"
-      aria-label="30-day Daily Active Users chart"
+      aria-label="30-day Daily Active Installs chart"
       style={{ width: "100%", height: "auto", display: "block" }}
     >
       <line
@@ -218,14 +218,17 @@ export default async function DiagnosticsPage({
         <div style={cardStyle}>
           <div style={{ fontSize: 12, opacity: 0.65 }}>Active Users (24h)</div>
           <div style={{ fontSize: 30, fontWeight: 700, marginTop: 6 }}>{summary.activeUsers.last24h}</div>
+          <div style={{ fontSize: 11, opacity: 0.6, marginTop: 4 }}>{summary.activeInstalls.last24h} installs</div>
         </div>
         <div style={cardStyle}>
           <div style={{ fontSize: 12, opacity: 0.65 }}>Active Users (30d)</div>
           <div style={{ fontSize: 30, fontWeight: 700, marginTop: 6 }}>{summary.activeUsers.last30d}</div>
+          <div style={{ fontSize: 11, opacity: 0.6, marginTop: 4 }}>{summary.activeInstalls.last30d} installs</div>
         </div>
         <div style={cardStyle}>
           <div style={{ fontSize: 12, opacity: 0.65 }}>Active Users (90d)</div>
           <div style={{ fontSize: 30, fontWeight: 700, marginTop: 6 }}>{summary.activeUsers.last90d}</div>
+          <div style={{ fontSize: 11, opacity: 0.6, marginTop: 4 }}>{summary.activeInstalls.last90d} installs</div>
         </div>
         <div style={cardStyle}>
           <div style={{ fontSize: 12, opacity: 0.65 }}>Events ({window})</div>

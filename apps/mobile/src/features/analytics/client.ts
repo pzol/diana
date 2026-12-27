@@ -48,9 +48,8 @@ function getEngine(): AnalyticsEngine {
 
 export async function initAnalytics(): Promise<void> {
   const engine = getEngine();
-  await hydratePrivacyPrefs();
+  await Promise.all([hydratePrivacyPrefs(), engine.init()]);
   engine.setPrivacyReady(getPrivacySnapshot().analyticsEnabled);
-  await engine.init();
 }
 
 export function track<K extends AppAnalyticsEventId>(id: K, params?: AppAnalyticsEventParamsMap[K]): boolean {

@@ -78,6 +78,7 @@ describe("GET /api/diagnostics/summary", () => {
 
   it("allows Tailscale CGNAT and loopback requests, validates window param, and returns summary without CORS", async () => {
     const { client } = getDefaultSyncDb();
+    const sessionNow = new Date(Date.now() - 60_000);
     await bindProviderAccountAndCreateSession(
       client,
       {
@@ -85,7 +86,7 @@ describe("GET /api/diagnostics/summary", () => {
         sub: "google-sub-1",
         email: "alice@example.com",
       },
-      { now: new Date("2026-12-27T11:30:00.000Z") },
+      { now: sessionNow },
     );
     await ingestAnalyticsBatch(client, {
       schemaVersion: APP_ANALYTICS_SCHEMA_VERSION,
@@ -103,6 +104,22 @@ describe("GET /api/diagnostics/summary", () => {
         },
       ],
     });
+    await ingestAnalyticsBatch(client, {
+      schemaVersion: APP_ANALYTICS_SCHEMA_VERSION,
+      install_id: crypto.randomUUID(),
+      consent: { analytics: true, version: 1 },
+      user_properties: { platform: "ios", app_version: "1.2.0", build: 42, logged_in: true },
+      events: [
+        {
+          id: "barcode_scan",
+          event_id: crypto.randomUUID(),
+          timestamp: Date.now() - 500,
+          session_id: Math.floor(Date.now() / 1000),
+          engagement_time_msec: 300,
+          params: { result: "hit" },
+        },
+      ],
+    });
 
     const tailscaleRes = await GET(
       new Request("http://localhost:8000/api/diagnostics/summary?window=24h", {
@@ -114,12 +131,14 @@ describe("GET /api/diagnostics/summary", () => {
     const body = DiagnosticsSummaryResponseSchema.parse(await tailscaleRes.json());
     expect(body.window).toBe("24h");
     expect(body.activeUsers.last24h).toBe(1);
+    expect(body.activeInstalls.last24h).toBe(2);
     expect(body.mostUsedFeatures[0]?.key).toBe("barcode_scan");
+    expect(body.mostUsedFeatures[0]?.pctOfActiveInstalls).toBe(100);
     expect(body.recentActiveUsers).toEqual([
       {
         email: "alice@example.com",
         provider: "google",
-        lastActiveAt: "2026-12-27T11:30:00.000Z",
+        lastActiveAt: sessionNow.toISOString(),
       },
     ]);
 

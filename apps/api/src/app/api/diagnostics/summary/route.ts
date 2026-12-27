@@ -31,6 +31,8 @@ export async function GET(request: Request) {
       addAttrs({
         "diagnostics.active_24h": summary.activeUsers.last24h,
         "diagnostics.active_30d": summary.activeUsers.last30d,
+        "diagnostics.active_installs_24h": summary.activeInstalls.last24h,
+        "diagnostics.active_installs_30d": summary.activeInstalls.last30d,
         "diagnostics.errors_24h": summary.totals.errorsLast24h,
       });
       return NextResponse.json(summary, { status: 200, headers: NO_STORE_HEADERS });
