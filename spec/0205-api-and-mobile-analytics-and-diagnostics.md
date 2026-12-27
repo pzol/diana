@@ -36,9 +36,10 @@ apps/mobile (opt-out switches in Settings: both ON by default)
   ▼                                  ▼
 apps/api (local SQLite / Turso via @libsql/client, same DB as syncDb)
   ├─ guard: 64 KB cap, per-IP rate limit, CORS, strict Zod validation + PII scrubbing
-  ├─ store: analytics_events, diagnostics_spans, diagnostics_logs (+ 30-day retention pruning)
+  ├─ store: analytics_events (100d retention), diagnostics_spans & diagnostics_logs (30d retention)
   ├─ emit:  optional stdout JSON lines via existing otel.ts
-  └─ inspect: GET /api/diagnostics/summary (recent counts, top events, recent errors, slow spans)
+  ├─ API:   GET /api/diagnostics/summary?window=24h|30d|90d (DAU/MAU/90d, feature ranking, unused features, errors, spans)
+  └─ UI:    GET /diagnostics (internal-only server usage & diagnostics dashboard)
 ```
 
 - **Shared contracts (`packages/contracts`):**
@@ -55,8 +56,30 @@ apps/api (local SQLite / Turso via @libsql/client, same DB as syncDb)
     - `diagnostics_logs (id PRIMARY KEY, trace_id, span_id, severity_number, severity_text, body, error_type, screen_id, service_name, platform, app_version, build_number, attrs_json, time_ns, received_at)`
   - **`POST /api/analytics/events`**: 64 KB cap (`413`), rate limit (`429`), CORS, rejects batches where `consent.analytics !== true` (`400`), drops unknown event IDs and events older than 72 hours, strips unknown parameters, deduplicates by `event_id` (`INSERT OR IGNORE`), and returns `202 Accepted` with `{ ok: true, accepted, dropped }`.
   - **`POST /api/diagnostics/telemetry`**: 64 KB cap (`413`), rate limit (`429`), CORS, validates OTLP/JSON spans and logs, strips non-allowlisted attributes and PII via `looksLikePii()`, forces `service.name = "diana-mobile"` and `diana.origin = "app"`, stores accepted spans/logs in SQLite, and returns `202 Accepted` with `{ ok: true, accepted: { spans, logs }, dropped: { spans, logs } }`.
-  - **`GET /api/diagnostics/summary`**: Protected by `DIANA_SYNC_TOKEN` when configured (matching `/api/sync/status`). Returns recent counts (24h / 7d), top analytics events, latest error logs, and slowest spans so the operator can inspect local server telemetry without opening raw SQLite files.
-  - **Automatic retention pruning:** Opportunistically deletes rows older than `DIANA_TELEMETRY_RETENTION_DAYS` (default `30` days) and caps table size (default `100_000` rows per table) so the local SQLite database stays bounded.
+  - **`GET /api/diagnostics/summary`**: Internal-only (private/Tailscale/loopback IP or valid `DIANA_SYNC_TOKEN`). Supports `?window=24h|30d|90d` (default `30d`) and returns:
+    - **Active users (`COUNT(DISTINCT install_id)`)**: 24h, 30d, and 90d active installs, plus event & session totals and a 30-day daily active installs series.
+    - **Most-used features**: ranked list of canonical Diana features (and `food_entry_add` sources) with event count, unique installs, and `% of active installs` in the selected window.
+    - **Unused features**: every catalogued Diana feature / entry source with **0 events** in the selected window (24h, 30d, or 90d) so dead or undiscovered features stand out immediately.
+    - **Errors & performance**: recent error logs (grouped + latest), error count, and slowest spans (`p50`, `p95`, `max`, error rate).
+  - **Internal Usage & Diagnostics Dashboard (`GET /diagnostics`)**:
+    - Next.js App Router page served by `apps/api` (no extra UI/chart libraries — clean HTML/CSS + inline SVG bars).
+    - **Internal-only access guard:** Allowed from loopback (`127.0.0.1` / `::1`), Tailscale CGNAT (`100.64.0.0/10`), and RFC1918 LAN (`10/8`, `172.16/12`, `192.168/16`), or with a valid `DIANA_SYNC_TOKEN` header; returns `403 Forbidden` for public/external proxy requests (e.g. Tailscale Funnel without token).
+    - Displays KPI cards (**Active Users 24h / 30d / 90d**, total events, errors 24h), a `24h | 30d | 90d` window switcher, a 30-day daily active users bar chart, **Most Used Features** ranked bar table, **Unused Features** callout list, **Recent Errors**, and **Slowest Spans**:
+
+```text
+Diana Usage & Diagnostics (Internal)            [24h] [30d*] [90d]
+┌──────────────┐ ┌──────────────┐ ┌──────────────┐ ┌──────────────┐
+│ Active 24h   │ │ Active 30d   │ │ Active 90d   │ │ Errors 24h   │
+│     12       │ │     48       │ │     91       │ │      3       │
+└──────────────┘ └──────────────┘ └──────────────┘ └──────────────┘
+Most Used Features (30d)              Unused Features (0 events in 30d)
+  food_entry_add (recents)   412 · 92%  • nutrition_label_ocr
+  food_search                205 · 78%  • csv_import
+  weight_log (health_conn)   144 · 65%  • shared_meal
+Recent Errors & Slow Spans ...
+```
+
+  - **Automatic retention pruning:** Opportunistically deletes `analytics_events` older than `DIANA_ANALYTICS_RETENTION_DAYS` (default `100` days so the 90-day window stays complete) and `diagnostics_spans` / `diagnostics_logs` older than `DIANA_DIAGNOSTICS_RETENTION_DAYS` (default `30` days), with a per-table row cap (default `100_000` rows) so local SQLite stays bounded.
 
 - **Mobile analytics & diagnostics engines (`apps/mobile`):**
   - **Privacy preferences store (`privacyStore.ts`):** Pure, Node-testable store backed by `AsyncStorage` (`diana.privacy.v1`) with two independent booleans:
@@ -99,7 +122,7 @@ apps/api (local SQLite / Turso via @libsql/client, same DB as syncDb)
 ### What it costs
 
 - **No new npm or native mobile dependencies.** Uses existing `@libsql/client` on the API and `AsyncStorage`, `fetch`, `AppState`, and `expo-crypto` on mobile.
-- **Modest local SQLite storage on `mini2`:** ~300–500 bytes per event/span/log; with a 30-day retention policy and 100k row cap, disk overhead stays under ~50 MB even with heavy daily use.
+- **Modest local SQLite storage on `mini2`:** ~300–500 bytes per event/span/log; with 100-day analytics retention, 30-day span/log retention, and a 100k row cap per table, disk overhead stays under ~50 MB even with heavy daily use.
 - **Small request volume on the local server:** Batched every 5–30 s during active use and on backgrounding, adding negligible load to `apps/api` and zero blocking on local-first food logging.
 
 ## Requirements
