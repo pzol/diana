@@ -20,3 +20,4 @@
 0206-api-and-mobile-ai-food-photo-recognition	AI food photo recognition via server Gemini gateway	[api, mobile, contracts, ai, gemini, camera, vision, food-log, credits, billing]	0206-api-and-mobile-ai-food-photo-recognition.md
 0207-api-diagnostics-recent-active-users	Show last 10 active users' emails on the internal diagnostics dashboard	[api, contracts, diagnostics, auth, privacy, sqlite]	0207-api-diagnostics-recent-active-users.md
 0208-api-backfill-extended-nutrients-and-resync	Server-side extended nutrient backfill and client resync stamping	[api, contracts, sync, nutri-score, sqlite, turso, migration]	0208-api-backfill-extended-nutrients-and-resync.md
+0209-api-and-mobile-active-users-and-install-id-fix	Separate active users from installs on diagnostics and fix install_id startup race	[api, mobile, contracts, diagnostics, analytics, auth, sqlite]	0209-api-and-mobile-active-users-and-install-id-fix.md
