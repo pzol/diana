@@ -1,5 +1,9 @@
 # Changelog
 
+## Build 44 — 2026-12-27
+
+- Reorganized **More & Settings** into a compact single-viewport hub with five dedicated subscreens (**Account & Server Sync**, **Weight & Health Connect**, **Appearance & Display**, **Polish Food Database**, and **Import, Export & Data**), removed **Seed Sample PL Days**, moved a unified **Goal Plan & Macros** screen (with week presets plus **Presets**, **By %**, and **Custom (g)** macro modes) behind Dashboard **Edit** / **Plan**, and added a live plan progress indicator (status badge, progress bar with expected-by-today marker, pace, and projected finish date) to the Dashboard Goal Plan card.
+
 ## Build 43 — 2026-12-27
 
 - Fixed Apple Health on iOS staying stuck disabled with "Weight read permission was not granted" when weight read access is already granted: HealthKit now probes readable samples, remembers completed authorization prompts, and surfaces real HealthKit errors instead of masking them as missing permissions.

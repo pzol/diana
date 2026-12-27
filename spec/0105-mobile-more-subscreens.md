@@ -1,7 +1,8 @@
 ---
 id: 0105-mobile-more-subscreens
 title: Organize More & Settings into a hub with dedicated subscreens
-status: built
+status: release
+build: 44
 created: 2026-12-27
 updated: 2026-12-27
 owner: pzol
