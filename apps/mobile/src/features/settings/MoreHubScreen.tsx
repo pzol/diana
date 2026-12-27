@@ -199,7 +199,14 @@ export function MoreHubScreen() {
   })();
 
   const foodDbSubtitle = (() => {
-    const onlinePart = state.onlineFoodDbEnabled ? "Open Food Facts on" : "Open Food Facts off";
+    const onlinePart =
+      state.onlineFoodDbEnabled && state.usOnlineFoodDbEnabled
+        ? "OFF PL & US on"
+        : state.onlineFoodDbEnabled
+          ? "OFF PL on"
+          : state.usOnlineFoodDbEnabled
+            ? "OFF US on"
+            : "Offline only";
     const customPart = state.customFoods.length > 0 ? ` · ${state.customFoods.length} custom` : "";
     return `On-device PL catalog · ${onlinePart}${customPart}`;
   })();
@@ -299,7 +306,7 @@ export function MoreHubScreen() {
           <Card style={st.groupCard}>
             <HubRow
               icon="search"
-              title="Polish Food Database"
+              title="Food Database"
               subtitle={foodDbSubtitle}
               onPress={() => router.push("/settings/food-database")}
             />

@@ -26,6 +26,8 @@ export function sourceBadgeLabel(
       return { label: "PL", tone: "primary" };
     case "openfoodfacts-pl":
       return { label: "OFF PL", tone: "carbs" };
+    case "openfoodfacts-us":
+      return { label: "OFF US", tone: "carbs" };
     case "custom":
       return { label: "Custom", tone: "warning" };
     case "quick-add":

@@ -154,6 +154,8 @@ function parsePersistedStateDefensively(rawJson: unknown): FoodLogState | null {
     showAllHours: typeof obj.showAllHours === "boolean" ? obj.showAllHours : base.showAllHours,
     onlineFoodDbEnabled:
       typeof obj.onlineFoodDbEnabled === "boolean" ? obj.onlineFoodDbEnabled : base.onlineFoodDbEnabled,
+    usOnlineFoodDbEnabled:
+      typeof obj.usOnlineFoodDbEnabled === "boolean" ? obj.usOnlineFoodDbEnabled : base.usOnlineFoodDbEnabled,
     nutriScoreSystem: parsedNutriScoreSystem.success ? parsedNutriScoreSystem.data : base.nutriScoreSystem,
     weightEntries: filterValidItems(obj.weightEntries, WeightEntrySchema),
     bodyFatEntries: filterValidItems(obj.bodyFatEntries, BodyFatEntrySchema),

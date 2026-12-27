@@ -1,15 +1,21 @@
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
 import {
+  OFF_BARCODE_FIELDS,
   buildOffBroadTokenQuery,
   buildOffSearchQuery,
+  dedupeOffHitsByCode,
   extractOffBrandOrStore,
   getBarcodeLookupCandidates,
   getOffFallbackBroadTokens,
+  isUsOffHit,
   mapOffProductToFoodItem,
   matchesOffProductQuery,
+  mergeUniqueFoods,
   rankOffHitsPolishFirst,
+  resolveOffProductRegion,
 } from "./offSearch";
+import { FoodSourceSchema } from "./schemas";
 
 describe("Open Food Facts multi-word + manufacturer/store search helpers", () => {
   it("builds AND clauses spanning product name, brands, and stores for multi-word queries", () => {
@@ -166,5 +172,127 @@ describe("Open Food Facts multi-word + manufacturer/store search helpers", () =>
     assert.ok(mapped);
     assert.equal(mapped.per100g.salt, 1.8);
     assert.equal(mapped.per100g.fiber, undefined);
+  });
+
+  it("accepts openfoodfacts-us in FoodSourceSchema", () => {
+    assert.equal(FoodSourceSchema.parse("openfoodfacts-us"), "openfoodfacts-us");
+    assert.equal(FoodSourceSchema.parse("openfoodfacts-pl"), "openfoodfacts-pl");
+  });
+
+  it("builds US-scoped search and broad token queries with countries filter", () => {
+    const base = buildOffSearchQuery("chobani greek");
+    assert.equal(buildOffSearchQuery("chobani greek", "us"), `${base} AND countries:"en:united-states"`);
+    assert.equal(buildOffSearchQuery("   ", "us"), "");
+    assert.equal(buildOffSearchQuery('""()', "us"), "");
+
+    assert.equal(buildOffBroadTokenQuery("chobani", "us"), '(chobani OR chobani~1) AND countries:"en:united-states"');
+    assert.equal(buildOffBroadTokenQuery("skyr", "us"), 'skyr AND countries:"en:united-states"');
+    assert.equal(buildOffBroadTokenQuery("  ", "us"), "");
+    assert.ok(OFF_BARCODE_FIELDS.includes("countries"));
+    assert.ok(OFF_BARCODE_FIELDS.includes("lang"));
+  });
+
+  it("detects US Open Food Facts hits and resolves region for US-only products", () => {
+    assert.equal(isUsOffHit({ countries: ["en:united-states"] }), true);
+    assert.equal(isUsOffHit({ countries: "United States, Canada" }), true);
+    assert.equal(isUsOffHit({ countries: "united-states" }), true);
+    assert.equal(isUsOffHit({ countries: ["US"] }), true);
+    assert.equal(isUsOffHit({ countries: ["en:us"] }), true);
+    assert.equal(isUsOffHit({ countries: ["en:australia"] }), false);
+    assert.equal(isUsOffHit({ countries: ["en:austria"] }), false);
+    assert.equal(isUsOffHit({ countries: ["en:poland"] }), false);
+    assert.equal(isUsOffHit({}), false);
+
+    assert.equal(resolveOffProductRegion({ countries: ["en:united-states"] }, true), "us");
+    assert.equal(resolveOffProductRegion({ countries: ["en:united-states"] }, false), "pl");
+    assert.equal(resolveOffProductRegion({ countries: ["en:united-states", "en:poland"] }, true), "pl");
+  });
+
+  it("deduplicates OFF hits by barcode and merges primary/secondary foods with optional secondary reserve", () => {
+    const deduped = dedupeOffHitsByCode([
+      { code: "1", product_name: "A" },
+      { code: "2", product_name: "B" },
+      { code: "2", product_name: "B dup" },
+    ]);
+    assert.equal(deduped.length, 2);
+
+    const makeItem = (id: string, barcode: string, source: "openfoodfacts-pl" | "openfoodfacts-us") => ({
+      id,
+      name: `Item ${id}`,
+      barcode,
+      source,
+      per100g: { kcal: 100, protein: 10, fat: 2, carbs: 10 },
+      servings: [{ id: "g", label: "g", grams: 1 }],
+      defaultServingId: "g",
+      defaultAmount: 100,
+    });
+
+    const primary = [
+      makeItem("off-1", "012345678905", "openfoodfacts-pl"),
+      makeItem("off-2", "5900000000002", "openfoodfacts-pl"),
+      makeItem("off-3", "5900000000003", "openfoodfacts-pl"),
+    ];
+    const secondary = [
+      makeItem("off-012345678905", "0012345678905", "openfoodfacts-us"), // UPC/EAN dup of off-1
+      makeItem("off-us-1", "0894700010045", "openfoodfacts-us"),
+      makeItem("off-us-2", "0894700010046", "openfoodfacts-us"),
+    ];
+
+    const merged = mergeUniqueFoods(primary, secondary, 3, { secondaryReserve: 1 });
+    assert.deepEqual(
+      merged.map((i) => i.id),
+      ["off-1", "off-2", "off-us-1"],
+    );
+
+    // When secondary has no unique items, primary gets the full limit
+    const mergedNoUs = mergeUniqueFoods(primary, [], 3, { secondaryReserve: 1 });
+    assert.deepEqual(
+      mergedNoUs.map((i) => i.id),
+      ["off-1", "off-2", "off-3"],
+    );
+  });
+
+  it("maps US OFF products with English name preference, openfoodfacts-us source, and English serving label", () => {
+    const mapped = mapOffProductToFoodItem(
+      {
+        code: "0894700010045",
+        product_name: "Chobani Non-Fat Greek Yogurt",
+        product_name_pl: "Jogurt grecki Chobani",
+        brands: "Chobani",
+        serving_quantity: 150,
+        nutriments: {
+          "energy-kcal_100g": 59,
+          proteins_100g: 10,
+          fat_100g: 0,
+          carbohydrates_100g: 3.6,
+        },
+      },
+      "us",
+    );
+    assert.ok(mapped);
+    assert.equal(mapped.id, "off-0894700010045");
+    assert.equal(mapped.name, "Chobani Non-Fat Greek Yogurt");
+    assert.equal(mapped.source, "openfoodfacts-us");
+    assert.equal(mapped.defaultServingId, "serving");
+    assert.equal(mapped.defaultAmount, 1);
+    assert.deepEqual(mapped.servings, [
+      { id: "g", label: "g", grams: 1 },
+      { id: "serving", label: "serving (150 g)", grams: 150 },
+    ]);
+
+    // Falls back to product_name_pl if English product_name is absent
+    const fallbackName = mapOffProductToFoodItem(
+      {
+        code: "0894700010046",
+        product_name_pl: "Jogurt grecki",
+        nutriments: { "energy-kcal_100g": 60 },
+      },
+      "us",
+    );
+    assert.ok(fallbackName);
+    assert.equal(fallbackName.name, "Jogurt grecki");
+    assert.equal(fallbackName.source, "openfoodfacts-us");
+    assert.equal(fallbackName.defaultServingId, "g");
+    assert.equal(fallbackName.defaultAmount, 100);
   });
 });

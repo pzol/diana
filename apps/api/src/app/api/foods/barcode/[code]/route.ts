@@ -34,11 +34,14 @@ export async function GET(request: Request, context: { params: Promise<{ code: s
     return rateLimitedResponse(rl.retryAfterSec, request);
   }
 
+  const { searchParams } = new URL(request.url);
+  const includePl = searchParams.get("pl") !== "0";
+  const includeUs = searchParams.get("us") === "1";
   const { code } = await context.params;
-  const result = await lookupPolishBarcode(code);
+  const result = await lookupPolishBarcode(code, { includePl, includeUs });
   const validated = BarcodeLookupResponseSchema.parse(result);
 
-  if (validated.item === null && validated.remoteStatus === "ok") {
+  if (validated.item === null && validated.remoteStatus === "ok" && includePl) {
     schedulePostResponse(async () => {
       await recordUnrecognisedBarcode(getDefaultSyncDb().client, validated.barcode);
     });

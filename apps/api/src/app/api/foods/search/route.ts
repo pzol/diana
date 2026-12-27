@@ -19,8 +19,10 @@ export async function GET(request: Request) {
   const query = searchParams.get("q") ?? "";
   const rawLimit = Number(searchParams.get("limit") ?? "25");
   const limit = Number.isFinite(rawLimit) ? rawLimit : 25;
+  const includePl = searchParams.get("pl") !== "0";
+  const includeUs = searchParams.get("us") === "1";
 
-  const result = await searchPolishFoods(query, { limit });
+  const result = await searchPolishFoods(query, { limit, includePl, includeUs });
   const validated = FoodSearchResponseSchema.parse(result);
   const response = jsonWithCors(validated, 200, request);
   response.headers.set("Cache-Control", validated.sources.remoteStatus === "ok" ? OK_CACHE_CONTROL : "no-store");

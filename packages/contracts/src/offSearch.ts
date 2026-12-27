@@ -5,6 +5,12 @@ import type { FoodItem, ServingOption } from "./schemas";
 export const OFF_SEARCH_FIELDS =
   "code,product_name,product_name_pl,brands,stores,countries,lang,nutriments,serving_size,serving_quantity";
 
+export const OFF_BARCODE_FIELDS = OFF_SEARCH_FIELDS;
+
+export type OffRegion = "pl" | "us";
+
+const OFF_US_COUNTRY_CLAUSE = 'countries:"en:united-states"';
+
 export type OffNutriments = {
   "energy-kcal_100g"?: unknown;
   "energy-kcal"?: unknown;
@@ -84,7 +90,7 @@ function uniqueStrings(values: ReadonlyArray<string>): string[] {
  * - "twaróg Piątnica" -> matches Twaróg products with brand Piątnica
  * - "ciabatta lidl"   -> matches Ciabatta products sold at Lidl or Lidl brand
  */
-export function buildOffSearchQuery(rawQuery: string): string {
+export function buildOffSearchQuery(rawQuery: string, region: OffRegion = "pl"): string {
   const tokens = splitOffSearchTokens(rawQuery);
   if (tokens.length === 0) return "";
 
@@ -110,7 +116,8 @@ export function buildOffSearchQuery(rawQuery: string): string {
     return `(${parts.join(" OR ")})`;
   });
 
-  return clauses.join(" AND ");
+  const base = clauses.join(" AND ");
+  return region === "us" ? `${base} AND ${OFF_US_COUNTRY_CLAUSE}` : base;
 }
 
 /**
@@ -119,7 +126,7 @@ export function buildOffSearchQuery(rawQuery: string): string {
  * by the user (e.g., "twarog piatnica" -> fetches fuzzy "twarog~1" candidates
  * and filters diacritic-insensitively client-side).
  */
-export function buildOffBroadTokenQuery(token: string): string {
+export function buildOffBroadTokenQuery(token: string, region: OffRegion = "pl"): string {
   const clean = sanitizeOffToken(token);
   if (!clean) return "";
   const lower = clean.toLowerCase();
@@ -128,7 +135,9 @@ export function buildOffBroadTokenQuery(token: string): string {
   if (ascii.length >= 5) {
     parts.push(`${ascii}~1`);
   }
-  return parts.length === 1 ? (parts[0] ?? "") : `(${parts.join(" OR ")})`;
+  const base = parts.length === 1 ? (parts[0] ?? "") : `(${parts.join(" OR ")})`;
+  if (!base) return "";
+  return region === "us" ? `${base} AND ${OFF_US_COUNTRY_CLAUSE}` : base;
 }
 
 function collectStringList(raw: unknown): string[] {
@@ -200,7 +209,18 @@ export function isPolishOffHit(hit: OffSearchHitLike): boolean {
   return countries.some((c) => c.includes("poland") || c === "pl");
 }
 
-export function rankOffHitsPolishFirst<T extends OffSearchHitLike>(hits: ReadonlyArray<T>): T[] {
+export function isUsOffHit(hit: OffSearchHitLike): boolean {
+  const countries = collectStringList(hit.countries).map((c) => c.toLowerCase());
+  return countries.some(
+    (c) => c === "us" || c === "en:us" || c.includes("united-states") || c.includes("united states"),
+  );
+}
+
+export function resolveOffProductRegion(hit: OffSearchHitLike, usEnabled: boolean): OffRegion {
+  return usEnabled && isUsOffHit(hit) && !isPolishOffHit(hit) ? "us" : "pl";
+}
+
+export function dedupeOffHitsByCode<T extends OffSearchHitLike>(hits: ReadonlyArray<T>): T[] {
   const seen = new Set<string>();
   const unique: T[] = [];
   for (const hit of hits) {
@@ -211,7 +231,75 @@ export function rankOffHitsPolishFirst<T extends OffSearchHitLike>(hits: Readonl
     }
     unique.push(hit);
   }
-  return unique.sort((a, b) => Number(isPolishOffHit(b)) - Number(isPolishOffHit(a)));
+  return unique;
+}
+
+export function rankOffHitsPolishFirst<T extends OffSearchHitLike>(hits: ReadonlyArray<T>): T[] {
+  return dedupeOffHitsByCode(hits).sort((a, b) => Number(isPolishOffHit(b)) - Number(isPolishOffHit(a)));
+}
+
+/**
+ * Merges two prioritized lists of `FoodItem`s up to `limit`, deduplicating by ID,
+ * normalized barcode/UPC-EAN candidates, and optionally `name|brand`.
+ * When `secondaryReserve` > 0 and `secondary` contains unique items, reserves up to
+ * that many slots for `secondary` so `primary` cannot crowd out all secondary results.
+ */
+export function mergeUniqueFoods(
+  primary: ReadonlyArray<FoodItem>,
+  secondary: ReadonlyArray<FoodItem>,
+  limit: number,
+  options?: { matchByNameBrand?: boolean; secondaryReserve?: number },
+): FoodItem[] {
+  if (limit <= 0) return [];
+  const matchByNameBrand = options?.matchByNameBrand ?? false;
+  const seenIds = new Set<string>();
+  const seenBarcodes = new Set<string>();
+  const seenNameBrands = new Set<string>();
+
+  const hasSeen = (item: FoodItem): boolean => {
+    if (seenIds.has(item.id)) return true;
+    if (item.barcode) {
+      for (const candidate of getBarcodeLookupCandidates(item.barcode)) {
+        if (seenBarcodes.has(candidate)) return true;
+      }
+    }
+    if (matchByNameBrand) {
+      const nb = `${item.name.toLowerCase()}|${(item.brand ?? "").toLowerCase()}`;
+      if (seenNameBrands.has(nb)) return true;
+    }
+    return false;
+  };
+
+  const markSeen = (item: FoodItem): void => {
+    seenIds.add(item.id);
+    if (item.barcode) {
+      for (const candidate of getBarcodeLookupCandidates(item.barcode)) {
+        seenBarcodes.add(candidate);
+      }
+    }
+    if (matchByNameBrand) {
+      seenNameBrands.add(`${item.name.toLowerCase()}|${(item.brand ?? "").toLowerCase()}`);
+    }
+  };
+
+  const uniquePrimary: FoodItem[] = [];
+  for (const item of primary) {
+    if (hasSeen(item)) continue;
+    markSeen(item);
+    uniquePrimary.push(item);
+  }
+
+  const uniqueSecondary: FoodItem[] = [];
+  for (const item of secondary) {
+    if (hasSeen(item)) continue;
+    markSeen(item);
+    uniqueSecondary.push(item);
+  }
+
+  const reserve = Math.max(0, Math.min(options?.secondaryReserve ?? 0, uniqueSecondary.length, limit));
+  const primaryCap = Math.min(uniquePrimary.length, limit - reserve);
+  const secondaryCap = Math.min(uniqueSecondary.length, limit - primaryCap);
+  return [...uniquePrimary.slice(0, primaryCap), ...uniqueSecondary.slice(0, secondaryCap)];
 }
 
 /**
@@ -265,11 +353,10 @@ function parseOffServingQuantity(product: OffProduct): number | null {
   return null;
 }
 
-export function mapOffProductToFoodItem(product: OffProduct): FoodItem | null {
-  const rawName =
-    (typeof product.product_name_pl === "string" && product.product_name_pl.trim()) ||
-    (typeof product.product_name === "string" && product.product_name.trim()) ||
-    "";
+export function mapOffProductToFoodItem(product: OffProduct, region: OffRegion = "pl"): FoodItem | null {
+  const namePl = typeof product.product_name_pl === "string" ? product.product_name_pl.trim() : "";
+  const nameDefault = typeof product.product_name === "string" ? product.product_name.trim() : "";
+  const rawName = region === "us" ? nameDefault || namePl : namePl || nameDefault;
   if (!rawName) return null;
 
   const nutriments = product.nutriments ?? {};
@@ -291,10 +378,15 @@ export function mapOffProductToFoodItem(product: OffProduct): FoodItem | null {
   const code = typeof product.code === "string" && product.code.trim() ? product.code.trim() : undefined;
   const brand = extractOffBrandOrStore(product.brands, product.stores, rawName);
 
+  const servingId = region === "us" ? "serving" : "porcja";
   const servings: ServingOption[] = [{ id: "g", label: "g", grams: 1 }];
   const servingQty = parseOffServingQuantity(product);
   if (servingQty) {
-    servings.push({ id: "porcja", label: `porcja (${servingQty} g)`, grams: servingQty });
+    servings.push({
+      id: servingId,
+      label: region === "us" ? `serving (${servingQty} g)` : `porcja (${servingQty} g)`,
+      grams: servingQty,
+    });
   }
 
   return {
@@ -302,7 +394,7 @@ export function mapOffProductToFoodItem(product: OffProduct): FoodItem | null {
     name: rawName,
     ...(brand ? { brand } : {}),
     ...(code ? { barcode: code } : {}),
-    source: "openfoodfacts-pl",
+    source: region === "us" ? "openfoodfacts-us" : "openfoodfacts-pl",
     per100g: {
       kcal: roundKcal(kcal),
       protein: roundMacro(protein),
@@ -314,7 +406,7 @@ export function mapOffProductToFoodItem(product: OffProduct): FoodItem | null {
       ...(salt !== null ? { salt: roundSalt(salt) } : {}),
     },
     servings,
-    defaultServingId: servingQty ? "porcja" : "g",
+    defaultServingId: servingQty ? servingId : "g",
     defaultAmount: servingQty ? 1 : 100,
   };
 }

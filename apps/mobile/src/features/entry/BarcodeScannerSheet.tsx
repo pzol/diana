@@ -318,6 +318,8 @@ function WebCameraScanner({
 type BarcodeScannerSheetProps = {
   visible: boolean;
   customFoods?: readonly FoodItem[];
+  onlineFoodDbEnabled?: boolean;
+  usOnlineFoodDbEnabled?: boolean;
   onClose: () => void;
   onFoodFound: (food: FoodItem, servingId?: string, amount?: number) => void;
   onScanNutritionLabel?: (barcode?: string) => void;
@@ -331,6 +333,8 @@ export function BarcodeScannerSheet(props: BarcodeScannerSheetProps) {
 function BarcodeScannerSheetContent({
   visible,
   customFoods,
+  onlineFoodDbEnabled = true,
+  usOnlineFoodDbEnabled = false,
   onClose,
   onFoodFound,
   onScanNutritionLabel,
@@ -374,7 +378,11 @@ function BarcodeScannerSheetContent({
     setLookupState({ kind: "loading", code: clean });
 
     try {
-      const res = await lookupBarcodePolish(clean, { customFoods });
+      const res = await lookupBarcodePolish(clean, {
+        customFoods,
+        onlineEnabled: onlineFoodDbEnabled,
+        usEnabled: usOnlineFoodDbEnabled,
+      });
       if (lookupSeqRef.current !== seq) return;
       if (res.item) {
         track("barcode_scan", { result: "hit" });
@@ -396,7 +404,7 @@ function BarcodeScannerSheetContent({
           code: clean,
           message:
             res.status === "degraded"
-              ? "Could not reach Polish food database right now."
+              ? "Could not reach food database right now."
               : `No product found for barcode ${clean}.`,
         });
       }
@@ -407,7 +415,7 @@ function BarcodeScannerSheetContent({
       setLookupState({
         kind: "not-found",
         code: clean,
-        message: "Could not reach Polish food database right now.",
+        message: "Could not reach food database right now.",
       });
     }
   };
@@ -433,7 +441,15 @@ function BarcodeScannerSheetContent({
       variant="full"
       onClose={onClose}
       title="Scan Barcode"
-      subtitle="Polish SQLite DB + Open Food Facts Poland"
+      subtitle={
+        onlineFoodDbEnabled && usOnlineFoodDbEnabled
+          ? "Polish SQLite DB + Open Food Facts PL & US"
+          : onlineFoodDbEnabled
+            ? "Polish SQLite DB + Open Food Facts Poland"
+            : usOnlineFoodDbEnabled
+              ? "Polish SQLite DB + Open Food Facts US"
+              : "On-Device Polish SQLite DB (Offline)"
+      }
       headerRight={
         Platform.OS !== "web" && permission?.granted ? (
           <Button
@@ -493,7 +509,7 @@ function BarcodeScannerSheetContent({
                 Camera Access Required
               </Text>
               <Text variant="small" color="textMuted" align="center">
-                Allow camera access to scan Polish product EAN barcodes directly into your meal.
+                Allow camera access to scan product EAN barcodes directly into your meal.
               </Text>
               <Button title="Allow Camera" icon="check" onPress={() => void requestPermission()} />
             </View>

@@ -1,22 +1,27 @@
 import type { Client } from "@libsql/client";
 import {
+  OFF_BARCODE_FIELDS,
   OFF_SEARCH_FIELDS,
   POLISH_FOOD_STAPLES,
   buildOffBroadTokenQuery,
   buildOffSearchQuery,
   dedupeAgainstCurated,
+  dedupeOffHitsByCode,
   getBarcodeLookupCandidates,
   getOffFallbackBroadTokens,
   mapOffProductToFoodItem,
   matchesOffProductQuery,
   mergeCuratedWithStaples,
+  mergeUniqueFoods,
   rankOffHitsPolishFirst,
+  resolveOffProductRegion,
   searchFoodsLocally,
   splitOffSearchTokens,
   type BarcodeLookupResponse,
   type FoodItem,
   type FoodSearchResponse,
   type OffProduct,
+  type OffRegion,
 } from "@diana/contracts";
 import { loadActiveCuratedFoodsCached } from "./curatedFoodsDb";
 import { lookupSqliteBarcode, searchSqliteFoods } from "./sqliteFoods";
@@ -25,6 +30,7 @@ import { getDefaultSyncDb } from "./syncDb";
 export { mapOffProductToFoodItem };
 
 const OFF_PL_BASE = "https://pl.openfoodfacts.org";
+const OFF_US_BASE = "https://us.openfoodfacts.org";
 const OFF_SEARCH_BASE = "https://search.openfoodfacts.org/search";
 const USER_AGENT = "DianaCalorieTracker/1.0 (Polish food search BFF)";
 const DEFAULT_TIMEOUT_MS = 4000;
@@ -33,16 +39,17 @@ const BARCODE_CACHE_TTL_MS = 30 * 60 * 1000;
 const MAX_CACHE_ENTRIES = 250;
 
 type CacheEntry<T> = { value: T; expiresAt: number };
+type RemoteBarcodeResult = { product: OffProduct | null; remoteStatus: "ok" | "degraded" };
 
-const searchCache = new Map<string, CacheEntry<FoodItem[]>>();
-const barcodeCache = new Map<string, CacheEntry<FoodItem | null>>();
+const searchCache = new Map<string, CacheEntry<OffProduct[]>>();
+const barcodeCache = new Map<string, CacheEntry<OffProduct | null>>();
 
 type FetchLike = typeof fetch;
 type InflightEntry<T> = { promise: Promise<T>; fetchImpl: FetchLike; timeoutMs: number };
 
 // A null search result means the upstream request failed (degraded).
-const inflightSearches = new Map<string, InflightEntry<FoodItem[] | null>>();
-const inflightBarcodes = new Map<string, InflightEntry<BarcodeLookupResponse>>();
+const inflightSearches = new Map<string, InflightEntry<OffProduct[] | null>>();
+const inflightBarcodes = new Map<string, InflightEntry<RemoteBarcodeResult>>();
 
 /** Joins an identical upstream request that is already running, or starts and registers a new one. */
 function coalesce<T>(
@@ -88,22 +95,32 @@ export function clearFoodCaches(): void {
   inflightBarcodes.clear();
 }
 
-function buildOkSearchResponse(
+function buildSearchResponse(
   query: string,
   localHits: ReadonlyArray<FoodItem>,
-  remoteHits: ReadonlyArray<FoodItem>,
+  plHits: ReadonlyArray<FoodItem>,
+  usHits: ReadonlyArray<FoodItem>,
   curatedHits: ReadonlyArray<FoodItem>,
   limit: number,
+  remoteStatus: FoodSearchResponse["sources"]["remoteStatus"],
+  includePl: boolean,
+  includeUs: boolean,
 ): FoodSearchResponse {
-  const dedupedRemote = dedupeAgainstCurated(remoteHits, curatedHits);
-  const merged = mergeUniqueFoods(localHits, dedupedRemote, limit);
+  const dedupedPl = dedupeAgainstCurated(plHits, curatedHits);
+  const primary = mergeUniqueFoods(localHits, dedupedPl, limit, { matchByNameBrand: true });
+  const merged = includeUs
+    ? mergeUniqueFoods(primary, dedupeAgainstCurated(usHits, curatedHits), limit, {
+        matchByNameBrand: true,
+        secondaryReserve: includePl ? Math.min(5, Math.floor(limit / 3)) : limit,
+      })
+    : primary;
   return {
     query,
     items: merged,
     sources: {
       localCount: localHits.length,
       remoteCount: Math.max(0, merged.length - localHits.length),
-      remoteStatus: "ok",
+      remoteStatus,
     },
   };
 }
@@ -128,6 +145,8 @@ export async function searchPolishFoods(
     skipSqlite?: boolean;
     curatedClient?: Client;
     skipCurated?: boolean;
+    includePl?: boolean;
+    includeUs?: boolean;
   },
 ): Promise<FoodSearchResponse> {
   const trimmed = query.trim();
@@ -135,12 +154,14 @@ export async function searchPolishFoods(
   const now = options?.now ?? Date.now();
   const fetchImpl = options?.fetchImpl ?? fetch;
   const timeoutMs = options?.timeoutMs ?? DEFAULT_TIMEOUT_MS;
+  const includePl = options?.includePl ?? true;
+  const includeUs = options?.includeUs ?? false;
 
   const curatedClient = resolveCuratedClient(options);
   const activeOverlay = curatedClient ? await loadActiveCuratedFoodsCached(curatedClient) : [];
   const mergedCatalog = mergeCuratedWithStaples(activeOverlay, POLISH_FOOD_STAPLES);
   const localHits = searchFoodsLocally(mergedCatalog, trimmed, limit);
-  if (trimmed.length < 2) {
+  if (trimmed.length < 2 || (!includePl && !includeUs)) {
     return {
       query: trimmed,
       items: localHits.slice(0, limit),
@@ -150,44 +171,82 @@ export async function searchPolishFoods(
 
   // Primary source: local SQLite FTS5 mirror imported from Open Food Facts Poland.
   // If SQLite returns 0 hits (e.g. retailer/store query like "ciabatta lidl"), fall through to Search-a-licious.
-  if (!options?.skipSqlite && !options?.fetchImpl) {
+  let sqliteHits: FoodItem[] | null = null;
+  if (includePl && !options?.skipSqlite && !options?.fetchImpl) {
     const sqliteRes = searchSqliteFoods(trimmed, limit);
     if (sqliteRes.available && sqliteRes.items.length > 0) {
-      return buildOkSearchResponse(trimmed, localHits, sqliteRes.items, activeOverlay, limit);
+      if (!includeUs) {
+        return buildSearchResponse(trimmed, localHits, sqliteRes.items, [], activeOverlay, limit, "ok", true, false);
+      }
+      sqliteHits = sqliteRes.items;
     }
   }
 
-  const cacheKey = trimmed.toLowerCase();
-  const cached = getCached(searchCache, cacheKey, now);
-  if (cached !== undefined) {
-    return buildOkSearchResponse(trimmed, localHits, cached, activeOverlay, limit);
+  const fetchRegion = (region: OffRegion): Promise<OffProduct[] | null> => {
+    const cacheKey = `${region}:${trimmed.toLowerCase()}`;
+    const cached = getCached(searchCache, cacheKey, now);
+    if (cached !== undefined) return Promise.resolve(cached);
+
+    const fetchRemote = () => fetchRemoteFoods(trimmed, region, { limit, fetchImpl, timeoutMs, now });
+    // Like the cache, the key ignores `limit`; each caller merges and truncates its own response below.
+    // An injected clock bypasses sharing, because the first caller's `now` would decide the cache expiry.
+    return options?.now === undefined
+      ? coalesce(inflightSearches, cacheKey, fetchImpl, timeoutMs, fetchRemote)
+      : fetchRemote();
+  };
+
+  const [plRaw, usRaw] = await Promise.all([
+    includePl && sqliteHits === null ? fetchRegion("pl") : Promise.resolve<OffProduct[] | null>([]),
+    includeUs ? fetchRegion("us") : Promise.resolve<OffProduct[] | null>([]),
+  ]);
+
+  const degraded = (includePl && sqliteHits === null && plRaw === null) || (includeUs && usRaw === null);
+  const remoteStatus: FoodSearchResponse["sources"]["remoteStatus"] = degraded ? "degraded" : "ok";
+
+  const plItems: FoodItem[] = sqliteHits !== null ? [...sqliteHits] : [];
+  const usItems: FoodItem[] = [];
+
+  if (plRaw !== null) {
+    for (const hit of plRaw) {
+      const region = resolveOffProductRegion(hit, includeUs);
+      const mapped = mapOffProductToFoodItem(hit, region);
+      if (!mapped) continue;
+      if (region === "us") {
+        usItems.push(mapped);
+      } else {
+        plItems.push(mapped);
+      }
+    }
   }
 
-  const fetchRemote = () => fetchRemoteFoods(trimmed, { limit, fetchImpl, timeoutMs, now });
-  // Like the cache, the key ignores `limit`; each caller merges and truncates its own response below.
-  // An injected clock bypasses sharing, because the first caller's `now` would decide the cache expiry.
-  const remoteItems =
-    options?.now === undefined
-      ? await coalesce(inflightSearches, cacheKey, fetchImpl, timeoutMs, fetchRemote)
-      : await fetchRemote();
-  if (remoteItems === null) {
-    return {
-      query: trimmed,
-      items: localHits.slice(0, limit),
-      sources: { localCount: localHits.length, remoteCount: 0, remoteStatus: "degraded" },
-    };
+  if (usRaw !== null) {
+    for (const hit of usRaw) {
+      const mapped = mapOffProductToFoodItem(hit, "us");
+      if (mapped) usItems.push(mapped);
+    }
   }
 
-  return buildOkSearchResponse(trimmed, localHits, remoteItems, activeOverlay, limit);
+  return buildSearchResponse(
+    trimmed,
+    localHits,
+    plItems,
+    usItems,
+    activeOverlay,
+    limit,
+    remoteStatus,
+    includePl,
+    includeUs,
+  );
 }
 
 type RemoteRequest = { fetchImpl: FetchLike; timeoutMs: number; now: number };
 
-/** Fetches and caches Search-a-licious hits; returns null when the upstream request fails. */
+/** Fetches and caches raw Search-a-licious hits; returns null when the upstream request fails. */
 async function fetchRemoteFoods(
   trimmed: string,
+  region: OffRegion,
   { limit, fetchImpl, timeoutMs, now }: RemoteRequest & { limit: number },
-): Promise<FoodItem[] | null> {
+): Promise<OffProduct[] | null> {
   const controller = new AbortController();
   const timer = setTimeout(() => controller.abort(), timeoutMs);
   const fetchOffHits = async (luceneQuery: string, pageSize: number): Promise<OffProduct[] | null> => {
@@ -207,7 +266,7 @@ async function fetchRemoteFoods(
 
   try {
     const tokens = splitOffSearchTokens(trimmed);
-    const luceneQuery = buildOffSearchQuery(trimmed);
+    const luceneQuery = buildOffSearchQuery(trimmed, region);
     const primaryHits = luceneQuery ? await fetchOffHits(luceneQuery, Math.min(25, Math.max(limit, 20))) : [];
     if (primaryHits === null) {
       return null;
@@ -216,7 +275,7 @@ async function fetchRemoteFoods(
     const collected: OffProduct[] = [...primaryHits];
     if (collected.length < 5) {
       for (const tok of getOffFallbackBroadTokens(tokens)) {
-        const broadQuery = buildOffBroadTokenQuery(tok);
+        const broadQuery = buildOffBroadTokenQuery(tok, region);
         if (!broadQuery) continue;
         try {
           const broadHits = await fetchOffHits(broadQuery, 60);
@@ -234,11 +293,9 @@ async function fetchRemoteFoods(
       }
     }
 
-    const remoteItems = rankOffHitsPolishFirst(collected)
-      .map(mapOffProductToFoodItem)
-      .filter((item): item is FoodItem => item !== null);
-    setCached(searchCache, trimmed.toLowerCase(), remoteItems, SEARCH_CACHE_TTL_MS, now);
-    return remoteItems;
+    const ranked = region === "us" ? dedupeOffHitsByCode(collected) : rankOffHitsPolishFirst(collected);
+    setCached(searchCache, `${region}:${trimmed.toLowerCase()}`, ranked, SEARCH_CACHE_TTL_MS, now);
+    return ranked;
   } catch {
     return null;
   } finally {
@@ -255,12 +312,17 @@ export async function lookupPolishBarcode(
     skipSqlite?: boolean;
     curatedClient?: Client;
     skipCurated?: boolean;
+    includePl?: boolean;
+    includeUs?: boolean;
   },
 ): Promise<BarcodeLookupResponse> {
   const cleanCode = barcode.replace(/\D/g, "");
   if (cleanCode.length < 4) {
     return { barcode: cleanCode || barcode, item: null, remoteStatus: "skipped" };
   }
+
+  const includePl = options?.includePl ?? true;
+  const includeUs = options?.includeUs ?? false;
 
   // Highest precedence: Diana curated SQL overlay (cached in-process with short timeout).
   const curatedClient = resolveCuratedClient(options);
@@ -277,8 +339,12 @@ export async function lookupPolishBarcode(
     }
   }
 
+  if (!includePl && !includeUs) {
+    return { barcode: cleanCode, item: null, remoteStatus: "skipped" };
+  }
+
   // Primary source: exact EAN index lookup in local SQLite.
-  if (!options?.skipSqlite && !options?.fetchImpl) {
+  if (includePl && !options?.skipSqlite && !options?.fetchImpl) {
     const sqliteRes = lookupSqliteBarcode(cleanCode);
     if (sqliteRes.available && sqliteRes.item) {
       return { barcode: cleanCode, item: sqliteRes.item, remoteStatus: "ok" };
@@ -289,59 +355,87 @@ export async function lookupPolishBarcode(
   const fetchImpl = options?.fetchImpl ?? fetch;
   const timeoutMs = options?.timeoutMs ?? DEFAULT_TIMEOUT_MS;
 
-  const cached = getCached(barcodeCache, cleanCode, now);
-  if (cached !== undefined) {
-    return { barcode: cleanCode, item: cached, remoteStatus: "ok" };
+  const lookupRegion = (region: OffRegion): Promise<RemoteBarcodeResult> => {
+    const cacheKey = `${region}:${cleanCode}`;
+    const cached = getCached(barcodeCache, cacheKey, now);
+    if (cached !== undefined) {
+      return Promise.resolve({ product: cached, remoteStatus: "ok" });
+    }
+    const fetchRemote = () => fetchRemoteBarcode(cleanCode, region, { fetchImpl, timeoutMs, now });
+    return options?.now === undefined
+      ? coalesce(inflightBarcodes, cacheKey, fetchImpl, timeoutMs, fetchRemote)
+      : fetchRemote();
+  };
+
+  let plDegraded = false;
+  if (includePl) {
+    const plRes = await lookupRegion("pl");
+    if (plRes.product !== null) {
+      const region = resolveOffProductRegion(plRes.product, includeUs);
+      const item = mapOffProductToFoodItem(plRes.product, region);
+      if (item !== null) {
+        return { barcode: cleanCode, item, remoteStatus: "ok" };
+      }
+    }
+    plDegraded = plRes.remoteStatus === "degraded";
+    if (!includeUs) {
+      return { barcode: cleanCode, item: null, remoteStatus: plRes.remoteStatus };
+    }
   }
 
-  const fetchRemote = () => fetchRemoteBarcode(cleanCode, { fetchImpl, timeoutMs, now });
-  return options?.now === undefined
-    ? coalesce(inflightBarcodes, cleanCode, fetchImpl, timeoutMs, fetchRemote)
-    : fetchRemote();
+  const usRes = await lookupRegion("us");
+  if (usRes.product !== null) {
+    const item = mapOffProductToFoodItem(usRes.product, "us");
+    if (item !== null) {
+      return { barcode: cleanCode, item, remoteStatus: "ok" };
+    }
+  }
+
+  return {
+    barcode: cleanCode,
+    item: null,
+    remoteStatus: plDegraded || usRes.remoteStatus === "degraded" ? "degraded" : "ok",
+  };
 }
 
 async function fetchRemoteBarcode(
   cleanCode: string,
+  region: OffRegion,
   { fetchImpl, timeoutMs, now }: RemoteRequest,
-): Promise<BarcodeLookupResponse> {
+): Promise<RemoteBarcodeResult> {
   const controller = new AbortController();
   const timer = setTimeout(() => controller.abort(), timeoutMs);
+  const baseUrl = region === "us" ? OFF_US_BASE : OFF_PL_BASE;
+  const candidates = region === "us" ? getBarcodeLookupCandidates(cleanCode) : [cleanCode];
+  const cacheKey = `${region}:${cleanCode}`;
+
   try {
-    const fields = "code,product_name,product_name_pl,brands,stores,nutriments,serving_size,serving_quantity";
-    const res = await fetchImpl(
-      `${OFF_PL_BASE}/api/v2/product/${encodeURIComponent(cleanCode)}.json?fields=${fields}`,
-      {
-        headers: { "User-Agent": USER_AGENT, Accept: "application/json" },
-        signal: controller.signal,
-      },
-    );
-    if (res.status === 404) {
-      setCached(barcodeCache, cleanCode, null, BARCODE_CACHE_TTL_MS, now);
-      return { barcode: cleanCode, item: null, remoteStatus: "ok" };
+    for (const candidate of candidates) {
+      const res = await fetchImpl(
+        `${baseUrl}/api/v2/product/${encodeURIComponent(candidate)}.json?fields=${OFF_BARCODE_FIELDS}`,
+        {
+          headers: { "User-Agent": USER_AGENT, Accept: "application/json" },
+          signal: controller.signal,
+        },
+      );
+      if (res.status === 404) {
+        continue;
+      }
+      if (!res.ok) {
+        return { product: null, remoteStatus: "degraded" };
+      }
+      const payload = (await res.json()) as { status?: number; product?: OffProduct };
+      if (payload.status === 1 && payload.product) {
+        setCached(barcodeCache, cacheKey, payload.product, BARCODE_CACHE_TTL_MS, now);
+        return { product: payload.product, remoteStatus: "ok" };
+      }
     }
-    if (!res.ok) {
-      return { barcode: cleanCode, item: null, remoteStatus: "degraded" };
-    }
-    const payload = (await res.json()) as { status?: number; product?: OffProduct };
-    const item = payload.status === 1 && payload.product ? mapOffProductToFoodItem(payload.product) : null;
-    setCached(barcodeCache, cleanCode, item, BARCODE_CACHE_TTL_MS, now);
-    return { barcode: cleanCode, item, remoteStatus: "ok" };
+
+    setCached(barcodeCache, cacheKey, null, BARCODE_CACHE_TTL_MS, now);
+    return { product: null, remoteStatus: "ok" };
   } catch {
-    return { barcode: cleanCode, item: null, remoteStatus: "degraded" };
+    return { product: null, remoteStatus: "degraded" };
   } finally {
     clearTimeout(timer);
   }
-}
-
-function mergeUniqueFoods(local: ReadonlyArray<FoodItem>, remote: ReadonlyArray<FoodItem>, limit: number): FoodItem[] {
-  const seen = new Set<string>();
-  const merged: FoodItem[] = [];
-  for (const item of [...local, ...remote]) {
-    const key = `${item.name.toLowerCase()}|${(item.brand ?? "").toLowerCase()}`;
-    if (seen.has(key)) continue;
-    seen.add(key);
-    merged.push(item);
-    if (merged.length >= limit) break;
-  }
-  return merged;
 }

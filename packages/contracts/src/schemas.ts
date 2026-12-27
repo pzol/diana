@@ -6,7 +6,13 @@ export type DateKey = z.infer<typeof DateKeySchema>;
 export const HourSchema = z.number().int().min(0).max(23);
 export type Hour = z.infer<typeof HourSchema>;
 
-export const FoodSourceSchema = z.enum(["polish-staples", "openfoodfacts-pl", "custom", "quick-add"]);
+export const FoodSourceSchema = z.enum([
+  "polish-staples",
+  "openfoodfacts-pl",
+  "openfoodfacts-us",
+  "custom",
+  "quick-add",
+]);
 export type FoodSource = z.infer<typeof FoodSourceSchema>;
 
 export const EntryStatusSchema = z.enum(["eaten", "planned"]);

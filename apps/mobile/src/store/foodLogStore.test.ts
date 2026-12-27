@@ -249,3 +249,26 @@ test("copyEntries returns exact created IDs for Undo and [] for unknown IDs", ()
   assert.deepEqual(store.foodLogActions.copyEntries(["non-existent-id"], "2026-12-28", 8), []);
   assert.equal(store.getFoodLogStateSnapshot().entries.length, 2);
 });
+
+test("usOnlineFoodDbEnabled defaults to false, hydrates defensively, and persists via updateTimelinePrefs", async () => {
+  assert.equal(store.getFoodLogStateSnapshot().usOnlineFoodDbEnabled, false);
+
+  // Legacy persisted payload omitting usOnlineFoodDbEnabled (or with non-boolean) falls back to false.
+  disk.set(STORAGE_KEY, JSON.stringify({ onlineFoodDbEnabled: true, usOnlineFoodDbEnabled: "yes" }));
+  loadFreshStore();
+  await store.hydrateFoodLog();
+  assert.equal(store.getFoodLogStateSnapshot().usOnlineFoodDbEnabled, false);
+
+  resetCalls();
+  store.foodLogActions.updateTimelinePrefs({ usOnlineFoodDbEnabled: true });
+  await settle();
+  assert.equal(store.getFoodLogStateSnapshot().usOnlineFoodDbEnabled, true);
+  assert.equal(calls.persist, 1);
+  assert.equal(calls.syncDiff, 1);
+  assert.equal(calls.widget, 0);
+
+  // Reload from persisted storage preserves true.
+  loadFreshStore();
+  await store.hydrateFoodLog();
+  assert.equal(store.getFoodLogStateSnapshot().usOnlineFoodDbEnabled, true);
+});

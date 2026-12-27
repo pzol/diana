@@ -2,6 +2,7 @@
 
 ## Build 55 — unpushed
 
+- Renamed **Polish Food Database** to **Food Database** in Settings and added an opt-in **Open Food Facts US (online)** toggle (default off, synced across devices) to search US supermarket products (`OFF US`) and UPC barcodes alongside the Polish catalog.
 - Added server-side collection of unrecognised barcode lookups (with automatic cleanup when a barcode is recognised or added to Diana's curated food overlay) and an **Unrecognised Barcodes** KPI card and ranked table on the internal `/diagnostics` dashboard.
 
 ## Build 54 — 2026-12-27

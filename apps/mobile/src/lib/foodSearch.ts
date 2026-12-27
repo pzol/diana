@@ -2,20 +2,26 @@ import { Platform } from "react-native";
 import {
   BarcodeLookupResponseSchema,
   FoodSearchResponseSchema,
+  OFF_BARCODE_FIELDS,
   OFF_SEARCH_FIELDS,
   POLISH_FOOD_STAPLES,
   buildOffBroadTokenQuery,
   buildOffSearchQuery,
   dedupeAgainstCurated,
+  dedupeOffHitsByCode,
+  getBarcodeLookupCandidates,
   getOffFallbackBroadTokens,
   mapOffProductToFoodItem,
   matchesOffProductQuery,
   mergeCuratedWithStaples,
+  mergeUniqueFoods,
   rankOffHitsPolishFirst,
+  resolveOffProductRegion,
   searchFoodsLocally,
   splitOffSearchTokens,
   type FoodItem,
   type OffProduct,
+  type OffRegion,
   type RemoteSourceStatus,
 } from "@diana/contracts";
 import { startBridgedApiSpan } from "../features/telemetry/apiSpanBridge";
@@ -29,11 +35,13 @@ export { resolveApiBaseUrl } from "./apiBaseUrl";
 const BUNDLED_STAPLE_IDS = new Set(POLISH_FOOD_STAPLES.map((f) => f.id));
 
 const OFF_PL_BASE = "https://pl.openfoodfacts.org";
+const OFF_US_BASE = "https://us.openfoodfacts.org";
 const OFF_SEARCH_BASE = "https://search.openfoodfacts.org/search";
 const USER_AGENT = "DianaCalorieTracker/1.0 (Expo Mobile)";
 
 const RESULT_CACHE_MAX_ENTRIES = 50;
 const RESULT_CACHE_TTL_MS = 5 * 60 * 1000;
+const US_DIRECT_SEARCH_BUDGET_MS = 3500;
 
 type RemoteSearchResult = { items: FoodItem[]; status: RemoteSourceStatus };
 type BarcodeResult = { item: FoodItem | null; status: RemoteSourceStatus };
@@ -124,16 +132,38 @@ async function fetchJsonWithTimeout(
   }
 }
 
+function createTimeoutController(
+  timeoutMs: number,
+  parentSignal?: AbortSignal,
+): { controller: AbortController; cleanup: () => void } {
+  const controller = new AbortController();
+  const abortFromParent = () => controller.abort();
+  if (parentSignal?.aborted) {
+    controller.abort();
+  } else {
+    parentSignal?.addEventListener("abort", abortFromParent);
+  }
+  const timer = setTimeout(() => controller.abort(), timeoutMs);
+  return {
+    controller,
+    cleanup: () => {
+      clearTimeout(timer);
+      parentSignal?.removeEventListener("abort", abortFromParent);
+    },
+  };
+}
+
 /**
  * Never rejects. Aborting `options.signal` cancels the in-flight request and resolves with an uncached
  * `"skipped"` result.
  */
 export async function searchRemotePolishFoods(
   query: string,
-  options?: { enabled?: boolean; limit?: number; signal?: AbortSignal },
+  options?: { enabled?: boolean; usEnabled?: boolean; limit?: number; signal?: AbortSignal },
 ): Promise<RemoteSearchResult> {
   const trimmed = query.trim();
   const onlineEnabled = options?.enabled ?? true;
+  const usEnabled = options?.usEnabled ?? false;
   if (trimmed.length < 2) {
     return { items: [], status: "skipped" };
   }
@@ -141,7 +171,7 @@ export async function searchRemotePolishFoods(
   const signal = options?.signal;
   if (signal?.aborted) return { items: [], status: "skipped" };
 
-  const key = `${onlineEnabled ? 1 : 0}|${limit}|${trimmed}`;
+  const key = `${onlineEnabled ? 1 : 0}|${usEnabled ? 1 : 0}|${limit}|${trimmed}`;
   const cached = readCache(searchCache, key);
   if (cached) {
     const curated = getCuratedFoodsSnapshot().items;
@@ -149,7 +179,7 @@ export async function searchRemotePolishFoods(
   }
 
   const load = async (): Promise<RemoteSearchResult> => {
-    const { partial, ...result } = await loadRemotePolishFoods(trimmed, onlineEnabled, limit, signal);
+    const { partial, ...result } = await loadRemotePolishFoods(trimmed, onlineEnabled, usEnabled, limit, signal);
     if (!partial) writeCache(searchCache, key, result);
     return result;
   };
@@ -160,18 +190,17 @@ export async function searchRemotePolishFoods(
 async function loadRemotePolishFoods(
   trimmed: string,
   onlineEnabled: boolean,
+  usEnabled: boolean,
   limit: number,
   signal: AbortSignal | undefined,
 ): Promise<RemoteSearchResult & { partial?: boolean }> {
   // 1. On native APK (Android/iOS), ALWAYS query the bundled offline on-device SQLite Polish DB first (~5ms),
   // even if online Open Food Facts lookups are disabled in Settings.
+  let localHits: FoodItem[] = [];
   if (Platform.OS !== "web") {
     try {
-      const localHits = dedupeAgainstCurated(
-        await searchLocalSqliteFoods(trimmed, limit),
-        getCuratedFoodsSnapshot().items,
-      );
-      if (localHits.length > 0) {
+      localHits = dedupeAgainstCurated(await searchLocalSqliteFoods(trimmed, limit), getCuratedFoodsSnapshot().items);
+      if (localHits.length > 0 && !usEnabled) {
         return { items: localHits, status: "ok" };
       }
     } catch {
@@ -179,7 +208,7 @@ async function loadRemotePolishFoods(
     }
   }
 
-  if (!onlineEnabled || signal?.aborted) {
+  if ((!onlineEnabled && !usEnabled) || signal?.aborted) {
     return { items: [], status: "skipped" };
   }
 
@@ -189,8 +218,14 @@ async function loadRemotePolishFoods(
     const span = startBridgedApiSpan("GET", "/api/foods/search");
     let statusCode: number | undefined;
     try {
+      const searchParams = new URLSearchParams({
+        q: trimmed,
+        limit: String(limit),
+      });
+      if (!onlineEnabled) searchParams.set("pl", "0");
+      if (usEnabled) searchParams.set("us", "1");
       const raw = await fetchJsonWithTimeout(
-        `${apiBase}/api/foods/search?q=${encodeURIComponent(trimmed)}&limit=${limit}`,
+        `${apiBase}/api/foods/search?${searchParams.toString()}`,
         1800,
         span.traceparent ? { traceparent: span.traceparent } : undefined,
         signal,
@@ -202,10 +237,22 @@ async function loadRemotePolishFoods(
       const parsed = FoodSearchResponseSchema.safeParse(raw);
       if (parsed.success) {
         const remoteOnly = dedupeAgainstCurated(
-          parsed.data.items.filter((i) => i.source === "openfoodfacts-pl" || !BUNDLED_STAPLE_IDS.has(i.id)),
+          parsed.data.items.filter(
+            (i) => i.source === "openfoodfacts-pl" || i.source === "openfoodfacts-us" || !BUNDLED_STAPLE_IDS.has(i.id),
+          ),
           getCuratedFoodsSnapshot().items,
         );
-        return { items: remoteOnly, status: parsed.data.sources.remoteStatus };
+        const bffReserve = usEnabled ? Math.min(5, Math.floor(limit / 3)) : 0;
+        let items: FoodItem[];
+        if (localHits.length > 0) {
+          const remoteNonUs = remoteOnly.filter((i) => i.source !== "openfoodfacts-us");
+          const remoteUs = remoteOnly.filter((i) => i.source === "openfoodfacts-us");
+          const mergedPrimary = mergeUniqueFoods(localHits, remoteNonUs, limit);
+          items = mergeUniqueFoods(mergedPrimary, remoteUs, limit, { secondaryReserve: bffReserve });
+        } else {
+          items = remoteOnly;
+        }
+        return { items, status: parsed.data.sources.remoteStatus };
       }
     } catch (err) {
       span.end({ ...(statusCode !== undefined ? { statusCode } : {}), error: err });
@@ -215,7 +262,11 @@ async function loadRemotePolishFoods(
   }
 
   // 3. Direct Open Food Facts Search-a-licious API (supports multi-word + manufacturer/store queries)
-  const fetchOffHits = async (luceneQuery: string, pageSize: number): Promise<OffProduct[]> => {
+  const fetchOffHits = async (
+    luceneQuery: string,
+    pageSize: number,
+    requestSignal: AbortSignal | undefined,
+  ): Promise<OffProduct[]> => {
     const params = new URLSearchParams({
       q: luceneQuery,
       page_size: String(pageSize),
@@ -225,55 +276,115 @@ async function loadRemotePolishFoods(
       `${OFF_SEARCH_BASE}?${params.toString()}`,
       5500,
       offRequestHeaders(),
-      signal,
+      requestSignal,
     )) as { hits?: OffProduct[]; products?: OffProduct[] };
     return payload.hits ?? payload.products ?? [];
   };
 
-  try {
-    const tokens = splitOffSearchTokens(trimmed);
-    const luceneQuery = buildOffSearchQuery(trimmed);
-    if (!luceneQuery) return { items: [], status: "ok" };
+  const fetchRegionItems = async (
+    region: OffRegion,
+    regionSignal: AbortSignal | undefined,
+  ): Promise<{ items: FoodItem[]; usItems: FoodItem[]; ok: boolean; partial: boolean; aborted: boolean }> => {
+    try {
+      const tokens = splitOffSearchTokens(trimmed);
+      const luceneQuery = buildOffSearchQuery(trimmed, region);
+      if (!luceneQuery) return { items: [], usItems: [], ok: true, partial: false, aborted: false };
 
-    let partial = false;
-    const collected: OffProduct[] = await fetchOffHits(luceneQuery, Math.max(limit, 20));
+      let partial = false;
+      const collected: OffProduct[] = await fetchOffHits(luceneQuery, Math.max(limit, 20), regionSignal);
 
-    // For multi-word queries where a brand/store uses Polish diacritics omitted by the user
-    // (e.g. "twarog piatnica" or "skyr piatnica"), broaden on primary tokens & filter diacritic-insensitively.
-    if (collected.length < 5) {
-      for (const tok of getOffFallbackBroadTokens(tokens)) {
-        const broadQuery = buildOffBroadTokenQuery(tok);
-        if (!broadQuery) continue;
-        try {
-          const broadHits = await fetchOffHits(broadQuery, 60);
-          for (const hit of broadHits) {
-            if (matchesOffProductQuery(hit, trimmed)) {
-              collected.push(hit);
-            }
+      // For multi-word queries where a brand/store uses diacritics omitted by the user
+      // (e.g. "twarog piatnica" or "skyr piatnica"), broaden on primary tokens & filter diacritic-insensitively.
+      if (collected.length < 5) {
+        for (const tok of getOffFallbackBroadTokens(tokens)) {
+          if (regionSignal?.aborted) {
+            if (signal?.aborted) return { items: [], usItems: [], ok: false, partial: true, aborted: true };
+            partial = true;
+            break;
           }
-        } catch {
-          // Ignore fallback timeout if primary query succeeded, but don't cache the incomplete list.
-          if (signal?.aborted) return { items: [], status: "skipped" };
-          partial = true;
+          const broadQuery = buildOffBroadTokenQuery(tok, region);
+          if (!broadQuery) continue;
+          try {
+            const broadHits = await fetchOffHits(broadQuery, 60, regionSignal);
+            for (const hit of broadHits) {
+              if (matchesOffProductQuery(hit, trimmed)) {
+                collected.push(hit);
+              }
+            }
+          } catch {
+            // Ignore fallback timeout if primary query succeeded, but don't cache the incomplete list.
+            if (signal?.aborted) return { items: [], usItems: [], ok: false, partial: true, aborted: true };
+            partial = true;
+          }
+          if (collected.length >= 6) break;
         }
-        if (collected.length >= 6) break;
       }
-    }
 
-    const ranked = rankOffHitsPolishFirst(collected);
-    const items = dedupeAgainstCurated(
-      ranked.map(mapOffProductToFoodItem).filter((x): x is FoodItem => x !== null),
-      getCuratedFoodsSnapshot().items,
-    ).slice(0, limit);
-    return { items, status: "ok", partial };
-  } catch {
-    return { items: [], status: signal?.aborted ? "skipped" : "degraded" };
+      if (region === "us") {
+        const mapped = dedupeOffHitsByCode(collected)
+          .map((hit) => mapOffProductToFoodItem(hit, "us"))
+          .filter((x): x is FoodItem => x !== null);
+        return { items: [], usItems: mapped, ok: true, partial, aborted: false };
+      }
+
+      const ranked = rankOffHitsPolishFirst(collected);
+      const plMapped: FoodItem[] = [];
+      const reclassifiedUs: FoodItem[] = [];
+      for (const hit of ranked) {
+        const resolvedRegion = resolveOffProductRegion(hit, usEnabled);
+        const mapped = mapOffProductToFoodItem(hit, resolvedRegion);
+        if (!mapped) continue;
+        if (resolvedRegion === "us") {
+          reclassifiedUs.push(mapped);
+        } else {
+          plMapped.push(mapped);
+        }
+      }
+      return { items: plMapped, usItems: reclassifiedUs, ok: true, partial, aborted: false };
+    } catch {
+      return { items: [], usItems: [], ok: false, partial: true, aborted: Boolean(signal?.aborted) };
+    }
+  };
+
+  const needPl = onlineEnabled && localHits.length === 0;
+  const needUs = usEnabled;
+
+  // Cap the entire direct US search (primary + broadening fallbacks) to a single shared timeout budget
+  // so native SQLite hits are never stalled by chained remote timeouts.
+  const usBudget = needUs ? createTimeoutController(US_DIRECT_SEARCH_BUDGET_MS, signal) : null;
+  let plRes: { items: FoodItem[]; usItems: FoodItem[]; ok: boolean; partial: boolean; aborted: boolean } | null = null;
+  let usRes: { items: FoodItem[]; usItems: FoodItem[]; ok: boolean; partial: boolean; aborted: boolean } | null = null;
+  try {
+    [plRes, usRes] = await Promise.all([
+      needPl ? fetchRegionItems("pl", signal) : Promise.resolve(null),
+      needUs ? fetchRegionItems("us", usBudget?.controller.signal) : Promise.resolve(null),
+    ]);
+  } finally {
+    usBudget?.cleanup();
   }
+
+  if (plRes?.aborted || usRes?.aborted || signal?.aborted) {
+    return { items: [], status: "skipped" };
+  }
+
+  const curated = getCuratedFoodsSnapshot().items;
+  const plItems = localHits.length > 0 ? localHits : dedupeAgainstCurated(plRes?.items ?? [], curated);
+  const usItems = dedupeAgainstCurated([...(usRes?.usItems ?? []), ...(plRes?.usItems ?? [])], curated);
+  const usReserve = onlineEnabled || localHits.length > 0 ? Math.min(5, Math.floor(limit / 3)) : limit;
+  const items = mergeUniqueFoods(plItems, usItems, limit, { secondaryReserve: usReserve });
+
+  const anyFailed = (plRes !== null && !plRes.ok) || (usRes !== null && !usRes.ok);
+  const anyPartial = Boolean(plRes?.partial || usRes?.partial);
+
+  if (anyFailed) {
+    return { items, status: "degraded", partial: true };
+  }
+  return { items, status: "ok", partial: anyPartial };
 }
 
 export async function lookupBarcodePolish(
   barcode: string,
-  options?: { customFoods?: readonly FoodItem[] },
+  options?: { customFoods?: readonly FoodItem[]; onlineEnabled?: boolean; usEnabled?: boolean },
 ): Promise<BarcodeResult> {
   const clean = barcode.replace(/\D/g, "");
   if (clean.length < 4) return { item: null, status: "skipped" };
@@ -291,17 +402,53 @@ export async function lookupBarcodePolish(
     return { item: curatedHit, status: "ok" };
   }
 
+  const onlineEnabled = options?.onlineEnabled ?? true;
+  const usEnabled = options?.usEnabled ?? false;
+  const cacheKey = `${onlineEnabled ? 1 : 0}|${usEnabled ? 1 : 0}|${clean}`;
+
   // Custom and curated foods are matched above, outside the cache, so a cached miss never hides them.
-  const cached = readCache(barcodeCache, clean);
+  const cached = readCache(barcodeCache, cacheKey);
   if (cached) return cached;
-  return dedupeInFlight(barcodeInFlight, clean, async () => {
-    const result = await loadBarcodePolish(clean);
-    writeCache(barcodeCache, clean, result);
+  return dedupeInFlight(barcodeInFlight, cacheKey, async () => {
+    const result = await loadBarcodePolish(clean, onlineEnabled, usEnabled);
+    writeCache(barcodeCache, cacheKey, result);
     return result;
   });
 }
 
-async function loadBarcodePolish(clean: string): Promise<BarcodeResult> {
+async function fetchDirectOffBarcode(
+  baseUrl: string,
+  code: string,
+  defaultRegion: OffRegion,
+  usEnabled: boolean,
+): Promise<BarcodeResult> {
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), 5000);
+  try {
+    const res = await fetch(`${baseUrl}/api/v2/product/${encodeURIComponent(code)}.json?fields=${OFF_BARCODE_FIELDS}`, {
+      signal: controller.signal,
+      headers: offRequestHeaders(),
+    });
+    if (res.status === 404) {
+      return { item: null, status: "ok" };
+    }
+    if (!res.ok) {
+      return { item: null, status: "degraded" };
+    }
+    const payload = (await res.json()) as { status?: number; product?: OffProduct };
+    if (payload.status === 1 && payload.product) {
+      const region: OffRegion = defaultRegion === "us" ? "us" : resolveOffProductRegion(payload.product, usEnabled);
+      return { item: mapOffProductToFoodItem(payload.product, region), status: "ok" };
+    }
+    return { item: null, status: "ok" };
+  } catch {
+    return { item: null, status: "degraded" };
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+async function loadBarcodePolish(clean: string, onlineEnabled: boolean, usEnabled: boolean): Promise<BarcodeResult> {
   if (Platform.OS !== "web") {
     try {
       const localHit = await lookupLocalSqliteBarcode(clean);
@@ -313,14 +460,22 @@ async function loadBarcodePolish(clean: string): Promise<BarcodeResult> {
     }
   }
 
+  if (!onlineEnabled && !usEnabled) {
+    return { item: null, status: "skipped" };
+  }
+
   const apiBase = resolveApiBaseUrl();
   if (!shouldSkipLocalBff(apiBase)) {
     const barcodePath = `/api/foods/barcode/${encodeURIComponent(clean)}`;
+    const barcodeParams = new URLSearchParams();
+    if (!onlineEnabled) barcodeParams.set("pl", "0");
+    if (usEnabled) barcodeParams.set("us", "1");
+    const querySuffix = barcodeParams.size > 0 ? `?${barcodeParams.toString()}` : "";
     const span = startBridgedApiSpan("GET", barcodePath);
     let statusCode: number | undefined;
     try {
       const raw = await fetchJsonWithTimeout(
-        `${apiBase}${barcodePath}`,
+        `${apiBase}${barcodePath}${querySuffix}`,
         1800,
         span.traceparent ? { traceparent: span.traceparent } : undefined,
         undefined,
@@ -339,28 +494,22 @@ async function loadBarcodePolish(clean: string): Promise<BarcodeResult> {
     }
   }
 
-  const controller = new AbortController();
-  const timer = setTimeout(() => controller.abort(), 5000);
-  try {
-    const fields = "code,product_name,product_name_pl,brands,stores,nutriments,serving_size,serving_quantity";
-    const res = await fetch(`${OFF_PL_BASE}/api/v2/product/${encodeURIComponent(clean)}.json?fields=${fields}`, {
-      signal: controller.signal,
-      headers: offRequestHeaders(),
-    });
-    if (res.status === 404) {
-      return { item: null, status: "ok" };
+  let plDegraded = false;
+  if (onlineEnabled) {
+    const plResult = await fetchDirectOffBarcode(OFF_PL_BASE, clean, "pl", usEnabled);
+    if (plResult.item || !usEnabled) {
+      return plResult;
     }
-    if (!res.ok) {
-      return { item: null, status: "degraded" };
-    }
-    const payload = (await res.json()) as { status?: number; product?: OffProduct };
-    const item = payload.status === 1 && payload.product ? mapOffProductToFoodItem(payload.product) : null;
-    return { item, status: "ok" };
-  } catch {
-    return { item: null, status: "degraded" };
-  } finally {
-    clearTimeout(timer);
+    plDegraded = plResult.status !== "ok";
   }
+
+  for (const candidate of getBarcodeLookupCandidates(clean)) {
+    const usResult = await fetchDirectOffBarcode(OFF_US_BASE, candidate, "us", usEnabled);
+    if (usResult.item || usResult.status !== "ok") {
+      return usResult;
+    }
+  }
+  return { item: null, status: plDegraded ? "degraded" : "ok" };
 }
 
 export function searchLocalPolishCatalog(query: string, customFoods: readonly FoodItem[], limit = 30): FoodItem[] {

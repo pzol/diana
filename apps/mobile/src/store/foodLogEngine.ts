@@ -53,6 +53,7 @@ export type FoodLogState = {
   timelineEndHour: Hour;
   showAllHours: boolean;
   onlineFoodDbEnabled: boolean;
+  usOnlineFoodDbEnabled: boolean;
   nutriScoreSystem: NutriScoreSystem;
   weightEntries: WeightEntry[];
   bodyFatEntries: BodyFatEntry[];
@@ -81,6 +82,7 @@ export function createInitialFoodLogState(): FoodLogState {
     timelineEndHour: 23,
     showAllHours: false,
     onlineFoodDbEnabled: true,
+    usOnlineFoodDbEnabled: false,
     nutriScoreSystem: DEFAULT_NUTRI_SCORE_SYSTEM,
     weightEntries: [],
     bodyFatEntries: [],
@@ -1058,7 +1060,12 @@ export function clearGoalPlan(state: FoodLogState): FoodLogState {
 
 export function updateTimelinePrefs(
   state: FoodLogState,
-  prefs: Partial<Pick<FoodLogState, "timelineStartHour" | "timelineEndHour" | "showAllHours" | "onlineFoodDbEnabled">>,
+  prefs: Partial<
+    Pick<
+      FoodLogState,
+      "timelineStartHour" | "timelineEndHour" | "showAllHours" | "onlineFoodDbEnabled" | "usOnlineFoodDbEnabled"
+    >
+  >,
 ): FoodLogState {
   return { ...state, ...prefs };
 }

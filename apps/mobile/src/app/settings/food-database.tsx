@@ -3,7 +3,7 @@ import { SettingsSubscreen } from "@/features/settings/SettingsSubscreen";
 
 export default function FoodDatabaseSettingsRoute() {
   return (
-    <SettingsSubscreen title="Polish Food Database">
+    <SettingsSubscreen title="Food Database">
       <FoodDatabaseSettingsCard />
     </SettingsSubscreen>
   );

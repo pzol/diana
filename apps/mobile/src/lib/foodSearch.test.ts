@@ -20,6 +20,7 @@ const SKYR: FoodItem = {
 
 const platform = { OS: "web" };
 let sqliteStatsCalls = 0;
+let sqliteSearchHits: FoodItem[] = [];
 
 // foodSearch.ts imports native modules that Node cannot load, so they are replaced before it is imported.
 const nativeStubs = new Map<string, unknown>([
@@ -39,7 +40,7 @@ const nativeStubs = new Map<string, unknown>([
   [
     "./localSqliteFoods",
     {
-      searchLocalSqliteFoods: async () => [],
+      searchLocalSqliteFoods: async () => sqliteSearchHits,
       lookupLocalSqliteBarcode: async () => null,
       getLocalSqliteFoodStats: async () => {
         sqliteStatsCalls += 1;
@@ -96,6 +97,7 @@ beforeEach(() => {
   curatedLib.clearCuratedFoodsCacheForTests();
   platform.OS = "web";
   sqliteStatsCalls = 0;
+  sqliteSearchHits = [];
   requests = [];
   respond = () => search("ok");
 });
@@ -339,5 +341,406 @@ test("BFF search preserves server-curated overlay items even before local overla
   assert.deepEqual(
     res.items.map((item) => item.id),
     ["diana-pomelo", SKYR.id],
+  );
+});
+
+test("usEnabled keys search cache separately, passes &us=1 to BFF, and preserves openfoodfacts-us items", async () => {
+  const usSkyr: FoodItem = {
+    id: "off-0894700010045",
+    name: "Chobani Greek Yogurt",
+    barcode: "0894700010045",
+    source: "openfoodfacts-us",
+    per100g: { kcal: 59, protein: 10, fat: 0, carbs: 4 },
+    servings: [{ id: "g", label: "g", grams: 1 }],
+    defaultServingId: "g",
+    defaultAmount: 100,
+  };
+  respond = (url) => ({
+    body: {
+      query: "skyr",
+      items: url.includes("&us=1") ? [SKYR, usSkyr] : [SKYR],
+      sources: { localCount: 0, remoteCount: url.includes("&us=1") ? 2 : 1, remoteStatus: "ok" },
+    },
+  });
+
+  const plOnly = await lib.searchRemotePolishFoods("skyr", { enabled: true, usEnabled: false });
+  assert.deepEqual(
+    plOnly.items.map((i) => i.id),
+    [SKYR.id],
+  );
+  assert.equal(requests[0]?.url.includes("&us=1"), false);
+
+  const withUs = await lib.searchRemotePolishFoods("skyr", { enabled: true, usEnabled: true });
+  assert.equal(requests.length, 2);
+  assert.equal(requests[1]?.url.includes("&us=1"), true);
+  assert.deepEqual(
+    withUs.items.map((i) => i.id),
+    [SKYR.id, usSkyr.id],
+  );
+});
+
+test("direct Search-a-licious fallback merges PL hits before US hits, deduplicates by barcode, and works when PL online is off", async () => {
+  respond = (url) => {
+    if (url.startsWith("http://bff.test")) return { status: 503, body: {} };
+    if (url.includes("united-states")) {
+      return {
+        body: {
+          hits: [
+            {
+              code: "5900000000001",
+              product_name: "Skyr Duplicate",
+              countries: "en:united-states",
+              nutriments: { "energy-kcal_100g": 60, proteins_100g: 11, fat_100g: 0, carbohydrates_100g: 4 },
+            },
+            {
+              code: "0894700010045",
+              product_name: "Chobani Skyr",
+              countries: "en:united-states",
+              nutriments: { "energy-kcal_100g": 65, proteins_100g: 10, fat_100g: 0, carbohydrates_100g: 5 },
+            },
+          ],
+        },
+      };
+    }
+    return {
+      body: {
+        hits: [
+          {
+            code: "5900000000001",
+            product_name_pl: "Skyr naturalny PL",
+            countries: "en:poland",
+            lang: "pl",
+            nutriments: { "energy-kcal_100g": 60, proteins_100g: 11, fat_100g: 0, carbohydrates_100g: 4 },
+          },
+        ],
+      },
+    };
+  };
+
+  const both = await lib.searchRemotePolishFoods("skyr", { enabled: true, usEnabled: true, limit: 10 });
+  assert.equal(both.status, "ok");
+  assert.deepEqual(
+    both.items.map((i) => ({ id: i.id, source: i.source })),
+    [
+      { id: "off-5900000000001", source: "openfoodfacts-pl" },
+      { id: "off-0894700010045", source: "openfoodfacts-us" },
+    ],
+  );
+
+  // Works when PL online is disabled but US online is enabled (only US Search-a-licious query runs).
+  requests = [];
+  const usOnly = await lib.searchRemotePolishFoods("skyr", { enabled: false, usEnabled: true, limit: 10 });
+  assert.equal(usOnly.status, "ok");
+  assert.equal(
+    requests.filter((r) => r.url.includes("search.openfoodfacts.org") && !r.url.includes("united-states")).length,
+    0,
+  );
+  assert.equal(
+    requests.filter((r) => r.url.includes("search.openfoodfacts.org") && r.url.includes("united-states")).length,
+    1,
+  );
+  assert.equal(usOnly.items[0]?.source, "openfoodfacts-us");
+});
+
+test("on native, usEnabled does not short-circuit on SQLite hits and merges Polish SQLite before OFF US", async () => {
+  platform.OS = "android";
+  sqliteSearchHits = [
+    {
+      ...SKYR,
+      barcode: "5900000000001",
+    },
+  ];
+  respond = (url) => {
+    if (url.startsWith("http://bff.test")) return { status: 503, body: {} };
+    return {
+      body: {
+        hits: [
+          {
+            code: "5900000000001",
+            product_name: "Skyr Duplicate",
+            countries: "en:united-states",
+            nutriments: { "energy-kcal_100g": 60, proteins_100g: 11, fat_100g: 0, carbohydrates_100g: 4 },
+          },
+          {
+            code: "0894700010045",
+            product_name: "US Skyr",
+            countries: "en:united-states",
+            nutriments: { "energy-kcal_100g": 62, proteins_100g: 10, fat_100g: 0, carbohydrates_100g: 5 },
+          },
+        ],
+      },
+    };
+  };
+
+  // With usEnabled: false, native SQLite short-circuits with zero network requests.
+  const offlinePl = await lib.searchRemotePolishFoods("skyr", { enabled: true, usEnabled: false });
+  assert.equal(offlinePl.status, "ok");
+  assert.equal(requests.length, 0);
+  assert.deepEqual(
+    offlinePl.items.map((i) => i.id),
+    [SKYR.id],
+  );
+
+  // With usEnabled: true, native SQLite hits come first, followed by deduplicated OFF US hits.
+  const merged = await lib.searchRemotePolishFoods("skyr", { enabled: true, usEnabled: true, limit: 10 });
+  assert.equal(merged.status, "ok");
+  assert.deepEqual(
+    merged.items.map((i) => ({ id: i.id, source: i.source })),
+    [
+      { id: "off-5900000000001", source: "openfoodfacts-pl" },
+      { id: "off-0894700010045", source: "openfoodfacts-us" },
+    ],
+  );
+  // Because localHits were non-empty, PL Search-a-licious was not queried — only US Search-a-licious.
+  assert.equal(
+    requests.filter((r) => r.url.includes("search.openfoodfacts.org") && !r.url.includes("united-states")).length,
+    0,
+  );
+  assert.equal(
+    requests.filter((r) => r.url.includes("search.openfoodfacts.org") && r.url.includes("united-states")).length,
+    1,
+  );
+});
+
+test("lookupBarcodePolish keys cache by usEnabled, passes ?us=1 to BFF, and falls back to us.openfoodfacts.org with UPC/EAN candidates", async () => {
+  const upc = "894700010045"; // 12-digit UPC-A -> candidates ["894700010045", "0894700010045"]
+
+  // First lookup with usEnabled: false misses on BFF and caches miss under 0|upc.
+  respond = (url) => {
+    if (url.startsWith("http://bff.test")) {
+      if (url.includes("?us=1")) {
+        return { status: 503, body: {} };
+      }
+      return { body: { barcode: upc, item: null, remoteStatus: "ok" } };
+    }
+    if (url.startsWith("https://pl.openfoodfacts.org")) {
+      return { status: 404, body: { status: 0 } };
+    }
+    if (url.includes(`/product/${upc}.json`)) {
+      return { status: 404, body: { status: 0 } };
+    }
+    if (url.includes(`/product/0${upc}.json`)) {
+      return {
+        body: {
+          status: 1,
+          product: {
+            code: `0${upc}`,
+            product_name: "Chobani Zero Sugar",
+            brands: "Chobani",
+            serving_quantity: 150,
+            nutriments: { "energy-kcal_100g": 40, proteins_100g: 7.3, fat_100g: 0, carbohydrates_100g: 3.3 },
+          },
+        },
+      };
+    }
+    return { status: 404, body: {} };
+  };
+
+  const plMiss = await lib.lookupBarcodePolish(upc, { usEnabled: false });
+  assert.equal(plMiss.status, "ok");
+  assert.equal(plMiss.item, null);
+
+  // Enabling US must NOT reuse the cached PL miss; BFF gets ?us=1, fails over to PL (404), then US candidates.
+  const usHit = await lib.lookupBarcodePolish(upc, { usEnabled: true });
+  assert.equal(usHit.status, "ok");
+  assert.equal(usHit.item?.source, "openfoodfacts-us");
+  assert.equal(usHit.item?.name, "Chobani Zero Sugar");
+  assert.equal(usHit.item?.barcode, `0${upc}`);
+  assert.ok(requests.some((r) => r.url === `http://bff.test/api/foods/barcode/${upc}?us=1`));
+  assert.ok(requests.some((r) => r.url.startsWith(`https://us.openfoodfacts.org/api/v2/product/0${upc}.json`)));
+});
+
+test("R1: direct PL barcode lookup classifies US-only products as openfoodfacts-us with serving when usEnabled is true", async () => {
+  const code = "0041303001234";
+  respond = (url) => {
+    if (url.startsWith("http://bff.test")) return { status: 503, body: {} };
+    if (url.startsWith("https://pl.openfoodfacts.org")) {
+      return {
+        body: {
+          status: 1,
+          product: {
+            code,
+            product_name: "Fairlife Milk",
+            brands: "Fairlife",
+            countries: ["en:united-states"],
+            serving_quantity: 240,
+            nutriments: { "energy-kcal_100g": 50, proteins_100g: 5.4, fat_100g: 1.9, carbohydrates_100g: 2.5 },
+          },
+        },
+      };
+    }
+    return { status: 404, body: {} };
+  };
+
+  const withUs = await lib.lookupBarcodePolish(code, { usEnabled: true });
+  assert.equal(withUs.status, "ok");
+  assert.equal(withUs.item?.source, "openfoodfacts-us");
+  assert.equal(withUs.item?.defaultServingId, "serving");
+  assert.ok(withUs.item?.servings.some((s) => s.id === "serving"));
+
+  const withoutUs = await lib.lookupBarcodePolish(code, { usEnabled: false });
+  assert.equal(withoutUs.status, "ok");
+  assert.equal(withoutUs.item?.source, "openfoodfacts-pl");
+  assert.equal(withoutUs.item?.defaultServingId, "porcja");
+  assert.ok(withoutUs.item?.servings.some((s) => s.id === "porcja"));
+});
+
+test("R2: PL Search-a-licious reclassifies US-only hits and reserves slots so US hits remain visible", async () => {
+  respond = (url) => {
+    if (url.startsWith("http://bff.test")) return { status: 503, body: {} };
+    if (url.includes("united-states")) {
+      return {
+        body: {
+          hits: [
+            {
+              code: "0894700010099",
+              product_name: "Chobani US Direct",
+              countries: "en:united-states",
+              nutriments: { "energy-kcal_100g": 65, proteins_100g: 10, fat_100g: 0, carbohydrates_100g: 5 },
+            },
+          ],
+        },
+      };
+    }
+    return {
+      body: {
+        hits: [
+          ...Array.from({ length: 6 }, (_, i) => ({
+            code: `590000000010${i}`,
+            product_name_pl: `Jogurt PL ${i}`,
+            countries: "en:poland",
+            lang: "pl",
+            nutriments: { "energy-kcal_100g": 60, proteins_100g: 10, fat_100g: 0, carbohydrates_100g: 4 },
+          })),
+          {
+            code: "0894700010088",
+            product_name: "Fage US From PL Query",
+            countries: "en:united-states",
+            nutriments: { "energy-kcal_100g": 55, proteins_100g: 10, fat_100g: 0, carbohydrates_100g: 3 },
+          },
+        ],
+      },
+    };
+  };
+
+  // limit = 6 -> usReserve = min(5, floor(6/3)) = 2 -> 4 PL hits + 2 US hits (1 from US query + 1 reclassified from PL query).
+  const res = await lib.searchRemotePolishFoods("jogurt", { enabled: true, usEnabled: true, limit: 6 });
+  assert.equal(res.status, "ok");
+  assert.equal(res.items.length, 6);
+  const plHits = res.items.filter((i) => i.source === "openfoodfacts-pl");
+  const usHits = res.items.filter((i) => i.source === "openfoodfacts-us");
+  assert.equal(plHits.length, 4);
+  assert.equal(usHits.length, 2);
+  assert.deepEqual(
+    usHits.map((i) => i.id),
+    ["off-0894700010099", "off-0894700010088"],
+  );
+  // All Polish hits appear before US hits.
+  assert.ok(res.items.slice(0, 4).every((i) => i.source === "openfoodfacts-pl"));
+  assert.ok(res.items.slice(4).every((i) => i.source === "openfoodfacts-us"));
+});
+
+test("R3: enabled: false with usEnabled: true sends pl=0&us=1 to a working BFF", async () => {
+  const usItem: FoodItem = {
+    id: "off-0894700010045",
+    name: "Chobani Greek Yogurt",
+    barcode: "0894700010045",
+    source: "openfoodfacts-us",
+    per100g: { kcal: 59, protein: 10, fat: 0, carbs: 4 },
+    servings: [{ id: "g", label: "g", grams: 1 }],
+    defaultServingId: "g",
+    defaultAmount: 100,
+  };
+  respond = () => ({
+    body: {
+      query: "chobani",
+      items: [usItem],
+      sources: { localCount: 0, remoteCount: 1, remoteStatus: "ok" },
+    },
+  });
+
+  const res = await lib.searchRemotePolishFoods("chobani", { enabled: false, usEnabled: true, limit: 15 });
+  assert.equal(res.status, "ok");
+  assert.equal(requests.length, 1);
+  assert.equal(requests[0]?.url, "http://bff.test/api/foods/search?q=chobani&limit=15&pl=0&us=1");
+  assert.deepEqual(
+    res.items.map((i) => i.id),
+    [usItem.id],
+  );
+});
+
+test("R7: direct barcode lookup falls back to us.openfoodfacts.org when pl.openfoodfacts.org returns HTTP 503", async () => {
+  const upc = "894700010045";
+  respond = (url) => {
+    if (url.startsWith("http://bff.test")) return { status: 503, body: {} };
+    if (url.startsWith("https://pl.openfoodfacts.org")) return { status: 503, body: {} };
+    if (url.startsWith(`https://us.openfoodfacts.org/api/v2/product/${upc}.json`)) {
+      return {
+        body: {
+          status: 1,
+          product: {
+            code: upc,
+            product_name: "Chobani Flip",
+            brands: "Chobani",
+            countries: "en:united-states",
+            serving_quantity: 128,
+            nutriments: { "energy-kcal_100g": 120, proteins_100g: 7, fat_100g: 3, carbohydrates_100g: 16 },
+          },
+        },
+      };
+    }
+    return { status: 404, body: {} };
+  };
+
+  const res = await lib.lookupBarcodePolish(upc, { usEnabled: true });
+  assert.equal(res.status, "ok");
+  assert.equal(res.item?.source, "openfoodfacts-us");
+  assert.equal(res.item?.name, "Chobani Flip");
+  assert.ok(requests.some((r) => r.url.startsWith(`https://pl.openfoodfacts.org/api/v2/product/${upc}.json`)));
+  assert.ok(requests.some((r) => r.url.startsWith(`https://us.openfoodfacts.org/api/v2/product/${upc}.json`)));
+});
+
+test("R2 (native + BFF): server Polish hits do not consume US reserved slots when device SQLite fills limit", async () => {
+  platform.OS = "android";
+  const makeFood = (id: string, barcode: string, source: "openfoodfacts-pl" | "openfoodfacts-us"): FoodItem => ({
+    id,
+    name: `Food ${id}`,
+    barcode,
+    source,
+    per100g: { kcal: 60, protein: 10, fat: 0, carbs: 4 },
+    servings: [{ id: "g", label: "g", grams: 1 }],
+    defaultServingId: "g",
+    defaultAmount: 100,
+  });
+
+  // Device SQLite returns 6 Polish items (fills limit = 6).
+  sqliteSearchHits = Array.from({ length: 6 }, (_, i) =>
+    makeFood(`off-local-${i}`, `590000000100${i}`, "openfoodfacts-pl"),
+  );
+
+  // BFF (e.g. without a local mirror) returns 4 different Polish items + 2 US items.
+  respond = () => ({
+    body: {
+      query: "skyr",
+      items: [
+        ...Array.from({ length: 4 }, (_, i) => makeFood(`off-bff-pl-${i}`, `590000000200${i}`, "openfoodfacts-pl")),
+        makeFood("off-bff-us-0", "0894700010001", "openfoodfacts-us"),
+        makeFood("off-bff-us-1", "0894700010002", "openfoodfacts-us"),
+      ],
+      sources: { localCount: 0, remoteCount: 6, remoteStatus: "ok" },
+    },
+  });
+
+  // limit = 6 -> bffReserve = 2 -> 4 local Polish hits + 2 US hits (not crowded out by off-bff-pl-*).
+  const res = await lib.searchRemotePolishFoods("skyr", { enabled: true, usEnabled: true, limit: 6 });
+  assert.equal(res.status, "ok");
+  assert.equal(res.items.length, 6);
+  const plHits = res.items.filter((i) => i.source === "openfoodfacts-pl");
+  const usHits = res.items.filter((i) => i.source === "openfoodfacts-us");
+  assert.equal(plHits.length, 4);
+  assert.equal(usHits.length, 2);
+  assert.deepEqual(
+    usHits.map((i) => i.id),
+    ["off-bff-us-0", "off-bff-us-1"],
   );
 });

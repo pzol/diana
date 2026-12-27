@@ -378,4 +378,426 @@ describe("Open Food Facts Poland adapter", () => {
       }
     });
   });
+
+  describe("Open Food Facts US opt-in (includeUs)", () => {
+    it("makes zero US requests when includeUs is false or omitted", async () => {
+      const requestedQueries: string[] = [];
+      const stubFetch: typeof fetch = async (input) => {
+        const url = new URL(String(input));
+        requestedQueries.push(url.searchParams.get("q") ?? "");
+        return new Response(
+          JSON.stringify({
+            hits: [
+              {
+                code: "5900512320105",
+                product_name_pl: "Skyr naturalny",
+                brands: "Piątnica",
+                countries: "en:poland",
+                nutriments: { "energy-kcal_100g": 64, "proteins_100g": 12, "fat_100g": 0, "carbohydrates_100g": 4.1 },
+              },
+            ],
+          }),
+          { status: 200, headers: { "Content-Type": "application/json" } },
+        );
+      };
+
+      const res = await searchPolishFoods("skyr", { fetchImpl: stubFetch, now: 1000, skipCurated: true });
+      expect(res.sources.remoteStatus).toBe("ok");
+      expect(requestedQueries).toHaveLength(1);
+      expect(requestedQueries[0]).not.toContain('countries:"en:united-states"');
+    });
+
+    it("queries US-scoped Search-a-licious, merges/dedupes after Polish hits, and isolates PL cache", async () => {
+      const requestedQueries: string[] = [];
+      const stubFetch: typeof fetch = async (input) => {
+        const url = new URL(String(input));
+        const q = url.searchParams.get("q") ?? "";
+        requestedQueries.push(q);
+
+        if (q.includes('countries:"en:united-states"')) {
+          return new Response(
+            JSON.stringify({
+              hits: [
+                // Duplicate barcode of a Polish hit (with different English name) — should be deduped
+                {
+                  code: "0894700010045",
+                  product_name: "Greek Yogurt Plain (US duplicate)",
+                  brands: "Shared Brand",
+                  countries: "en:united-states",
+                  nutriments: { "energy-kcal_100g": 59, "proteins_100g": 10, "fat_100g": 0, "carbohydrates_100g": 3.6 },
+                },
+                {
+                  code: "0894700010052",
+                  product_name: "Chobani Zero Sugar",
+                  brands: "Chobani",
+                  countries: "en:united-states",
+                  serving_size: "150 g",
+                  nutriments: {
+                    "energy-kcal_100g": 40,
+                    "proteins_100g": 7.3,
+                    "fat_100g": 0,
+                    "carbohydrates_100g": 3.3,
+                  },
+                },
+              ],
+            }),
+            { status: 200, headers: { "Content-Type": "application/json" } },
+          );
+        }
+
+        return new Response(
+          JSON.stringify({
+            hits: [
+              {
+                code: "894700010045",
+                product_name_pl: "Jogurt grecki (PL)",
+                brands: "Shared Brand",
+                countries: "en:poland",
+                nutriments: { "energy-kcal_100g": 59, "proteins_100g": 10, "fat_100g": 0, "carbohydrates_100g": 3.6 },
+              },
+            ],
+          }),
+          { status: 200, headers: { "Content-Type": "application/json" } },
+        );
+      };
+
+      const withUs = await searchPolishFoods("chobani", {
+        fetchImpl: stubFetch,
+        now: 1000,
+        skipCurated: true,
+        includeUs: true,
+      });
+      expect(withUs.sources.remoteStatus).toBe("ok");
+      expect(requestedQueries).toHaveLength(2);
+      expect(requestedQueries.some((q) => q.includes('countries:"en:united-states"'))).toBe(true);
+      expect(requestedQueries.some((q) => !q.includes('countries:"en:united-states"'))).toBe(true);
+
+      // Polish hit ranked before US hit, and 12/13-digit barcode duplicate suppressed
+      expect(withUs.items.map((item) => item.id)).toEqual(["off-894700010045", "off-0894700010052"]);
+      expect(withUs.items[0]?.source).toBe("openfoodfacts-pl");
+      expect(withUs.items[1]?.source).toBe("openfoodfacts-us");
+      expect(withUs.items[1]?.defaultServingId).toBe("serving");
+
+      // Subsequent PL-only search uses cached PL results and does not leak US hits
+      const plOnly = await searchPolishFoods("chobani", {
+        fetchImpl: stubFetch,
+        now: 2000,
+        skipCurated: true,
+        includeUs: false,
+      });
+      expect(requestedQueries).toHaveLength(2);
+      expect(plOnly.items.map((item) => item.id)).toEqual(["off-894700010045"]);
+      expect(plOnly.items.some((item) => item.source === "openfoodfacts-us")).toBe(false);
+    });
+
+    it("still returns Polish hits with remoteStatus degraded when US search fails", async () => {
+      const stubFetch: typeof fetch = async (input) => {
+        const url = new URL(String(input));
+        const q = url.searchParams.get("q") ?? "";
+        if (q.includes('countries:"en:united-states"')) {
+          return new Response("upstream error", { status: 503 });
+        }
+        return new Response(
+          JSON.stringify({
+            hits: [
+              {
+                code: "5900512320105",
+                product_name_pl: "Skyr naturalny",
+                brands: "Piątnica",
+                countries: "en:poland",
+                nutriments: { "energy-kcal_100g": 64, "proteins_100g": 12, "fat_100g": 0, "carbohydrates_100g": 4.1 },
+              },
+            ],
+          }),
+          { status: 200, headers: { "Content-Type": "application/json" } },
+        );
+      };
+
+      const res = await searchPolishFoods("skyr", {
+        fetchImpl: stubFetch,
+        now: 1000,
+        skipCurated: true,
+        includeUs: true,
+      });
+      expect(res.sources.remoteStatus).toBe("degraded");
+      expect(res.items.some((item) => item.id === "off-5900512320105")).toBe(true);
+    });
+
+    it("reclassifies US-only products from PL search as openfoodfacts-us and reserves slots for US hits", async () => {
+      const stubFetch: typeof fetch = async (input) => {
+        const url = new URL(String(input));
+        const q = url.searchParams.get("q") ?? "";
+        if (q.includes('countries:"en:united-states"')) {
+          return new Response(
+            JSON.stringify({
+              hits: [
+                {
+                  code: "0894700010099",
+                  product_name: "US Skyr Vanilla",
+                  brands: "Siggi's",
+                  countries: ["en:united-states"],
+                  serving_size: "150 g",
+                  nutriments: { "energy-kcal_100g": 70, "proteins_100g": 10, "fat_100g": 0, "carbohydrates_100g": 7 },
+                },
+                {
+                  code: "0894700010100",
+                  product_name: "US Skyr Strawberry",
+                  brands: "Siggi's",
+                  countries: ["en:united-states"],
+                  serving_size: "150 g",
+                  nutriments: { "energy-kcal_100g": 72, "proteins_100g": 10, "fat_100g": 0, "carbohydrates_100g": 8 },
+                },
+              ],
+            }),
+            { status: 200, headers: { "Content-Type": "application/json" } },
+          );
+        }
+
+        // PL query returns 6 Polish hits + 1 US-only product (e.g. Chobani with en:united-states)
+        const polishHits = Array.from({ length: 6 }, (_, i) => ({
+          code: `590051200000${i}`,
+          product_name_pl: `Skyr polski ${i}`,
+          brands: `Marka ${i}`,
+          countries: ["en:poland"],
+          nutriments: { "energy-kcal_100g": 64, "proteins_100g": 12, "fat_100g": 0, "carbohydrates_100g": 4.1 },
+        }));
+        const usOnlyInPl = {
+          code: "0894700010088",
+          product_name: "Chobani Skyr",
+          brands: "Chobani",
+          countries: ["en:united-states"],
+          serving_size: "150 g",
+          nutriments: { "energy-kcal_100g": 60, "proteins_100g": 11, "fat_100g": 0, "carbohydrates_100g": 4 },
+        };
+        return new Response(JSON.stringify({ hits: [...polishHits, usOnlyInPl] }), {
+          status: 200,
+          headers: { "Content-Type": "application/json" },
+        });
+      };
+
+      // limit=6 -> secondaryReserve = Math.min(5, Math.floor(6 / 3)) = 2
+      const res = await searchPolishFoods("xyzskyr", {
+        fetchImpl: stubFetch,
+        now: 1000,
+        limit: 6,
+        skipCurated: true,
+        includeUs: true,
+      });
+      expect(res.sources.remoteStatus).toBe("ok");
+      expect(res.items).toHaveLength(6);
+
+      const plItems = res.items.filter((i) => i.source === "openfoodfacts-pl");
+      const usItems = res.items.filter((i) => i.source === "openfoodfacts-us");
+      expect(plItems).toHaveLength(4);
+      expect(usItems).toHaveLength(2);
+      // Polish hits come first, followed by US hits (including reclassified US-only hit from PL query)
+      expect(res.items.slice(0, 4).every((i) => i.source === "openfoodfacts-pl")).toBe(true);
+      expect(res.items.slice(4).every((i) => i.source === "openfoodfacts-us")).toBe(true);
+      expect(usItems[0]?.id).toBe("off-0894700010088");
+      expect(usItems[0]?.defaultServingId).toBe("serving");
+    });
+
+    it("skips PL remote search and barcode lookup when includePl is false and includeUs is true", async () => {
+      const requestedUrls: string[] = [];
+      const stubFetch: typeof fetch = async (input) => {
+        const url = String(input);
+        requestedUrls.push(url);
+        if (url.startsWith("https://search.openfoodfacts.org/")) {
+          return new Response(
+            JSON.stringify({
+              hits: [
+                {
+                  code: "0894700010052",
+                  product_name: "Fairlife Milk",
+                  brands: "Fairlife",
+                  countries: ["en:united-states"],
+                  nutriments: {
+                    "energy-kcal_100g": 50,
+                    "proteins_100g": 5.4,
+                    "fat_100g": 1.9,
+                    "carbohydrates_100g": 2.5,
+                  },
+                },
+              ],
+            }),
+            { status: 200, headers: { "Content-Type": "application/json" } },
+          );
+        }
+        return new Response(
+          JSON.stringify({
+            status: 1,
+            product: {
+              code: "0894700010052",
+              product_name: "Fairlife Milk",
+              brands: "Fairlife",
+              countries: ["en:united-states"],
+              serving_quantity: 240,
+              nutriments: { "energy-kcal_100g": 50, "proteins_100g": 5.4, "fat_100g": 1.9, "carbohydrates_100g": 2.5 },
+            },
+          }),
+          { status: 200, headers: { "Content-Type": "application/json" } },
+        );
+      };
+
+      const searchRes = await searchPolishFoods("fairlife", {
+        fetchImpl: stubFetch,
+        now: 1000,
+        skipCurated: true,
+        includePl: false,
+        includeUs: true,
+      });
+      expect(searchRes.sources.remoteStatus).toBe("ok");
+      expect(searchRes.items.map((i) => i.id)).toEqual(["off-0894700010052"]);
+      expect(requestedUrls).toHaveLength(1);
+      expect(new URL(requestedUrls[0]!).searchParams.get("q")).toContain('countries:"en:united-states"');
+
+      const barcodeRes = await lookupPolishBarcode("0894700010052", {
+        fetchImpl: stubFetch,
+        now: 1000,
+        skipCurated: true,
+        includePl: false,
+        includeUs: true,
+      });
+      expect(barcodeRes.remoteStatus).toBe("ok");
+      expect(barcodeRes.item?.source).toBe("openfoodfacts-us");
+      expect(requestedUrls).toHaveLength(2);
+      expect(requestedUrls[1]).toContain("https://us.openfoodfacts.org/");
+    });
+
+    it("reclassifies US-only barcode returned by pl.openfoodfacts.org according to includeUs", async () => {
+      let calls = 0;
+      const stubFetch: typeof fetch = async () => {
+        calls += 1;
+        return new Response(
+          JSON.stringify({
+            status: 1,
+            product: {
+              code: "0894700010052",
+              product_name: "Chobani Greek Yogurt",
+              brands: "Chobani",
+              countries: ["en:united-states"],
+              serving_quantity: 150,
+              nutriments: {
+                "energy-kcal_100g": 59,
+                "proteins_100g": 10,
+                "fat_100g": 0,
+                "carbohydrates_100g": 3.6,
+              },
+            },
+          }),
+          { status: 200, headers: { "Content-Type": "application/json" } },
+        );
+      };
+
+      const withUs = await lookupPolishBarcode("0894700010052", {
+        fetchImpl: stubFetch,
+        now: 1000,
+        skipCurated: true,
+        includeUs: true,
+      });
+      expect(withUs.remoteStatus).toBe("ok");
+      expect(withUs.item?.source).toBe("openfoodfacts-us");
+      expect(withUs.item?.defaultServingId).toBe("serving");
+      expect(calls).toBe(1);
+
+      const withoutUs = await lookupPolishBarcode("0894700010052", {
+        fetchImpl: stubFetch,
+        now: 2000,
+        skipCurated: true,
+        includeUs: false,
+      });
+      expect(withoutUs.remoteStatus).toBe("ok");
+      expect(withoutUs.item?.source).toBe("openfoodfacts-pl");
+      expect(withoutUs.item?.defaultServingId).toBe("porcja");
+      expect(calls).toBe(1);
+    });
+
+    it("falls back to us.openfoodfacts.org on PL barcode 404 miss and is not hidden by cached PL miss", async () => {
+      const requestedUrls: string[] = [];
+      const stubFetch: typeof fetch = async (input) => {
+        const url = String(input);
+        requestedUrls.push(url);
+        if (url.startsWith("https://pl.openfoodfacts.org/")) {
+          return new Response(JSON.stringify({ status: 0 }), {
+            status: 404,
+            headers: { "Content-Type": "application/json" },
+          });
+        }
+        // Simulate UPC-A 12-digit missing on US, 0-prefixed EAN-13 found on US
+        if (url.includes("/product/894700010052.json")) {
+          return new Response(JSON.stringify({ status: 0 }), {
+            status: 404,
+            headers: { "Content-Type": "application/json" },
+          });
+        }
+        if (url.includes("/product/0894700010052.json")) {
+          return new Response(
+            JSON.stringify({
+              status: 1,
+              product: {
+                code: "0894700010052",
+                product_name: "Chobani Greek Yogurt",
+                brands: "Chobani",
+                serving_quantity: 150,
+                nutriments: {
+                  "energy-kcal_100g": 59,
+                  "proteins_100g": 10,
+                  "fat_100g": 0,
+                  "carbohydrates_100g": 3.6,
+                },
+              },
+            }),
+            { status: 200, headers: { "Content-Type": "application/json" } },
+          );
+        }
+        return new Response("unexpected", { status: 500 });
+      };
+
+      // First: PL-only lookup caches a PL miss without calling US
+      const plMiss = await lookupPolishBarcode("894700010052", {
+        fetchImpl: stubFetch,
+        now: 1000,
+        skipCurated: true,
+        includeUs: false,
+      });
+      expect(plMiss.remoteStatus).toBe("ok");
+      expect(plMiss.item).toBeNull();
+      expect(requestedUrls).toHaveLength(1);
+      expect(requestedUrls[0]).toContain("https://pl.openfoodfacts.org/");
+
+      // Second: includeUs: true reuses cached PL miss, then falls back to us.openfoodfacts.org with UPC/EAN candidates
+      const usHit = await lookupPolishBarcode("894700010052", {
+        fetchImpl: stubFetch,
+        now: 2000,
+        skipCurated: true,
+        includeUs: true,
+      });
+      expect(usHit.remoteStatus).toBe("ok");
+      expect(usHit.item?.id).toBe("off-0894700010052");
+      expect(usHit.item?.name).toBe("Chobani Greek Yogurt");
+      expect(usHit.item?.source).toBe("openfoodfacts-us");
+      expect(requestedUrls.filter((u) => u.startsWith("https://pl.openfoodfacts.org/"))).toHaveLength(1);
+      expect(requestedUrls.filter((u) => u.startsWith("https://us.openfoodfacts.org/"))).toHaveLength(2);
+
+      // Third: subsequent includeUs: true hits US cache with zero extra requests
+      const usCached = await lookupPolishBarcode("894700010052", {
+        fetchImpl: stubFetch,
+        now: 3000,
+        skipCurated: true,
+        includeUs: true,
+      });
+      expect(usCached.item?.id).toBe("off-0894700010052");
+      expect(requestedUrls).toHaveLength(3);
+
+      // Fourth: subsequent includeUs: false still sees the PL miss, not the US hit
+      const plAgain = await lookupPolishBarcode("894700010052", {
+        fetchImpl: stubFetch,
+        now: 4000,
+        skipCurated: true,
+        includeUs: false,
+      });
+      expect(plAgain.item).toBeNull();
+      expect(requestedUrls).toHaveLength(3);
+    });
+  });
 });
