@@ -1,6 +1,7 @@
 import crypto from "node:crypto";
 import type { Client, InStatement, InValue } from "@libsql/client";
 import {
+  alcoholGramsToStandardDrinks,
   BodyFatEntrySchema,
   computeDynamicTdee,
   computeDynamicTdeeHistory,
@@ -8,6 +9,7 @@ import {
   DailyTargetsSchema,
   dedupeAgainstCurated,
   DEFAULT_DAILY_TARGETS,
+  DEFAULT_STANDARD_DRINK_GRAMS,
   FoodEntrySchema,
   getTargetsForDate,
   GoalPlanSchema,
@@ -18,6 +20,7 @@ import {
   roundMacro,
   searchFoodsLocally,
   shiftDateKey,
+  StandardDrinkGramsSchema,
   sumMacros,
   SYNC_SCHEMA_VERSION,
   toDateKey,
@@ -30,6 +33,7 @@ import {
   type GoalPlan,
   type Hour,
   type LeanBodyMassEntry,
+  type StandardDrinkGrams,
   type SyncEntityType,
   type WeightEntry,
 } from "@diana/contracts";
@@ -253,6 +257,7 @@ type OwnerDataset = {
   leanBodyMassEntries: LeanBodyMassEntry[];
   targets: DailyTargets;
   goalPlan?: GoalPlan;
+  standardDrinkGrams: StandardDrinkGrams;
 };
 
 /**
@@ -386,6 +391,7 @@ async function loadTargetedOwnerData(
   const leanBodyMassEntries: LeanBodyMassEntry[] = [];
   let targets: DailyTargets = { ...DEFAULT_DAILY_TARGETS };
   let goalPlan: GoalPlan | undefined;
+  let standardDrinkGrams: StandardDrinkGrams = DEFAULT_STANDARD_DRINK_GRAMS;
 
   if (specs.length > 0) {
     const statements = specs.map((spec) => buildTargetedEntityStatement(ownerId, spec));
@@ -428,6 +434,11 @@ async function loadTargetedOwnerData(
             if (parsed.success) goalPlan = parsed.data;
             break;
           }
+          case "preferences": {
+            const parsed = StandardDrinkGramsSchema.safeParse(payload.standardDrinkGrams);
+            if (parsed.success) standardDrinkGrams = parsed.data;
+            break;
+          }
           default:
             break;
         }
@@ -448,6 +459,7 @@ async function loadTargetedOwnerData(
     leanBodyMassEntries,
     targets,
     ...(goalPlan ? { goalPlan } : {}),
+    standardDrinkGrams,
   };
 }
 
@@ -510,12 +522,29 @@ async function executeTool(
       const data = await loadTargetedOwnerData(client, ownerId, [
         { entityType: "food_entry", dateEquals: date },
         { entityType: "daily_targets" },
+        { entityType: "preferences" },
       ]);
       const dayEntries = data.entries.filter((e) => e.date === date);
       const eatenEntries = dayEntries.filter((e) => e.status !== "planned");
       const plannedEntries = dayEntries.filter((e) => e.status === "planned");
-      const eaten = sumMacros(eatenEntries);
-      const planned = sumMacros(plannedEntries);
+      const eatenTotals = sumMacros(eatenEntries);
+      const plannedTotals = sumMacros(plannedEntries);
+      const eaten =
+        eatenTotals.alcohol !== undefined
+          ? {
+              ...eatenTotals,
+              standardDrinks: alcoholGramsToStandardDrinks(eatenTotals.alcohol, data.standardDrinkGrams),
+              standardDrinkGrams: data.standardDrinkGrams,
+            }
+          : eatenTotals;
+      const planned =
+        plannedTotals.alcohol !== undefined
+          ? {
+              ...plannedTotals,
+              standardDrinks: alcoholGramsToStandardDrinks(plannedTotals.alcohol, data.standardDrinkGrams),
+              standardDrinkGrams: data.standardDrinkGrams,
+            }
+          : plannedTotals;
       const dayTargets = getTargetsForDate(date, data.targets);
       return {
         ownerId,
@@ -535,6 +564,7 @@ async function executeTool(
           protein: e.protein,
           fat: e.fat,
           carbs: e.carbs,
+          ...(e.alcohol !== undefined ? { alcohol: e.alcohol } : {}),
           status: e.status ?? "eaten",
         })),
       };

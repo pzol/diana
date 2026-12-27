@@ -14,6 +14,7 @@ import {
   formatKcal,
   getTargetsForDate,
   parseDateKey,
+  roundMacro,
   shiftDateKey,
   sumMacros,
   type DateKey,
@@ -825,6 +826,9 @@ export function TimelineScreen() {
                             P {formatGrams(hourTotals?.protein ?? 0)} · F {formatGrams(hourTotals?.fat ?? 0)} · C{" "}
                             {formatGrams(hourTotals?.carbs ?? 0)}
                             {(hourTotals?.fiber ?? 0) > 0 ? ` · Fi ${formatGrams(hourTotals?.fiber ?? 0)}g` : ""}
+                            {state.showAlcohol && (hourTotals?.alcohol ?? 0) > 0
+                              ? ` · Alc ${roundMacro(hourTotals?.alcohol ?? 0)}g`
+                              : ""}
                           </Text>
                         </View>
 
@@ -986,6 +990,11 @@ export function TimelineScreen() {
                                     {entry.fiber !== undefined && entry.fiber > 0 ? (
                                       <Text variant="caption" color="fiber" tabular>
                                         Fi{formatGrams(entry.fiber)}
+                                      </Text>
+                                    ) : null}
+                                    {state.showAlcohol && entry.alcohol !== undefined && entry.alcohol > 0 ? (
+                                      <Text variant="caption" color="alcohol" tabular>
+                                        Alc {roundMacro(entry.alcohol)}g
                                       </Text>
                                     ) : null}
                                   </View>

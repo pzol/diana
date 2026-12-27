@@ -2,6 +2,7 @@ import {
   formatGrams,
   pickExtendedNutrients,
   POLISH_FOOD_STAPLES,
+  roundMacro,
   roundSalt,
   scaleExtendedNutrients,
   type ExtendedNutrients,
@@ -10,12 +11,22 @@ import {
   type RecentFood,
 } from "@diana/contracts";
 
-export function formatExtendedNutrientsSummary(nutrients: ExtendedNutrients): string | null {
+export type FormatExtendedNutrientsOptions = {
+  showAlcohol?: boolean;
+};
+
+export function formatExtendedNutrientsSummary(
+  nutrients: ExtendedNutrients,
+  options?: FormatExtendedNutrientsOptions,
+): string | null {
   const parts: string[] = [];
   if (nutrients.fiber !== undefined) parts.push(`Fiber ${formatGrams(nutrients.fiber)}g`);
   if (nutrients.sugars !== undefined) parts.push(`Sugars ${formatGrams(nutrients.sugars)}g`);
   if (nutrients.saturatedFat !== undefined) parts.push(`Sat. fat ${formatGrams(nutrients.saturatedFat)}g`);
   if (nutrients.salt !== undefined) parts.push(`Salt ${roundSalt(nutrients.salt)}g`);
+  if (options?.showAlcohol !== false && nutrients.alcohol !== undefined && nutrients.alcohol > 0) {
+    parts.push(`Alcohol ${roundMacro(nutrients.alcohol)}g`);
+  }
   return parts.length > 0 ? parts.join(" · ") : null;
 }
 

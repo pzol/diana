@@ -7,6 +7,7 @@ import { formatExtendedNutrientsSummary } from "@/features/shared/extendedNutrie
 import { resolveFoodItemGlycemic } from "@/features/shared/glycemicHelpers";
 import { GlycemicPill } from "@/features/shared/GlycemicPill";
 import { lookupBarcodePolish } from "@/lib/foodSearch";
+import { useFoodLog } from "@/store/foodLogStore";
 import {
   Badge,
   Button,
@@ -345,6 +346,8 @@ function BarcodeScannerSheetContent({
 }: BarcodeScannerSheetProps) {
   const st = useSt();
   const c = useColors();
+  const { state: foodLogState } = useFoodLog();
+  const showAlcohol = foodLogState.showAlcohol;
   const [permission, requestPermission] = useCameraPermissions();
   const [torch, setTorch] = useState(false);
   const [manualCode, setManualCode] = useState("");
@@ -554,7 +557,9 @@ function BarcodeScannerSheetContent({
             const { food, servingId, amountText } = lookupState;
             const servingOptions = buildScannerServingOptions(food);
             const summary = computeScannerPortionSummary(food, servingOptions, { servingId, amountText });
-            const extendedSummary = summary.isValid ? formatExtendedNutrientsSummary(summary.macros) : null;
+            const extendedSummary = summary.isValid
+              ? formatExtendedNutrientsSummary(summary.macros, { showAlcohol })
+              : null;
             const foodGlycemic =
               showGlycemicIndex && summary.isValid ? resolveFoodItemGlycemic(food, summary.totalGrams) : null;
             const isGram = isScannerGramServing(summary.serving);

@@ -2,12 +2,15 @@ import { useMemo, useState } from "react";
 import { View } from "react-native";
 import Svg, { Circle, G, Line, Path, Polyline, Rect, Text as SvgText } from "react-native-svg";
 import {
+  ALCOHOL_KCAL_PER_GRAM,
   computeDailySeriesWithEma,
   computeMacroCompliance,
   formatGrams,
   formatKcal,
   getTargetsForDate,
   parseDateKey,
+  roundKcal,
+  roundMacro,
   type ComplianceStatus,
   type DailyTargets,
   type DateKey,
@@ -27,6 +30,7 @@ import {
   defaultSelectedIndex,
   macroGramComplianceTone,
   resolveMacroWindowConfig,
+  topRoundedRectPath,
   type ComplianceTone,
   type MacroKind,
   type MacroWindow,
@@ -61,6 +65,7 @@ type ChartSlot = {
   fat: number;
   carbs: number;
   fiber: number;
+  alcohol: number;
   hasData: boolean;
   status: Record<MacroKind, ComplianceStatus>;
 };
@@ -183,6 +188,16 @@ const useSt = themedStyles((c) => ({
     flexDirection: "row",
     alignItems: "center",
     gap: 5,
+  },
+  summaryAlcoholRow: {
+    flexDirection: "row",
+    alignItems: "center",
+    gap: 6,
+    backgroundColor: c.alcoholSoft,
+    borderRadius: radius.sm,
+    paddingHorizontal: space.sm,
+    paddingVertical: 4,
+    alignSelf: "flex-start",
   },
   dot: {
     width: 7,
@@ -316,20 +331,6 @@ function formatWeekRange(startKey: DateKey, endKey: DateKey): string {
   return `${s.getDate()} ${sMonth} – ${e.getDate()} ${eMonth}`;
 }
 
-function topRoundedRectPath(x: number, y: number, w: number, h: number, r: number): string {
-  if (h <= 0 || w <= 0) return "";
-  const cr = Math.min(r, w / 2, h);
-  return [
-    `M ${x} ${y + h}`,
-    `L ${x} ${y + cr}`,
-    `Q ${x} ${y} ${x + cr} ${y}`,
-    `L ${x + w - cr} ${y}`,
-    `Q ${x + w} ${y} ${x + w} ${y + cr}`,
-    `L ${x + w} ${y + h}`,
-    "Z",
-  ].join(" ");
-}
-
 function toneColors(tone: ComplianceTone, c: ReturnType<typeof useColors>) {
   switch (tone) {
     case "success":
@@ -348,12 +349,14 @@ export function WeeklyMacrosChart({
   targets,
   endDateKey,
   dayFlags,
+  showAlcohol = true,
   onSelectDate,
 }: {
   entries: readonly FoodEntry[];
   targets: DailyTargets;
   endDateKey: DateKey;
   dayFlags?: Readonly<Record<string, DayLogFlag>>;
+  showAlcohol?: boolean;
   onSelectDate?: (date: DateKey) => void;
 }) {
   const st = useSt();
@@ -397,6 +400,7 @@ export function WeeklyMacrosChart({
         fat: b.avgFat,
         carbs: b.avgCarbs,
         fiber: b.avgFiber,
+        alcohol: b.avgAlcohol,
         hasData: b.loggedDays > 0,
         status: b.status,
       }));
@@ -408,7 +412,7 @@ export function WeeklyMacrosChart({
       const fStatus: ComplianceStatus = isToday ? "empty" : (compliance.fat.days[idx]?.status ?? "empty");
       const cStatus: ComplianceStatus = isToday ? "empty" : (compliance.carbs.days[idx]?.status ?? "empty");
       const fiStatus: ComplianceStatus = isToday ? "empty" : (compliance.fiber.days[idx]?.status ?? "empty");
-      const splitKcal = computeEnergySplit(pt.protein, pt.fat, pt.carbs).totalKcal;
+      const splitKcal = computeEnergySplit(pt.protein, pt.fat, pt.carbs, pt.alcohol, showAlcohol).totalKcal;
       const flag = dayFlags?.[pt.dateKey] ?? null;
       return {
         id: pt.dateKey,
@@ -423,6 +427,7 @@ export function WeeklyMacrosChart({
         fat: pt.fat,
         carbs: pt.carbs,
         fiber: pt.fiber,
+        alcohol: pt.alcohol,
         hasData: !isToday && pStatus !== "empty",
         status: { protein: pStatus, fat: fStatus, carbs: cStatus, fiber: fiStatus },
       };
@@ -436,6 +441,7 @@ export function WeeklyMacrosChart({
     compliance,
     endDateKey,
     dayFlags,
+    showAlcohol,
   ]);
 
   const fallbackIdx = useMemo(() => defaultSelectedIndex(slots.map((s) => s.hasData)), [slots]);
@@ -475,6 +481,7 @@ export function WeeklyMacrosChart({
     () => computeEnergySplit(targets.protein, targets.fat, targets.carbs),
     [targets.protein, targets.fat, targets.carbs],
   );
+  const hasAlcoholInWindow = useMemo(() => showAlcohol && slots.some((s) => s.alcohol > 0), [showAlcohol, slots]);
 
   const macroRows: readonly {
     kind: MacroKind;
@@ -670,7 +677,7 @@ export function WeeklyMacrosChart({
 
       {selectedSlot ? (
         <Tappable
-          label={`${selectedSlot.inspectorTitle}${selectedSlot.badgeText ? `, ${selectedSlot.badgeText}` : ""}${selectedSlot.isToday ? (selectedSlot.dayFlag ? `, ${selectedSlot.dayFlag} day, not counted in compliance` : ", not counted in compliance") : selectedSlot.dayFlag ? `, ${selectedSlot.dayFlag} day excluded from compliance` : ""}, ${windowDays === 90 ? "Average " : ""}${formatKcal(selectedSlot.kcal)} kcal, Protein ${formatGrams(selectedSlot.protein)}g${selectedSlot.status.protein !== "empty" ? ` ${selectedSlot.status.protein}` : ""}, Fat ${formatGrams(selectedSlot.fat)}g${selectedSlot.status.fat !== "empty" ? ` ${selectedSlot.status.fat}` : ""}, Carbs ${formatGrams(selectedSlot.carbs)}g${selectedSlot.status.carbs !== "empty" ? ` ${selectedSlot.status.carbs}` : ""}, Fiber ${formatGrams(selectedSlot.fiber)}g${selectedSlot.status.fiber !== "empty" ? ` ${selectedSlot.status.fiber}` : ""}. Open in Food Log`}
+          label={`${selectedSlot.inspectorTitle}${selectedSlot.badgeText ? `, ${selectedSlot.badgeText}` : ""}${selectedSlot.isToday ? (selectedSlot.dayFlag ? `, ${selectedSlot.dayFlag} day, not counted in compliance` : ", not counted in compliance") : selectedSlot.dayFlag ? `, ${selectedSlot.dayFlag} day excluded from compliance` : ""}, ${windowDays === 90 ? "Average " : ""}${formatKcal(selectedSlot.kcal)} kcal, Protein ${formatGrams(selectedSlot.protein)}g${selectedSlot.status.protein !== "empty" ? ` ${selectedSlot.status.protein}` : ""}, Fat ${formatGrams(selectedSlot.fat)}g${selectedSlot.status.fat !== "empty" ? ` ${selectedSlot.status.fat}` : ""}, Carbs ${formatGrams(selectedSlot.carbs)}g${selectedSlot.status.carbs !== "empty" ? ` ${selectedSlot.status.carbs}` : ""}, Fiber ${formatGrams(selectedSlot.fiber)}g${selectedSlot.status.fiber !== "empty" ? ` ${selectedSlot.status.fiber}` : ""}${showAlcohol && selectedSlot.alcohol > 0 ? `, Alcohol ${roundMacro(selectedSlot.alcohol)}g (${roundKcal(selectedSlot.alcohol * ALCOHOL_KCAL_PER_GRAM)} kcal)` : ""}. Open in Food Log`}
           onPress={handleOpenSelected}
           disabled={!onSelectDate}
           style={st.summaryBox}
@@ -737,6 +744,16 @@ export function WeeklyMacrosChart({
               );
             })}
           </View>
+
+          {showAlcohol && selectedSlot.alcohol > 0 ? (
+            <View style={st.summaryAlcoholRow}>
+              <View style={[st.dot, { backgroundColor: c.alcohol }]} />
+              <Text variant="caption" color="alcohol" tabular>
+                Alcohol {roundMacro(selectedSlot.alcohol)}g (
+                {formatKcal(roundKcal(selectedSlot.alcohol * ALCOHOL_KCAL_PER_GRAM))} kcal)
+              </Text>
+            </View>
+          ) : null}
         </Tappable>
       ) : null}
 
@@ -1056,16 +1073,27 @@ export function WeeklyMacrosChart({
                       const cx = STACK_PAD_LEFT + step * idx + step / 2;
                       const x = cx - barW / 2;
                       const isSelected = idx === safeIdx;
-                      const split = computeEnergySplit(slot.protein, slot.fat, slot.carbs);
+                      const split = computeEnergySplit(slot.protein, slot.fat, slot.carbs, slot.alcohol, showAlcohol);
                       const fillOpacity = isSelected ? 1 : 0.55;
 
                       const hP = split.totalKcal > 0 ? (split.proteinKcal / split.totalKcal) * plotH : 0;
                       const hF = split.totalKcal > 0 ? (split.fatKcal / split.totalKcal) * plotH : 0;
-                      const hC = split.carbsKcal > 0 && split.totalKcal > 0 ? Math.max(0, plotH - hP - hF) : 0;
+                      const rawHA =
+                        split.alcoholKcal > 0 && split.totalKcal > 0
+                          ? (split.alcoholKcal / split.totalKcal) * plotH
+                          : 0;
+                      const hC =
+                        split.carbsKcal > 0 && split.totalKcal > 0
+                          ? rawHA > 0
+                            ? (split.carbsKcal / split.totalKcal) * plotH
+                            : Math.max(0, plotH - hP - hF)
+                          : 0;
+                      const hA = rawHA > 0 ? Math.max(0, plotH - hP - hF - hC) : 0;
 
                       const yP = baseY - hP;
                       const yF = yP - hF;
-                      const yC = topPad;
+                      const yC = yF - hC;
+                      const yA = topPad;
 
                       return (
                         <G key={slot.id}>
@@ -1084,16 +1112,35 @@ export function WeeklyMacrosChart({
 
                           {split.totalKcal > 0 ? (
                             <>
-                              {hC > 0 ? (
+                              {hA > 0 ? (
                                 <Path
-                                  d={topRoundedRectPath(x, yC, barW, hC, barRadius)}
-                                  fill={c.carbs}
+                                  d={topRoundedRectPath(x, yA, barW, hA, barRadius)}
+                                  fill={c.alcohol}
                                   fillOpacity={fillOpacity}
                                 />
                               ) : null}
 
+                              {hC > 0 ? (
+                                hA <= 0 ? (
+                                  <Path
+                                    d={topRoundedRectPath(x, yC, barW, hC, barRadius)}
+                                    fill={c.carbs}
+                                    fillOpacity={fillOpacity}
+                                  />
+                                ) : (
+                                  <Rect
+                                    x={x}
+                                    y={yC}
+                                    width={barW}
+                                    height={hC}
+                                    fill={c.carbs}
+                                    fillOpacity={fillOpacity}
+                                  />
+                                )
+                              ) : null}
+
                               {hF > 0 ? (
-                                hC <= 0 ? (
+                                hA <= 0 && hC <= 0 ? (
                                   <Path
                                     d={topRoundedRectPath(x, yF, barW, hF, barRadius)}
                                     fill={c.fat}
@@ -1105,7 +1152,7 @@ export function WeeklyMacrosChart({
                               ) : null}
 
                               {hP > 0 ? (
-                                hC <= 0 && hF <= 0 ? (
+                                hA <= 0 && hC <= 0 && hF <= 0 ? (
                                   <Path
                                     d={topRoundedRectPath(x, yP, barW, hP, barRadius)}
                                     fill={c.protein}
@@ -1126,6 +1173,7 @@ export function WeeklyMacrosChart({
                               {isSelected && windowDays === 7
                                 ? (
                                     [
+                                      { key: "a", h: hA, y: yA, pct: split.alcoholPct },
                                       { key: "c", h: hC, y: yC, pct: split.carbsPct },
                                       { key: "f", h: hF, y: yF, pct: split.fatPct },
                                       { key: "p", h: hP, y: yP, pct: split.proteinPct },
@@ -1221,9 +1269,34 @@ export function WeeklyMacrosChart({
             </Text>
           </>
         ) : (
-          <Text variant="caption" color="textMuted">
-            Caloric split weighted by P×4, F×9, C×4
-          </Text>
+          <>
+            <View style={st.legendItem}>
+              <View style={[st.dot, { backgroundColor: c.protein }]} />
+              <Text variant="caption" color="textMuted">
+                P×4
+              </Text>
+            </View>
+            <View style={st.legendItem}>
+              <View style={[st.dot, { backgroundColor: c.fat }]} />
+              <Text variant="caption" color="textMuted">
+                F×9
+              </Text>
+            </View>
+            <View style={st.legendItem}>
+              <View style={[st.dot, { backgroundColor: c.carbs }]} />
+              <Text variant="caption" color="textMuted">
+                C×4
+              </Text>
+            </View>
+            {hasAlcoholInWindow ? (
+              <View style={st.legendItem}>
+                <View style={[st.dot, { backgroundColor: c.alcohol }]} />
+                <Text variant="caption" color="textMuted">
+                  Alcohol×7
+                </Text>
+              </View>
+            ) : null}
+          </>
         )}
       </View>
     </Card>

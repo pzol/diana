@@ -2,6 +2,7 @@
 
 ## Build 57 — unpushed
 
+- Added first-class **Alcohol** tracking (`g` of pure ethanol at `7 kcal/g`, plus `10 g / 14 g / 8 g` standard drinks) across AI Food Photo recognition (eliminating false macro-math warnings on alcoholic drinks), individual food views, entry editing, custom foods, dynamic Food Log summary strips, Stacked Macro Compliance energy splits, a dedicated **Alcohol** trend graph below Macros on the Dashboard, Weekly Review, MacroFactor CSV export/import, MCP day summaries, 26 curated alcoholic beverage staples, and a backfilled Polish food database (`foods-pl.db`), plus a new **More & Settings → Preferences** screen where alcohol display can be toggled off while preserving stored data and `7 kcal/g` calorie checks.
 - Added color-coded **Glycemic Index (GI)** and live portion-scaled **Glycemic Load (GL)** across individual food views (`AddFoodSheet`, `BarcodeScannerSheet`, `AiFoodPhotoSheet`, and `EntryEditSheet`), meal groups on the Food Log timeline, Saved Meals in **Plan**, and the Food Log daily summary bar — backed by curated GI values on all 120 Polish staples, optional custom/overlay/AI values, a deterministic `~GI` fallback estimator for packaged foods, tappable meal & daily **Glycemic Breakdown** sheets, and a synced **Show Glycemic Index (GI / GL)** toggle in **More & Settings → Food Database**.
 
 ## Build 56 — 2026-12-27

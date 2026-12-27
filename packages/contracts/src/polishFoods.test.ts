@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
 import { describe, test } from "node:test";
+import { computeAtwaterWarning } from "./aiFoodRecognition";
 import { POLISH_FOOD_STAPLES } from "./polishFoods";
 import { normalizePolish, searchFoodsLocally } from "./polishText";
 import { FoodItemSchema } from "./schemas";
@@ -81,5 +82,32 @@ describe("Polish food catalog & search", () => {
 
     const pomelo = searchFoodsLocally(POLISH_FOOD_STAPLES, "pomelo");
     assert.equal(pomelo[0]?.id, "pl-pomelo");
+  });
+
+  test("includes curated alcoholic beverage staples with accurate alcohol and clean Atwater math", () => {
+    const expectedIds = [
+      "pl-piwo-jasne",
+      "pl-piwo-ipa",
+      "pl-piwo-bezalkoholowe",
+      "pl-wino-czerwone",
+      "pl-wino-biale",
+      "pl-prosecco",
+      "pl-cydr",
+      "pl-wodka",
+      "pl-whisky",
+    ];
+    for (const id of expectedIds) {
+      const item = POLISH_FOOD_STAPLES.find((f) => f.id === id);
+      assert.ok(item, `Missing staple ${id}`);
+      assert.equal(typeof item.per100g.alcohol, "number", `${id} missing per100g.alcohol`);
+      assert.equal(computeAtwaterWarning(item.per100g), undefined, `${id} failed Atwater check`);
+    }
+
+    const piwo = POLISH_FOOD_STAPLES.find((f) => f.id === "pl-piwo-jasne");
+    assert.equal(piwo?.per100g.alcohol, 3.9);
+    const zeroBeer = POLISH_FOOD_STAPLES.find((f) => f.id === "pl-piwo-bezalkoholowe");
+    assert.equal(zeroBeer?.per100g.alcohol, 0);
+    const wodka = searchFoodsLocally(POLISH_FOOD_STAPLES, "wodka");
+    assert.equal(wodka[0]?.id, "pl-wodka");
   });
 });

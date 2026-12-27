@@ -10,6 +10,7 @@ export type DailyTrendPoint = {
   fat: number;
   carbs: number;
   fiber: number;
+  alcohol: number;
   emaKcal: number | null;
   hasEntries: boolean;
 };
@@ -22,6 +23,10 @@ export type DailyTrendSummary = {
   avgFat: number;
   avgCarbs: number;
   avgFiber: number;
+  avgAlcohol: number;
+  totalAlcohol: number;
+  alcoholDays: number;
+  alcoholFreeDays: number;
   loggedDays: number;
 };
 
@@ -82,6 +87,7 @@ export function computeDailySeriesWithEma(
         fat: macros.fat,
         carbs: macros.carbs,
         fiber: macros.fiber ?? 0,
+        alcohol: macros.alcohol ?? 0,
         emaKcal: runningEma !== null ? roundKcal(runningEma) : null,
         hasEntries: countsForAverage,
       });
@@ -96,12 +102,16 @@ export function computeDailySeriesWithEma(
   let sumF = 0;
   let sumC = 0;
   let sumFiber = 0;
+  let totalAlcoholRaw = 0;
+  let alcoholDays = 0;
   for (const p of loggedPoints) {
     sumK += p.kcal;
     sumP += p.protein;
     sumF += p.fat;
     sumC += p.carbs;
     sumFiber += p.fiber;
+    totalAlcoholRaw += p.alcohol;
+    if (p.alcohol > 0) alcoholDays += 1;
   }
 
   const lastPoint = points[points.length - 1];
@@ -113,6 +123,10 @@ export function computeDailySeriesWithEma(
     avgFat: loggedDays > 0 ? roundMacro(sumF / loggedDays) : 0,
     avgCarbs: loggedDays > 0 ? roundMacro(sumC / loggedDays) : 0,
     avgFiber: loggedDays > 0 ? roundMacro(sumFiber / loggedDays) : 0,
+    avgAlcohol: loggedDays > 0 ? roundMacro(totalAlcoholRaw / loggedDays) : 0,
+    totalAlcohol: roundMacro(totalAlcoholRaw),
+    alcoholDays,
+    alcoholFreeDays: loggedDays - alcoholDays,
     loggedDays,
   };
 }

@@ -72,6 +72,7 @@ describe("SQLite FTS5 Polish food search", () => {
     expect(res.items[0]?.per100g.sugars).toBeUndefined();
     expect(res.items[0]?.per100g.saturatedFat).toBeUndefined();
     expect(res.items[0]?.per100g.salt).toBeUndefined();
+    expect(res.items[0]?.per100g.alcohol).toBeUndefined();
   });
 
   it("resolves exact Polish EAN barcode from SQLite on legacy schema", () => {
@@ -158,6 +159,7 @@ describe("SQLite FTS5 Polish food search", () => {
         sugars_100g REAL,
         saturated_fat_100g REAL,
         salt_100g REAL,
+        alcohol_100g REAL,
         serving_grams REAL,
         serving_label TEXT,
         scans_n INTEGER NOT NULL DEFAULT 0,
@@ -169,11 +171,12 @@ describe("SQLite FTS5 Polish food search", () => {
       INSERT INTO foods (
         code, name, brand, category, name_norm, brand_norm,
         kcal_100g, protein_100g, fat_100g, carbs_100g,
-        fiber_100g, sugars_100g, saturated_fat_100g, salt_100g,
+        fiber_100g, sugars_100g, saturated_fat_100g, salt_100g, alcohol_100g,
         serving_grams, serving_label, scans_n
       ) VALUES
-        ('5901111111111', 'Płatki owsiane górskie', 'Melvit', 'Zboża', 'platki owsiane gorskie', 'melvit', 366, 11.9, 7.2, 62.4, 10.6, 1.0, 1.2, 0.01, 50, 'porcja (50 g)', 500),
-        ('5902222222222', 'Produkt częściowy', 'Test', 'Inne', 'produkt czesciowy', 'test', 150, 10, 5, 16, NULL, 3.2, -1, NULL, NULL, NULL, 10);
+        ('5901111111111', 'Płatki owsiane górskie', 'Melvit', 'Zboża', 'platki owsiane gorskie', 'melvit', 366, 11.9, 7.2, 62.4, 10.6, 1.0, 1.2, 0.01, NULL, 50, 'porcja (50 g)', 500),
+        ('5902222222222', 'Produkt częściowy', 'Test', 'Inne', 'produkt czesciowy', 'test', 150, 10, 5, 16, NULL, 3.2, -1, NULL, -2, NULL, NULL, 10),
+        ('5903333333333', 'Piwo jasne pełne', 'Żywiec', 'Piwa', 'piwo jasne pelne', 'zywiec', 45, 0.5, 0, 3.6, 0, 0.2, 0, 0.01, 4.42, 500, 'porcja (500 g)', 900);
       INSERT INTO foods_fts(foods_fts) VALUES('rebuild');
     `);
     db.close();
@@ -201,6 +204,20 @@ describe("SQLite FTS5 Polish food search", () => {
         fat: 5,
         carbs: 16,
         sugars: 3.2,
+      });
+
+      const beerRes = lookupSqliteBarcode("5903333333333", extDbPath);
+      expect(beerRes.available).toBe(true);
+      expect(beerRes.item?.per100g).toEqual({
+        kcal: 45,
+        protein: 0.5,
+        fat: 0,
+        carbs: 3.6,
+        fiber: 0,
+        sugars: 0.2,
+        saturatedFat: 0,
+        salt: 0.01,
+        alcohol: 4.4,
       });
     } finally {
       closeSqliteCaches();

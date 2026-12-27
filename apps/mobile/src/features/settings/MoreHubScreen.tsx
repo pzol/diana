@@ -198,6 +198,10 @@ export function MoreHubScreen() {
     return `${themeLabel} · ${hoursLabel}${liveActivityPart}`;
   })();
 
+  const preferencesSubtitle = state.showAlcohol
+    ? `Alcohol display on · ${state.standardDrinkGrams} g standard drink`
+    : "Alcohol display off";
+
   const foodDbSubtitle = (() => {
     const onlinePart =
       state.onlineFoodDbEnabled && state.usOnlineFoodDbEnabled
@@ -281,6 +285,13 @@ export function MoreHubScreen() {
               title="Appearance & Display"
               subtitle={appearanceSubtitle}
               onPress={() => router.push("/settings/appearance")}
+            />
+            <View style={st.divider} />
+            <HubRow
+              icon="settings"
+              title="Preferences"
+              subtitle={preferencesSubtitle}
+              onPress={() => router.push("/settings/preferences")}
             />
             <View style={st.divider} />
             <HubRow

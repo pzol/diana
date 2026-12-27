@@ -6,6 +6,7 @@ import {
   computeGoalPlan,
   DEFAULT_NUTRI_SCORE_SYSTEM,
   DEFAULT_SHOW_GLYCEMIC_INDEX,
+  DEFAULT_STANDARD_DRINK_GRAMS,
   parseMacroFactorCsv,
   POLISH_FOOD_STAPLES,
   shiftDateKey,
@@ -63,6 +64,8 @@ import {
   setDayFlag,
   setNutriScoreSystem,
   setShowGlycemicIndex,
+  setShowAlcohol,
+  setStandardDrinkGrams,
   stagedItemsToSavedMealItems,
   syncWeightToGoalPlan,
   unhideFrequentMeal,
@@ -1810,5 +1813,88 @@ describe("foodLogEngine", () => {
     });
     assert.equal(imported.entries[0]?.glycemicIndex, 55);
     assert.equal(imported.savedMeal?.items[0]?.glycemicIndex, 55);
+  });
+
+  test("defaults and updates showAlcohol and standardDrinkGrams preferences", () => {
+    const initial = createInitialFoodLogState();
+    assert.equal(initial.showAlcohol, true);
+    assert.equal(initial.standardDrinkGrams, DEFAULT_STANDARD_DRINK_GRAMS);
+
+    // No-op returns identical reference
+    assert.equal(setShowAlcohol(initial, true), initial);
+    assert.equal(setStandardDrinkGrams(initial, 10), initial);
+
+    const hidden = setShowAlcohol(initial, false);
+    assert.equal(hidden.showAlcohol, false);
+
+    const usDrink = setStandardDrinkGrams(hidden, 14);
+    assert.equal(usDrink.standardDrinkGrams, 14);
+
+    const ukDrink = setStandardDrinkGrams(usDrink, 8);
+    assert.equal(ukDrink.standardDrinkGrams, 8);
+
+    // Invalid drink size is ignored
+    assert.equal(setStandardDrinkGrams(ukDrink, 12 as unknown as 10), ukDrink);
+  });
+
+  test("updateEntry sets, scales, and clears alcohol cleanly", () => {
+    const paleAle: FoodItem = {
+      id: "custom-pale-ale",
+      name: "Pale Ale 4.3%",
+      source: "custom",
+      per100g: { kcal: 42, protein: 0.4, fat: 0, carbs: 3.5, alcohol: 3.4 },
+      servings: [{ id: "g", label: "g", grams: 1 }],
+      defaultServingId: "g",
+      defaultAmount: 100,
+    };
+
+    let state = createInitialFoodLogState();
+    const logged = logFoodItem(state, {
+      food: paleAle,
+      date: "2026-12-27",
+      hour: 20,
+      amount: 420,
+      id: "e-ale",
+    });
+    state = logged.state;
+    assert.equal(state.entries[0]?.alcohol, 14.3);
+
+    // Direct patch rounds alcohol
+    state = updateEntry(state, "e-ale", { alcohol: 15.66 });
+    assert.equal(state.entries[0]?.alcohol, 15.7);
+
+    // Portion change scales alcohol proportionally
+    state = updateEntry(state, "e-ale", { amount: 210 });
+    assert.equal(state.entries[0]?.alcohol, 7.9);
+
+    // Passing null clears alcohol
+    state = updateEntry(state, "e-ale", { alcohol: null });
+    assert.equal(state.entries[0]?.alcohol, undefined);
+    assert.equal("alcohol" in state.entries[0]!, false);
+
+    // Recomputing from a non-alcoholic food strips prior alcohol
+    state = updateEntry(state, "e-ale", { alcohol: 10 });
+    assert.equal(state.entries[0]?.alcohol, 10);
+    state = updateEntry(state, "e-ale", { food: skyr, amount: 150 });
+    assert.equal(state.entries[0]?.alcohol, undefined);
+  });
+
+  test("importMacroFactorRows propagates optional alcohol onto entries and recents", () => {
+    const csv = [
+      "Date,Time,Food Name,Serving Size,Serving Qty,Serving Weight (g),Calories (kcal),Fat (g),Carbs (g),Protein (g),Fiber (g),Alcohol (g)",
+      "2026-12-26,20:00,Hazy Pale Ale,pint,1,420,176,0,14.7,1.7,0,14.3",
+      "2026-12-26,08:00,Skyr Naturalny,g,150,1,96,0,6,18,0,",
+    ].join("\n");
+    const parsed = parseMacroFactorCsv(csv);
+    const res = importMacroFactorRows(createInitialFoodLogState(), parsed.rows, "merge");
+    assert.equal(res.importedCount, 2);
+
+    const ale = res.state.entries.find((e) => e.name === "Hazy Pale Ale");
+    const skyrEntry = res.state.entries.find((e) => e.name === "Skyr Naturalny");
+    assert.equal(ale?.alcohol, 14.3);
+    assert.equal(skyrEntry?.alcohol, undefined);
+
+    const aleRecent = res.state.recents.find((r) => r.food.name === "Hazy Pale Ale");
+    assert.equal(aleRecent?.food.per100g.alcohol, 3.4);
   });
 });

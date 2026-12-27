@@ -8,6 +8,7 @@ import {
   LeanBodyMassEntrySchema,
   NutriScoreSystemSchema,
   SavedMealSchema,
+  StandardDrinkGramsSchema,
   WeeklyCheckInPreferencesSchema,
   WeightEntrySchema,
   type BodyFatEntry,
@@ -31,6 +32,8 @@ const PreferencesPayloadSchema = z.object({
   usOnlineFoodDbEnabled: z.boolean().optional(),
   nutriScoreSystem: z.unknown().optional(),
   showGlycemicIndex: z.boolean().optional(),
+  showAlcohol: z.boolean().optional(),
+  standardDrinkGrams: z.unknown().optional(),
   hiddenMealSignatures: z.array(z.string()).optional(),
   dayFlags: DayLogFlagsMapSchema.optional(),
   weeklyCheckIn: WeeklyCheckInPreferencesSchema.optional(),
@@ -101,6 +104,8 @@ export function applyServerSyncRecords(
   let usOnlineFoodDbEnabled = prev.usOnlineFoodDbEnabled;
   let nutriScoreSystem = prev.nutriScoreSystem;
   let showGlycemicIndex = prev.showGlycemicIndex;
+  let showAlcohol = prev.showAlcohol;
+  let standardDrinkGrams = prev.standardDrinkGrams;
   let hiddenMealSignatures = prev.hiddenMealSignatures;
   let dayFlags = prev.dayFlags;
   let weeklyCheckIn: WeeklyCheckInPreferences | undefined = prev.weeklyCheckIn;
@@ -241,6 +246,15 @@ export function applyServerSyncRecords(
             if (parsed.data.showGlycemicIndex !== undefined) {
               showGlycemicIndex = parsed.data.showGlycemicIndex;
             }
+            if (parsed.data.showAlcohol !== undefined) {
+              showAlcohol = parsed.data.showAlcohol;
+            }
+            if (parsed.data.standardDrinkGrams !== undefined) {
+              const parsedDrinkGrams = StandardDrinkGramsSchema.safeParse(parsed.data.standardDrinkGrams);
+              if (parsedDrinkGrams.success) {
+                standardDrinkGrams = parsedDrinkGrams.data;
+              }
+            }
             if (parsed.data.hiddenMealSignatures !== undefined) {
               hiddenMealSignatures = parsed.data.hiddenMealSignatures;
             }
@@ -278,6 +292,8 @@ export function applyServerSyncRecords(
     usOnlineFoodDbEnabled,
     nutriScoreSystem,
     showGlycemicIndex,
+    showAlcohol,
+    standardDrinkGrams,
     hiddenMealSignatures,
     dayFlags,
   };

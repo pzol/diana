@@ -154,6 +154,43 @@ describe("MacroFactor CSV import & export", () => {
     assert.equal("fiber" in legacyParsed.rows[0]!, false);
   });
 
+  test("exports and imports optional Alcohol (g) column while remaining backward-compatible", () => {
+    assert.equal(MACROFACTOR_CSV_HEADERS.includes("Alcohol (g)"), true);
+
+    const entries: FoodEntry[] = [
+      makeFoodEntry({ id: "with-alc", date: "2026-12-20", name: "Pale Ale", alcohol: 14.34 }),
+      makeFoodEntry({ id: "zero-alc", date: "2026-12-20", name: "Zero Beer", alcohol: 0 }),
+      makeFoodEntry({ id: "no-alc", date: "2026-12-20", name: "Chicken" }),
+    ];
+
+    const { csv } = exportEntriesToMacroFactorCsv(entries, "all", "2026-12-20");
+    assert.ok(csv.includes('"Alcohol (g)"'));
+
+    const parsed = parseMacroFactorCsv(csv);
+    assert.equal(parsed.error, undefined);
+    assert.equal(parsed.rows.length, 3);
+    assert.equal(parsed.rows[0]?.alcohol, 14.3);
+    assert.equal(parsed.rows[1]?.alcohol, 0);
+    assert.equal(parsed.rows[2]?.alcohol, undefined);
+    assert.equal("alcohol" in parsed.rows[2]!, false);
+
+    // EU decimal comma + missing column backward compatibility
+    const customCsv = [
+      '"Date","Time","Food Name","Calories (kcal)","Alcohol (g)"',
+      '"2026-12-20","19:00","Red Wine","125","14,8"',
+    ].join("\n");
+    const parsedCustom = parseMacroFactorCsv(customCsv);
+    assert.equal(parsedCustom.rows[0]?.alcohol, 14.8);
+
+    const withoutAlcoholHeader = [
+      '"Date","Time","Food Name","Calories (kcal)"',
+      '"2026-12-20","08:00","Oats","300"',
+    ].join("\n");
+    const parsedLegacy = parseMacroFactorCsv(withoutAlcoholHeader);
+    assert.equal(parsedLegacy.rows[0]?.alcohol, undefined);
+    assert.equal("alcohol" in parsedLegacy.rows[0]!, false);
+  });
+
   test("property: exported entries round-trip back through parseMacroFactorCsv", () => {
     fc.assert(
       fc.property(
@@ -169,6 +206,7 @@ describe("MacroFactor CSV import & export", () => {
             fat: fc.integer({ min: 0, max: 150 }),
             carbs: fc.integer({ min: 0, max: 300 }),
             fiber: fc.option(fc.integer({ min: 0, max: 100 }), { nil: undefined }),
+            alcohol: fc.option(fc.integer({ min: 0, max: 100 }), { nil: undefined }),
           }),
           { minLength: 1, maxLength: 8 },
         ),
@@ -188,6 +226,7 @@ describe("MacroFactor CSV import & export", () => {
               fat: item.fat,
               carbs: item.carbs,
               ...(item.fiber !== undefined ? { fiber: item.fiber } : {}),
+              ...(item.alcohol !== undefined ? { alcohol: item.alcohol } : {}),
               loggedAt: `2026-12-20T${String(item.hour).padStart(2, "0")}:00:00.000Z`,
             }),
           );
@@ -204,6 +243,7 @@ describe("MacroFactor CSV import & export", () => {
           );
           for (let i = 0; i < expected.length; i += 1) {
             assert.equal(parsed.rows[i]?.fiber, expected[i]?.fiber);
+            assert.equal(parsed.rows[i]?.alcohol, expected[i]?.alcohol);
           }
         },
       ),

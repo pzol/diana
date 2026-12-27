@@ -136,7 +136,7 @@ export function computeDownscaleResize(
   return null;
 }
 
-export type EditableAiMacroField = "kcal" | "protein" | "fat" | "carbs" | "fiber";
+export type EditableAiMacroField = "kcal" | "protein" | "fat" | "carbs" | "fiber" | "alcohol";
 
 export type EditableAiFoodItem = {
   id: string;
@@ -148,6 +148,7 @@ export type EditableAiFoodItem = {
   fatText: string;
   carbsText: string;
   fiberText: string;
+  alcoholText: string;
   per100g: Macros;
   glycemicIndex?: number;
   confidence: AiConfidence;
@@ -179,6 +180,7 @@ function scalePer100gToPortion(per100g: Macros, grams: number): Macros {
       fat: 0,
       carbs: 0,
       ...(per100g.fiber !== undefined ? { fiber: 0 } : {}),
+      ...(per100g.alcohol !== undefined ? { alcohol: 0 } : {}),
     };
   }
   const factor = grams / 100;
@@ -188,6 +190,7 @@ function scalePer100gToPortion(per100g: Macros, grams: number): Macros {
     fat: roundMacro(per100g.fat * factor),
     carbs: roundMacro(per100g.carbs * factor),
     ...(per100g.fiber !== undefined ? { fiber: roundMacro(per100g.fiber * factor) } : {}),
+    ...(per100g.alcohol !== undefined ? { alcohol: roundMacro(per100g.alcohol * factor) } : {}),
   };
 }
 
@@ -200,6 +203,7 @@ export function buildEditableAiItems(items: readonly AiRecognizedFoodItem[]): Ed
       fat: roundMacro(item.per100g.fat),
       carbs: roundMacro(item.per100g.carbs),
       ...(item.per100g.fiber !== undefined ? { fiber: roundMacro(item.per100g.fiber) } : {}),
+      ...(item.per100g.alcohol !== undefined ? { alcohol: roundMacro(item.per100g.alcohol) } : {}),
     };
     const portion = scalePer100gToPortion(per100g, grams);
     const atwaterWarning = item.atwaterWarning ?? computeAtwaterWarning(per100g);
@@ -214,6 +218,7 @@ export function buildEditableAiItems(items: readonly AiRecognizedFoodItem[]): Ed
       fatText: String(portion.fat),
       carbsText: String(portion.carbs),
       fiberText: portion.fiber !== undefined ? String(portion.fiber) : "",
+      alcoholText: portion.alcohol !== undefined ? String(portion.alcohol) : "",
       per100g,
       ...(item.glycemicIndex !== undefined ? { glycemicIndex: item.glycemicIndex } : {}),
       confidence: item.confidence,
@@ -234,6 +239,7 @@ export function updateEditableItemGrams(item: EditableAiFoodItem, nextGramsText:
       fatText: "0",
       carbsText: "0",
       fiberText: item.per100g.fiber !== undefined ? "0" : "",
+      alcoholText: item.per100g.alcohol !== undefined ? "0" : "",
     };
   }
   const portion = scalePer100gToPortion(item.per100g, grams);
@@ -245,6 +251,7 @@ export function updateEditableItemGrams(item: EditableAiFoodItem, nextGramsText:
     fatText: String(portion.fat),
     carbsText: String(portion.carbs),
     fiberText: portion.fiber !== undefined ? String(portion.fiber) : "",
+    alcoholText: portion.alcohol !== undefined ? String(portion.alcohol) : "",
   };
 }
 
@@ -254,7 +261,7 @@ export function updateEditableItemMacro(
   nextText: string,
 ): EditableAiFoodItem {
   const textPatch: Partial<
-    Pick<EditableAiFoodItem, "kcalText" | "proteinText" | "fatText" | "carbsText" | "fiberText">
+    Pick<EditableAiFoodItem, "kcalText" | "proteinText" | "fatText" | "carbsText" | "fiberText" | "alcoholText">
   > =
     field === "kcal"
       ? { kcalText: nextText }
@@ -264,7 +271,9 @@ export function updateEditableItemMacro(
           ? { fatText: nextText }
           : field === "carbs"
             ? { carbsText: nextText }
-            : { fiberText: nextText };
+            : field === "fiber"
+              ? { fiberText: nextText }
+              : { alcoholText: nextText };
 
   const grams = parseEditableGrams(item.gramsText);
   if (grams <= 0) {
@@ -282,6 +291,23 @@ export function updateEditableItemMacro(
       ...textPatch,
       per100g: restPer100g,
     };
+  }
+
+  if (field === "alcohol" && !nextText.trim()) {
+    const { alcohol: _removed, ...restPer100g } = item.per100g;
+    void _removed;
+    const atwaterWarning = computeAtwaterWarning(restPer100g);
+    const nextItem: EditableAiFoodItem = {
+      ...item,
+      ...textPatch,
+      per100g: restPer100g,
+    };
+    if (atwaterWarning) {
+      nextItem.atwaterWarning = atwaterWarning;
+    } else {
+      delete nextItem.atwaterWarning;
+    }
+    return nextItem;
   }
 
   const portionValue = parseEditableMacro(nextText);
@@ -315,15 +341,18 @@ export function computeEditableItemMacros(item: EditableAiFoodItem): Macros {
       fat: 0,
       carbs: 0,
       ...(item.per100g.fiber !== undefined ? { fiber: 0 } : {}),
+      ...(item.per100g.alcohol !== undefined ? { alcohol: 0 } : {}),
     };
   }
   const hasFiber = item.fiberText.trim().length > 0;
+  const hasAlcohol = item.alcoholText.trim().length > 0;
   return {
     kcal: roundKcal(parseEditableMacro(item.kcalText)),
     protein: roundMacro(parseEditableMacro(item.proteinText)),
     fat: roundMacro(parseEditableMacro(item.fatText)),
     carbs: roundMacro(parseEditableMacro(item.carbsText)),
     ...(hasFiber ? { fiber: roundMacro(parseEditableMacro(item.fiberText)) } : {}),
+    ...(hasAlcohol ? { alcohol: roundMacro(parseEditableMacro(item.alcoholText)) } : {}),
   };
 }
 
@@ -382,6 +411,7 @@ export function aiItemsToStagedMealItems(
         fat: roundMacro(item.per100g.fat),
         carbs: roundMacro(item.per100g.carbs),
         ...(item.per100g.fiber !== undefined ? { fiber: roundMacro(item.per100g.fiber) } : {}),
+        ...(item.per100g.alcohol !== undefined ? { alcohol: roundMacro(item.per100g.alcohol) } : {}),
       },
       ...(item.glycemicIndex !== undefined ? { glycemicIndex: item.glycemicIndex } : {}),
       servings: [{ id: "g", label: "g", grams: 1 }],

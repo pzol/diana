@@ -1,8 +1,12 @@
 import { View } from "react-native";
 import {
+  ALCOHOL_KCAL_PER_GRAM,
+  alcoholGramsToStandardDrinks,
   formatGrams,
   formatKcal,
   resolveFiberTarget,
+  roundKcal,
+  roundMacro,
   type DailyGlycemicSummary,
   type DailyTargets,
   type Macros,
@@ -10,6 +14,7 @@ import {
 } from "@diana/contracts";
 import { GlycemicPill } from "@/features/shared/GlycemicPill";
 import { NutriScoreBadge } from "@/features/shared/NutriScoreBadge";
+import { useFoodLog } from "@/store/foodLogStore";
 import { Card, Tappable, Text, themedStyles, useColors, radius, space, type ColorToken } from "@/ui";
 
 const useSt = themedStyles((c) => ({
@@ -100,6 +105,28 @@ const useSt = themedStyles((c) => ({
   miniTrack: {
     height: 5,
   },
+  alcoholStrip: {
+    flexDirection: "row",
+    alignItems: "center",
+    justifyContent: "space-between",
+    gap: space.sm,
+    paddingHorizontal: space.sm + 2,
+    paddingVertical: space.xs + 2,
+    borderRadius: radius.md,
+    backgroundColor: c.alcoholSoft,
+  },
+  alcoholLeft: {
+    flexDirection: "row",
+    alignItems: "center",
+    gap: 6,
+    flexShrink: 1,
+  },
+  alcoholDot: {
+    width: 7,
+    height: 7,
+    borderRadius: radius.pill,
+    backgroundColor: c.alcohol,
+  },
 }));
 
 function clampRatio(value: number, target: number): number {
@@ -170,6 +197,11 @@ export function MacroSummaryCard({
 }) {
   const st = useSt();
   const c = useColors();
+  const { state: foodLogState } = useFoodLog();
+  const totalAlcohol = roundMacro((totals.alcohol ?? 0) + (planned?.alcohol ?? 0));
+  const showAlcoholStrip = foodLogState.showAlcohol && totalAlcohol > 0;
+  const standardDrinks = alcoholGramsToStandardDrinks(totalAlcohol, foodLogState.standardDrinkGrams);
+  const alcoholKcal = roundKcal(totalAlcohol * ALCOHOL_KCAL_PER_GRAM);
   const fiberTarget = resolveFiberTarget(targets);
   const safeTargetKcal = Number.isFinite(targets.kcal) && targets.kcal > 0 ? targets.kcal : 0;
   const safeDynamicTarget =
@@ -255,6 +287,11 @@ export function MacroSummaryCard({
             <Text variant="caption" color="fiber" numberOfLines={1} tabular>
               Fi{formatGrams(totals.fiber ?? 0)}
             </Text>
+            {showAlcoholStrip ? (
+              <Text variant="caption" color="alcohol" numberOfLines={1} tabular>
+                Alc {totalAlcohol}g
+              </Text>
+            ) : null}
           </View>
 
           <Text variant="smallStrong" color={overTone} numberOfLines={1} tabular>
@@ -356,6 +393,20 @@ export function MacroSummaryCard({
           colorToken="fiber"
         />
       </View>
+
+      {showAlcoholStrip ? (
+        <View style={st.alcoholStrip}>
+          <View style={st.alcoholLeft}>
+            <View style={st.alcoholDot} />
+            <Text variant="caption" color="alcohol" numberOfLines={1} tabular>
+              Alcohol {totalAlcohol} g · {standardDrinks} {standardDrinks === 1 ? "drink" : "drinks"}
+            </Text>
+          </View>
+          <Text variant="caption" color="alcohol" numberOfLines={1} tabular>
+            {formatKcal(alcoholKcal)} kcal
+          </Text>
+        </View>
+      ) : null}
     </Card>
   );
 

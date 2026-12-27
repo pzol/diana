@@ -102,6 +102,25 @@ function buildHistoricFoodItem(acc: HistoricAccumulator, knownFood: FoodItem | u
   };
 }
 
+function enrichRecentFoodFromStaple(food: FoodItem, staple: FoodItem | undefined): FoodItem {
+  if (!staple) return food;
+  let patched: Partial<Macros> | null = null;
+  for (const key of EXTENDED_NUTRIENT_KEYS) {
+    if (food.per100g[key] === undefined && staple.per100g[key] !== undefined) {
+      if (!patched) patched = {};
+      patched[key] = staple.per100g[key];
+    }
+  }
+  if (!patched) return food;
+  return {
+    ...food,
+    per100g: {
+      ...food.per100g,
+      ...patched,
+    },
+  };
+}
+
 /**
  * Combines active `recents` with older historic foods reconstructed from `entries`
  * (including foods evicted past `MAX_RECENTS` or imported from MacroFactor history).
@@ -112,21 +131,24 @@ export function buildLoggedFoodCatalog(
   entries: readonly FoodEntry[],
   customFoods: readonly FoodItem[] = [],
 ): LoggedFoodRecord[] {
+  const staplesById = new Map<string, FoodItem>();
+  for (const staple of POLISH_FOOD_STAPLES) staplesById.set(staple.id, staple);
+
   const recentIds = new Set<string>();
   const catalog: LoggedFoodRecord[] = [];
 
   for (const recent of recents) {
     if (recentIds.has(recent.food.id)) continue;
     recentIds.add(recent.food.id);
-    catalog.push({ ...recent, origin: "recent" });
+    const enrichedFood = enrichRecentFoodFromStaple(recent.food, staplesById.get(recent.food.id));
+    catalog.push({ ...recent, food: enrichedFood, origin: "recent" });
   }
 
   if (entries.length === 0) {
     return catalog;
   }
 
-  const knownById = new Map<string, FoodItem>();
-  for (const staple of POLISH_FOOD_STAPLES) knownById.set(staple.id, staple);
+  const knownById = new Map<string, FoodItem>(staplesById);
   for (const custom of customFoods) knownById.set(custom.id, custom);
 
   const historicByFoodId = new Map<string, HistoricAccumulator>();

@@ -32,6 +32,7 @@ export const SharedMealItemSchema = z
     sugars: z.number().finite().min(0).max(5_000).optional(),
     saturatedFat: z.number().finite().min(0).max(5_000).optional(),
     salt: z.number().finite().min(0).max(5_000).optional(),
+    alcohol: z.number().finite().min(0).max(5_000).optional(),
     glycemicIndex: GlycemicIndexSchema.optional(),
   })
   .strict();

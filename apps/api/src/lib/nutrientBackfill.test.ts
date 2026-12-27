@@ -1057,4 +1057,100 @@ describe("backfillExtendedNutrients", () => {
     expect(summary.skippedInvalid).toBe(1);
     expect(summary.lastServerSeq).toBe(1);
   });
+
+  it("backfills alcohol from Polish staples on legacy beer entries that already have all 4 label nutrients without triggering remote OFF for non-alcoholic foods", async () => {
+    const nonAlcBarcode = "5901234567890";
+    await applySyncPush(
+      client,
+      makePushRequest("owner-beer", [
+        {
+          mutationId: "m-legacy-beer",
+          ownerId: "owner-beer",
+          entityType: "food_entry",
+          recordId: "entry-legacy-beer",
+          op: "upsert",
+          updatedAt: "2026-12-20T19:00:00.000Z",
+          dateKey: "2026-12-20",
+          payload: {
+            id: "entry-legacy-beer",
+            date: "2026-12-20",
+            hour: 19,
+            foodId: "pl-piwo-jasne",
+            name: "Piwo jasne pełne (5%)",
+            source: "polish-staples",
+            servingId: "butelka",
+            servingLabel: "butelka / puszka (500 ml)",
+            servingGrams: 500,
+            amount: 1,
+            totalGrams: 500,
+            kcal: 215,
+            protein: 2.5,
+            fat: 0,
+            carbs: 18,
+            fiber: 0,
+            sugars: 0.5,
+            saturatedFat: 0,
+            salt: 0.05,
+            loggedAt: "2026-12-20T19:00:00.000Z",
+          },
+        },
+        {
+          mutationId: "m-nonalc-off",
+          ownerId: "owner-beer",
+          entityType: "food_entry",
+          recordId: "entry-nonalc-off",
+          op: "upsert",
+          updatedAt: "2026-12-20T12:00:00.000Z",
+          dateKey: "2026-12-20",
+          payload: {
+            id: "entry-nonalc-off",
+            date: "2026-12-20",
+            hour: 12,
+            foodId: `off-${nonAlcBarcode}`,
+            name: "Jogurt naturalny",
+            source: "openfoodfacts-pl",
+            servingId: "g",
+            servingLabel: "g",
+            servingGrams: 1,
+            amount: 150,
+            totalGrams: 150,
+            kcal: 90,
+            protein: 6,
+            fat: 3,
+            carbs: 9,
+            fiber: 0,
+            sugars: 6,
+            saturatedFat: 1.5,
+            salt: 0.2,
+            loggedAt: "2026-12-20T12:00:00.000Z",
+          },
+        },
+      ]),
+    );
+
+    const lookupRemoteBarcode = vi.fn(async () => makeOffFoodItem(nonAlcBarcode));
+    const summary = await backfillExtendedNutrients(client, {
+      apply: true,
+      remoteOff: true,
+      nowIso: "2026-12-27T12:00:00.000Z",
+      lookupLocalBarcode: () => null,
+      lookupRemoteBarcode,
+    });
+
+    expect(summary.updated).toBe(1);
+    expect(summary.unchanged).toBe(1);
+    expect(summary.bySource).toEqual({ staples: 1, localSqlite: 0, remoteOff: 0 });
+    expect(lookupRemoteBarcode).not.toHaveBeenCalled();
+
+    const pulled = await pullSyncRecords(client, { ownerId: "owner-beer", sinceSeq: 2 });
+    expect(pulled.records).toHaveLength(1);
+    expect(pulled.records[0]?.recordId).toBe("entry-legacy-beer");
+    expect(pulled.records[0]?.payload).toMatchObject({
+      fiber: 0,
+      sugars: 0.5,
+      saturatedFat: 0,
+      salt: 0.05,
+      alcohol: 19.5,
+    });
+  });
 });

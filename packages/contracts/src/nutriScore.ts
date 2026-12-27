@@ -1,7 +1,7 @@
-import { EXTENDED_NUTRIENT_KEYS, type ExtendedNutrientKey } from "./nutrition";
+import { LABEL_EXTENDED_NUTRIENT_KEYS } from "./nutrition";
 import { DEFAULT_NUTRI_SCORE_SYSTEM, type NutriScoreGrade, type NutriScoreSystem } from "./schemas";
 
-export type OptionalNutriScoreNutrient = ExtendedNutrientKey;
+export type OptionalNutriScoreNutrient = (typeof LABEL_EXTENDED_NUTRIENT_KEYS)[number];
 
 export type MealNutriScoreInput = {
   kcal: number;
@@ -13,7 +13,7 @@ export type MealNutriScoreInput = {
   sugars?: number;
   saturatedFat?: number;
   salt?: number;
-  partialNutrients?: ReadonlyArray<ExtendedNutrientKey>;
+  partialNutrients?: ReadonlyArray<OptionalNutriScoreNutrient>;
 };
 
 export type NutriScorePillar = {
@@ -94,25 +94,25 @@ export function aggregateMealNutriScoreInput(items: ReadonlyArray<MealNutriScore
   let fat = 0;
   let carbs = 0;
   let totalGrams = 0;
-  const totals: Record<ExtendedNutrientKey, number> = {
+  const totals: Record<OptionalNutriScoreNutrient, number> = {
     fiber: 0,
     sugars: 0,
     saturatedFat: 0,
     salt: 0,
   };
-  const hasAny: Record<ExtendedNutrientKey, boolean> = {
+  const hasAny: Record<OptionalNutriScoreNutrient, boolean> = {
     fiber: false,
     sugars: false,
     saturatedFat: false,
     salt: false,
   };
-  const missingOnCaloricItem: Record<ExtendedNutrientKey, boolean> = {
+  const missingOnCaloricItem: Record<OptionalNutriScoreNutrient, boolean> = {
     fiber: false,
     sugars: false,
     saturatedFat: false,
     salt: false,
   };
-  const nestedPartial: Record<ExtendedNutrientKey, boolean> = {
+  const nestedPartial: Record<OptionalNutriScoreNutrient, boolean> = {
     fiber: false,
     sugars: false,
     saturatedFat: false,
@@ -127,7 +127,7 @@ export function aggregateMealNutriScoreInput(items: ReadonlyArray<MealNutriScore
     carbs += safeNonNeg(item.carbs);
     totalGrams += safeNonNeg(item.totalGrams);
 
-    for (const key of EXTENDED_NUTRIENT_KEYS) {
+    for (const key of LABEL_EXTENDED_NUTRIENT_KEYS) {
       const value = item[key];
       if (isKnownNumber(value)) {
         totals[key] += Math.max(0, value);
@@ -148,8 +148,8 @@ export function aggregateMealNutriScoreInput(items: ReadonlyArray<MealNutriScore
     carbs,
     totalGrams,
   };
-  const partialNutrients: ExtendedNutrientKey[] = [];
-  for (const key of EXTENDED_NUTRIENT_KEYS) {
+  const partialNutrients: OptionalNutriScoreNutrient[] = [];
+  for (const key of LABEL_EXTENDED_NUTRIENT_KEYS) {
     if (hasAny[key]) {
       result[key] = totals[key];
       if (missingOnCaloricItem[key] || nestedPartial[key]) {

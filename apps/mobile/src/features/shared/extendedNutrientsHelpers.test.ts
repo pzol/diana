@@ -88,6 +88,25 @@ describe("formatExtendedNutrientsSummary", () => {
   it("returns null when all extended nutrients are undefined", () => {
     assert.equal(formatExtendedNutrientsSummary({}), null);
   });
+
+  it("formats positive alcohol by default and when showAlcohol is true", () => {
+    assert.equal(formatExtendedNutrientsSummary({ alcohol: 14.3 }), "Alcohol 14.3g");
+    assert.equal(formatExtendedNutrientsSummary({ alcohol: 14 }, { showAlcohol: true }), "Alcohol 14g");
+    assert.equal(
+      formatExtendedNutrientsSummary({ fiber: 1.2, sugars: 3.5, alcohol: 14.28 }),
+      "Fiber 2g · Sugars 4g · Alcohol 14.3g",
+    );
+  });
+
+  it("omits alcohol when zero, undefined, or showAlcohol is false", () => {
+    assert.equal(formatExtendedNutrientsSummary({ alcohol: 0 }), null);
+    assert.equal(formatExtendedNutrientsSummary({ fiber: 3, alcohol: 0 }), "Fiber 3g");
+    assert.equal(formatExtendedNutrientsSummary({ alcohol: 14.3 }, { showAlcohol: false }), null);
+    assert.equal(
+      formatExtendedNutrientsSummary({ fiber: 3, sugars: 2, alcohol: 14.3 }, { showAlcohol: false }),
+      "Fiber 3g · Sugars 2g",
+    );
+  });
 });
 
 describe("resolveEntryExtendedNutrients", () => {
@@ -287,5 +306,49 @@ describe("resolveEntryExtendedNutrients", () => {
 
     const unknownEntry = makeEntry({ foodId: "does-not-exist", totalGrams: 100 });
     assert.deepEqual(resolveEntryExtendedNutrients(unknownEntry, 100, [], []), {});
+  });
+
+  it("scales alcohol for normal entries and preserves alcohol unscaled for quick-add entries", () => {
+    const beerEntry = makeEntry({
+      foodId: "custom-beer",
+      name: "Pale Ale",
+      totalGrams: 420,
+      amount: 420,
+      alcohol: 14.3,
+    });
+    assert.deepEqual(resolveEntryExtendedNutrients(beerEntry, 210), {
+      alcohol: 7.2,
+    });
+
+    const quickAlcohol = makeEntry({
+      source: "quick-add",
+      totalGrams: 100,
+      fiber: 0,
+      alcohol: 15.5,
+    });
+    assert.deepEqual(resolveEntryExtendedNutrients(quickAlcohol, 300), {
+      fiber: 0,
+      alcohol: 15.5,
+    });
+  });
+
+  it("falls back to customFoods alcohol when entry lacks stored alcohol", () => {
+    const wineFood = makeFood({
+      id: "custom-wine",
+      per100g: {
+        kcal: 85,
+        protein: 0.1,
+        fat: 0,
+        carbs: 2.6,
+        alcohol: 10.3,
+      },
+    });
+    const wineEntry = makeEntry({
+      foodId: "custom-wine",
+      totalGrams: 150,
+    });
+    assert.deepEqual(resolveEntryExtendedNutrients(wineEntry, 150, [], [wineFood]), {
+      alcohol: 15.5,
+    });
   });
 });
