@@ -24,3 +24,4 @@
 0209-api-and-mobile-active-users-and-install-id-fix	Separate active users from installs on diagnostics and fix install_id startup race	[api, mobile, contracts, diagnostics, analytics, auth, sqlite]	0209-api-and-mobile-active-users-and-install-id-fix.md
 0210-api-and-mobile-ai-nutrition-label-fallback	Opt-in free AI fallback for low-confidence nutrition label OCR	[api, mobile, contracts, ocr, ai, gemini, camera, nutrition-label, custom-foods]	0210-api-and-mobile-ai-nutrition-label-fallback.md
 0211-api-and-mobile-curated-food-sql-overlay	Curated Diana food SQL overlay on top of Open Food Facts	[api, mobile, contracts, food-database, sqlite, turso, search, polish]	0211-api-and-mobile-curated-food-sql-overlay.md
+0212-api-and-mobile-settings-ai-credits	AI Credits item and 7-day usage subscreen in Settings	[api, mobile, contracts, settings, account, ai, credits]	0212-api-and-mobile-settings-ai-credits.md
