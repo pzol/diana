@@ -1,8 +1,10 @@
 import {
   AiCreditsBalanceResponseSchema,
   AiFoodPhotoResponseSchema,
+  AiNutritionLabelResponseSchema,
   type AiCreditsBalanceResponse,
   type AiFoodPhotoResponse,
+  type AiNutritionLabelResponse,
   type AiPhotoMimeType,
 } from "@diana/contracts";
 import { startBridgedApiSpan } from "../features/telemetry/apiSpanBridge";
@@ -48,6 +50,17 @@ export type RecognizeFoodPhotoOptions = {
   imageBase64: string;
   mimeType: AiPhotoMimeType;
   note?: string;
+  locale?: "pl" | "en";
+  baseUrl: string;
+  fetchImpl?: typeof fetch;
+  signal?: AbortSignal;
+  timeoutMs?: number;
+};
+
+export type RecognizeNutritionLabelOptions = {
+  sessionToken: string;
+  imageBase64: string;
+  mimeType: AiPhotoMimeType;
   locale?: "pl" | "en";
   baseUrl: string;
   fetchImpl?: typeof fetch;
@@ -134,7 +147,7 @@ function mapHttpError(status: number, bodyText: string): AiFoodClientError {
 async function fetchWithSpanAndTimeout(
   method: "GET" | "POST",
   baseUrl: string,
-  path: "/api/ai/credits" | "/api/ai/recognize-food",
+  path: "/api/ai/credits" | "/api/ai/recognize-food" | "/api/ai/recognize-nutrition-label",
   init: {
     headers: Record<string, string>;
     body?: string;
@@ -278,6 +291,59 @@ export async function recognizeFoodPhoto(options: RecognizeFoodPhotoOptions): Pr
   const parsed = AiFoodPhotoResponseSchema.safeParse(json);
   if (!parsed.success) {
     throw new AiFoodClientError("SERVER_ERROR", res.status, "Unexpected AI recognition response format from server.");
+  }
+
+  return parsed.data;
+}
+
+export async function recognizeNutritionLabel(
+  options: RecognizeNutritionLabelOptions,
+): Promise<AiNutritionLabelResponse> {
+  const token = options.sessionToken.trim();
+  if (!token) {
+    throw new AiFoodClientError("AUTH_REQUIRED", 401, "Sign in to read nutrition labels with AI.");
+  }
+
+  const baseUrl = normalizeBaseUrl(options.baseUrl);
+  const fetchImpl = options.fetchImpl ?? fetch;
+
+  const payload = {
+    imageBase64: options.imageBase64,
+    mimeType: options.mimeType,
+    ...(options.locale ? { locale: options.locale } : {}),
+  };
+
+  const res = await fetchWithSpanAndTimeout("POST", baseUrl, "/api/ai/recognize-nutrition-label", {
+    headers: {
+      Authorization: `Bearer ${token}`,
+      "Content-Type": "application/json",
+      Accept: "application/json",
+    },
+    body: JSON.stringify(payload),
+    signal: options.signal,
+    timeoutMs: options.timeoutMs ?? DEFAULT_RECOGNIZE_TIMEOUT_MS,
+    fetchImpl,
+  });
+
+  if (!res.ok) {
+    const bodyText = await res.text().catch(() => "");
+    throw mapHttpError(res.status, bodyText);
+  }
+
+  let json: unknown;
+  try {
+    json = await res.json();
+  } catch {
+    throw new AiFoodClientError("SERVER_ERROR", res.status, "Invalid AI nutrition label response from server.");
+  }
+
+  const parsed = AiNutritionLabelResponseSchema.safeParse(json);
+  if (!parsed.success) {
+    throw new AiFoodClientError(
+      "SERVER_ERROR",
+      res.status,
+      "Unexpected AI nutrition label response format from server.",
+    );
   }
 
   return parsed.data;

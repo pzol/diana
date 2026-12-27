@@ -7,7 +7,7 @@ export interface RateLimitRule {
 }
 
 export type RateLimitBucket =
-  "auth" | "sync" | "foods" | "mcp" | "share" | "analytics" | "diagnostics" | "ai" | "ai-credits";
+  "auth" | "sync" | "foods" | "mcp" | "share" | "analytics" | "diagnostics" | "ai" | "ai-label" | "ai-credits";
 
 export const RATE_LIMIT_RULES: Record<RateLimitBucket, RateLimitRule> = {
   auth: { maxRequests: 20, windowMs: 60_000 },
@@ -18,6 +18,7 @@ export const RATE_LIMIT_RULES: Record<RateLimitBucket, RateLimitRule> = {
   analytics: { maxRequests: 60, windowMs: 60_000 },
   diagnostics: { maxRequests: 30, windowMs: 60_000 },
   ai: { maxRequests: 10, windowMs: 60_000 },
+  "ai-label": { maxRequests: 10, windowMs: 60_000 },
   "ai-credits": { maxRequests: 60, windowMs: 60_000 },
 };
 
@@ -76,20 +77,12 @@ function pruneExpired(nowMs: number): void {
 
 export type RateLimitCheckResult = { allowed: true } | { allowed: false; retryAfterSec: number };
 
-export function checkRateLimit(
-  request: Request,
-  bucket: RateLimitBucket,
-  opts?: { rule?: RateLimitRule; nowMs?: number },
-): RateLimitCheckResult {
+export function checkRateLimitByKey(key: string, rule: RateLimitRule, opts?: { nowMs?: number }): RateLimitCheckResult {
   if (process.env.DIANA_DISABLE_RATE_LIMIT === "true") {
     return { allowed: true };
   }
 
-  const rule = opts?.rule ?? RATE_LIMIT_RULES[bucket];
   const nowMs = opts?.nowMs ?? Date.now();
-  const ip = extractClientIp(request);
-  const key = `${bucket}:${ip}`;
-
   pruneExpired(nowMs);
 
   const existing = counters.get(key);
@@ -105,6 +98,16 @@ export function checkRateLimit(
 
   existing.count += 1;
   return { allowed: true };
+}
+
+export function checkRateLimit(
+  request: Request,
+  bucket: RateLimitBucket,
+  opts?: { rule?: RateLimitRule; nowMs?: number },
+): RateLimitCheckResult {
+  const rule = opts?.rule ?? RATE_LIMIT_RULES[bucket];
+  const ip = extractClientIp(request);
+  return checkRateLimitByKey(`${bucket}:${ip}`, rule, opts);
 }
 
 export function rateLimitedResponse(retryAfterSec: number, request?: Request): NextResponse {

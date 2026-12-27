@@ -1,12 +1,41 @@
-import { useEffect, useRef, useState, type ComponentRef } from "react";
+import { useCallback, useEffect, useRef, useState, type ComponentRef } from "react";
 import { ActivityIndicator, Platform, View } from "react-native";
 import { CameraView, useCameraPermissions } from "expo-camera";
 import { File } from "expo-file-system";
-import { parseNutritionLabelText, type ParsedNutritionLabel } from "@diana/contracts";
+import {
+  formatGrams,
+  formatKcal,
+  parseNutritionLabelText,
+  type Macros,
+  type ParsedNutritionLabel,
+} from "@diana/contracts";
 import { track } from "@/features/analytics";
 import { formatExtendedNutrientsSummary } from "@/features/shared/mealFormHelpers";
+import { recognizeNutritionLabel } from "@/lib/aiFoodClient";
+import { getSyncApiUrl } from "@/lib/runtimeInfo";
 import { Badge, Button, Card, Icon, Sheet, Text, themedStyles, useColors, radius, space } from "@/ui";
+import { detectAiLocale } from "./aiFoodHelpers";
+import { preparePhotoForAiUpload } from "./aiPhotoPrep";
+import {
+  aiNutritionLabelToParsedLabel,
+  hasAnyCoreMacro,
+  shouldOfferAiLabelFallback,
+} from "./nutritionLabelFallbackHelpers";
 import { isNutritionOcrSupported, recognizeTextFromImage } from "../../../modules/diana-ocr";
+
+const AI_LABEL_PRIVACY_CAPTION =
+  "Free · 0 AI credits. Photo is sent to AI via Diana's server to read the table and discarded immediately.";
+
+function formatPartialNutrientsSummary(per100g: Partial<Macros>): string | null {
+  const parts: string[] = [];
+  if (per100g.kcal !== undefined) parts.push(`${formatKcal(per100g.kcal)} kcal`);
+  if (per100g.protein !== undefined) parts.push(`P ${formatGrams(per100g.protein)}g`);
+  if (per100g.fat !== undefined) parts.push(`F ${formatGrams(per100g.fat)}g`);
+  if (per100g.carbs !== undefined) parts.push(`C ${formatGrams(per100g.carbs)}g`);
+  const extended = formatExtendedNutrientsSummary(per100g);
+  if (extended) parts.push(extended);
+  return parts.length > 0 ? parts.join(" · ") : null;
+}
 
 const useSt = themedStyles((c) => ({
   body: {
@@ -63,9 +92,22 @@ const useSt = themedStyles((c) => ({
   },
 }));
 
+type ScanState =
+  | { kind: "ready" }
+  | { kind: "processing" }
+  | { kind: "ai_processing" }
+  | {
+      kind: "low_confidence";
+      message: string;
+      parsed?: ParsedNutritionLabel;
+      hasPhoto: boolean;
+      aiError?: string;
+    };
+
 type NutritionLabelScannerSheetProps = {
   visible: boolean;
   barcode?: string;
+  sessionToken?: string | null;
   onClose: () => void;
   onLabelParsed: (result: ParsedNutritionLabel, barcode?: string) => void;
 };
@@ -78,6 +120,7 @@ export function NutritionLabelScannerSheet(props: NutritionLabelScannerSheetProp
 function NutritionLabelScannerSheetContent({
   visible,
   barcode,
+  sessionToken,
   onClose,
   onLabelParsed,
 }: NutritionLabelScannerSheetProps) {
@@ -86,20 +129,39 @@ function NutritionLabelScannerSheetContent({
   const cameraRef = useRef<ComponentRef<typeof CameraView>>(null);
   const [permission, requestPermission] = useCameraPermissions();
   const [torch, setTorch] = useState(false);
-  const [scanState, setScanState] = useState<
-    { kind: "ready" } | { kind: "processing" } | { kind: "retry"; message: string; parsed?: ParsedNutritionLabel }
-  >({ kind: "ready" });
+  const [scanState, setScanState] = useState<ScanState>({ kind: "ready" });
 
   const autoRequestedPermRef = useRef(false);
   const activeRef = useRef(visible);
+  const pendingPhotoRef = useRef<{ uri: string; width?: number; height?: number } | null>(null);
+  const aiAbortRef = useRef<AbortController | null>(null);
   const ocrSupported = isNutritionOcrSupported();
+
+  const abortPendingAiRequest = useCallback(() => {
+    const controller = aiAbortRef.current;
+    aiAbortRef.current = null;
+    controller?.abort();
+  }, []);
+
+  const cleanupPendingPhoto = useCallback(() => {
+    const pending = pendingPhotoRef.current;
+    pendingPhotoRef.current = null;
+    if (!pending?.uri) return;
+    try {
+      new File(pending.uri).delete();
+    } catch {
+      // Non-fatal temp photo cleanup error.
+    }
+  }, []);
 
   useEffect(() => {
     activeRef.current = visible;
     return () => {
       activeRef.current = false;
+      abortPendingAiRequest();
+      cleanupPendingPhoto();
     };
-  }, [visible]);
+  }, [visible, abortPendingAiRequest, cleanupPendingPhoto]);
 
   useEffect(() => {
     if (Platform.OS === "web" || !ocrSupported) return;
@@ -109,61 +171,103 @@ function NutritionLabelScannerSheetContent({
     }
   }, [permission, requestPermission, ocrSupported]);
 
+  const handleClose = () => {
+    abortPendingAiRequest();
+    cleanupPendingPhoto();
+    onClose();
+  };
+
   const handleCapture = async () => {
-    if (scanState.kind === "processing" || !cameraRef.current) return;
+    if (scanState.kind === "processing" || scanState.kind === "ai_processing" || !cameraRef.current) return;
+    cleanupPendingPhoto();
     setScanState({ kind: "processing" });
 
-    let tempUri: string | undefined;
+    let capturedPhoto: { uri: string; width?: number; height?: number } | null = null;
+    let retainedForFallback = false;
+
     try {
       const photo = await cameraRef.current.takePictureAsync({
         quality: 0.85,
         skipProcessing: false,
       });
       if (!photo?.uri) {
-        track("nutrition_label_ocr", { result: "error" });
-        setScanState({ kind: "retry", message: "Could not capture photo. Please try again." });
-        return;
-      }
-      tempUri = photo.uri;
-
-      const ocr = await recognizeTextFromImage(tempUri);
-      if (!activeRef.current) return;
-      const parsed = parseNutritionLabelText(ocr.lines);
-      const foundAny =
-        parsed.per100g.kcal !== undefined ||
-        parsed.per100g.protein !== undefined ||
-        parsed.per100g.fat !== undefined ||
-        parsed.per100g.carbs !== undefined;
-
-      if (!foundAny) {
         if (!activeRef.current) return;
         track("nutrition_label_ocr", { result: "error" });
         setScanState({
-          kind: "retry",
-          message:
-            ocr.lines.length === 0
-              ? "No text detected. Move closer to the nutrition table and ensure good lighting."
-              : "Could not find per-100 g calories or macros. Align the 'Wartość odżywcza' table and try again.",
-          parsed,
+          kind: "low_confidence",
+          message: "Could not capture photo. Please try again.",
+          hasPhoto: false,
         });
         return;
       }
 
-      if (activeRef.current) {
+      capturedPhoto = { uri: photo.uri, width: photo.width, height: photo.height };
+      if (!activeRef.current) return;
+
+      const ocr = await recognizeTextFromImage(capturedPhoto.uri);
+      if (!activeRef.current) return;
+
+      const parsed = parseNutritionLabelText(ocr.lines);
+
+      if (!shouldOfferAiLabelFallback(parsed)) {
+        try {
+          new File(capturedPhoto.uri).delete();
+        } catch {
+          // Non-fatal temp photo cleanup error.
+        }
+        capturedPhoto = null;
         track("nutrition_label_ocr", { result: "success" });
         onLabelParsed(parsed, barcode);
+        return;
       }
+
+      pendingPhotoRef.current = capturedPhoto;
+      retainedForFallback = true;
+      if (sessionToken?.trim()) {
+        track("nutrition_label_ocr", { result: "ai_fallback_offered" });
+      }
+
+      const message = hasAnyCoreMacro(parsed.per100g)
+        ? "On-device OCR could only read part of this label. Use AI to read this photo for free?"
+        : ocr.lines.length === 0
+          ? "No text detected on-device. Use AI to read this photo for free, or move closer and retake."
+          : "On-device OCR couldn't find per-100 g macros. Use AI to read this photo for free?";
+
+      setScanState({
+        kind: "low_confidence",
+        message,
+        parsed,
+        hasPhoto: true,
+      });
     } catch (err) {
       if (!activeRef.current) return;
       track("nutrition_label_ocr", { result: "error" });
+      if (capturedPhoto) {
+        pendingPhotoRef.current = capturedPhoto;
+        retainedForFallback = true;
+        if (sessionToken?.trim()) {
+          track("nutrition_label_ocr", { result: "ai_fallback_offered" });
+        }
+        setScanState({
+          kind: "low_confidence",
+          message:
+            err instanceof Error
+              ? err.message
+              : "On-device OCR could not read this label. Use AI to read this photo for free?",
+          hasPhoto: true,
+        });
+        return;
+      }
+
       setScanState({
-        kind: "retry",
-        message: err instanceof Error ? err.message : "Could not read nutrition label. Please try again.",
+        kind: "low_confidence",
+        message: err instanceof Error ? err.message : "Could not capture nutrition label. Please try again.",
+        hasPhoto: false,
       });
     } finally {
-      if (tempUri) {
+      if (capturedPhoto && !retainedForFallback) {
         try {
-          new File(tempUri).delete();
+          new File(capturedPhoto.uri).delete();
         } catch {
           // Non-fatal temp photo cleanup error.
         }
@@ -171,7 +275,119 @@ function NutritionLabelScannerSheetContent({
     }
   };
 
+  const handleUseAi = async () => {
+    const pending = pendingPhotoRef.current;
+    const token = sessionToken?.trim();
+    if (!pending || !token || scanState.kind !== "low_confidence") return;
+
+    const previousMessage = scanState.message;
+    const previousParsed = scanState.parsed;
+    setScanState({ kind: "ai_processing" });
+
+    let imageBase64: string;
+    try {
+      const prepared = await preparePhotoForAiUpload({
+        uri: pending.uri,
+        width: pending.width,
+        height: pending.height,
+        maxEdge: 1024,
+        compress: 0.75,
+      });
+
+      if (!prepared.ok) {
+        if (!activeRef.current) return;
+        track("nutrition_label_ocr", { result: "ai_fallback_error" });
+        setScanState({
+          kind: "low_confidence",
+          message: previousMessage,
+          parsed: previousParsed,
+          hasPhoto: Boolean(pendingPhotoRef.current),
+          aiError:
+            prepared.reason === "too_large"
+              ? "Photo is too large to send. Please retake the photo."
+              : "Could not prepare photo for AI. Please try again.",
+        });
+        return;
+      }
+
+      imageBase64 = prepared.base64;
+    } catch (err) {
+      if (!activeRef.current) return;
+      track("nutrition_label_ocr", { result: "ai_fallback_error" });
+      setScanState({
+        kind: "low_confidence",
+        message: previousMessage,
+        parsed: previousParsed,
+        hasPhoto: Boolean(pendingPhotoRef.current),
+        aiError: err instanceof Error ? err.message : "Could not prepare photo for AI. Please try again.",
+      });
+      return;
+    }
+
+    if (!activeRef.current) return;
+
+    abortPendingAiRequest();
+    const controller = new AbortController();
+    aiAbortRef.current = controller;
+
+    try {
+      const res = await recognizeNutritionLabel({
+        sessionToken: token,
+        imageBase64,
+        mimeType: "image/jpeg",
+        locale: detectAiLocale(),
+        baseUrl: getSyncApiUrl(),
+        signal: controller.signal,
+      });
+      if (!activeRef.current || controller.signal.aborted) return;
+
+      if (!hasAnyCoreMacro(res.per100g)) {
+        track("nutrition_label_ocr", { result: "ai_fallback_error" });
+        setScanState({
+          kind: "low_confidence",
+          message: previousMessage,
+          parsed: previousParsed,
+          hasPhoto: Boolean(pendingPhotoRef.current),
+          aiError:
+            res.warnings[0] ?? "AI couldn't find a nutrition table in this photo. Try retaking closer to the label.",
+        });
+        return;
+      }
+
+      cleanupPendingPhoto();
+      track("nutrition_label_ocr", { result: "ai_fallback_success" });
+      onLabelParsed(aiNutritionLabelToParsedLabel(res), barcode);
+    } catch (err) {
+      if (!activeRef.current || controller.signal.aborted) return;
+      track("nutrition_label_ocr", { result: "ai_fallback_error" });
+      setScanState({
+        kind: "low_confidence",
+        message: previousMessage,
+        parsed: previousParsed,
+        hasPhoto: Boolean(pendingPhotoRef.current),
+        aiError: err instanceof Error ? err.message : "Could not read nutrition label with AI. Please try again.",
+      });
+    } finally {
+      if (aiAbortRef.current === controller) {
+        aiAbortRef.current = null;
+      }
+    }
+  };
+
+  const handleRetake = () => {
+    cleanupPendingPhoto();
+    setScanState({ kind: "ready" });
+  };
+
+  const handleUseOcr = () => {
+    if (scanState.kind !== "low_confidence" || !scanState.parsed) return;
+    const parsed = scanState.parsed;
+    cleanupPendingPhoto();
+    onLabelParsed(parsed, barcode);
+  };
+
   const handleEnterManually = () => {
+    cleanupPendingPhoto();
     onLabelParsed(
       {
         per100g: {},
@@ -182,14 +398,19 @@ function NutritionLabelScannerSheetContent({
     );
   };
 
-  const retryExtendedSummary =
-    scanState.kind === "retry" && scanState.parsed ? formatExtendedNutrientsSummary(scanState.parsed.per100g) : null;
+  const isSignedIn = Boolean(sessionToken?.trim());
+  const partialSummary =
+    scanState.kind === "low_confidence" && scanState.parsed
+      ? formatPartialNutrientsSummary(scanState.parsed.per100g)
+      : null;
+  const canUseOcr =
+    scanState.kind === "low_confidence" && Boolean(scanState.parsed && hasAnyCoreMacro(scanState.parsed.per100g));
 
   return (
     <Sheet
       visible={visible}
       variant="full"
-      onClose={onClose}
+      onClose={handleClose}
       title="Scan Nutrition Label"
       subtitle={barcode ? `EAN ${barcode} · On-device OCR` : "Polish & EU nutrition table (per 100 g)"}
       headerRight={
@@ -229,7 +450,8 @@ function NutritionLabelScannerSheetContent({
                 Camera Access Required
               </Text>
               <Text variant="small" color="textMuted" align="center">
-                Allow camera access to read nutrition labels strictly on-device. Photos are deleted immediately.
+                Allow camera access to read nutrition labels. Photos stay on-device unless you choose free AI help, and
+                are deleted immediately.
               </Text>
               <Button title="Allow Camera" icon="check" onPress={() => void requestPermission()} />
             </View>
@@ -251,34 +473,62 @@ function NutritionLabelScannerSheetContent({
             <ActivityIndicator color={c.primary} />
             <Text variant="bodyStrong">Reading nutrition label on-device…</Text>
           </Card>
-        ) : scanState.kind === "retry" ? (
+        ) : scanState.kind === "ai_processing" ? (
+          <Card style={{ flexDirection: "row", alignItems: "center", gap: space.md }}>
+            <ActivityIndicator color={c.primary} />
+            <Text variant="bodyStrong">Reading nutrition label with AI…</Text>
+          </Card>
+        ) : scanState.kind === "low_confidence" ? (
           <Card style={st.statusCard}>
             <View style={{ flexDirection: "row", alignItems: "center", gap: space.sm }}>
-              <Badge label="Try Again" tone="warning" />
+              <Badge label="Low Confidence" tone="warning" />
               {barcode ? <Badge label={`EAN ${barcode}`} tone="neutral" /> : null}
             </View>
             <Text variant="small" color="textBody">
               {scanState.message}
             </Text>
-            {retryExtendedSummary ? (
-              <Text variant="caption" color="textMuted" tabular>
-                Detected per 100 g: {retryExtendedSummary}
+            {scanState.aiError ? (
+              <Text variant="small" color="danger">
+                {scanState.aiError}
               </Text>
             ) : null}
+            {partialSummary ? (
+              <Text variant="caption" color="textMuted" tabular>
+                Detected per 100 g: {partialSummary}
+              </Text>
+            ) : null}
+            {scanState.hasPhoto ? (
+              <>
+                <Text variant="caption" color="textMuted">
+                  {AI_LABEL_PRIVACY_CAPTION}
+                </Text>
+                {isSignedIn ? (
+                  <Button
+                    title={scanState.aiError ? "Retry AI (Free)" : "Use AI (Free)"}
+                    icon="sparkle"
+                    fullWidth
+                    onPress={() => void handleUseAi()}
+                  />
+                ) : (
+                  <Text variant="caption" color="textMuted">
+                    Sign in to use free AI label reading.
+                  </Text>
+                )}
+              </>
+            ) : null}
             <View style={st.actionsRow}>
-              <Button
-                title="Retake Photo"
-                icon="camera"
-                style={{ flex: 1 }}
-                onPress={() => setScanState({ kind: "ready" })}
-              />
-              <Button
-                title="Enter Manually"
-                icon="pencil"
-                variant="outline"
-                style={{ flex: 1 }}
-                onPress={handleEnterManually}
-              />
+              <Button title="Retake Photo" icon="camera" variant="outline" style={{ flex: 1 }} onPress={handleRetake} />
+              {canUseOcr ? (
+                <Button title="Use OCR" icon="check" variant="secondary" style={{ flex: 1 }} onPress={handleUseOcr} />
+              ) : (
+                <Button
+                  title="Enter Manually"
+                  icon="pencil"
+                  variant="outline"
+                  style={{ flex: 1 }}
+                  onPress={handleEnterManually}
+                />
+              )}
             </View>
           </Card>
         ) : ocrSupported && permission?.granted ? (

@@ -15,6 +15,7 @@ import {
   isKnownAppAnalyticsEventId,
   looksLikePii,
   sanitizeTelemetryText,
+  type AiUsageFeatureBreakdown,
   type AiUsageModelBreakdown,
   type AiUsageSummary,
   type AppAnalyticsBatchRequest,
@@ -686,6 +687,7 @@ export async function getDiagnosticsSummary(
     slowSpansResult,
     recentActiveUsersResult,
     aiUsageByModelResult,
+    aiUsageByFeatureResult,
     aiInsufficientResult,
     aiLedgerWindowResult,
   ] = await client.batch(
@@ -817,6 +819,22 @@ export async function getDiagnosticsSummary(
               WHERE created_at >= ? AND status != 'insufficient_credits'
               GROUP BY model
               ORDER BY estimated_cost_usd DESC, requests DESC, model ASC`,
+        args: [windowCutoffIso],
+      },
+      {
+        sql: `SELECT
+                feature,
+                COUNT(*) AS requests,
+                SUM(CASE WHEN status = 'success' THEN 1 ELSE 0 END) AS success_count,
+                SUM(CASE WHEN status = 'error' THEN 1 ELSE 0 END) AS error_count,
+                COALESCE(SUM(input_tokens), 0) AS input_tokens,
+                COALESCE(SUM(output_tokens), 0) AS output_tokens,
+                COALESCE(SUM(cached_tokens), 0) AS cached_tokens,
+                COALESCE(SUM(estimated_cost_usd), 0) AS estimated_cost_usd
+              FROM ai_usage_events
+              WHERE created_at >= ? AND status != 'insufficient_credits'
+              GROUP BY feature
+              ORDER BY estimated_cost_usd DESC, requests DESC, feature ASC`,
         args: [windowCutoffIso],
       },
       {
@@ -1019,6 +1037,17 @@ export async function getDiagnosticsSummary(
   });
 
   aiEstimatedCostUsd = Math.round(aiEstimatedCostUsd * 1_000_000) / 1_000_000;
+  const byFeature: AiUsageFeatureBreakdown[] = (aiUsageByFeatureResult?.rows ?? []).map((row) => ({
+    feature: String(row.feature),
+    requests: Number(row.requests ?? 0),
+    successCount: Number(row.success_count ?? 0),
+    errorCount: Number(row.error_count ?? 0),
+    inputTokens: Number(row.input_tokens ?? 0),
+    outputTokens: Number(row.output_tokens ?? 0),
+    cachedTokens: Number(row.cached_tokens ?? 0),
+    estimatedCostUsd: Math.round(Math.max(0, Number(row.estimated_cost_usd ?? 0)) * 1_000_000) / 1_000_000,
+  }));
+
   const insufficientCreditsCount = Number(aiInsufficientResult?.rows[0]?.cnt ?? 0);
   const aiLedgerRow = aiLedgerWindowResult?.rows[0];
   const creditsSpent = Number(aiLedgerRow?.credits_spent ?? 0);
@@ -1030,10 +1059,22 @@ export async function getDiagnosticsSummary(
     Math.max(0, parseNonNegativeFloatEnv("DIANA_AI_PAYMENT_FEE_RATE") ?? AI_DEFAULT_PAYMENT_FEE_RATE),
   );
 
-  const profit = computeAiProfitSummary({
+  // Total net profit reflects all AI spend (including free nutrition-label fallbacks),
+  // while paid-snap unit economics are computed strictly from paid `food_photo` usage.
+  const totalProfit = computeAiProfitSummary({
     requests: aiRequests,
     successCount: aiSuccessCount,
     estimatedCostUsd: aiEstimatedCostUsd,
+    grossRevenueUsd,
+    creditPriceUsd,
+    paymentFeeRate,
+  });
+
+  const paidFeature = byFeature.find((row) => row.feature === "food_photo");
+  const paidUnitProfit = computeAiProfitSummary({
+    requests: paidFeature?.requests ?? 0,
+    successCount: paidFeature?.successCount ?? 0,
+    estimatedCostUsd: paidFeature?.estimatedCostUsd ?? 0,
     grossRevenueUsd,
     creditPriceUsd,
     paymentFeeRate,
@@ -1049,16 +1090,17 @@ export async function getDiagnosticsSummary(
     outputTokens: aiOutputTokens,
     cachedTokens: aiCachedTokens,
     estimatedCostUsd: aiEstimatedCostUsd,
-    avgCostPerRequestUsd: profit.avgCostPerRequestUsd,
+    avgCostPerRequestUsd: paidUnitProfit.avgCostPerRequestUsd,
     grossRevenueUsd,
-    netRevenueUsd: profit.netRevenueUsd,
-    netProfitUsd: profit.netProfitUsd,
+    netRevenueUsd: totalProfit.netRevenueUsd,
+    netProfitUsd: totalProfit.netProfitUsd,
     creditPriceUsd,
     paymentFeeRate,
-    unitNetRevenueUsd: profit.unitNetRevenueUsd,
-    unitProfitUsd: profit.unitProfitUsd,
-    unitMarginPct: profit.unitMarginPct,
+    unitNetRevenueUsd: paidUnitProfit.unitNetRevenueUsd,
+    unitProfitUsd: paidUnitProfit.unitProfitUsd,
+    unitMarginPct: paidUnitProfit.unitMarginPct,
     byModel,
+    byFeature,
   };
 
   const summary: DiagnosticsSummaryResponse = {

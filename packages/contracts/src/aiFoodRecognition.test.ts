@@ -11,15 +11,20 @@ import {
   AiCreditsBalanceResponseSchema,
   AiFoodPhotoRequestSchema,
   AiFoodPhotoResponseSchema,
+  AiNutritionLabelPer100gSchema,
+  AiNutritionLabelRequestSchema,
+  AiNutritionLabelResponseSchema,
   AiRecognizedFoodItemSchema,
   AiUsageSummarySchema,
   computeAiProfitSummary,
   computeAtwaterWarning,
   normalizeAiConfidence,
+  normalizeAiNutritionLabel,
   normalizeAiRecognizedItems,
   type RawAiItemInput,
+  type RawAiNutritionLabelInput,
 } from "./aiFoodRecognition";
-import { FoodEntrySchema, FoodItemSchema, FoodSourceSchema, SavedMealItemSchema } from "./schemas";
+import { FoodEntrySchema, FoodItemSchema, FoodSourceSchema, type Macros, SavedMealItemSchema } from "./schemas";
 import {
   APP_ANALYTICS_ALLOWED_PARAMS,
   APP_ANALYTICS_EVENT_SCHEMAS,
@@ -513,6 +518,280 @@ describe("AI food photo recognition contracts", () => {
           }
         },
       ),
+      { numRuns: 150 },
+    );
+  });
+
+  it("validates AI nutrition label request/response schemas and extended nutrition_label_ocr telemetry enum", () => {
+    assert.equal(
+      AiNutritionLabelRequestSchema.safeParse({
+        imageBase64: "a".repeat(64),
+        mimeType: "image/jpeg",
+        locale: "pl",
+      }).success,
+      true,
+    );
+    assert.equal(
+      AiNutritionLabelRequestSchema.safeParse({
+        imageBase64: "QWJjZGVmZ2hpamtsbW5vcA==",
+        mimeType: "image/webp",
+      }).success,
+      true,
+    );
+    assert.equal(
+      AiNutritionLabelRequestSchema.safeParse({
+        imageBase64: "data:image/jpeg;base64,AAAA",
+        mimeType: "image/jpeg",
+      }).success,
+      false,
+    );
+    assert.equal(
+      AiNutritionLabelRequestSchema.safeParse({
+        imageBase64: "a".repeat(17),
+        mimeType: "image/png",
+      }).success,
+      false,
+    );
+    assert.equal(
+      AiNutritionLabelRequestSchema.safeParse({
+        imageBase64: "a".repeat(64),
+        mimeType: "image/gif",
+      }).success,
+      false,
+    );
+
+    const parsedResponse = AiNutritionLabelResponseSchema.safeParse({
+      ok: true,
+      per100g: {
+        kcal: 365,
+        protein: 12.4,
+        fat: 7.1,
+        carbs: 62.3,
+        fiber: 8.5,
+        sugars: 2.1,
+        saturatedFat: 1.2,
+        salt: 0.45,
+      },
+      servingGrams: 50,
+      servingLabel: "porcja (50 g)",
+      confidence: "high",
+      warnings: [],
+      model: "gemini-4-hydrogen",
+    });
+    assert.equal(parsedResponse.success, true);
+    if (parsedResponse.success) {
+      // Ensure AiNutritionLabelPer100g is assignable to Partial<Macros>.
+      const partialMacros: Partial<Macros> = parsedResponse.data.per100g;
+      assert.equal(partialMacros.kcal, 365);
+    }
+
+    assert.equal(AiNutritionLabelPer100gSchema.safeParse({ kcal: 901 }).success, false);
+    assert.equal(AiNutritionLabelPer100gSchema.safeParse({ protein: 101 }).success, false);
+    assert.equal(
+      AiNutritionLabelResponseSchema.safeParse({
+        ok: true,
+        per100g: {},
+        servingGrams: 0,
+        confidence: "low",
+        warnings: [],
+        model: "gemini-4-hydrogen",
+      }).success,
+      false,
+    );
+
+    for (const result of [
+      "success",
+      "error",
+      "ai_fallback_offered",
+      "ai_fallback_success",
+      "ai_fallback_error",
+    ] as const) {
+      assert.equal(APP_ANALYTICS_EVENT_SCHEMAS.nutrition_label_ocr.safeParse({ result }).success, true);
+    }
+    assert.equal(APP_ANALYTICS_EVENT_SCHEMAS.nutrition_label_ocr.safeParse({ result: "unknown" }).success, false);
+  });
+
+  it("normalizes AI nutrition labels: full label, rounding, serving default, partial downgrade, macro sum, bounds, Atwater, and confidence", () => {
+    // 1. Valid full label with extended nutrients + serving
+    const full = normalizeAiNutritionLabel({
+      per100g: {
+        kcal: 364.6,
+        protein: 12.36,
+        fat: 7.14,
+        carbs: 62.31,
+        fiber: 8.54,
+        sugars: 2.06,
+        saturatedFat: 1.16,
+        salt: 0.456,
+      },
+      servingGrams: 49.6,
+      servingLabel: "  1 batonik (50 g)  ",
+      confidence: "high",
+      warnings: ["  Glare near bottom row  ", "Glare near bottom row", "   "],
+    });
+    assert.deepEqual(full, {
+      per100g: {
+        kcal: 365,
+        protein: 12.4,
+        fat: 7.1,
+        carbs: 62.3,
+        fiber: 8.5,
+        sugars: 2.1,
+        saturatedFat: 1.2,
+        salt: 0.46,
+      },
+      servingGrams: 50,
+      servingLabel: "1 batonik (50 g)",
+      confidence: "high",
+      warnings: ["Glare near bottom row"],
+    });
+
+    // Default serving label when omitted; missing/invalid confidence normalizes to medium
+    const defaultServing = normalizeAiNutritionLabel({
+      per100g: { kcal: 100, protein: 10, fat: 2, carbs: 10 },
+      servingGrams: 30.2,
+    });
+    assert.equal(defaultServing.servingGrams, 30);
+    assert.equal(defaultServing.servingLabel, "porcja (30 g)");
+    assert.equal(defaultServing.confidence, "medium");
+
+    const unknownConfidence = normalizeAiNutritionLabel({
+      per100g: { kcal: 100, protein: 10, fat: 2, carbs: 10 },
+      confidence: "very_high",
+    });
+    assert.equal(unknownConfidence.confidence, "medium");
+
+    // 2. Partial label confidence downgrade
+    const twoCore = normalizeAiNutritionLabel({
+      per100g: { kcal: 250, protein: 15 },
+      confidence: "high",
+    });
+    assert.equal(twoCore.confidence, "medium");
+
+    const oneCore = normalizeAiNutritionLabel({
+      per100g: { kcal: 250 },
+      confidence: "high",
+    });
+    assert.equal(oneCore.confidence, "low");
+
+    const zeroCore = normalizeAiNutritionLabel({
+      per100g: null,
+      confidence: "high",
+    });
+    assert.deepEqual(zeroCore.per100g, {});
+    assert.equal(zeroCore.confidence, "low");
+
+    // 3. >105g macro sum clears protein/fat/carbs and pushes warning
+    const sumOverflow = normalizeAiNutritionLabel({
+      per100g: { kcal: 500, protein: 40, fat: 40, carbs: 30, fiber: 5 },
+      confidence: "high",
+    });
+    assert.equal(sumOverflow.per100g.kcal, 500);
+    assert.equal(sumOverflow.per100g.protein, undefined);
+    assert.equal(sumOverflow.per100g.fat, undefined);
+    assert.equal(sumOverflow.per100g.carbs, undefined);
+    assert.equal(sumOverflow.per100g.fiber, 5);
+    assert.equal(sumOverflow.confidence, "low");
+    assert.ok(sumOverflow.warnings.some((w) => w.includes(">105 g")));
+
+    // 4. Out-of-range kcal and core macro rejection with warnings; negative/NaN ignored
+    const outOfRange = normalizeAiNutritionLabel({
+      per100g: {
+        kcal: 950,
+        protein: 120,
+        fat: -5,
+        carbs: Number.NaN,
+        fiber: 150,
+        salt: 101,
+      },
+      servingGrams: 5000,
+      confidence: "high",
+    });
+    assert.deepEqual(outOfRange.per100g, {});
+    assert.equal(outOfRange.servingGrams, undefined);
+    assert.equal(outOfRange.servingLabel, undefined);
+    assert.equal(outOfRange.confidence, "low");
+    assert.ok(outOfRange.warnings.some((w) => w.includes("950 kcal/100g")));
+    assert.ok(outOfRange.warnings.some((w) => w.includes("protein")));
+
+    // 5. Atwater warning threshold: >15 kcal AND >25%
+    // Small absolute diff (<=15 kcal) even if >25% should NOT trigger warning
+    const smallAbsDiff = normalizeAiNutritionLabel({
+      per100g: { kcal: 20, protein: 1, fat: 0, carbs: 1 }, // expected 8, absDiff=12 <= 15
+      confidence: "high",
+    });
+    assert.equal(smallAbsDiff.atwaterWarning, undefined);
+    assert.equal(smallAbsDiff.confidence, "high");
+
+    // Large diff (>15 kcal AND >25%) triggers atwaterWarning and caps confidence at medium
+    const atwaterMismatch = normalizeAiNutritionLabel({
+      per100g: { kcal: 400, protein: 10, fat: 5, carbs: 10 }, // expected 125, absDiff=275, ratio=0.6875
+      confidence: "high",
+    });
+    assert.ok(atwaterMismatch.atwaterWarning?.includes("400 kcal"));
+    assert.ok(atwaterMismatch.atwaterWarning?.includes("125 kcal"));
+    assert.equal(atwaterMismatch.confidence, "medium");
+
+    // 6. Low-confidence and medium-confidence preservation from model
+    const preservedLow = normalizeAiNutritionLabel({
+      per100g: { kcal: 165, protein: 31, fat: 3.6, carbs: 0 },
+      confidence: "low",
+    });
+    assert.equal(preservedLow.confidence, "low");
+
+    const preservedMedium = normalizeAiNutritionLabel({
+      per100g: { kcal: 165, protein: 31, fat: 3.6, carbs: 0 },
+      confidence: "medium",
+    });
+    assert.equal(preservedMedium.confidence, "medium");
+
+    const preservedLowOnPartial = normalizeAiNutritionLabel({
+      per100g: { kcal: 165, protein: 31 },
+      confidence: "low",
+    });
+    assert.equal(preservedLowOnPartial.confidence, "low");
+  });
+
+  it("property: normalizeAiNutritionLabel always returns schema-valid, physically bounded output", () => {
+    const rawNumArb = fc.oneof(
+      fc.double({ min: -50, max: 1200, noNaN: false }),
+      fc.constant(null),
+      fc.constant(undefined),
+      fc.constant("12"),
+    );
+    const rawLabelArb: fc.Arbitrary<RawAiNutritionLabelInput> = fc.record({
+      per100g: fc.oneof(
+        fc.record({
+          kcal: rawNumArb,
+          protein: rawNumArb,
+          fat: rawNumArb,
+          carbs: rawNumArb,
+          fiber: rawNumArb,
+          sugars: rawNumArb,
+          saturatedFat: rawNumArb,
+          salt: rawNumArb,
+        }),
+        fc.constant(null),
+      ),
+      servingGrams: fc.oneof(fc.double({ min: -10, max: 3000, noNaN: false }), fc.constant(undefined)),
+      servingLabel: fc.oneof(fc.string({ minLength: 0, maxLength: 120 }), fc.constant(undefined)),
+      confidence: fc.oneof(fc.constant("high"), fc.constant("medium"), fc.constant("low"), fc.string()),
+      warnings: fc.oneof(fc.array(fc.string({ minLength: 0, maxLength: 250 }), { maxLength: 15 }), fc.constant(null)),
+    });
+
+    fc.assert(
+      fc.property(rawLabelArb, (raw) => {
+        const result = normalizeAiNutritionLabel(raw);
+        const parsed = AiNutritionLabelResponseSchema.safeParse({
+          ok: true,
+          ...result,
+          model: "gemini-4-hydrogen",
+        });
+        assert.equal(parsed.success, true);
+        const macroSum = (result.per100g.protein ?? 0) + (result.per100g.fat ?? 0) + (result.per100g.carbs ?? 0);
+        assert.ok(macroSum <= 105);
+        assert.ok(result.warnings.length <= 10);
+      }),
       { numRuns: 150 },
     );
   });

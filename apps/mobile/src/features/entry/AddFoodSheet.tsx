@@ -974,6 +974,7 @@ function AddFoodSheetContent({ date, initialHour, initialOpenScanner }: AddFoodS
       <NutritionLabelScannerSheet
         visible
         barcode={labelScannerBarcode}
+        sessionToken={authSession.sessionToken}
         onClose={() => {
           setLabelScannerOpen(false);
           setLabelScannerBarcode(undefined);

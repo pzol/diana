@@ -1,5 +1,10 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { AiGatewayError, computeGeminiCostUsd, recognizeFoodWithGemini } from "./aiGateway";
+import {
+  AiGatewayError,
+  computeGeminiCostUsd,
+  recognizeFoodWithGemini,
+  recognizeNutritionLabelWithGemini,
+} from "./aiGateway";
 
 const SAMPLE_IMAGE_BASE64 = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk";
 
@@ -330,5 +335,269 @@ describe("aiGateway", () => {
     await expect(
       recognizeFoodWithGemini({ imageBase64: SAMPLE_IMAGE_BASE64, mimeType: "image/jpeg" }, { fetchImpl: mockFetch }),
     ).rejects.toMatchObject({ status: 504, code: "AI_TIMEOUT" });
+  });
+
+  describe("recognizeNutritionLabelWithGemini", () => {
+    it("throws 503 AI_NOT_CONFIGURED when GEMINI_API_KEY is missing", async () => {
+      delete process.env.GEMINI_API_KEY;
+
+      await expect(
+        recognizeNutritionLabelWithGemini({
+          imageBase64: SAMPLE_IMAGE_BASE64,
+          mimeType: "image/jpeg",
+        }),
+      ).rejects.toMatchObject({
+        name: "AiGatewayError",
+        status: 503,
+        code: "AI_NOT_CONFIGURED",
+      });
+    });
+
+    it("parses a Polish/EU nutrition label with extended nutrients, serving info, and computes cost", async () => {
+      let capturedUrl = "";
+      let capturedInit: RequestInit | undefined;
+
+      const mockFetch: typeof fetch = vi.fn(async (input, init) => {
+        capturedUrl = String(input);
+        capturedInit = init;
+        return new Response(
+          JSON.stringify({
+            candidates: [
+              {
+                content: {
+                  parts: [
+                    {
+                      text: JSON.stringify({
+                        per100g: {
+                          kcal: 382.4,
+                          protein: 12.64,
+                          fat: 6.82,
+                          carbs: 65.14,
+                          fiber: 8.46,
+                          sugars: 1.24,
+                          saturatedFat: 1.15,
+                          salt: 0.024,
+                        },
+                        servingGrams: 50,
+                        servingLabel: "1 porcja (50 g)",
+                        confidence: "high",
+                        warnings: [],
+                      }),
+                    },
+                  ],
+                },
+              },
+            ],
+            usageMetadata: {
+              promptTokenCount: 1000,
+              candidatesTokenCount: 150,
+              thoughtsTokenCount: 50,
+              cachedContentTokenCount: 0,
+            },
+          }),
+          { status: 200, headers: { "Content-Type": "application/json" } },
+        );
+      });
+
+      const result = await recognizeNutritionLabelWithGemini(
+        {
+          imageBase64: SAMPLE_IMAGE_BASE64,
+          mimeType: "image/jpeg",
+          locale: "pl",
+        },
+        { fetchImpl: mockFetch },
+      );
+
+      expect(capturedUrl).toBe(
+        "https://generativelanguage.googleapis.com/v1beta/models/gemini-4-hydrogen:generateContent",
+      );
+      expect(capturedUrl).not.toContain("test-gemini-secret-key");
+      const headers = capturedInit?.headers as Record<string, string>;
+      expect(headers["x-goog-api-key"]).toBe("test-gemini-secret-key");
+
+      const sentBody = JSON.parse(String(capturedInit?.body)) as {
+        contents: Array<{ parts: Array<{ text?: string }> }>;
+      };
+      expect(sentBody.contents[0]?.parts[0]?.text).toContain("Wartość odżywcza");
+      expect(sentBody.contents[0]?.parts[0]?.text).toContain("4.184");
+
+      expect(result.model).toBe("gemini-4-hydrogen");
+      expect(result.per100g).toEqual({
+        kcal: 382,
+        protein: 12.6,
+        fat: 6.8,
+        carbs: 65.1,
+        fiber: 8.5,
+        sugars: 1.2,
+        saturatedFat: 1.2,
+        salt: 0.02,
+      });
+      expect(result.servingGrams).toBe(50);
+      expect(result.servingLabel).toBe("1 porcja (50 g)");
+      expect(result.atwaterWarning).toBeUndefined();
+      expect(result.confidence).toBe("high");
+      expect(result.warnings).toEqual([]);
+      // outputTokens = 150 + 50 = 200; cost = (1000*0.30 + 200*2.50)/1_000_000 = 0.0008
+      expect(result.usage).toEqual({
+        inputTokens: 1000,
+        outputTokens: 200,
+        cachedTokens: 0,
+        estimatedCostUsd: 0.0008,
+      });
+    });
+
+    it("handles partial or unreadable labels with null fields and low confidence", async () => {
+      const mockFetch: typeof fetch = vi.fn(
+        async () =>
+          new Response(
+            JSON.stringify({
+              candidates: [
+                {
+                  content: {
+                    parts: [
+                      {
+                        text: JSON.stringify({
+                          per100g: {
+                            kcal: null,
+                            protein: 8.5,
+                            fat: null,
+                            carbs: null,
+                          },
+                          servingGrams: null,
+                          servingLabel: null,
+                          confidence: "low",
+                          warnings: ["Nutrition table is partially obscured by glare."],
+                        }),
+                      },
+                    ],
+                  },
+                },
+              ],
+              usageMetadata: {
+                promptTokenCount: 700,
+                candidatesTokenCount: 80,
+              },
+            }),
+            { status: 200, headers: { "Content-Type": "application/json" } },
+          ),
+      );
+
+      const result = await recognizeNutritionLabelWithGemini(
+        { imageBase64: SAMPLE_IMAGE_BASE64, mimeType: "image/png", locale: "en" },
+        { fetchImpl: mockFetch },
+      );
+
+      expect(result.per100g).toEqual({ protein: 8.5 });
+      expect(result.servingGrams).toBeUndefined();
+      expect(result.servingLabel).toBeUndefined();
+      expect(result.confidence).toBe("low");
+      expect(result.warnings).toEqual(["Nutrition table is partially obscured by glare."]);
+    });
+
+    it("propagates Atwater consistency warning and downgrades confidence when kcal mismatches macros", async () => {
+      const mockFetch: typeof fetch = vi.fn(
+        async () =>
+          new Response(
+            JSON.stringify({
+              candidates: [
+                {
+                  content: {
+                    parts: [
+                      {
+                        text: JSON.stringify({
+                          per100g: {
+                            // 4*5 + 9*2 + 4*10 = 78 kcal vs 320 kcal -> Atwater warning
+                            kcal: 320,
+                            protein: 5,
+                            fat: 2,
+                            carbs: 10,
+                          },
+                          confidence: "high",
+                          warnings: [],
+                        }),
+                      },
+                    ],
+                  },
+                },
+              ],
+            }),
+            { status: 200, headers: { "Content-Type": "application/json" } },
+          ),
+      );
+
+      const result = await recognizeNutritionLabelWithGemini(
+        { imageBase64: SAMPLE_IMAGE_BASE64, mimeType: "image/jpeg" },
+        { fetchImpl: mockFetch },
+      );
+
+      expect(result.atwaterWarning).toContain("320 kcal");
+      expect(result.atwaterWarning).toContain("~78 kcal");
+      expect(result.confidence).toBe("medium");
+    });
+
+    it("maps HTTP 429 to 429 AI_RATE_LIMITED", async () => {
+      const mockFetch: typeof fetch = vi.fn(async () => new Response("rate limited", { status: 429 }));
+
+      await expect(
+        recognizeNutritionLabelWithGemini(
+          { imageBase64: SAMPLE_IMAGE_BASE64, mimeType: "image/webp" },
+          { fetchImpl: mockFetch },
+        ),
+      ).rejects.toSatisfy(
+        (err: unknown) => err instanceof AiGatewayError && err.status === 429 && err.code === "AI_RATE_LIMITED",
+      );
+    });
+
+    it("maps TimeoutError to 504 AI_TIMEOUT", async () => {
+      const fetchTimeout: typeof fetch = vi.fn(async () => {
+        const err = new Error("The operation timed out");
+        err.name = "TimeoutError";
+        throw err;
+      });
+
+      await expect(
+        recognizeNutritionLabelWithGemini(
+          { imageBase64: SAMPLE_IMAGE_BASE64, mimeType: "image/jpeg" },
+          { fetchImpl: fetchTimeout },
+        ),
+      ).rejects.toMatchObject({ status: 504, code: "AI_TIMEOUT" });
+    });
+
+    it("maps malformed JSON to 502 AI_UPSTREAM_ERROR with attached usage", async () => {
+      const fetchBadJson: typeof fetch = vi.fn(
+        async () =>
+          new Response(
+            JSON.stringify({
+              candidates: [{ content: { parts: [{ text: "{broken-label-json" }] } }],
+              usageMetadata: {
+                promptTokenCount: 600,
+                candidatesTokenCount: 100,
+              },
+            }),
+            { status: 200, headers: { "Content-Type": "application/json" } },
+          ),
+      );
+
+      let caught: unknown;
+      try {
+        await recognizeNutritionLabelWithGemini(
+          { imageBase64: SAMPLE_IMAGE_BASE64, mimeType: "image/jpeg" },
+          { fetchImpl: fetchBadJson },
+        );
+      } catch (err) {
+        caught = err;
+      }
+
+      expect(caught).toBeInstanceOf(AiGatewayError);
+      const gatewayErr = caught as AiGatewayError;
+      expect(gatewayErr.status).toBe(502);
+      expect(gatewayErr.code).toBe("AI_UPSTREAM_ERROR");
+      expect(gatewayErr.usage).toEqual({
+        inputTokens: 600,
+        outputTokens: 100,
+        cachedTokens: 0,
+        estimatedCostUsd: 0.00043,
+      });
+    });
   });
 });

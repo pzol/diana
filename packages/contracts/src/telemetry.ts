@@ -93,7 +93,7 @@ export const APP_ANALYTICS_EVENT_SCHEMAS = {
     result: z.enum(["hit", "miss", "error"]),
   }),
   nutrition_label_ocr: z.object({
-    result: z.enum(["success", "error"]),
+    result: z.enum(["success", "error", "ai_fallback_offered", "ai_fallback_success", "ai_fallback_error"]),
   }),
   ai_photo_scan: z.object({
     result: z.enum(["success", "empty", "insufficient_credits", "auth_required", "error"]),
