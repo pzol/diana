@@ -13,3 +13,4 @@ export * from "./tdee";
 export * from "./nutritionLabelOcr";
 export * from "./share";
 export * from "./telemetry";
+export * from "./reminders";

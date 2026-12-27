@@ -173,7 +173,12 @@ let snapshot: StoreSnapshot = {
 
 let liveActivityEpoch = 0;
 let liveActivityChain: Promise<void> = Promise.resolve();
+let onReminderReconcile: ((state: FoodLogState) => void) | null = null;
 const listeners = new Set<() => void>();
+
+export function registerFoodLogReminderReconciler(handler: ((state: FoodLogState) => void) | null): void {
+  onReminderReconcile = handler;
+}
 
 function emit() {
   for (const listener of listeners) listener();
@@ -192,6 +197,7 @@ function buildCurrentWidgetPayload(state: FoodLogState): WidgetPayload {
 }
 
 function syncWidget(state: FoodLogState) {
+  onReminderReconcile?.(state);
   const payload = buildCurrentWidgetPayload(state);
   if (!isWidgetPayloadDelivered("widget", payload) && syncWidgetSnapshot(payload.json)) {
     markWidgetPayloadDelivered("widget", payload);

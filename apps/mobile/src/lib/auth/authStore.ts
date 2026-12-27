@@ -20,8 +20,10 @@ import {
   resetSyncForAccountDeletion,
   triggerSyncNow,
 } from "@/lib/sync/syncClient";
+import { cancelAllManagedReminders } from "@/lib/localReminders";
 import { activityStoreActions } from "@/store/activityStore";
 import { applyPulledSyncRecords, resetLocalFoodLogForAccountDeletion } from "@/store/foodLogStore";
+import { remindersStoreActions } from "@/store/remindersStore";
 import {
   buildAppleExchangeRequest,
   buildAuthExchangeHeaders,
@@ -106,6 +108,10 @@ function makeAccountDeletionWipeDeps(): AccountDeletionWipeDeps {
     resetSync: () => resetSyncForAccountDeletion(),
     resetFoodLog: () => resetLocalFoodLogForAccountDeletion(),
     resetActivity: () => activityStoreActions.clear({ throwOnError: true }),
+    resetReminders: async () => {
+      await remindersStoreActions.clear({ throwOnError: true });
+      await cancelAllManagedReminders({ throwOnError: true });
+    },
     clearDeleteAttempted: () => AsyncStorage.removeItem(DELETE_ATTEMPTED_KEY),
     clearPendingWipe: () => AsyncStorage.removeItem(PENDING_ACCOUNT_WIPE_KEY),
   };

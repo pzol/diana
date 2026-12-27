@@ -1,7 +1,7 @@
 ---
 id: 0109-mobile-smart-local-reminders
 title: Smart adherence-neutral local reminders for meals, evening close-out, and weigh-ins
-status: spec
+status: built
 created: 2026-12-27
 updated: 2026-12-27
 owner: pzol
@@ -48,7 +48,7 @@ Related specs: [0105-mobile-more-subscreens.md](./0105-mobile-more-subscreens.md
   - `planLocalReminders(input)` deterministically computes the exact list of `{ id, kind, triggerAtIso, title, body, route }` notifications to schedule given current preferences, today's logged kcal/entries/flags, today's weigh-ins, and quiet hours.
   - Worked example:
     - User has Evening Close-Out enabled at `21:00`, target `2 200 kcal`, and has logged `1 050 kcal` (`47.7% < 65%`) with no day flag → schedules today's `21:00` Evening Close-Out notification.
-    - User then logs dinner (`+800 kcal`, total `1 850 kcal` = `84% >= 65%`) → reconciler immediately cancels today's `21:00` Evening Close-Out notification and keeps tomorrow's scheduled.
+    - User then logs dinner (`+800 kcal`, total `1 850 kcal` = `84% >= 65%`) → reconciler immediately cancels today's `21:00` Evening Close-Out notification (Evening Close-Out is only ever scheduled for today once at least one entry is logged, so future un-opened days never fire false half-logged pings).
 
 ### What it costs
 
@@ -58,12 +58,34 @@ Related specs: [0105-mobile-more-subscreens.md](./0105-mobile-more-subscreens.md
 
 ## Requirements
 
-_To be written in Stage 2 (`build`)._
+- **Shared reminder contracts & planner (`@diana/contracts`):**
+  - `ReminderPreferencesSchema` and `DEFAULT_REMINDER_PREFERENCES` define master `enabled` (default `false`), `quietHours` (`startHour: 22`, `startMinute: 0`, `endHour: 7`, `endMinute: 0`), `weeklyCheckIn` (`enabled: true`, `weekday: 1` Mon, `hour: 9`, `minute: 0`), `mealNudge` (`enabled: false`, `mode: "auto" | "manual"`, `manualHours: [12, 19]`), `eveningCloseOut` (`enabled: true`, `hour: 21`, `minute: 0`), and `morningWeighIn` (`enabled: true`, `hour: 8`, `minute: 0`).
+  - `inferUsualMealHours(entries, todayKey)` inspects eaten entries from the 14 complete days preceding `todayKey`, requires at least 4 distinct logged days, and returns up to 2 peak meal hours separated by at least 3 hours (sorted ascending).
+  - `planLocalReminders(input)` deterministically produces `{ id, kind, triggerAtIso, title, body, route }[]` for the next 7 days strictly after `now`, suppressing any notification whose local time falls in quiet hours, suppressing meal nudges on `fasting` days or when an eaten entry exists within `[hour - 1, hour + 1]`, scheduling Evening Close-Out for today only when eaten entries >= 1, eaten kcal < 65% of target, and day flag is neither `partial` nor `fasting`, suppressing morning weigh-in when a weight entry already exists for that date, and scheduling Weekly Check-In only when `weeklyCheckInDue === true && !weeklyCheckInCompletedThisWeek`.
+  - Unit and `fast-check` property tests verify quiet-hours exclusion, 3-hour separation, deterministic ordering, and suppression invariants.
+- **Local persistence, native scheduler & account wipe (`apps/mobile`):**
+  - `expo-notifications` is installed via `npx expo install expo-notifications` and registered in `app.json` plugins.
+  - `remindersStoreCore.ts` + `remindersStore.ts` persist `ReminderPreferences` locally in `AsyncStorage` under `diana.reminders.v1`, with defensive parsing and a `clear({ throwOnError })` method invoked during account deletion wipe (which also cancels all Diana-managed scheduled reminders).
+  - `localReminders.ts` (native) and `localReminders.web.ts` (web no-op) expose permission status (`granted` | `undetermined` | `denied` | `unavailable`), permission request, Android notification channel setup, safe reconciliation that cancels only Diana-managed reminder IDs (never clobbering Live Activity or unrelated notifications), and tap deep-link listener.
+- **Settings UI & lifecycle reconciliation (`apps/mobile`):**
+  - **More & Settings** (`MoreHubScreen`) adds a **Reminders & Notifications** row navigating to `/settings/reminders`, registered in `_layout.tsx` and route telemetry.
+  - `RemindersSettingsCard` uses `@/ui` primitives and `themedStyles((c) => ...)` with no hard-coded hex colors, displaying OS permission status (`Enabled` / `Not Enabled` / `Denied` / `Unavailable`) with **Enable Notifications** / **Open System Settings** action, master **All Reminders** toggle, Quiet Hours controls, and all 4 reminder cards (**Weekly Check-In**, **Usual-Hour Meal Nudge** showing inferred hours and Auto/Manual mode, **Evening Close-Out**, **Morning Weigh-In**).
+  - Reconciliation runs safely (debounced, non-blocking, never throwing) on app startup/foreground, reminder preference changes, food log / day-flag mutations, and weight updates; tapping a notification navigates to its target route (`/` or `/food-log`).
 
 ## Implementation plan
 
-_To be written in Stage 2 (`build`)._
+- [x] **Slice 1 — Contracts & pure reminder planner (`@diana/contracts`):**
+  - **Files:** `packages/contracts/src/reminders.ts`, `packages/contracts/src/reminders.test.ts`, `packages/contracts/src/index.ts`.
+  - **Interfaces:** `ReminderPreferencesSchema`, `DEFAULT_REMINDER_PREFERENCES`, `PlannedReminder`, `ReminderKind`, `ReminderRoute`, `isMinuteInQuietHours`, `inferUsualMealHours`, `planLocalReminders`.
+- [x] **Slice 2 — Native dependency, reminder store & local scheduler (`apps/mobile`):**
+  - **Files:** `apps/mobile/package.json`, `apps/mobile/app.json`, `apps/mobile/src/store/remindersStoreCore.ts`, `apps/mobile/src/store/remindersStoreCore.test.ts`, `apps/mobile/src/store/remindersStore.ts`, `apps/mobile/src/lib/localRemindersCore.ts`, `apps/mobile/src/lib/localRemindersCore.test.ts`, `apps/mobile/src/lib/localReminders.ts`, `apps/mobile/src/lib/localReminders.web.ts`, `apps/mobile/src/lib/auth/deleteAccountCore.ts`, `apps/mobile/src/lib/auth/deleteAccountCore.test.ts`, `apps/mobile/src/lib/auth/authStore.ts`.
+  - **Interfaces:** `REMINDERS_STORAGE_KEY`, `createRemindersStore`, `useRemindersStore`, `remindersStoreActions`, `NotificationPermissionStatus`, `getNotificationPermissionStatus`, `requestNotificationPermission`, `reconcileLocalReminders`, `cancelAllManagedReminders`, `subscribeReminderTap`.
+- [x] **Slice 3 — Settings UI, More hub entry & reconciliation wiring (`apps/mobile`):**
+  - **Files:** `apps/mobile/src/ui/Icon.tsx`, `apps/mobile/src/lib/reminderReconciler.ts`, `apps/mobile/src/features/settings/RemindersSettingsCard.tsx`, `apps/mobile/src/app/settings/reminders.tsx`, `apps/mobile/src/features/settings/MoreHubScreen.tsx`, `apps/mobile/src/app/_layout.tsx`, `apps/mobile/src/store/foodLogStore.ts`.
+  - **Interfaces:** `RemindersSettingsCard`, `/settings/reminders` route, `scheduleReminderReconciliation` / `reconcileRemindersNow` hookup on app startup, foreground, food/day-flag/weight mutations, and notification tap navigation.
 
 ## Shipped
 
-_To be filled in Stage 4 (`built`)._
+- Added `ReminderPreferencesSchema`, `inferUsualMealHours`, and deterministic 7-day `planLocalReminders` (with quiet hours, fasting-day meal suppression, today-only Evening Close-Out, Morning Weigh-In suppression, and Weekly Check-In slot) in `packages/contracts/src/reminders.ts` with unit and property tests.
+- Installed `expo-notifications` (`enableRemoteNotifications: false` in `app.json`), added `remindersStoreCore.ts` / `remindersStore.ts`, incremental diff scheduler `localRemindersCore.ts` / `localReminders.ts` / `.web.ts` (handling Android 13+ `canAskAgain`, preserving Live Activity notifications, and wiping cleanly on account delete), and debounced reconciliation in `reminderReconciler.ts`.
+- Added the dedicated **More & Settings → Reminders & Notifications** subscreen (`RemindersSettingsCard.tsx`, `app/settings/reminders.tsx`) and hub row in `MoreHubScreen.tsx`, plus tap deep-linking in `_layout.tsx`.

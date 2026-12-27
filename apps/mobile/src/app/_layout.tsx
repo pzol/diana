@@ -1,7 +1,15 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { Alert, AppState, Platform } from "react-native";
 import AsyncStorage from "@react-native-async-storage/async-storage";
-import { DarkTheme, DefaultTheme, Stack, ThemeProvider as NavigationTheme, usePathname, type Theme } from "expo-router";
+import {
+  DarkTheme,
+  DefaultTheme,
+  Stack,
+  ThemeProvider as NavigationTheme,
+  router,
+  usePathname,
+  type Theme,
+} from "expo-router";
 import * as SplashScreen from "expo-splash-screen";
 import { StatusBar } from "expo-status-bar";
 import * as SystemUI from "expo-system-ui";
@@ -37,8 +45,10 @@ import {
   maybeAutoSyncHealthConnectWeights,
   requestAndSyncHealthConnect,
 } from "@/lib/healthConnectSync";
+import { subscribeReminderTap } from "@/lib/localReminders";
 import { preloadLocalSqliteFoods } from "@/lib/localSqliteFoods";
 import { hydratePrivacyPrefs } from "@/lib/privacyClient";
+import { reconcileRemindersNow, scheduleReminderReconciliation } from "@/lib/reminderReconciler";
 import {
   handleSyncAppStateChange,
   handleSyncWebVisibilityChange,
@@ -51,9 +61,11 @@ import {
   applyPulledSyncRecords,
   getFoodLogStateSnapshot,
   hydrateFoodLog,
+  registerFoodLogReminderReconciler,
   resetDatesToToday,
   syncFoodLogWidget,
 } from "@/store/foodLogStore";
+import { remindersStoreActions } from "@/store/remindersStore";
 import { ThemeProvider, useAppFonts, useAppearance, useColors, useScheme, type Palette, type Scheme } from "@/ui";
 
 const HEALTH_PERMISSIONS_PROMPT_DISMISSED_KEY = "diana.healthPermissionsPromptDismissed.v1";
@@ -95,6 +107,7 @@ function normalizePathnameToScreenId(pathname: string | null | undefined): strin
   if (raw === "/settings/food-database" || raw.startsWith("/settings/food-database/")) return "settings_food_database";
   if (raw === "/settings/data" || raw.startsWith("/settings/data/")) return "settings_data";
   if (raw === "/settings/privacy" || raw.startsWith("/settings/privacy/")) return "settings_privacy";
+  if (raw === "/settings/reminders" || raw.startsWith("/settings/reminders/")) return "settings_reminders";
   return "other";
 }
 
@@ -174,6 +187,7 @@ function AppStack({ onWhatsNewSettled }: { onWhatsNewSettled: () => void }) {
           <Stack.Screen name="settings/food-database" />
           <Stack.Screen name="settings/data" />
           <Stack.Screen name="settings/privacy" />
+          <Stack.Screen name="settings/reminders" />
         </Stack>
       </NavigationTheme>
       <AddFoodSheet />
@@ -199,6 +213,7 @@ export default function RootLayout() {
 
   useEffect(() => {
     const uninstallGlobalErrors = installGlobalErrorHandlers();
+    registerFoodLogReminderReconciler(scheduleReminderReconciliation);
     void (async () => {
       await hydratePrivacyPrefs();
       await initAnalytics();
@@ -216,7 +231,7 @@ export default function RootLayout() {
       }
       await hydrateAuthSession();
       await initMobileSync();
-      await hydrateFoodLog();
+      await Promise.all([hydrateFoodLog(), remindersStoreActions.hydrate()]);
       const forceFullPull = getFoodLogStateSnapshot().entries.length === 0;
       await pullSyncIfNewer(applyPulledSyncRecords, {
         force: true,
@@ -224,6 +239,7 @@ export default function RootLayout() {
       });
       void maybeInitialBackfill(getFoodLogStateSnapshot);
       await maybeAutoSyncHealthConnectWeights();
+      void reconcileRemindersNow(getFoodLogStateSnapshot());
       setStartupSyncDone(true);
     })();
     preloadLocalSqliteFoods();
@@ -256,6 +272,7 @@ export default function RootLayout() {
       };
     }
     return () => {
+      registerFoodLogReminderReconciler(null);
       sub.remove();
       removeWebVisibility?.();
       uninstallGlobalErrors();
@@ -315,6 +332,14 @@ export default function RootLayout() {
   }, [startupSyncDone, whatsNewSettled]);
 
   const ready = fontsReady && !appearanceLoading;
+
+  useEffect(() => {
+    if (!ready) return;
+    return subscribeReminderTap((route) => {
+      resetDatesToToday();
+      router.navigate(route);
+    });
+  }, [ready]);
 
   useEffect(() => {
     if (ready) {

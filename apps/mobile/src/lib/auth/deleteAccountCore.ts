@@ -27,6 +27,7 @@ export type AccountDeletionWipeDeps = {
   resetSync: () => Promise<void>;
   resetFoodLog: () => Promise<void>;
   resetActivity: () => Promise<void>;
+  resetReminders: () => Promise<void>;
   clearDeleteAttempted: () => Promise<void>;
   clearPendingWipe: () => Promise<void>;
 };
@@ -66,6 +67,7 @@ export async function runAccountDeletionWipe(deps: AccountDeletionWipeDeps): Pro
   await deps.resetSync();
   await deps.resetFoodLog();
   await deps.resetActivity();
+  await deps.resetReminders();
   await deps.clearDeleteAttempted();
   await deps.clearPendingWipe();
 }
