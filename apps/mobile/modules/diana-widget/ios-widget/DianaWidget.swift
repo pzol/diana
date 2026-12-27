@@ -548,15 +548,15 @@ private extension DianaLiveActivityAttributes.ContentState {
     return Color(hex: 0xF59E0B)
   }
 
-  func statusLabel(isStale: Bool, compact: Bool = false) -> String {
+  func statusLabel(isStale: Bool) -> String {
     if isStale {
-      return compact ? "Stale" : "Yesterday · open Diana"
+      return "Yesterday · open Diana"
     }
     if kcalTarget <= 0 {
-      return compact ? "—" : "No target"
+      return "No target"
     }
     if remainingKcal >= 0 {
-      return compact ? "\(remainingKcal) left" : "\(remainingKcal) kcal left"
+      return "\(remainingKcal) kcal left"
     }
     return "\(abs(remainingKcal)) over"
   }
@@ -696,48 +696,22 @@ struct DianaCaloriesLiveActivity: Widget {
       DianaLiveActivityLockScreenView(state: context.state, isStale: context.isStale)
         .activityBackgroundTint(Color(hex: 0x10161F))
         .activitySystemActionForegroundColor(Color(hex: 0x10B981))
-    } dynamicIsland: { context in
-      let barColor = context.state.statusColor(isStale: context.isStale)
-      let trailingLabel = context.state.statusLabel(isStale: context.isStale, compact: true)
-      return DynamicIsland {
-        DynamicIslandExpandedRegion(.leading) {
-          VStack(alignment: .leading, spacing: 2) {
-            Text("\(context.state.kcal) kcal")
-              .font(.system(size: 16, weight: .heavy))
-              .foregroundColor(Color(hex: 0xF8FAFC))
-              .monospacedDigit()
-            Text(context.state.kcalTarget > 0 ? "of \(context.state.kcalTarget)" : "No target")
-              .font(.system(size: 11, weight: .semibold))
-              .foregroundColor(Color(hex: 0x94A3B8))
-              .monospacedDigit()
-          }
-        }
-        DynamicIslandExpandedRegion(.trailing) {
-          Text(trailingLabel)
-            .font(.system(size: 12, weight: .bold))
-            .foregroundColor(barColor)
-            .monospacedDigit()
-        }
-        DynamicIslandExpandedRegion(.bottom) {
-          LiveActivityMacroRow(state: context.state)
-            .padding(.top, 4)
+    } dynamicIsland: { _ in
+      // ActivityConfiguration requires a dynamicIsland closure; return EmptyView()
+      // across all regions so the Live Activity stays Lock Screen-only without
+      // showing calories or macros in the Dynamic Island.
+      DynamicIsland {
+        DynamicIslandExpandedRegion(.center) {
+          EmptyView()
         }
       } compactLeading: {
-        Text("\(context.state.kcal)")
-          .font(.system(size: 12, weight: .bold))
-          .foregroundColor(barColor)
-          .monospacedDigit()
+        EmptyView()
       } compactTrailing: {
-        Text("P\(context.state.protein)g")
-          .font(.system(size: 12, weight: .bold))
-          .foregroundColor(Color(hex: 0xF43F5E))
-          .monospacedDigit()
+        EmptyView()
       } minimal: {
-        Text("\(Int(round(min(1.0, max(0.0, context.state.kcalProgress)) * 100)))%")
-          .font(.system(size: 10, weight: .bold))
-          .foregroundColor(barColor)
-          .monospacedDigit()
+        EmptyView()
       }
+      .keylineTint(.clear)
       .widgetURL(URL(string: "diana://food-log"))
     }
   }

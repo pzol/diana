@@ -1318,7 +1318,7 @@ export function SettingsScreen() {
                   <Text variant="bodyStrong">Lock Screen Live Activity</Text>
                   <Text variant="small" color="textMuted">
                     {Platform.OS === "ios"
-                      ? "Show today's calories and P/F/C macros live on your Lock Screen and Dynamic Island."
+                      ? "Show today's calories and P/F/C macros live on your Lock Screen."
                       : "Pin today's calories and P/F/C macros live on your Lock Screen and notification shade."}
                   </Text>
                 </View>
