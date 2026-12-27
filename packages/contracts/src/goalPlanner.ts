@@ -43,9 +43,9 @@ export const ACTIVITY_LEVEL_META: Readonly<
   Record<ActivityLevel, { label: string; kcalPerKg: number; stepsShort: string; stepsHint: string }>
 > = {
   sedentary: { label: "Sedentary", kcalPerKg: 28, stepsShort: "<5k", stepsHint: "<5 000 steps/day" },
-  light: { label: "Light", kcalPerKg: 31, stepsShort: "5–7.5k", stepsHint: "5 000–7 500 steps/day" },
-  moderate: { label: "Moderate", kcalPerKg: 33, stepsShort: "7.5–10k", stepsHint: "7 500–10 000 steps/day" },
-  active: { label: "Active", kcalPerKg: 36, stepsShort: "10k+", stepsHint: "10 000+ steps/day" },
+  light: { label: "Light", kcalPerKg: 31, stepsShort: "5–8k", stepsHint: "5 000–8 000 steps/day" },
+  moderate: { label: "Moderate", kcalPerKg: 33, stepsShort: "8–12k", stepsHint: "8 000–12 000 steps/day" },
+  active: { label: "Active", kcalPerKg: 36, stepsShort: "12k+", stepsHint: "12 000+ steps/day" },
 };
 
 export function daysBetweenDateKeys(fromKey: DateKey, toKey: DateKey): number {

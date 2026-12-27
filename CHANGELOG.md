@@ -2,7 +2,7 @@
 
 ## Build 45 — unpushed
 
-- Added daily step-count hints (`<5k`, `5–7.5k`, `7.5–10k`, `10k+` steps/day) to the **Activity Level** selector on **Goal Plan & Macros**.
+- Added daily step-count hints (`<5k`, `5–8k`, `8–12k`, `12k+` steps/day) to the **Activity Level** selector on **Goal Plan & Macros**.
 
 ## Build 44 — 2026-12-27
 
