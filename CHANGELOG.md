@@ -1,6 +1,6 @@
 # Changelog
 
-## Build 46 — unpushed
+## Build 46 — 2026-12-27
 
 - Added optional Health Connect (Android) and Apple Health (iOS) daily steps and active calories reading, a new Dashboard **Activity** panel (`7D` / `30D` / `90D`, defaulting to `30D`) with steps bars and an active-calorie line overlay, a one-tap Health calibration chip under **Activity Level** on **Goal Plan & Macros**, per-metric 14-day averages in **Weight & Health Connect** settings, and a one-time startup popup when optional Health permissions are missing.
 

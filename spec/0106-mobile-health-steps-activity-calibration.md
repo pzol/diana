@@ -1,7 +1,8 @@
 ---
 id: 0106-mobile-health-steps-activity-calibration
 title: Health steps & active calories for Dashboard Activity panel and Goal Plan calibration
-status: built
+status: release
+build: 46
 created: 2026-12-27
 updated: 2026-12-27
 owner: pzol
