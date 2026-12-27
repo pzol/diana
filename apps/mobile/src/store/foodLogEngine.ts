@@ -705,15 +705,22 @@ export function getRepeatDayOptions(state: EntriesSlice, targetDate: DateKey, to
   return options;
 }
 
-export type InferredMealCopySuggestion = {
-  targetHour: Hour;
+export type PreviousDayMealOption = {
   sourceDate: DateKey;
   sourceHour: Hour;
   entryIds: string[];
+  mealSummary: string;
+  itemCount: number;
+  totals: Macros;
+};
+
+export type InferredMealCopySuggestion = {
+  targetHour: Hour;
+  sourceDate: DateKey;
   questionLabel: string;
   shortSourceLabel: "yesterday" | "today" | "previous day";
-  mealSummary: string;
-  totalKcal: number;
+  matchedMeal: PreviousDayMealOption | null;
+  availableMeals: PreviousDayMealOption[];
 };
 
 function summarizeMealEntries(entries: readonly FoodEntry[]): string {
@@ -724,10 +731,11 @@ function summarizeMealEntries(entries: readonly FoodEntry[]): string {
 }
 
 /**
- * For each inferred usual meal hour on `selectedDate`, returns a 1-tap suggestion to copy the
- * matching eaten meal from `prevDate = shiftDateKey(selectedDate, -1)`.
- * Suppressed on fasting days, when fewer than 4 logged days exist in the 14-day lookback, or
- * when `selectedDate` already has any entry (eaten or planned) within `[h - 1, h + 1]`.
+ * For each inferred usual meal hour on `selectedDate`, returns a suggestion to copy either the
+ * matching eaten meal (`[h, h - 1, h + 1]`) or any eaten meal from `prevDate = shiftDateKey(selectedDate, -1)`.
+ * Suppressed on fasting days, when fewer than 4 logged days exist in the 14-day lookback, when
+ * `prevDate` has no eaten meals, or when `selectedDate` already has any entry (eaten or planned)
+ * within `[h - 1, h + 1]`.
  */
 export function getInferredMealCopySuggestions(
   state: EntriesSlice,
@@ -758,6 +766,19 @@ export function getInferredMealCopySuggestions(
     }
   }
 
+  if (prevEatenByHour.size === 0) return suggestions;
+
+  const availableMeals: PreviousDayMealOption[] = Array.from(prevEatenByHour.entries())
+    .sort(([a], [b]) => a - b)
+    .map(([sourceHour, entries]) => ({
+      sourceDate: prevDate,
+      sourceHour,
+      entryIds: entries.map((e) => e.id),
+      mealSummary: summarizeMealEntries(entries),
+      itemCount: entries.length,
+      totals: sumMacros(entries),
+    }));
+
   const yesterdayDate = shiftDateKey(todayDate, -1);
   let questionLabel: string;
   let shortSourceLabel: "yesterday" | "today" | "previous day";
@@ -776,27 +797,22 @@ export function getInferredMealCopySuggestions(
     const candidates = [h, h - 1, h + 1].filter((c): c is Hour => c >= 0 && c <= 23);
     if (candidates.some((c) => selectedHours.has(c))) continue;
 
-    let matchedHour: Hour | undefined;
-    let matchedEntries: FoodEntry[] | undefined;
+    let matchedMeal: PreviousDayMealOption | null = null;
     for (const candidate of candidates) {
-      const entriesAtHour = prevEatenByHour.get(candidate);
-      if (entriesAtHour && entriesAtHour.length > 0) {
-        matchedHour = candidate;
-        matchedEntries = entriesAtHour;
+      const meal = availableMeals.find((m) => m.sourceHour === candidate);
+      if (meal) {
+        matchedMeal = meal;
         break;
       }
     }
-    if (matchedHour === undefined || !matchedEntries) continue;
 
     suggestions.set(h, {
       targetHour: h,
       sourceDate: prevDate,
-      sourceHour: matchedHour,
-      entryIds: matchedEntries.map((e) => e.id),
       questionLabel,
       shortSourceLabel,
-      mealSummary: summarizeMealEntries(matchedEntries),
-      totalKcal: Math.round(sumMacros(matchedEntries).kcal),
+      matchedMeal,
+      availableMeals,
     });
   }
 

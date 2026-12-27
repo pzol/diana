@@ -1,7 +1,7 @@
 ---
 id: 0116-mobile-pick-prev-day-meal-on-inferred-row
 title: Select any previous-day meal from empty inferred meal rows
-status: spec
+status: built
 created: 2026-12-27
 updated: 2026-12-27
 owner: pzol
@@ -37,13 +37,14 @@ Extend the empty inferred meal row prompt from `0115` so users can either 1-tap 
 
 - **Case A — Direct match exists (`matchedMeal !== null`):**
   - Preserves the 1-tap `Copy` pill for `matchedMeal`.
-  - When `availableMeals.length > 1`, adds a compact secondary `Other` button (or chevron/list pill) beside `Copy` that opens the previous-day meal picker sheet for `(selectedDate, h)`:
+  - When `availableMeals.length > 1`, renders a clean 2-line prompt stack so neither the question nor the meal summary truncates on narrow screens: line 1 shows `Copy from yesterday?` with an `Other meal ▾` trigger on the right, and line 2 shows the meal summary + kcal with the `Copy` pill on the right:
 
   ```text
   08:00 │ ┌──────────────────────────────────────────────────────────────┐
         │ │ Tap to log at 08:00                                        + │
         │ │ ──────────────────────────────────────────────────────────── │
-        │ │ Copy from yesterday?  Owsianka + 1 · 520 kcal  [Other] [Copy]│
+        │ │ Copy from yesterday?                           Other meal ▾  │
+        │ │ Owsianka + 1 · 520 kcal                               [Copy] │
         │ └──────────────────────────────────────────────────────────────┘
   ```
 
@@ -88,12 +89,33 @@ Extend the empty inferred meal row prompt from `0115` so users can either 1-tap 
 
 ## Requirements
 
-_To be written in Stage 2 (`build`)._
+- **Previous-day meal options & suggestion model (`apps/mobile`):**
+  - `PreviousDayMealOption` represents one eaten meal hour on `prevDate = shiftDateKey(selectedDate, -1)` with `sourceDate`, `sourceHour`, `entryIds`, `mealSummary` (explicit `mealLabel` if present, else `Lead + N`), `itemCount`, and `totals` (`Macros`).
+  - `getInferredMealCopySuggestions(state, selectedDate, todayDate, options)` returns `Map<Hour, InferredMealCopySuggestion>` where each suggestion contains `targetHour`, `sourceDate`, `questionLabel`, `shortSourceLabel`, `matchedMeal: PreviousDayMealOption | null` (matched in `[h, h - 1, h + 1]` preference order clamped to `0..23`), and `availableMeals: PreviousDayMealOption[]` (all eaten meal hours on `prevDate` sorted chronologically by `sourceHour`).
+  - Suppresses all suggestions when `isFastingDay` is true, when fewer than 4 logged days exist in the 14-day lookback, or when `prevDate` has zero eaten entries; suppresses an individual inferred hour `h` when `selectedDate` already has any entry (eaten or planned) within `[h - 1, h + 1]`.
+  - Unit tests in `foodLogEngine.test.ts` cover `matchedMeal` + multi-meal `availableMeals`, `matchedMeal: null` fallback when `prevDate` has meals outside `[h - 1, h + 1]`, chronological ordering of `availableMeals`, exclusion of planned entries on `prevDate`, suppression rules, boundary hours `0` and `23`, and relative day labels.
+- **Previous-day meal picker sheet (`apps/mobile`):**
+  - `CopyPreviousDayMealSheet` uses `@/ui` `Sheet` and `themedStyles((c) => ...)` (no hard-coded hex colors).
+  - Displays header `Copy from <shortSourceLabel> → <HH:00>` and lists every meal in `availableMeals` chronologically with source hour badge, optional `Usual match` badge on `matchedMeal`, meal summary, rounded kcal, `P / F / C` macros (`tabular`), and `Copy` pill.
+  - Tapping a meal calls `onSelectMeal(meal)` and closes the sheet.
+- **Timeline empty-row actions & Undo (`apps/mobile`):**
+  - In `TimelineScreen`, empty inferred rows (outside `selectionMode`) render:
+    - Case A (`matchedMeal !== null`): when `availableMeals.length > 1`, 2-line prompt stack with `questionLabel` + `Other meal ▾` (opens `CopyPreviousDayMealSheet`) on line 1 and `matchedMeal.mealSummary · kcal` + `Copy` pill (1-tap copy of `matchedMeal`) on line 2; when `availableMeals.length === 1`, the compact single-row 1-tap `Copy` prompt.
+    - Case B (`matchedMeal === null` and `availableMeals.length > 0`): when `availableMeals.length === 1`, direct 1-tap `Copy` for that single meal; when `availableMeals.length > 1`, `questionLabel` + `Pick from N meals` + `Pick` pill opening `CopyPreviousDayMealSheet`.
+  - Copying any meal (either via 1-tap `Copy` or via `CopyPreviousDayMealSheet`) flows through a shared handler with live-snapshot double-tap guard, `foodLogActions.copyEntries`, `food_entry_add` (`source: "repeat_day"`), and the timed Undo banner.
 
 ## Implementation plan
 
-_To be written in Stage 2 (`build`)._
+- [x] **Slice 1 — Previous-day meal options & updated suggestion model (`apps/mobile`):**
+  - **Files:** `apps/mobile/src/store/foodLogEngine.ts`, `apps/mobile/src/store/foodLogEngine.test.ts`
+  - **Interfaces:** `PreviousDayMealOption`, `InferredMealCopySuggestion` (`matchedMeal`, `availableMeals`), `getInferredMealCopySuggestions`
+- [x] **Slice 2 — `CopyPreviousDayMealSheet` & `TimelineScreen` integration (`apps/mobile`):**
+  - **Files:** `apps/mobile/src/features/timeline/CopyPreviousDayMealSheet.tsx`, `apps/mobile/src/features/timeline/TimelineScreen.tsx`
+  - **Interfaces:** `CopyPreviousDayMealSheet`, `TimelineScreen` (Case A 2-line `Other meal ▾` + `Copy`, Case B `Pick`, sheet state & shared copy handler)
 
 ## Shipped
 
-_To be filled in Stage 4 (`built`)._
+- Added `PreviousDayMealOption` (`sourceDate`, `sourceHour`, `entryIds`, `mealSummary`, `itemCount`, `totals`) and updated `getInferredMealCopySuggestions` in `apps/mobile/src/store/foodLogEngine.ts` to return `matchedMeal` (matched in `[h, h - 1, h + 1]` clamped to `0..23`, or `null` on shifted schedules) alongside chronologically sorted `availableMeals` from the previous day.
+- Added `InferredMealCopyPrompt` and `CopyPreviousDayMealSheet` in `apps/mobile/src/features/timeline/CopyPreviousDayMealSheet.tsx`, providing 44 px touch targets for both `Other meal ▾` and 1-tap `Copy` on Case A rows, `Pick from N meals` + `Pick` on shifted-schedule Case B rows, and a chronological previous-day meal picker sheet showing source hour, item count, `Usual match` badge, meal summary, kcal, and `P / F / C`.
+- Wired `InferredMealCopyPrompt` and `CopyPreviousDayMealSheet` into `apps/mobile/src/features/timeline/TimelineScreen.tsx` using live-derived `prevDayPickerHour` state and shared `handleCopyInferredMeal` with double-tap guard, analytics, and timed Undo banner.
+- Expanded unit tests in `apps/mobile/src/store/foodLogEngine.test.ts` covering `availableMeals` chronological ordering, `totals`, `itemCount`, shifted-schedule `matchedMeal: null` fallback, and planned-entry exclusion.
