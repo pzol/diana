@@ -3,8 +3,11 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { Client, TransactionMode } from "@libsql/client";
 import { SYNC_SCHEMA_VERSION, type SyncPushRequest } from "@diana/contracts";
 import {
+  AuthConflictError,
   authorizeSyncRequest,
   bindGoogleAccountAndCreateSession,
+  bindProviderAccountAndCreateSession,
+  ensureAuthSchema,
   getAuthSessionByToken,
   hashSessionToken,
   isOwnerBound,
@@ -13,12 +16,20 @@ import {
   SESSION_TOKEN_PREFIX,
 } from "./authDb";
 import {
+  AppleAuthError,
+  resetAppleJwksCacheForTests,
+  setAppleTokenVerifierForTests,
+  verifyAppleIdentityToken,
+} from "./appleAuth";
+import {
   GoogleAuthError,
   resetGoogleJwksCacheForTests,
   setGoogleTokenVerifierForTests,
   verifyGoogleIdToken,
 } from "./googleAuth";
+import { resetRateLimiterForTests } from "./rateLimit";
 import { closeSyncDbForTests, createSyncDbClient } from "./syncDb";
+import { OPTIONS as appleOptions, POST as applePost } from "@/app/api/auth/apple/route";
 import { OPTIONS as googleOptions, POST as googlePost } from "@/app/api/auth/google/route";
 import { GET as meGet, OPTIONS as meOptions } from "@/app/api/auth/me/route";
 import { OPTIONS as logoutOptions, POST as logoutPost } from "@/app/api/auth/logout/route";
@@ -288,16 +299,19 @@ describe("authDb", () => {
 
   beforeEach(() => {
     client = createSyncDbClient(":memory:");
+    resetRateLimiterForTests();
     delete process.env.DIANA_SYNC_TOKEN;
     delete process.env.DIANA_REQUIRE_AUTH;
     delete process.env.DIANA_SYNC_DB_URL;
     setGoogleTokenVerifierForTests(null);
+    setAppleTokenVerifierForTests(null);
   });
 
   afterEach(() => {
     client.close();
     closeSyncDbForTests();
     setGoogleTokenVerifierForTests(null);
+    setAppleTokenVerifierForTests(null);
     if (originalSyncToken === undefined) {
       delete process.env.DIANA_SYNC_TOKEN;
     } else {
@@ -813,5 +827,697 @@ describe("authDb", () => {
       }),
     );
     expect(pullAfterLogout.status).toBe(401);
+  });
+
+  it("migrates legacy owner_accounts and auth_sessions without provider column idempotently", async () => {
+    const legacyClient = createSyncDbClient(":memory:");
+    try {
+      await legacyClient.batch(
+        [
+          `CREATE TABLE owner_accounts (
+            google_sub TEXT PRIMARY KEY,
+            owner_id TEXT UNIQUE NOT NULL,
+            email TEXT NOT NULL,
+            name TEXT,
+            picture TEXT,
+            created_at TEXT NOT NULL,
+            updated_at TEXT NOT NULL
+          )`,
+          `CREATE TABLE auth_sessions (
+            token_hash TEXT PRIMARY KEY,
+            owner_id TEXT NOT NULL,
+            google_sub TEXT NOT NULL,
+            device_id TEXT,
+            expires_at TEXT NOT NULL,
+            created_at TEXT NOT NULL,
+            last_used_at TEXT NOT NULL
+          )`,
+        ],
+        "write",
+      );
+
+      const legacyToken = `${SESSION_TOKEN_PREFIX}legacy-google-session-token`;
+      const createdAt = "2026-12-20T10:00:00.000Z";
+      const expiresAt = "2027-03-20T10:00:00.000Z";
+      await legacyClient.batch(
+        [
+          {
+            sql: `INSERT INTO owner_accounts (google_sub, owner_id, email, name, picture, created_at, updated_at)
+                  VALUES (?, ?, ?, ?, ?, ?, ?)`,
+            args: ["legacy-sub", "legacy-owner", "legacy@example.com", "Legacy User", null, createdAt, createdAt],
+          },
+          {
+            sql: `INSERT INTO auth_sessions (token_hash, owner_id, google_sub, device_id, expires_at, created_at, last_used_at)
+                  VALUES (?, ?, ?, ?, ?, ?, ?)`,
+            args: [
+              hashSessionToken(legacyToken),
+              "legacy-owner",
+              "legacy-sub",
+              "old-phone",
+              expiresAt,
+              createdAt,
+              createdAt,
+            ],
+          },
+        ],
+        "write",
+      );
+
+      await ensureAuthSchema(legacyClient);
+
+      expect(await isOwnerBound(legacyClient, "legacy-owner")).toBe(true);
+      const user = await getAuthSessionByToken(legacyClient, legacyToken, new Date("2026-12-25T10:00:00.000Z"));
+      expect(user).toEqual({
+        ownerId: "legacy-owner",
+        provider: "google",
+        providerSub: "legacy-sub",
+        googleSub: "legacy-sub",
+        email: "legacy@example.com",
+        name: "Legacy User",
+        boundAt: createdAt,
+      });
+
+      const identityRows = await legacyClient.execute("SELECT provider, provider_sub, owner_id FROM owner_identities");
+      expect(identityRows.rows).toHaveLength(1);
+      expect(String(identityRows.rows[0]?.provider)).toBe("google");
+      expect(String(identityRows.rows[0]?.provider_sub)).toBe("legacy-sub");
+      expect(String(identityRows.rows[0]?.owner_id)).toBe("legacy-owner");
+    } finally {
+      legacyClient.close();
+    }
+  });
+
+  it("wires /api/auth/apple end-to-end: claims owner, recovers on second device, preserves name/email, enforces sync auth, and revokes on logout", async () => {
+    process.env.DIANA_SYNC_DB_URL = ":memory:";
+
+    expect(appleOptions().status).toBe(204);
+
+    setAppleTokenVerifierForTests(async (identityToken, opts) => {
+      if (identityToken === "apple-token-first") {
+        expect(opts?.rawNonce).toBe("raw-nonce-123456");
+        return {
+          sub: "001234.abcdef.0001",
+          email: "priv@privaterelay.appleid.com",
+        };
+      }
+      if (identityToken === "apple-token-repeat") {
+        return { sub: "001234.abcdef.0001" };
+      }
+      if (identityToken === "apple-token-other") {
+        return { sub: "009999.other.0002", email: "other@example.com" };
+      }
+      throw new AppleAuthError("Invalid Apple identity token", 401);
+    });
+
+    // Invalid token -> 401
+    const badRes = await applePost(
+      new Request("http://localhost:8000/api/auth/apple", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ identityToken: "bad-apple-token-value" }),
+      }),
+    );
+    expect(badRes.status).toBe(401);
+
+    // First sign-in claims unbound currentOwnerId, saves fullName, ignores unverified body.email
+    const firstRes = await applePost(
+      new Request("http://localhost:8000/api/auth/apple", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          identityToken: "apple-token-first",
+          rawNonce: "raw-nonce-123456",
+          fullName: "Jan Kowalski",
+          email: "spoofed@evil.example.com",
+          currentOwnerId: "owner-apple-1",
+          deviceId: "iphone-1",
+          platform: "ios",
+        }),
+      }),
+    );
+    expect(firstRes.status).toBe(200);
+    const firstBody = (await firstRes.json()) as {
+      ok: boolean;
+      sessionToken: string;
+      adoptedExistingOwner: boolean;
+      user: {
+        ownerId: string;
+        provider: string;
+        providerSub?: string;
+        appleSub?: string;
+        email?: string;
+        name?: string;
+      };
+    };
+    expect(firstBody.adoptedExistingOwner).toBe(true);
+    expect(firstBody.user.ownerId).toBe("owner-apple-1");
+    expect(firstBody.user.provider).toBe("apple");
+    expect(firstBody.user.providerSub).toBe("001234.abcdef.0001");
+    expect(firstBody.user.appleSub).toBe("001234.abcdef.0001");
+    expect(firstBody.user.email).toBe("priv@privaterelay.appleid.com");
+    expect(firstBody.user.name).toBe("Jan Kowalski");
+
+    // Second device / repeat sign-in omits fullName & email -> recovers canonical ownerId and preserves name & email
+    const repeatRes = await applePost(
+      new Request("http://localhost:8000/api/auth/apple", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          identityToken: "apple-token-repeat",
+          currentOwnerId: "owner-iphone-2-anon",
+          deviceId: "ipad-2",
+          platform: "ios",
+        }),
+      }),
+    );
+    expect(repeatRes.status).toBe(200);
+    const repeatBody = (await repeatRes.json()) as typeof firstBody;
+    expect(repeatBody.adoptedExistingOwner).toBe(false);
+    expect(repeatBody.user.ownerId).toBe("owner-apple-1");
+    expect(repeatBody.user.email).toBe("priv@privaterelay.appleid.com");
+    expect(repeatBody.user.name).toBe("Jan Kowalski");
+
+    // Other Apple user signs in
+    const otherRes = await applePost(
+      new Request("http://localhost:8000/api/auth/apple", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          identityToken: "apple-token-other",
+          currentOwnerId: "owner-apple-other",
+        }),
+      }),
+    );
+    expect(otherRes.status).toBe(200);
+    const otherBody = (await otherRes.json()) as typeof firstBody;
+
+    // Anonymous push to Apple-bound owner -> 401
+    const anonPush = await syncPushPost(
+      new Request("http://localhost:8000/api/sync/push", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(makePushBody("owner-apple-1")),
+      }),
+    );
+    expect(anonPush.status).toBe(401);
+
+    // Other Apple user pushing to owner-apple-1 -> 403
+    const crossPush = await syncPushPost(
+      new Request("http://localhost:8000/api/sync/push", {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+          Authorization: `Bearer ${otherBody.sessionToken}`,
+        },
+        body: JSON.stringify(makePushBody("owner-apple-1")),
+      }),
+    );
+    expect(crossPush.status).toBe(403);
+
+    // Own Apple session pushing & pulling -> 200
+    const ownPush = await syncPushPost(
+      new Request("http://localhost:8000/api/sync/push", {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+          Authorization: `Bearer ${repeatBody.sessionToken}`,
+        },
+        body: JSON.stringify(makePushBody("owner-apple-1")),
+      }),
+    );
+    expect(ownPush.status).toBe(200);
+
+    // GET /api/auth/me works for Apple session
+    const meRes = await meGet(
+      new Request("http://localhost:8000/api/auth/me", {
+        headers: { Authorization: `Bearer ${repeatBody.sessionToken}` },
+      }),
+    );
+    expect(meRes.status).toBe(200);
+    const meBody = (await meRes.json()) as {
+      authenticated: boolean;
+      user: { ownerId: string; provider: string; appleSub?: string; email?: string; name?: string } | null;
+    };
+    expect(meBody.authenticated).toBe(true);
+    expect(meBody.user?.ownerId).toBe("owner-apple-1");
+    expect(meBody.user?.provider).toBe("apple");
+    expect(meBody.user?.appleSub).toBe("001234.abcdef.0001");
+    expect(meBody.user?.email).toBe("priv@privaterelay.appleid.com");
+    expect(meBody.user?.name).toBe("Jan Kowalski");
+
+    // POST /api/auth/logout revokes Apple session
+    const logoutRes = await logoutPost(
+      new Request("http://localhost:8000/api/auth/logout", {
+        method: "POST",
+        headers: { Authorization: `Bearer ${repeatBody.sessionToken}` },
+      }),
+    );
+    expect(logoutRes.status).toBe(200);
+    expect(await logoutRes.json()).toEqual({ ok: true, revoked: true });
+
+    const meAfterLogout = await meGet(
+      new Request("http://localhost:8000/api/auth/me", {
+        headers: { Authorization: `Bearer ${repeatBody.sessionToken}` },
+      }),
+    );
+    expect(await meAfterLogout.json()).toEqual({ authenticated: false, user: null });
+  });
+
+  it("links a second provider to the authenticated ownerId and returns 409 on conflict", async () => {
+    process.env.DIANA_SYNC_DB_URL = ":memory:";
+
+    setGoogleTokenVerifierForTests(async (idToken) => {
+      if (idToken === "google-alice-token") {
+        return { sub: "g-sub-alice", email: "alice@example.com", name: "Alice" };
+      }
+      if (idToken === "google-bob-token") {
+        return { sub: "g-sub-bob", email: "bob@example.com", name: "Bob" };
+      }
+      throw new GoogleAuthError("Invalid Google token", 401);
+    });
+
+    setAppleTokenVerifierForTests(async (identityToken) => {
+      if (identityToken === "apple-alice-token") {
+        return { sub: "a-sub-alice", email: "alice@privaterelay.appleid.com" };
+      }
+      if (identityToken === "apple-bob-token") {
+        return { sub: "a-sub-bob", email: "bob@privaterelay.appleid.com" };
+      }
+      throw new AppleAuthError("Invalid Apple token", 401);
+    });
+
+    // Alice signs in with Google first
+    const googleAliceRes = await googlePost(
+      new Request("http://localhost:8000/api/auth/google", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ idToken: "google-alice-token", currentOwnerId: "owner-alice" }),
+      }),
+    );
+    expect(googleAliceRes.status).toBe(200);
+    const googleAlice = (await googleAliceRes.json()) as { sessionToken: string; user: { ownerId: string } };
+
+    // Bob signs in with Apple separately (different ownerId)
+    const appleBobRes = await applePost(
+      new Request("http://localhost:8000/api/auth/apple", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ identityToken: "apple-bob-token", currentOwnerId: "owner-bob" }),
+      }),
+    );
+    expect(appleBobRes.status).toBe(200);
+    const appleBob = (await appleBobRes.json()) as { sessionToken: string; user: { ownerId: string } };
+
+    // Authenticated Google Alice links her Apple account -> shares "owner-alice"
+    const linkAliceAppleRes = await applePost(
+      new Request("http://localhost:8000/api/auth/apple", {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+          Authorization: `Bearer ${googleAlice.sessionToken}`,
+        },
+        body: JSON.stringify({ identityToken: "apple-alice-token", fullName: "Alice Apple" }),
+      }),
+    );
+    expect(linkAliceAppleRes.status).toBe(200);
+    const linkedAppleAlice = (await linkAliceAppleRes.json()) as {
+      adoptedExistingOwner: boolean;
+      sessionToken: string;
+      user: { ownerId: string; provider: string; appleSub?: string };
+    };
+    expect(linkedAppleAlice.adoptedExistingOwner).toBe(true);
+    expect(linkedAppleAlice.user.ownerId).toBe("owner-alice");
+    expect(linkedAppleAlice.user.provider).toBe("apple");
+    expect(linkedAppleAlice.user.appleSub).toBe("a-sub-alice");
+
+    // Authenticated Google Alice attempting to link Bob's already-bound Apple account -> 409 conflict
+    const conflictAppleRes = await applePost(
+      new Request("http://localhost:8000/api/auth/apple", {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+          Authorization: `Bearer ${googleAlice.sessionToken}`,
+        },
+        body: JSON.stringify({ identityToken: "apple-bob-token" }),
+      }),
+    );
+    expect(conflictAppleRes.status).toBe(409);
+
+    // Authenticated Apple Bob attempting to link Alice's already-bound Google account -> 409 conflict
+    const conflictGoogleRes = await googlePost(
+      new Request("http://localhost:8000/api/auth/google", {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+          Authorization: `Bearer ${appleBob.sessionToken}`,
+        },
+        body: JSON.stringify({ idToken: "google-alice-token" }),
+      }),
+    );
+    expect(conflictGoogleRes.status).toBe(409);
+
+    // Direct bindProviderAccountAndCreateSession throws AuthConflictError on conflict
+    await expect(
+      bindProviderAccountAndCreateSession(
+        client,
+        { provider: "apple", sub: "sub-x" },
+        { currentOwnerId: "owner-x" },
+      ).then(() =>
+        bindProviderAccountAndCreateSession(
+          client,
+          { provider: "apple", sub: "sub-x" },
+          { authenticatedOwnerId: "owner-y" },
+        ),
+      ),
+    ).rejects.toThrow(AuthConflictError);
+  });
+
+  it("returns 401 when an invalid, revoked, or expired Bearer token is sent to /api/auth/apple or /api/auth/google", async () => {
+    process.env.DIANA_SYNC_DB_URL = ":memory:";
+
+    setGoogleTokenVerifierForTests(async () => ({
+      sub: "g-sub-m1",
+      email: "m1@example.com",
+      name: "M1 User",
+    }));
+    setAppleTokenVerifierForTests(async () => ({
+      sub: "a-sub-m1",
+      email: "m1@privaterelay.appleid.com",
+    }));
+
+    // Create and then revoke a real session token so we test both unknown and revoked tokens
+    const initRes = await googlePost(
+      new Request("http://localhost:8000/api/auth/google", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ idToken: "valid-google-token-m1", currentOwnerId: "owner-m1" }),
+      }),
+    );
+    expect(initRes.status).toBe(200);
+    const { sessionToken: revokedToken } = (await initRes.json()) as { sessionToken: string };
+    await logoutPost(
+      new Request("http://localhost:8000/api/auth/logout", {
+        method: "POST",
+        headers: { Authorization: `Bearer ${revokedToken}` },
+      }),
+    );
+
+    for (const badToken of [`${SESSION_TOKEN_PREFIX}nonexistent-token`, revokedToken, "not-a-session-prefix"]) {
+      const appleRes = await applePost(
+        new Request("http://localhost:8000/api/auth/apple", {
+          method: "POST",
+          headers: {
+            "Content-Type": "application/json",
+            Authorization: `Bearer ${badToken}`,
+          },
+          body: JSON.stringify({ identityToken: "valid-apple-token-m1" }),
+        }),
+      );
+      expect(appleRes.status).toBe(401);
+      expect(await appleRes.json()).toEqual({ ok: false, error: "Invalid or expired session token" });
+
+      const googleRes = await googlePost(
+        new Request("http://localhost:8000/api/auth/google", {
+          method: "POST",
+          headers: {
+            "Content-Type": "application/json",
+            Authorization: `Bearer ${badToken}`,
+          },
+          body: JSON.stringify({ idToken: "valid-google-token-m1" }),
+        }),
+      );
+      expect(googleRes.status).toBe(401);
+      expect(await googleRes.json()).toEqual({ ok: false, error: "Invalid or expired session token" });
+    }
+  });
+
+  it("returns 413 for oversized request bodies (>32 KB) on /api/auth/apple and /api/auth/google", async () => {
+    process.env.DIANA_SYNC_DB_URL = ":memory:";
+    const oversizedBody = JSON.stringify({
+      identityToken: "x".repeat(40_000),
+      idToken: "x".repeat(40_000),
+    });
+
+    const appleRes = await applePost(
+      new Request("http://localhost:8000/api/auth/apple", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: oversizedBody,
+      }),
+    );
+    expect(appleRes.status).toBe(413);
+
+    const googleRes = await googlePost(
+      new Request("http://localhost:8000/api/auth/google", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: oversizedBody,
+      }),
+    );
+    expect(googleRes.status).toBe(413);
+  });
+});
+
+describe("appleAuth", () => {
+  const key1 = generateRsaKeyPair("apple-kid-1");
+  const key2 = generateRsaKeyPair("apple-kid-2");
+  const fixedNowMs = Date.parse("2026-12-27T12:00:00.000Z");
+  const validExp = Math.floor(fixedNowMs / 1000) + 3600;
+  const originalAppleClientIds = process.env.DIANA_APPLE_CLIENT_IDS;
+
+  beforeEach(() => {
+    resetAppleJwksCacheForTests();
+    setAppleTokenVerifierForTests(null);
+    delete process.env.DIANA_APPLE_CLIENT_IDS;
+  });
+
+  afterEach(() => {
+    resetAppleJwksCacheForTests();
+    setAppleTokenVerifierForTests(null);
+    if (originalAppleClientIds === undefined) {
+      delete process.env.DIANA_APPLE_CLIENT_IDS;
+    } else {
+      process.env.DIANA_APPLE_CLIENT_IDS = originalAppleClientIds;
+    }
+  });
+
+  it("verifies a valid RS256 Apple identity token with boolean or string email_verified and missing email", async () => {
+    const fetchFn = makeJwksFetch([key1.jwk]);
+
+    const tokenBool = signTestJwt(
+      { alg: "RS256", kid: key1.kid },
+      {
+        iss: "https://appleid.apple.com",
+        aud: "app.diana.calories",
+        sub: "001234.apple.sub",
+        email: "alice@example.com",
+        email_verified: true,
+        is_private_email: false,
+        exp: validExp,
+      },
+      key1.privateKey,
+    );
+    expect(
+      await verifyAppleIdentityToken(tokenBool, {
+        allowedClientIds: ["app.diana.calories"],
+        fetchFn,
+        nowMs: fixedNowMs,
+      }),
+    ).toEqual({
+      sub: "001234.apple.sub",
+      email: "alice@example.com",
+    });
+
+    // Apple also sends string "true" for email_verified and is_private_email
+    const tokenString = signTestJwt(
+      { alg: "RS256", kid: key1.kid },
+      {
+        iss: "https://appleid.apple.com",
+        aud: "app.diana.calories",
+        sub: "001234.apple.sub",
+        email: "hidden@privaterelay.appleid.com",
+        email_verified: "true",
+        is_private_email: "true",
+        exp: validExp,
+      },
+      key1.privateKey,
+    );
+    expect(
+      await verifyAppleIdentityToken(tokenString, {
+        allowedClientIds: ["app.diana.calories"],
+        fetchFn,
+        nowMs: fixedNowMs,
+      }),
+    ).toEqual({
+      sub: "001234.apple.sub",
+      email: "hidden@privaterelay.appleid.com",
+    });
+
+    // Missing email is allowed
+    const tokenNoEmail = signTestJwt(
+      { alg: "RS256", kid: key1.kid },
+      {
+        iss: "https://appleid.apple.com",
+        aud: "app.diana.calories",
+        sub: "001234.apple.sub",
+        exp: validExp,
+      },
+      key1.privateKey,
+    );
+    expect(
+      await verifyAppleIdentityToken(tokenNoEmail, {
+        allowedClientIds: ["app.diana.calories"],
+        fetchFn,
+        nowMs: fixedNowMs,
+      }),
+    ).toEqual({
+      sub: "001234.apple.sub",
+    });
+    expect(fetchFn).toHaveBeenCalledTimes(1);
+  });
+
+  it("verifies SHA-256 rawNonce match and rejects missing or mismatched nonce", async () => {
+    const fetchFn = makeJwksFetch([key1.jwk]);
+    const rawNonce = "my-random-raw-nonce-xyz";
+    const hashedNonce = crypto.createHash("sha256").update(rawNonce, "utf8").digest("hex");
+
+    const validToken = signTestJwt(
+      { alg: "RS256", kid: key1.kid },
+      {
+        iss: "https://appleid.apple.com",
+        aud: "app.diana.calories",
+        sub: "apple-sub-nonce",
+        nonce: hashedNonce,
+        exp: validExp,
+      },
+      key1.privateKey,
+    );
+
+    const verified = await verifyAppleIdentityToken(validToken, {
+      allowedClientIds: ["app.diana.calories"],
+      rawNonce,
+      fetchFn,
+      nowMs: fixedNowMs,
+    });
+    expect(verified.sub).toBe("apple-sub-nonce");
+
+    // Wrong rawNonce rejected with 401
+    await expect(
+      verifyAppleIdentityToken(validToken, {
+        allowedClientIds: ["app.diana.calories"],
+        rawNonce: "different-raw-nonce",
+        fetchFn,
+        nowMs: fixedNowMs,
+      }),
+    ).rejects.toThrow(/nonce/i);
+
+    // Omitting rawNonce when token carries a nonce claim -> rejected with 401
+    let missingRawNonceErr: unknown;
+    try {
+      await verifyAppleIdentityToken(validToken, {
+        allowedClientIds: ["app.diana.calories"],
+        fetchFn,
+        nowMs: fixedNowMs,
+      });
+    } catch (err) {
+      missingRawNonceErr = err;
+    }
+    expect(missingRawNonceErr).toBeInstanceOf(AppleAuthError);
+    expect((missingRawNonceErr as AppleAuthError).status).toBe(401);
+    expect((missingRawNonceErr as AppleAuthError).message).toMatch(/nonce required/i);
+
+    // Missing nonce claim in token when rawNonce supplied -> rejected with 401
+    const noNonceToken = signTestJwt(
+      { alg: "RS256", kid: key1.kid },
+      {
+        iss: "https://appleid.apple.com",
+        aud: "app.diana.calories",
+        sub: "apple-sub-nonce",
+        exp: validExp,
+      },
+      key1.privateKey,
+    );
+    await expect(
+      verifyAppleIdentityToken(noNonceToken, {
+        allowedClientIds: ["app.diana.calories"],
+        rawNonce,
+        fetchFn,
+        nowMs: fixedNowMs,
+      }),
+    ).rejects.toThrow(/nonce/i);
+  });
+
+  it("rejects wrong iss, wrong aud, expired exp, future nbf, unverified email, tampered sig, and unconfigured DIANA_APPLE_CLIENT_IDS (503)", async () => {
+    const fetchFn = makeJwksFetch([key1.jwk]);
+    const basePayload = {
+      iss: "https://appleid.apple.com",
+      aud: "app.diana.calories",
+      sub: "apple-sub-1",
+      email: "user@example.com",
+      email_verified: "true",
+      exp: validExp,
+    };
+
+    // Unconfigured DIANA_APPLE_CLIENT_IDS -> 503 before fetching JWKS
+    const validToken = signTestJwt({ alg: "RS256", kid: key1.kid }, basePayload, key1.privateKey);
+    let caught: unknown;
+    try {
+      await verifyAppleIdentityToken(validToken, { fetchFn, nowMs: fixedNowMs });
+    } catch (err) {
+      caught = err;
+    }
+    expect(caught).toBeInstanceOf(AppleAuthError);
+    expect((caught as AppleAuthError).status).toBe(503);
+    expect(fetchFn).not.toHaveBeenCalled();
+
+    // Tampered signature
+    const badSig = signTestJwt({ alg: "RS256", kid: key1.kid }, basePayload, key2.privateKey);
+    await expect(
+      verifyAppleIdentityToken(badSig, { allowedClientIds: ["app.diana.calories"], fetchFn, nowMs: fixedNowMs }),
+    ).rejects.toThrow(AppleAuthError);
+
+    // Wrong issuer
+    const badIss = signTestJwt(
+      { alg: "RS256", kid: key1.kid },
+      { ...basePayload, iss: "https://accounts.google.com" },
+      key1.privateKey,
+    );
+    await expect(
+      verifyAppleIdentityToken(badIss, { allowedClientIds: ["app.diana.calories"], fetchFn, nowMs: fixedNowMs }),
+    ).rejects.toThrow(/issuer/i);
+
+    // Wrong audience via env var
+    process.env.DIANA_APPLE_CLIENT_IDS = "app.other.bundle, app.second.bundle";
+    await expect(verifyAppleIdentityToken(validToken, { fetchFn, nowMs: fixedNowMs })).rejects.toThrow(/audience/i);
+
+    // Expired token
+    const expired = signTestJwt(
+      { alg: "RS256", kid: key1.kid },
+      { ...basePayload, exp: Math.floor(fixedNowMs / 1000) - 5 },
+      key1.privateKey,
+    );
+    await expect(
+      verifyAppleIdentityToken(expired, { allowedClientIds: ["app.diana.calories"], fetchFn, nowMs: fixedNowMs }),
+    ).rejects.toThrow(/expired/i);
+
+    // Future nbf
+    const futureNbf = signTestJwt(
+      { alg: "RS256", kid: key1.kid },
+      { ...basePayload, nbf: Math.floor(fixedNowMs / 1000) + 120 },
+      key1.privateKey,
+    );
+    await expect(
+      verifyAppleIdentityToken(futureNbf, { allowedClientIds: ["app.diana.calories"], fetchFn, nowMs: fixedNowMs }),
+    ).rejects.toThrow(/not yet valid/i);
+
+    // Unverified email
+    const unverified = signTestJwt(
+      { alg: "RS256", kid: key1.kid },
+      { ...basePayload, email_verified: "false" },
+      key1.privateKey,
+    );
+    await expect(
+      verifyAppleIdentityToken(unverified, { allowedClientIds: ["app.diana.calories"], fetchFn, nowMs: fixedNowMs }),
+    ).rejects.toThrow(/verified/i);
   });
 });

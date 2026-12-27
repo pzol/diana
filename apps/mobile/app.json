@@ -10,6 +10,7 @@
     "ios": {
       "bundleIdentifier": "app.diana.calories",
       "supportsTablet": true,
+      "usesAppleSignIn": true,
       "deploymentTarget": "16.4",
       "config": {
         "usesNonExemptEncryption": false
@@ -46,6 +47,7 @@
       "expo-sqlite",
       "expo-sharing",
       "expo-web-browser",
+      "expo-apple-authentication",
       "./plugins/withDianaWidget",
       "./plugins/withHealthConnect",
       "./plugins/withTailscaleCleartext",

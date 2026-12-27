@@ -751,4 +751,95 @@ describe("MCP Google OAuth 2.1 + PKCE", () => {
       delete process.env.DIANA_MCP_ALLOW_ADMIN_TOKEN;
     }
   });
+
+  it("resolves bound Google accounts from owner_identities including a second Google account on the same owner", async () => {
+    const sharedOwnerId = "44444444-4444-4444-8444-444444444444";
+    const first = await bindGoogleAccountAndCreateSession(
+      db,
+      { sub: "google-sub-primary", email: "primary@example.com", name: "Primary" },
+      { currentOwnerId: sharedOwnerId },
+    );
+    expect(first.user.ownerId).toBe(sharedOwnerId);
+
+    // Link a second Google account to the same owner via authenticatedOwnerId
+    const second = await bindGoogleAccountAndCreateSession(
+      db,
+      { sub: "google-sub-secondary", email: "secondary@example.com", name: "Secondary" },
+      { authenticatedOwnerId: sharedOwnerId },
+    );
+    expect(second.user.ownerId).toBe(sharedOwnerId);
+
+    // Verify no dual writes were made to legacy owner_accounts
+    const legacyRows = await db.execute("SELECT COUNT(*) AS cnt FROM owner_accounts");
+    expect(Number(legacyRows.rows[0]?.cnt)).toBe(0);
+
+    const clientMeta = await registerOAuthClient(db, {
+      client_name: "Multi-Identity Test Client",
+      redirect_uris: ["http://localhost:9998/cb"],
+    });
+
+    const nowSec = Math.floor(Date.now() / 1000);
+    for (const [sub, email, updatedName] of [
+      ["google-sub-primary", "primary+new@example.com", "Primary Updated"],
+      ["google-sub-secondary", "secondary+new@example.com", "Secondary Updated"],
+    ] as const) {
+      const pkce = makePkcePair();
+      const consent = await prepareGoogleOAuthConsent(db, {
+        clientId: clientMeta.client_id,
+        redirectUri: "http://localhost:9998/cb",
+        responseType: "code",
+        codeChallenge: pkce.challenge,
+        codeChallengeMethod: "S256",
+      });
+      const { redirectUrl: googleUrl } = await completeConsentAndBuildGoogleUrl(db, {
+        stateId: consent.stateId,
+        browserToken: consent.browserToken,
+        approved: true,
+        publicOrigin: "https://mini2.tail5a0500.ts.net:10000",
+      });
+      const nonce = new URL(googleUrl).searchParams.get("nonce")!;
+      const idToken = makeSignedRs256Jwt(rsaPair.privateKey, "test-kid-1", {
+        iss: "https://accounts.google.com",
+        aud: "web-client-id.apps.googleusercontent.com",
+        sub,
+        email,
+        email_verified: true,
+        name: updatedName,
+        nonce,
+        iat: nowSec,
+        exp: nowSec + 3600,
+      });
+      const mockFetch: typeof fetch = async (input) => {
+        const url = typeof input === "string" ? input : input instanceof URL ? input.toString() : input.url;
+        if (url === "https://oauth2.googleapis.com/token") {
+          return new Response(JSON.stringify({ id_token: idToken }), { status: 200 });
+        }
+        return new Response(JSON.stringify({ keys: [rsaJwk] }), { status: 200 });
+      };
+
+      const cb = await handleGoogleOAuthCallback(db, {
+        code: `code-${sub}`,
+        state: consent.stateId,
+        browserToken: consent.browserToken,
+        publicOrigin: "https://mini2.tail5a0500.ts.net:10000",
+        fetchFn: mockFetch,
+      });
+      const code = new URL(cb.redirectUrl).searchParams.get("code");
+      expect(code).toMatch(/^diana_code_/);
+
+      // Confirm oauth_auth_codes bound the shared owner_id and owner_identities profile was updated
+      const codeRow = await db.execute({
+        sql: `SELECT owner_id FROM oauth_auth_codes WHERE code_hash = ?`,
+        args: [hashSessionToken(code!)],
+      });
+      expect(String(codeRow.rows[0]?.owner_id)).toBe(sharedOwnerId);
+
+      const identityRow = await db.execute({
+        sql: `SELECT email, name FROM owner_identities WHERE provider = 'google' AND provider_sub = ?`,
+        args: [sub],
+      });
+      expect(String(identityRow.rows[0]?.email)).toBe(email);
+      expect(String(identityRow.rows[0]?.name)).toBe(updatedName);
+    }
+  });
 });

@@ -2,12 +2,11 @@ import { useSyncExternalStore } from "react";
 import AsyncStorage from "@react-native-async-storage/async-storage";
 import Constants from "expo-constants";
 import {
-  AuthUserSchema,
-  GoogleAuthExchangeResponseSchema,
+  AuthExchangeResponseSchema,
+  type AppleAuthExchangeRequest,
   type AuthUser,
   type GoogleAuthExchangeRequest,
 } from "@diana/contracts";
-import { z } from "zod";
 import {
   applyAuthSessionToSync,
   clearAuthSessionFromSync,
@@ -20,15 +19,20 @@ import {
   triggerSyncNow,
 } from "@/lib/sync/syncClient";
 import { applyPulledSyncRecords } from "@/store/foodLogStore";
+import {
+  buildAppleExchangeRequest,
+  buildAuthExchangeHeaders,
+  formatAppleFullName,
+  formatAuthExchangeError,
+  getAuthDisplayLabel,
+  parseStoredAuthSession,
+  type AppleIdentityTokenInput,
+  type StoredAuthSession,
+} from "./authHelpers";
+
+export { formatAppleFullName, getAuthDisplayLabel };
 
 export const AUTH_SESSION_STORAGE_KEY = "diana.auth.session.v1";
-
-const StoredAuthSessionSchema = z.object({
-  sessionToken: z.string().min(16).max(256),
-  expiresAt: z.string().min(1).max(64),
-  user: AuthUserSchema,
-});
-type StoredAuthSession = z.infer<typeof StoredAuthSessionSchema>;
 
 export type AuthSessionState = {
   loading: boolean;
@@ -58,11 +62,6 @@ function setAuthState(next: AuthSessionState): void {
   for (const listener of listeners) {
     listener();
   }
-}
-
-function isExpired(expiresAt: string): boolean {
-  const parsed = Date.parse(expiresAt);
-  return !Number.isFinite(parsed) || parsed <= Date.now();
 }
 
 export function getGoogleAuthClientIds(): GoogleAuthClientIds {
@@ -96,21 +95,13 @@ export function hydrateAuthSession(): Promise<void> {
         return;
       }
 
-      let parsedJson: unknown;
-      try {
-        parsedJson = JSON.parse(raw);
-      } catch {
-        parsedJson = null;
-      }
-
-      const parsed = StoredAuthSessionSchema.safeParse(parsedJson);
-      if (!parsed.success || isExpired(parsed.data.expiresAt)) {
+      const session = parseStoredAuthSession(raw);
+      if (!session) {
         await AsyncStorage.removeItem(AUTH_SESSION_STORAGE_KEY).catch(() => {});
         setAuthState({ loading: false, user: null, sessionToken: null, expiresAt: null });
         return;
       }
 
-      const session = parsed.data;
       setAuthState({
         loading: false,
         user: session.user,
@@ -125,35 +116,19 @@ export function hydrateAuthSession(): Promise<void> {
   return hydratePromise;
 }
 
-export async function exchangeGoogleIdToken(idToken: string): Promise<AuthUser> {
-  await initMobileSync();
-
-  const body: GoogleAuthExchangeRequest = {
-    idToken,
-    currentOwnerId: getSyncOwnerId(),
-    deviceId: getSyncDeviceId(),
-    platform: getSyncPlatform(),
-  };
-
-  const res = await fetch(`${getSyncApiUrl()}/api/auth/google`, {
+async function exchangeProviderToken(
+  path: "/api/auth/google" | "/api/auth/apple",
+  body: GoogleAuthExchangeRequest | AppleAuthExchangeRequest,
+): Promise<AuthUser> {
+  const res = await fetch(`${getSyncApiUrl()}${path}`, {
     method: "POST",
-    headers: { "Content-Type": "application/json" },
+    headers: buildAuthExchangeHeaders(authState.sessionToken),
     body: JSON.stringify(body),
   });
 
   if (!res.ok) {
-    let detail = "";
-    try {
-      const errJson = (await res.json()) as { error?: unknown; message?: unknown };
-      if (typeof errJson.error === "string" && errJson.error.trim()) {
-        detail = errJson.error.trim();
-      } else if (typeof errJson.message === "string" && errJson.message.trim()) {
-        detail = errJson.message.trim();
-      }
-    } catch {
-      detail = (await res.text().catch(() => "")).trim();
-    }
-    throw new Error(detail ? `Sign-in failed (${res.status}): ${detail}` : `Sign-in failed (HTTP ${res.status})`);
+    const bodyText = await res.text().catch(() => "");
+    throw new Error(formatAuthExchangeError(res.status, bodyText));
   }
 
   let json: unknown;
@@ -163,7 +138,7 @@ export async function exchangeGoogleIdToken(idToken: string): Promise<AuthUser> 
     throw new Error("Invalid auth response from server.");
   }
 
-  const parsed = GoogleAuthExchangeResponseSchema.safeParse(json);
+  const parsed = AuthExchangeResponseSchema.safeParse(json);
   if (!parsed.success) {
     throw new Error("Unexpected auth response format from server.");
   }
@@ -189,7 +164,32 @@ export async function exchangeGoogleIdToken(idToken: string): Promise<AuthUser> 
   return session.user;
 }
 
-export async function signOutGoogleAccount(): Promise<void> {
+export async function exchangeGoogleIdToken(idToken: string): Promise<AuthUser> {
+  await initMobileSync();
+
+  const body: GoogleAuthExchangeRequest = {
+    idToken,
+    currentOwnerId: getSyncOwnerId(),
+    deviceId: getSyncDeviceId(),
+    platform: getSyncPlatform(),
+  };
+
+  return exchangeProviderToken("/api/auth/google", body);
+}
+
+export async function exchangeAppleIdentityToken(input: AppleIdentityTokenInput): Promise<AuthUser> {
+  await initMobileSync();
+
+  const body = buildAppleExchangeRequest(input, {
+    currentOwnerId: getSyncOwnerId(),
+    deviceId: getSyncDeviceId(),
+    platform: getSyncPlatform(),
+  });
+
+  return exchangeProviderToken("/api/auth/apple", body);
+}
+
+export async function signOutAccount(): Promise<void> {
   const token = authState.sessionToken;
 
   // Clear local session state immediately so sign-out never blocks on network availability.
