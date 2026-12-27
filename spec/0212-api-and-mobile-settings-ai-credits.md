@@ -1,7 +1,8 @@
 ---
 id: 0212-api-and-mobile-settings-ai-credits
 title: AI Credits item and 7-day usage subscreen in Settings
-status: built
+status: release
+build: 54
 created: 2026-12-27
 updated: 2026-12-27
 owner: pzol

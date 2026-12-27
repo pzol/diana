@@ -1,7 +1,8 @@
 ---
 id: 0113-mobile-fiber-tracking
 title: First-class daily fiber tracking across food log, goals, dashboard, AI photo capture, and CSV
-status: built
+status: release
+build: 54
 created: 2026-12-27
 updated: 2026-12-27
 owner: pzol

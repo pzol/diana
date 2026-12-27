@@ -1,7 +1,8 @@
 ---
 id: 0115-mobile-inferred-meal-copy-yesterday
 title: Prompt to copy yesterday's meal on empty inferred meal rows
-status: built
+status: release
+build: 54
 created: 2026-12-27
 updated: 2026-12-27
 owner: pzol

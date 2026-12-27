@@ -1,7 +1,8 @@
 ---
 id: 0114-mobile-individual-food-extended-nutrients
 title: Show extended nutrients (fiber, sugars, sat. fat, salt) on individual food views
-status: built
+status: release
+build: 54
 created: 2026-12-27
 updated: 2026-12-27
 owner: pzol

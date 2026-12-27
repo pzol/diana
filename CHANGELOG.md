@@ -1,6 +1,6 @@
 # Changelog
 
-## Build 54 — unpushed
+## Build 54 — 2026-12-27
 
 - Added an inline **Copy from yesterday?** (or previous day) prompt on empty Food Log timeline rows at your inferred usual meal hours, previewing the matched meal and calories with 1-tap copy and timed Undo.
 - Added live-scaled extended nutrients (**Fiber**, **Sugars**, **Sat. fat**, and **Salt**) to individual food views — the logged entry editor, the food portion picker (including per-100g values), and the barcode scanner preview — omitting unknown fields and falling back to local food catalogs for older entries.
