@@ -248,6 +248,26 @@ export function FoodDatabaseSettingsCard() {
           />
         </View>
 
+        <View style={st.rowBetween}>
+          <View style={{ flex: 1 }}>
+            <Text variant="bodyStrong">FatSecret (online)</Text>
+            <Text variant="small" color="textMuted">
+              Searches FatSecret via Diana API for branded, generic, and restaurant foods.
+            </Text>
+          </View>
+          <Switch
+            value={state.fatSecretOnlineFoodDbEnabled}
+            onValueChange={(value) => foodLogActions.updateTimelinePrefs({ fatSecretOnlineFoodDbEnabled: value })}
+            trackColor={{ false: c.borderStrong, true: c.primary }}
+          />
+        </View>
+
+        {state.fatSecretOnlineFoodDbEnabled ? (
+          <Text variant="caption" color="textSubtle">
+            Nutrition data powered by FatSecret.
+          </Text>
+        ) : null}
+
         <Text variant="caption" color="textSubtle">
           {dbStatus?.source === "bff-sqlite" ? `BFF API: ${resolveApiBaseUrl()} · ` : ""}
           Recents: {state.recents.length} · Custom foods: {state.customFoods.length}

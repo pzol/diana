@@ -19,6 +19,7 @@ const foodSourceArb: fc.Arbitrary<FoodSource> = fc.constantFrom(
   "polish-staples",
   "openfoodfacts-pl",
   "openfoodfacts-us",
+  "fatsecret",
   "custom",
   "quick-add",
 );

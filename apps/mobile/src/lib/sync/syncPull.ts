@@ -32,6 +32,7 @@ const PreferencesPayloadSchema = z.object({
   showAllHours: z.boolean().optional(),
   onlineFoodDbEnabled: z.boolean().optional(),
   usOnlineFoodDbEnabled: z.boolean().optional(),
+  fatSecretOnlineFoodDbEnabled: z.boolean().optional(),
   nutriScoreSystem: z.unknown().optional(),
   showGlycemicIndex: z.boolean().optional(),
   showAlcohol: z.boolean().optional(),
@@ -105,6 +106,7 @@ export function applyServerSyncRecords(
   let showAllHours = prev.showAllHours;
   let onlineFoodDbEnabled = prev.onlineFoodDbEnabled;
   let usOnlineFoodDbEnabled = prev.usOnlineFoodDbEnabled;
+  let fatSecretOnlineFoodDbEnabled = prev.fatSecretOnlineFoodDbEnabled;
   let nutriScoreSystem = prev.nutriScoreSystem;
   let showGlycemicIndex = prev.showGlycemicIndex;
   let showAlcohol = prev.showAlcohol;
@@ -253,6 +255,9 @@ export function applyServerSyncRecords(
             if (parsed.data.usOnlineFoodDbEnabled !== undefined) {
               usOnlineFoodDbEnabled = parsed.data.usOnlineFoodDbEnabled;
             }
+            if (parsed.data.fatSecretOnlineFoodDbEnabled !== undefined) {
+              fatSecretOnlineFoodDbEnabled = parsed.data.fatSecretOnlineFoodDbEnabled;
+            }
             if (parsed.data.nutriScoreSystem !== undefined) {
               const parsedSystem = NutriScoreSystemSchema.safeParse(parsed.data.nutriScoreSystem);
               if (parsedSystem.success) {
@@ -307,6 +312,7 @@ export function applyServerSyncRecords(
     showAllHours,
     onlineFoodDbEnabled,
     usOnlineFoodDbEnabled,
+    fatSecretOnlineFoodDbEnabled,
     nutriScoreSystem,
     showGlycemicIndex,
     showAlcohol,

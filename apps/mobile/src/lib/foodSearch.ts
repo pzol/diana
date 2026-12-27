@@ -159,11 +159,18 @@ function createTimeoutController(
  */
 export async function searchRemotePolishFoods(
   query: string,
-  options?: { enabled?: boolean; usEnabled?: boolean; limit?: number; signal?: AbortSignal },
+  options?: {
+    enabled?: boolean;
+    usEnabled?: boolean;
+    fatSecretEnabled?: boolean;
+    limit?: number;
+    signal?: AbortSignal;
+  },
 ): Promise<RemoteSearchResult> {
   const trimmed = query.trim();
   const onlineEnabled = options?.enabled ?? true;
   const usEnabled = options?.usEnabled ?? false;
+  const fatSecretEnabled = options?.fatSecretEnabled ?? false;
   if (trimmed.length < 2) {
     return { items: [], status: "skipped" };
   }
@@ -171,7 +178,7 @@ export async function searchRemotePolishFoods(
   const signal = options?.signal;
   if (signal?.aborted) return { items: [], status: "skipped" };
 
-  const key = `${onlineEnabled ? 1 : 0}|${usEnabled ? 1 : 0}|${limit}|${trimmed}`;
+  const key = `${onlineEnabled ? 1 : 0}|${usEnabled ? 1 : 0}|${fatSecretEnabled ? 1 : 0}|${limit}|${trimmed}`;
   const cached = readCache(searchCache, key);
   if (cached) {
     const curated = getCuratedFoodsSnapshot().items;
@@ -179,7 +186,14 @@ export async function searchRemotePolishFoods(
   }
 
   const load = async (): Promise<RemoteSearchResult> => {
-    const { partial, ...result } = await loadRemotePolishFoods(trimmed, onlineEnabled, usEnabled, limit, signal);
+    const { partial, ...result } = await loadRemotePolishFoods(
+      trimmed,
+      onlineEnabled,
+      usEnabled,
+      fatSecretEnabled,
+      limit,
+      signal,
+    );
     if (!partial) writeCache(searchCache, key, result);
     return result;
   };
@@ -187,10 +201,41 @@ export async function searchRemotePolishFoods(
   return signal ? load() : dedupeInFlight(searchInFlight, key, load);
 }
 
+function filterUniqueSecondary(primary: readonly FoodItem[], candidates: readonly FoodItem[]): FoodItem[] {
+  const seenIds = new Set<string>();
+  const seenBarcodes = new Set<string>();
+  const markSeen = (item: FoodItem): void => {
+    seenIds.add(item.id);
+    if (item.barcode) {
+      for (const candidate of getBarcodeLookupCandidates(item.barcode)) {
+        seenBarcodes.add(candidate);
+      }
+    }
+  };
+  const hasSeen = (item: FoodItem): boolean => {
+    if (seenIds.has(item.id)) return true;
+    if (item.barcode) {
+      for (const candidate of getBarcodeLookupCandidates(item.barcode)) {
+        if (seenBarcodes.has(candidate)) return true;
+      }
+    }
+    return false;
+  };
+  for (const item of primary) markSeen(item);
+  const unique: FoodItem[] = [];
+  for (const item of candidates) {
+    if (hasSeen(item)) continue;
+    markSeen(item);
+    unique.push(item);
+  }
+  return unique;
+}
+
 async function loadRemotePolishFoods(
   trimmed: string,
   onlineEnabled: boolean,
   usEnabled: boolean,
+  fatSecretEnabled: boolean,
   limit: number,
   signal: AbortSignal | undefined,
 ): Promise<RemoteSearchResult & { partial?: boolean }> {
@@ -200,7 +245,7 @@ async function loadRemotePolishFoods(
   if (Platform.OS !== "web") {
     try {
       localHits = dedupeAgainstCurated(await searchLocalSqliteFoods(trimmed, limit), getCuratedFoodsSnapshot().items);
-      if (localHits.length > 0 && !usEnabled) {
+      if (localHits.length > 0 && !usEnabled && !fatSecretEnabled) {
         return { items: localHits, status: "ok" };
       }
     } catch {
@@ -208,7 +253,7 @@ async function loadRemotePolishFoods(
     }
   }
 
-  if ((!onlineEnabled && !usEnabled) || signal?.aborted) {
+  if ((!onlineEnabled && !usEnabled && !fatSecretEnabled) || signal?.aborted) {
     return { items: [], status: "skipped" };
   }
 
@@ -224,6 +269,7 @@ async function loadRemotePolishFoods(
       });
       if (!onlineEnabled) searchParams.set("pl", "0");
       if (usEnabled) searchParams.set("us", "1");
+      if (fatSecretEnabled) searchParams.set("fs", "1");
       const raw = await fetchJsonWithTimeout(
         `${apiBase}/api/foods/search?${searchParams.toString()}`,
         1800,
@@ -238,17 +284,39 @@ async function loadRemotePolishFoods(
       if (parsed.success) {
         const remoteOnly = dedupeAgainstCurated(
           parsed.data.items.filter(
-            (i) => i.source === "openfoodfacts-pl" || i.source === "openfoodfacts-us" || !BUNDLED_STAPLE_IDS.has(i.id),
+            (i) =>
+              i.source === "openfoodfacts-pl" ||
+              i.source === "openfoodfacts-us" ||
+              i.source === "fatsecret" ||
+              !BUNDLED_STAPLE_IDS.has(i.id),
           ),
           getCuratedFoodsSnapshot().items,
         );
-        const bffReserve = usEnabled ? Math.min(5, Math.floor(limit / 3)) : 0;
+        const bffReserve = usEnabled || fatSecretEnabled ? Math.min(5, Math.floor(limit / 3)) : 0;
         let items: FoodItem[];
         if (localHits.length > 0) {
-          const remoteNonUs = remoteOnly.filter((i) => i.source !== "openfoodfacts-us");
-          const remoteUs = remoteOnly.filter((i) => i.source === "openfoodfacts-us");
-          const mergedPrimary = mergeUniqueFoods(localHits, remoteNonUs, limit);
-          items = mergeUniqueFoods(mergedPrimary, remoteUs, limit, { secondaryReserve: bffReserve });
+          const remoteNonSecondary = remoteOnly.filter(
+            (i) => i.source !== "openfoodfacts-us" && i.source !== "fatsecret",
+          );
+          const remoteUs = usEnabled ? remoteOnly.filter((i) => i.source === "openfoodfacts-us") : [];
+          const remoteFs = fatSecretEnabled ? remoteOnly.filter((i) => i.source === "fatsecret") : [];
+          const mergedPrimary = mergeUniqueFoods(localHits, remoteNonSecondary, limit);
+          const uniqueUs = filterUniqueSecondary(mergedPrimary, remoteUs);
+          const uniqueFs = filterUniqueSecondary([...mergedPrimary, ...uniqueUs], remoteFs);
+          if (uniqueUs.length > 0 && uniqueFs.length > 0) {
+            const fsReserve = bffReserve > 1 ? Math.min(uniqueFs.length, Math.floor(bffReserve / 2)) : 0;
+            const usReserve = Math.min(uniqueUs.length, bffReserve - fsReserve);
+            const withUs = mergeUniqueFoods(mergedPrimary, uniqueUs, Math.max(0, limit - fsReserve), {
+              secondaryReserve: usReserve,
+            });
+            items = mergeUniqueFoods(withUs, uniqueFs, limit, { secondaryReserve: fsReserve });
+          } else if (uniqueUs.length > 0) {
+            items = mergeUniqueFoods(mergedPrimary, uniqueUs, limit, { secondaryReserve: bffReserve });
+          } else if (uniqueFs.length > 0) {
+            items = mergeUniqueFoods(mergedPrimary, uniqueFs, limit, { secondaryReserve: bffReserve });
+          } else {
+            items = mergedPrimary;
+          }
         } else {
           items = remoteOnly;
         }
@@ -259,6 +327,11 @@ async function loadRemotePolishFoods(
       // BFF not running; fall through directly to Open Food Facts Search-a-licious.
     }
     if (signal?.aborted) return { items: [], status: "skipped" };
+  }
+
+  // FatSecret is strictly BFF-only (credentials live exclusively on the server); never make direct mobile-to-FatSecret calls.
+  if (!onlineEnabled && !usEnabled) {
+    return { items: localHits, status: "degraded", partial: true };
   }
 
   // 3. Direct Open Food Facts Search-a-licious API (supports multi-word + manufacturer/store queries)
@@ -373,7 +446,7 @@ async function loadRemotePolishFoods(
   const usReserve = onlineEnabled || localHits.length > 0 ? Math.min(5, Math.floor(limit / 3)) : limit;
   const items = mergeUniqueFoods(plItems, usItems, limit, { secondaryReserve: usReserve });
 
-  const anyFailed = (plRes !== null && !plRes.ok) || (usRes !== null && !usRes.ok);
+  const anyFailed = (plRes !== null && !plRes.ok) || (usRes !== null && !usRes.ok) || fatSecretEnabled;
   const anyPartial = Boolean(plRes?.partial || usRes?.partial);
 
   if (anyFailed) {
@@ -384,7 +457,12 @@ async function loadRemotePolishFoods(
 
 export async function lookupBarcodePolish(
   barcode: string,
-  options?: { customFoods?: readonly FoodItem[]; onlineEnabled?: boolean; usEnabled?: boolean },
+  options?: {
+    customFoods?: readonly FoodItem[];
+    onlineEnabled?: boolean;
+    usEnabled?: boolean;
+    fatSecretEnabled?: boolean;
+  },
 ): Promise<BarcodeResult> {
   const clean = barcode.replace(/\D/g, "");
   if (clean.length < 4) return { item: null, status: "skipped" };
@@ -404,13 +482,14 @@ export async function lookupBarcodePolish(
 
   const onlineEnabled = options?.onlineEnabled ?? true;
   const usEnabled = options?.usEnabled ?? false;
-  const cacheKey = `${onlineEnabled ? 1 : 0}|${usEnabled ? 1 : 0}|${clean}`;
+  const fatSecretEnabled = options?.fatSecretEnabled ?? false;
+  const cacheKey = `${onlineEnabled ? 1 : 0}|${usEnabled ? 1 : 0}|${fatSecretEnabled ? 1 : 0}|${clean}`;
 
   // Custom and curated foods are matched above, outside the cache, so a cached miss never hides them.
   const cached = readCache(barcodeCache, cacheKey);
   if (cached) return cached;
   return dedupeInFlight(barcodeInFlight, cacheKey, async () => {
-    const result = await loadBarcodePolish(clean, onlineEnabled, usEnabled);
+    const result = await loadBarcodePolish(clean, onlineEnabled, usEnabled, fatSecretEnabled);
     writeCache(barcodeCache, cacheKey, result);
     return result;
   });
@@ -448,7 +527,12 @@ async function fetchDirectOffBarcode(
   }
 }
 
-async function loadBarcodePolish(clean: string, onlineEnabled: boolean, usEnabled: boolean): Promise<BarcodeResult> {
+async function loadBarcodePolish(
+  clean: string,
+  onlineEnabled: boolean,
+  usEnabled: boolean,
+  fatSecretEnabled: boolean,
+): Promise<BarcodeResult> {
   if (Platform.OS !== "web") {
     try {
       const localHit = await lookupLocalSqliteBarcode(clean);
@@ -460,7 +544,7 @@ async function loadBarcodePolish(clean: string, onlineEnabled: boolean, usEnable
     }
   }
 
-  if (!onlineEnabled && !usEnabled) {
+  if (!onlineEnabled && !usEnabled && !fatSecretEnabled) {
     return { item: null, status: "skipped" };
   }
 
@@ -470,6 +554,7 @@ async function loadBarcodePolish(clean: string, onlineEnabled: boolean, usEnable
     const barcodeParams = new URLSearchParams();
     if (!onlineEnabled) barcodeParams.set("pl", "0");
     if (usEnabled) barcodeParams.set("us", "1");
+    if (fatSecretEnabled) barcodeParams.set("fs", "1");
     const querySuffix = barcodeParams.size > 0 ? `?${barcodeParams.toString()}` : "";
     const span = startBridgedApiSpan("GET", barcodePath);
     let statusCode: number | undefined;
@@ -494,11 +579,19 @@ async function loadBarcodePolish(clean: string, onlineEnabled: boolean, usEnable
     }
   }
 
+  // FatSecret is strictly BFF-only; never make direct mobile-to-FatSecret calls.
+  if (!onlineEnabled && !usEnabled) {
+    return { item: null, status: "degraded" };
+  }
+
   let plDegraded = false;
   if (onlineEnabled) {
     const plResult = await fetchDirectOffBarcode(OFF_PL_BASE, clean, "pl", usEnabled);
-    if (plResult.item || !usEnabled) {
+    if (plResult.item) {
       return plResult;
+    }
+    if (!usEnabled) {
+      return fatSecretEnabled ? { item: null, status: "degraded" } : plResult;
     }
     plDegraded = plResult.status !== "ok";
   }
@@ -509,7 +602,7 @@ async function loadBarcodePolish(clean: string, onlineEnabled: boolean, usEnable
       return usResult;
     }
   }
-  return { item: null, status: plDegraded ? "degraded" : "ok" };
+  return { item: null, status: plDegraded || fatSecretEnabled ? "degraded" : "ok" };
 }
 
 export function searchLocalPolishCatalog(query: string, customFoods: readonly FoodItem[], limit = 30): FoodItem[] {

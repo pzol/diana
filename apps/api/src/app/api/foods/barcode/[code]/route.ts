@@ -37,8 +37,17 @@ export async function GET(request: Request, context: { params: Promise<{ code: s
   const { searchParams } = new URL(request.url);
   const includePl = searchParams.get("pl") !== "0";
   const includeUs = searchParams.get("us") === "1";
+  const includeFatSecret = searchParams.get("fs") === "1";
+
+  if (includeFatSecret) {
+    const fsRl = checkRateLimit(request, "foods-fatsecret");
+    if (!fsRl.allowed) {
+      return rateLimitedResponse(fsRl.retryAfterSec, request);
+    }
+  }
+
   const { code } = await context.params;
-  const result = await lookupPolishBarcode(code, { includePl, includeUs });
+  const result = await lookupPolishBarcode(code, { includePl, includeUs, includeFatSecret });
   const validated = BarcodeLookupResponseSchema.parse(result);
 
   if (validated.item === null && validated.remoteStatus === "ok" && includePl) {

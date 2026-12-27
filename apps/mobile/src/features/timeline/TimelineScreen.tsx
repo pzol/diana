@@ -1199,6 +1199,7 @@ export function TimelineScreen() {
         customFoods={state.customFoods}
         onlineFoodDbEnabled={state.onlineFoodDbEnabled}
         usOnlineFoodDbEnabled={state.usOnlineFoodDbEnabled}
+        fatSecretOnlineFoodDbEnabled={state.fatSecretOnlineFoodDbEnabled}
         showGlycemicIndex={state.showGlycemicIndex}
         onClose={() => setMealDraft(null)}
         onSave={(meal) => foodLogActions.saveMeal(meal)}

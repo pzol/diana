@@ -17,15 +17,18 @@ import {
 import { SharedMealItemSchema } from "./share";
 
 describe("glycemicIndex core math & bands", () => {
-  test("computeAvailableCarbs distinguishes EU/Polish vs openfoodfacts-us", () => {
+  test("computeAvailableCarbs distinguishes EU/Polish vs US-style sources (openfoodfacts-us, fatsecret)", () => {
     assert.equal(computeAvailableCarbs(31.2, 5.3, "polish-staples"), 31.2);
     assert.equal(computeAvailableCarbs(31.2, 5.3, "openfoodfacts-pl"), 31.2);
     assert.equal(computeAvailableCarbs(31.2, 5.3, "custom"), 31.2);
     assert.equal(computeAvailableCarbs(31.2, 5.3, "openfoodfacts-us"), 25.9);
+    assert.equal(computeAvailableCarbs(31.2, 5.3, "fatsecret"), 25.9);
     // Clamps to 0 when fiber exceeds carbs
     assert.equal(computeAvailableCarbs(4, 6, "openfoodfacts-us"), 0);
-    // Handles missing fiber on US foods
+    assert.equal(computeAvailableCarbs(4, 6, "fatsecret"), 0);
+    // Handles missing fiber on US-style foods
     assert.equal(computeAvailableCarbs(20, undefined, "openfoodfacts-us"), 20);
+    assert.equal(computeAvailableCarbs(20, undefined, "fatsecret"), 20);
   });
 
   test("classifyGiBand boundaries: <= 55 low, 56..69 medium, >= 70 high", () => {
@@ -155,6 +158,13 @@ describe("estimateFoodGlycemicIndex", () => {
       per100g: { carbs: 80, fiber: 79.5 },
     });
     assert.deepEqual(usRes, { gi: 0, isEstimated: false });
+
+    const fsRes = estimateFoodGlycemicIndex({
+      name: "FatSecret Psyllium Husk",
+      source: "fatsecret",
+      per100g: { carbs: 80, fiber: 79.5 },
+    });
+    assert.deepEqual(fsRes, { gi: 0, isEstimated: false });
   });
 
   test("matches specific Polish & English food patterns before general ones", () => {

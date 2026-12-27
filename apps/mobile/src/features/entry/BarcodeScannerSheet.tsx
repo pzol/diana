@@ -6,6 +6,7 @@ import { track } from "@/features/analytics";
 import { formatExtendedNutrientsSummary } from "@/features/shared/extendedNutrientsHelpers";
 import { resolveFoodItemGlycemic } from "@/features/shared/glycemicHelpers";
 import { GlycemicPill } from "@/features/shared/GlycemicPill";
+import { formatOnlineFoodSources } from "@/features/shared/mealFormHelpers";
 import { lookupBarcodePolish } from "@/lib/foodSearch";
 import { useFoodLog } from "@/store/foodLogStore";
 import {
@@ -323,6 +324,7 @@ type BarcodeScannerSheetProps = {
   customFoods?: readonly FoodItem[];
   onlineFoodDbEnabled?: boolean;
   usOnlineFoodDbEnabled?: boolean;
+  fatSecretOnlineFoodDbEnabled?: boolean;
   showGlycemicIndex?: boolean;
   onClose: () => void;
   onFoodFound: (food: FoodItem, servingId?: string, amount?: number) => void;
@@ -339,6 +341,7 @@ function BarcodeScannerSheetContent({
   customFoods,
   onlineFoodDbEnabled = true,
   usOnlineFoodDbEnabled = false,
+  fatSecretOnlineFoodDbEnabled = false,
   showGlycemicIndex = false,
   onClose,
   onFoodFound,
@@ -389,6 +392,7 @@ function BarcodeScannerSheetContent({
         customFoods,
         onlineEnabled: onlineFoodDbEnabled,
         usEnabled: usOnlineFoodDbEnabled,
+        fatSecretEnabled: fatSecretOnlineFoodDbEnabled,
       });
       if (lookupSeqRef.current !== seq) return;
       if (res.item) {
@@ -441,6 +445,11 @@ function BarcodeScannerSheetContent({
 
   const webScannerActive = visible && (lookupState.kind === "idle" || lookupState.kind === "not-found");
   const isCompactCamera = lookupState.kind === "found";
+  const onlineSourcesLabel = formatOnlineFoodSources({
+    onlineFoodDbEnabled,
+    usOnlineFoodDbEnabled,
+    fatSecretOnlineFoodDbEnabled,
+  });
 
   return (
     <Sheet
@@ -449,13 +458,15 @@ function BarcodeScannerSheetContent({
       onClose={onClose}
       title="Scan Barcode"
       subtitle={
-        onlineFoodDbEnabled && usOnlineFoodDbEnabled
-          ? "Polish SQLite DB + Open Food Facts PL & US"
-          : onlineFoodDbEnabled
-            ? "Polish SQLite DB + Open Food Facts Poland"
-            : usOnlineFoodDbEnabled
-              ? "Polish SQLite DB + Open Food Facts US"
-              : "On-Device Polish SQLite DB (Offline)"
+        fatSecretOnlineFoodDbEnabled && onlineSourcesLabel
+          ? `Polish SQLite DB + ${onlineSourcesLabel}`
+          : onlineFoodDbEnabled && usOnlineFoodDbEnabled
+            ? "Polish SQLite DB + Open Food Facts PL & US"
+            : onlineFoodDbEnabled
+              ? "Polish SQLite DB + Open Food Facts Poland"
+              : usOnlineFoodDbEnabled
+                ? "Polish SQLite DB + Open Food Facts US"
+                : "On-Device Polish SQLite DB (Offline)"
       }
       headerRight={
         Platform.OS !== "web" && permission?.granted ? (

@@ -37,7 +37,12 @@ import { track } from "@/features/analytics";
 import { formatExtendedNutrientsSummary } from "@/features/shared/extendedNutrientsHelpers";
 import { parseOptionalGlycemicIndex, resolveFoodItemGlycemic } from "@/features/shared/glycemicHelpers";
 import { GlycemicPill } from "@/features/shared/GlycemicPill";
-import { DAYTIME_HOURS, formatServingChipLabel, sourceBadgeLabel } from "@/features/shared/mealFormHelpers";
+import {
+  DAYTIME_HOURS,
+  formatOnlineFoodSources,
+  formatServingChipLabel,
+  sourceBadgeLabel,
+} from "@/features/shared/mealFormHelpers";
 import {
   fetchAndCacheAiCredits,
   getCachedAiCredits,
@@ -508,6 +513,7 @@ function AddFoodSheetContent({ date, initialHour, initialOpenScanner }: AddFoodS
     recipes,
     onlineFoodDbEnabled,
     usOnlineFoodDbEnabled,
+    fatSecretOnlineFoodDbEnabled,
     showGlycemicIndex,
     showAlcohol,
   } = logState;
@@ -627,8 +633,14 @@ function AddFoodSheetContent({ date, initialHour, initialOpenScanner }: AddFoodS
 
   const searchSeqRef = useRef(0);
   const trimmedQuery = query.trim();
-  const canQueryCatalog = Platform.OS !== "web" || onlineFoodDbEnabled || usOnlineFoodDbEnabled;
+  const anyOnlineFoodDbEnabled = onlineFoodDbEnabled || usOnlineFoodDbEnabled || fatSecretOnlineFoodDbEnabled;
+  const canQueryCatalog = Platform.OS !== "web" || anyOnlineFoodDbEnabled;
   const shouldFetchRemote = mode === "search" && canQueryCatalog && trimmedQuery.length >= 2;
+  const onlineSourcesLabel = formatOnlineFoodSources({
+    onlineFoodDbEnabled,
+    usOnlineFoodDbEnabled,
+    fatSecretOnlineFoodDbEnabled,
+  });
 
   const scrollResultsToTop = useCallback(() => {
     const node = resultsScrollRef.current;
@@ -668,7 +680,7 @@ function AddFoodSheetContent({ date, initialHour, initialOpenScanner }: AddFoodS
       if (!shouldFetchRemote) {
         if (!controller.signal.aborted && searchSeqRef.current === seq) {
           track("food_search", {
-            online_enabled: onlineFoodDbEnabled || usOnlineFoodDbEnabled,
+            online_enabled: anyOnlineFoodDbEnabled,
             result_count_bucket: toAnalyticsCountBucket(localHitCountRef.current),
           });
         }
@@ -677,13 +689,14 @@ function AddFoodSheetContent({ date, initialHour, initialOpenScanner }: AddFoodS
       void searchRemotePolishFoods(activeQuery, {
         enabled: onlineFoodDbEnabled,
         usEnabled: usOnlineFoodDbEnabled,
+        fatSecretEnabled: fatSecretOnlineFoodDbEnabled,
         limit: 15,
         signal: controller.signal,
       }).then((res) => {
         if (controller.signal.aborted || searchSeqRef.current !== seq) return;
         setRemoteState({ forQuery: activeQuery, items: res.items, status: res.status });
         track("food_search", {
-          online_enabled: onlineFoodDbEnabled || usOnlineFoodDbEnabled,
+          online_enabled: anyOnlineFoodDbEnabled,
           result_count_bucket: toAnalyticsCountBucket(localHitCountRef.current + res.items.length),
         });
       });
@@ -693,7 +706,15 @@ function AddFoodSheetContent({ date, initialHour, initialOpenScanner }: AddFoodS
       clearTimeout(timer);
       controller.abort();
     };
-  }, [mode, shouldFetchRemote, trimmedQuery, onlineFoodDbEnabled, usOnlineFoodDbEnabled]);
+  }, [
+    mode,
+    shouldFetchRemote,
+    trimmedQuery,
+    onlineFoodDbEnabled,
+    usOnlineFoodDbEnabled,
+    fatSecretOnlineFoodDbEnabled,
+    anyOnlineFoodDbEnabled,
+  ]);
 
   const remoteLoading = shouldFetchRemote && remoteState.forQuery !== trimmedQuery;
   const remoteItems = shouldFetchRemote && remoteState.forQuery === trimmedQuery ? remoteState.items : [];
@@ -838,6 +859,7 @@ function AddFoodSheetContent({ date, initialHour, initialOpenScanner }: AddFoodS
       customFoods,
       onlineEnabled: onlineFoodDbEnabled,
       usEnabled: usOnlineFoodDbEnabled,
+      fatSecretEnabled: fatSecretOnlineFoodDbEnabled,
     });
     setBarcodeLoading(false);
     if (res.item) {
@@ -998,6 +1020,7 @@ function AddFoodSheetContent({ date, initialHour, initialOpenScanner }: AddFoodS
         customFoods={customFoods}
         onlineFoodDbEnabled={onlineFoodDbEnabled}
         usOnlineFoodDbEnabled={usOnlineFoodDbEnabled}
+        fatSecretOnlineFoodDbEnabled={fatSecretOnlineFoodDbEnabled}
         showGlycemicIndex={showGlycemicIndex}
         onClose={() => setScannerOpen(false)}
         onFoodFound={(food, servingId, amount) => stageFoodItem(food, servingId, amount, "barcode")}
@@ -1564,29 +1587,20 @@ function AddFoodSheetContent({ date, initialHour, initialOpenScanner }: AddFoodS
                 <>
                   <View style={st.sectionHeader}>
                     <Text variant="smallStrong" color="textMuted">
-                      {onlineFoodDbEnabled && usOnlineFoodDbEnabled
-                        ? "OPEN FOOD FACTS (PL & US)"
-                        : onlineFoodDbEnabled
-                          ? "OPEN FOOD FACTS (PL)"
-                          : usOnlineFoodDbEnabled
-                            ? "OPEN FOOD FACTS (US)"
-                            : "LOCAL FOOD DATABASE"}
+                      {fatSecretOnlineFoodDbEnabled && onlineSourcesLabel
+                        ? `ONLINE DATABASES (${onlineSourcesLabel.toUpperCase()})`
+                        : onlineFoodDbEnabled && usOnlineFoodDbEnabled
+                          ? "OPEN FOOD FACTS (PL & US)"
+                          : onlineFoodDbEnabled
+                            ? "OPEN FOOD FACTS (PL)"
+                            : usOnlineFoodDbEnabled
+                              ? "OPEN FOOD FACTS (US)"
+                              : "LOCAL FOOD DATABASE"}
                     </Text>
                     {remoteLoading ? (
                       <ActivityIndicator size="small" color={c.primary} />
                     ) : (
-                      <Badge
-                        label={
-                          onlineFoodDbEnabled && usOnlineFoodDbEnabled
-                            ? "SQLite / OFF PL & US"
-                            : onlineFoodDbEnabled
-                              ? "SQLite / OFF PL"
-                              : usOnlineFoodDbEnabled
-                                ? "SQLite / OFF US"
-                                : "SQLite DB"
-                        }
-                        tone="carbs"
-                      />
+                      <Badge label={onlineSourcesLabel ? `SQLite / ${onlineSourcesLabel}` : "SQLite DB"} tone="carbs" />
                     )}
                   </View>
                   {remoteStatus === "degraded" && !remoteLoading ? (
@@ -1616,6 +1630,12 @@ function AddFoodSheetContent({ date, initialHour, initialOpenScanner }: AddFoodS
                     />
                   ))}
                 </>
+              ) : null}
+              {remoteItems.some((food) => food.source === "fatsecret") ||
+              matchingRecents.some((recent) => recent.food.source === "fatsecret") ? (
+                <Text variant="caption" color="textSubtle">
+                  Powered by FatSecret
+                </Text>
               ) : null}
             </>
           ) : null}

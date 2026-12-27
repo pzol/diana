@@ -3,6 +3,7 @@ import { Platform, ScrollView, View } from "react-native";
 import Constants from "expo-constants";
 import { router, useFocusEffect } from "expo-router";
 import { AI_DEFAULT_INITIAL_FREE_CREDITS, formatHour, formatKcal } from "@diana/contracts";
+import { formatOnlineFoodSources } from "@/features/shared/mealFormHelpers";
 import { fetchAndCacheAiCredits, getCachedAiCredits, subscribeAiCreditsCache } from "@/lib/aiFoodClient";
 import { getAuthDisplayLabel, useAuthSession } from "@/lib/auth/authStore";
 import { usePrivacyPrefs } from "@/lib/privacyClient";
@@ -203,14 +204,8 @@ export function MoreHubScreen() {
     : "Alcohol display off";
 
   const foodDbSubtitle = (() => {
-    const onlinePart =
-      state.onlineFoodDbEnabled && state.usOnlineFoodDbEnabled
-        ? "OFF PL & US on"
-        : state.onlineFoodDbEnabled
-          ? "OFF PL on"
-          : state.usOnlineFoodDbEnabled
-            ? "OFF US on"
-            : "Offline only";
+    const activeSources = formatOnlineFoodSources(state);
+    const onlinePart = activeSources ? `${activeSources} on` : "Offline only";
     const customPart = state.customFoods.length > 0 ? ` · ${state.customFoods.length} custom` : "";
     return `On-device PL catalog · ${onlinePart}${customPart}`;
   })();

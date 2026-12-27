@@ -69,12 +69,12 @@ function round1(value: number): number {
 
 /**
  * Computes available carbohydrates in grams.
- * US Nutrition Facts (`openfoodfacts-us`) include dietary fiber in total carbohydrates;
+ * US Nutrition Facts (`openfoodfacts-us`, `fatsecret`) include dietary fiber in total carbohydrates;
  * EU/Polish labels report available carbohydrates separately from fiber.
  */
 export function computeAvailableCarbs(carbs: number, fiber?: number, source?: FoodSource): number {
   const safeCarbs = Number.isFinite(carbs) ? Math.max(0, carbs) : 0;
-  if (source === "openfoodfacts-us") {
+  if (source === "openfoodfacts-us" || source === "fatsecret") {
     const safeFiber = fiber !== undefined && Number.isFinite(fiber) ? Math.max(0, fiber) : 0;
     return Math.max(0, safeCarbs - safeFiber);
   }

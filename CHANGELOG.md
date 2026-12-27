@@ -1,5 +1,9 @@
 # Changelog
 
+## Build 58 — unpushed
+
+- Added an opt-in **FatSecret (online)** food database toggle (default off, synced across devices) under **More & Settings → Food Database**, backed by server-side FatSecret Platform API OAuth 2.0 `client_credentials` proxying, caching, rate limiting, and per-100g + household serving normalization across food search, meal editing, and barcode lookup.
+
 ## Build 57 — 2026-12-27
 
 - Added first-class **My Recipes** (MacroFactor & Fitatu style) with cooked-weight yield adjustment, non-destructive batch & anchor-ingredient scaling, single-entry and explode-ingredients logging, and **Pizza & Bread Baker's Mode** (baker's percentages with live dough ball count, dough ball size, total flour, hydration %, **Poolish / Biga / Sourdough Levain** Stage 1 & Stage 2 splits, lossless **IDY / ADY / Fresh** yeast conversion, per-pizza & whole-batch toppings, 4 starter templates, and 11 curated Polish baking staples), plus lossless **Recipe CSV Import/Export** (supporting Diana CSV, MacroFactor Recipes CSV, and simple spreadsheet CSVs) and backwards-compatible `"recipe"` sync.

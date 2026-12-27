@@ -69,6 +69,7 @@ export type FoodLogState = {
   showAllHours: boolean;
   onlineFoodDbEnabled: boolean;
   usOnlineFoodDbEnabled: boolean;
+  fatSecretOnlineFoodDbEnabled: boolean;
   nutriScoreSystem: NutriScoreSystem;
   showGlycemicIndex: boolean;
   showAlcohol: boolean;
@@ -102,6 +103,7 @@ export function createInitialFoodLogState(): FoodLogState {
     showAllHours: false,
     onlineFoodDbEnabled: true,
     usOnlineFoodDbEnabled: false,
+    fatSecretOnlineFoodDbEnabled: false,
     nutriScoreSystem: DEFAULT_NUTRI_SCORE_SYSTEM,
     showGlycemicIndex: DEFAULT_SHOW_GLYCEMIC_INDEX,
     showAlcohol: true,
@@ -1501,7 +1503,12 @@ export function updateTimelinePrefs(
   prefs: Partial<
     Pick<
       FoodLogState,
-      "timelineStartHour" | "timelineEndHour" | "showAllHours" | "onlineFoodDbEnabled" | "usOnlineFoodDbEnabled"
+      | "timelineStartHour"
+      | "timelineEndHour"
+      | "showAllHours"
+      | "onlineFoodDbEnabled"
+      | "usOnlineFoodDbEnabled"
+      | "fatSecretOnlineFoodDbEnabled"
     >
   >,
 ): FoodLogState {

@@ -21,6 +21,7 @@ import {
 import {
   buildServingOptions,
   DAYTIME_HOURS,
+  formatOnlineFoodSources,
   sourceBadgeLabel,
   useAutoCenterHourStrip,
 } from "@/features/shared/mealFormHelpers";
@@ -111,6 +112,7 @@ type EditMealSheetProps = {
   customFoods: readonly FoodItem[];
   onlineFoodDbEnabled: boolean;
   usOnlineFoodDbEnabled?: boolean;
+  fatSecretOnlineFoodDbEnabled?: boolean;
   showGlycemicIndex?: boolean;
   onClose: () => void;
   onSave: (meal: SavedMeal) => void;
@@ -130,6 +132,7 @@ function EditMealSheetContent({
   customFoods,
   onlineFoodDbEnabled,
   usOnlineFoodDbEnabled = false,
+  fatSecretOnlineFoodDbEnabled = false,
   showGlycemicIndex = false,
   onClose,
   onSave,
@@ -168,8 +171,14 @@ function EditMealSheetContent({
 
   const trimmedQuery = searchQuery.trim();
   const looksLikeBarcode = /^\d{6,14}$/.test(trimmedQuery);
-  const canQueryCatalog = Platform.OS !== "web" || onlineFoodDbEnabled || usOnlineFoodDbEnabled;
+  const canQueryCatalog =
+    Platform.OS !== "web" || onlineFoodDbEnabled || usOnlineFoodDbEnabled || fatSecretOnlineFoodDbEnabled;
   const shouldFetchRemote = canQueryCatalog && trimmedQuery.length >= 2 && !looksLikeBarcode;
+  const onlineSourcesLabel = formatOnlineFoodSources({
+    onlineFoodDbEnabled,
+    usOnlineFoodDbEnabled,
+    fatSecretOnlineFoodDbEnabled,
+  });
 
   useEffect(() => {
     if (!shouldFetchRemote) return;
@@ -180,6 +189,7 @@ function EditMealSheetContent({
       void searchRemotePolishFoods(activeQuery, {
         enabled: onlineFoodDbEnabled,
         usEnabled: usOnlineFoodDbEnabled,
+        fatSecretEnabled: fatSecretOnlineFoodDbEnabled,
         limit: 12,
         signal: controller.signal,
       }).then((res) => {
@@ -191,7 +201,7 @@ function EditMealSheetContent({
       clearTimeout(timer);
       controller.abort();
     };
-  }, [shouldFetchRemote, trimmedQuery, onlineFoodDbEnabled, usOnlineFoodDbEnabled]);
+  }, [shouldFetchRemote, trimmedQuery, onlineFoodDbEnabled, usOnlineFoodDbEnabled, fatSecretOnlineFoodDbEnabled]);
 
   const remoteLoading = shouldFetchRemote && remoteState.forQuery !== trimmedQuery;
 
@@ -256,6 +266,7 @@ function EditMealSheetContent({
       customFoods,
       onlineEnabled: onlineFoodDbEnabled,
       usEnabled: usOnlineFoodDbEnabled,
+      fatSecretEnabled: fatSecretOnlineFoodDbEnabled,
     });
     setBarcodeLoading(false);
     if (res.item) {
@@ -311,6 +322,7 @@ function EditMealSheetContent({
         customFoods={customFoods}
         onlineFoodDbEnabled={onlineFoodDbEnabled}
         usOnlineFoodDbEnabled={usOnlineFoodDbEnabled}
+        fatSecretOnlineFoodDbEnabled={fatSecretOnlineFoodDbEnabled}
         showGlycemicIndex={showGlycemicIndex}
         onClose={() => setScannerOpen(false)}
         onFoodFound={(food, servingId, amount) => addFood(food, servingId, amount)}
@@ -466,15 +478,7 @@ function EditMealSheetContent({
               <ActivityIndicator size="small" color={c.primary} />
             ) : (
               <Badge
-                label={
-                  onlineFoodDbEnabled && usOnlineFoodDbEnabled
-                    ? "Recents + OFF PL & US"
-                    : onlineFoodDbEnabled
-                      ? "Recents + OFF PL"
-                      : usOnlineFoodDbEnabled
-                        ? "Recents + OFF US"
-                        : "Recents + Local DB"
-                }
+                label={onlineSourcesLabel ? `Recents + ${onlineSourcesLabel}` : "Recents + Local DB"}
                 tone="primary"
               />
             )}
@@ -565,6 +569,11 @@ function EditMealSheetContent({
               );
             })
           )}
+          {autocompleteHits.some((hit) => hit.food.source === "fatsecret") ? (
+            <Text variant="caption" color="textSubtle">
+              Powered by FatSecret
+            </Text>
+          ) : null}
         </Card>
       </ScrollView>
     </Sheet>
