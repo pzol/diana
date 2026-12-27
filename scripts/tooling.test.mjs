@@ -5,6 +5,7 @@ import { join } from "node:path";
 import { describe, test } from "node:test";
 import { parseArgs, parseGradleVersionCode, shouldRunPrebuild } from "./build-android.mjs";
 import { determineScope, localBin, parseGitDiffNameStatusZ, parseGitStatusPorcelainZ } from "./check.mjs";
+import { buildSigningXcconfig, verifyDistributionEntitlements } from "./release-ios.mjs";
 
 describe("scripts/check.mjs helpers", () => {
   test("localBin prefers workspace-local node_modules/.bin over root", () => {
@@ -132,5 +133,64 @@ describe("scripts/build-android.mjs helpers", () => {
     assert.throws(() => parseArgs(["--abi", "--prebuild"]));
     assert.throws(() => parseArgs(["--bogus"]));
     assert.equal(parseArgs([]).abi, "arm64-v8a");
+  });
+});
+
+describe("scripts/release-ios.mjs helpers", () => {
+  test("buildSigningXcconfig maps Diana and widget targets to manual App Store profiles", () => {
+    const xcconfig = buildSigningXcconfig("ZR4B96XRJP");
+    assert.match(xcconfig, /DIANA_PROFILE_Diana = Diana App Store/);
+    assert.match(xcconfig, /DIANA_PROFILE_DianaWidgetExtension = Diana Widget App Store/);
+    assert.match(xcconfig, /DEVELOPMENT_TEAM = ZR4B96XRJP/);
+    assert.match(xcconfig, /PROVISIONING_PROFILE_SPECIFIER = \$\(DIANA_PROFILE_\$\(TARGET_NAME\)\)/);
+  });
+
+  test("verifyDistributionEntitlements passes when all required entitlements are present", () => {
+    const summary = {
+      "Diana.ipa": [
+        {
+          name: "Diana.app",
+          entitlements: {
+            "com.apple.developer.healthkit": true,
+            "com.apple.developer.applesignin": ["Default"],
+            "com.apple.security.application-groups": ["group.app.diana.calories"],
+          },
+          embeddedBinaries: [
+            {
+              name: "DianaWidgetExtension.appex",
+              entitlements: {
+                "com.apple.security.application-groups": ["group.app.diana.calories"],
+              },
+            },
+          ],
+        },
+      ],
+    };
+    assert.doesNotThrow(() => verifyDistributionEntitlements(summary));
+  });
+
+  test("verifyDistributionEntitlements fails when HealthKit or App Groups entitlements are stripped", () => {
+    const strippedSummary = {
+      "Diana.ipa": [
+        {
+          name: "Diana.app",
+          entitlements: {
+            "application-identifier": "ZR4B96XRJP.app.diana.calories",
+          },
+          embeddedBinaries: [
+            {
+              name: "DianaWidgetExtension.appex",
+              entitlements: {
+                "application-identifier": "ZR4B96XRJP.app.diana.calories.widget",
+              },
+            },
+          ],
+        },
+      ],
+    };
+    assert.throws(
+      () => verifyDistributionEntitlements(strippedSummary),
+      /com\.apple\.developer\.healthkit[\s\S]*com\.apple\.developer\.applesignin[\s\S]*DianaWidgetExtension\.appex/,
+    );
   });
 });

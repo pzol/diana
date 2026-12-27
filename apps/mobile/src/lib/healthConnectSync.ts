@@ -1,6 +1,7 @@
 import { AppState, Platform } from "react-native";
 import { shiftDateKey, toDateKey, type ActivitySource, type WeightEntry } from "@diana/contracts";
 import { track } from "@/features/analytics";
+import { recordErrorLog } from "@/features/telemetry";
 import { activityStoreActions } from "@/store/activityStore";
 import { foodLogActions, getFoodLogStateSnapshot } from "@/store/foodLogStore";
 import {
@@ -110,7 +111,8 @@ export async function getHealthConnectStatus(): Promise<HealthConnectStatusSnaps
       sdkStatus,
       permissions,
     };
-  } catch {
+  } catch (error) {
+    recordErrorLog(error, { screenId: "settings_weight", isFatal: false });
     return {
       isSupportedPlatform,
       isAndroid,
@@ -131,7 +133,15 @@ export async function requestAndSyncHealthConnect(days = DEFAULT_HEALTH_CONNECT_
     return { permissions: { ...EMPTY_PERMISSIONS }, syncResult: null };
   }
 
-  const permissions = normalizePlatformHealthPermissions(await requestWeightPermissions(), Platform.OS === "ios");
+  let rawPermissions: HealthConnectPermissions;
+  try {
+    rawPermissions = await requestWeightPermissions();
+  } catch (error) {
+    recordErrorLog(error, { screenId: "settings_weight", isFatal: false });
+    throw error;
+  }
+
+  const permissions = normalizePlatformHealthPermissions(rawPermissions, Platform.OS === "ios");
   if (!permissions.read) {
     return { permissions, syncResult: { status: "no-permission" } };
   }
@@ -319,6 +329,7 @@ export async function syncHealthConnectWeights(options?: {
 
       return { status: "synced", readingsCount: mapped.length, changedCount, syncedAt };
     } catch (error) {
+      recordErrorLog(error, { isFatal: false });
       const message = error instanceof Error ? error.message : "Failed to sync Health Connect weights";
       return { status: "error", message };
     }
@@ -382,7 +393,8 @@ export async function logManualWeightAndSync(
       }
     }
     return { entry, syncedToHealthConnect: written !== null };
-  } catch {
+  } catch (error) {
+    recordErrorLog(error, { screenId: "settings_weight", isFatal: false });
     return { entry, syncedToHealthConnect: false };
   }
 }
