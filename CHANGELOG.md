@@ -1,5 +1,9 @@
 # Changelog
 
+## Build 56 — unpushed
+
+- Added Android 12+ exact-alarm support (`SCHEDULE_EXACT_ALARM` + **Exact Timing** status and settings shortcut in **Reminders & Notifications**, with automatic re-registration on permission changes) and an **Upcoming Scheduled** card showing the next queued local reminders on iOS and Android.
+
 ## Build 55 — 2026-12-27
 
 - Added an **Other meal** / **Pick** sheet to empty inferred Food Log meal rows so you can copy any eaten meal from the previous day (even when yesterday's schedule shifted or you want a different meal) with 1-tap copy and timed Undo.
