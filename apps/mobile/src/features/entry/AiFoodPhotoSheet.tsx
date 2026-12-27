@@ -47,7 +47,7 @@ import {
 } from "./aiFoodHelpers";
 
 const PRIVACY_DISCLOSURE =
-  "Photos are sent to Google Gemini via Diana's server for analysis and discarded immediately after (never stored).";
+  "Photos are sent to AI via Diana's server for analysis and discarded immediately after (never stored).";
 
 function detectAiLocale(): "pl" | "en" {
   try {
@@ -720,7 +720,7 @@ function AiFoodPhotoSheetContent({
           <Card style={st.centerBox}>
             <ActivityIndicator size="large" color={c.primary} />
             <Text variant="h3" align="center">
-              Analyzing your plate with Gemini...
+              Analyzing your plate with AI...
             </Text>
             <Text variant="small" color="textMuted" align="center">
               Estimating foods, portion weights, and macros. {PRIVACY_DISCLOSURE}
