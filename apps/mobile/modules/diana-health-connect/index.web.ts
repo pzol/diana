@@ -1,5 +1,7 @@
 import type {
   HealthConnectBodyFatRecord,
+  HealthConnectDailyActiveCaloriesRecord,
+  HealthConnectDailyStepsRecord,
   HealthConnectLeanBodyMassRecord,
   HealthConnectPermissions,
   HealthConnectSdkStatus,
@@ -8,6 +10,8 @@ import type {
 
 export type {
   HealthConnectBodyFatRecord,
+  HealthConnectDailyActiveCaloriesRecord,
+  HealthConnectDailyStepsRecord,
   HealthConnectLeanBodyMassRecord,
   HealthConnectPermissions,
   HealthConnectSdkStatus,
@@ -23,11 +27,25 @@ export async function getSdkStatus(): Promise<HealthConnectSdkStatus> {
 }
 
 export async function hasWeightPermissions(): Promise<HealthConnectPermissions> {
-  return { read: false, write: false, readBodyFat: false, readLeanBodyMass: false };
+  return {
+    read: false,
+    write: false,
+    readBodyFat: false,
+    readLeanBodyMass: false,
+    readSteps: false,
+    readActiveCalories: false,
+  };
 }
 
 export async function requestWeightPermissions(): Promise<HealthConnectPermissions> {
-  return { read: false, write: false, readBodyFat: false, readLeanBodyMass: false };
+  return {
+    read: false,
+    write: false,
+    readBodyFat: false,
+    readLeanBodyMass: false,
+    readSteps: false,
+    readActiveCalories: false,
+  };
 }
 
 export async function openHealthConnectSettings(): Promise<boolean> {
@@ -50,5 +68,13 @@ export async function readBodyFatRecords(_days = 30): Promise<HealthConnectBodyF
 }
 
 export async function readLeanBodyMassRecords(_days = 30): Promise<HealthConnectLeanBodyMassRecord[]> {
+  return [];
+}
+
+export async function readDailyStepTotals(_days = 90): Promise<HealthConnectDailyStepsRecord[]> {
+  return [];
+}
+
+export async function readDailyActiveCalories(_days = 90): Promise<HealthConnectDailyActiveCaloriesRecord[]> {
   return [];
 }

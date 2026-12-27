@@ -2,6 +2,7 @@ import { useMemo, useState } from "react";
 import { ScrollView, View } from "react-native";
 import { router } from "expo-router";
 import {
+  computeActivityWindowSummary,
   computeDailySeriesWithEma,
   computeDynamicTdee,
   daysBetweenDateKeys,
@@ -13,6 +14,7 @@ import {
 import { MacroGapSheet } from "@/features/timeline/MacroGapSheet";
 import { MacroSummaryCard } from "@/features/timeline/MacroSummaryCard";
 import { computeWeightTrend } from "@/lib/weightSync";
+import { useActivityStore } from "@/store/activityStore";
 import { dayMacros } from "@/store/foodLogEngine";
 import { foodLogActions, useFoodLog } from "@/store/foodLogStore";
 import {
@@ -29,6 +31,7 @@ import {
   radius,
   space,
 } from "@/ui";
+import { ActivityCard } from "./ActivityCard";
 import { CalorieEmaChart } from "./CalorieEmaChart";
 import { DynamicTdeeCard } from "./DynamicTdeeCard";
 import { computeGoalPlanProgress, type GoalPlanProgressTone } from "./goalPlanProgress";
@@ -120,6 +123,12 @@ export function DashboardScreen() {
   const st = useSt();
   const c = useColors();
   const { state, todayDate: todayKey } = useFoodLog();
+  const activity = useActivityStore();
+  const hasRecentActivity = useMemo(() => {
+    if (activity.entries.length === 0) return false;
+    const summary90 = computeActivityWindowSummary(activity.entries, todayKey, 90);
+    return summary90.hasAnySteps || summary90.hasAnyActiveKcal;
+  }, [activity.entries, todayKey]);
   const [macroGapOpen, setMacroGapOpen] = useState(false);
   const todayTotals = useMemo(() => dayMacros({ entries: state.entries }, todayKey), [state.entries, todayKey]);
   const weekTrend = useMemo(
@@ -251,6 +260,8 @@ export function DashboardScreen() {
           lastSyncedAt={state.healthConnectLastSyncedAt}
           onPressManage={() => router.push("/settings/weight")}
         />
+
+        {hasRecentActivity ? <ActivityCard entries={activity.entries} todayKey={todayKey} /> : null}
 
         <DynamicTdeeCard
           tdee={dynamicTdee}

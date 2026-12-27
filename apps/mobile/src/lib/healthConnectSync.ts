@@ -1,6 +1,7 @@
 import { AppState, Platform } from "react-native";
-import { toDateKey, type WeightEntry } from "@diana/contracts";
+import { shiftDateKey, toDateKey, type ActivitySource, type WeightEntry } from "@diana/contracts";
 import { track } from "@/features/analytics";
+import { activityStoreActions } from "@/store/activityStore";
 import { foodLogActions, getFoodLogStateSnapshot } from "@/store/foodLogStore";
 import {
   getSdkStatus,
@@ -8,6 +9,8 @@ import {
   isHealthConnectModuleAvailable,
   openHealthConnectSettings,
   readBodyFatRecords,
+  readDailyActiveCalories,
+  readDailyStepTotals,
   readLeanBodyMassRecords,
   readWeightRecords,
   requestWeightPermissions,
@@ -15,6 +18,7 @@ import {
   type HealthConnectPermissions,
   type HealthConnectSdkStatus,
 } from "../../modules/diana-health-connect";
+import { DEFAULT_ACTIVITY_SYNC_DAYS, mapHealthConnectDailyActivity, MAX_ACTIVITY_RETENTION_DAYS } from "./activitySync";
 import {
   areBodyFatEntriesEqual,
   areLeanBodyMassEntriesEqual,
@@ -60,6 +64,8 @@ const EMPTY_PERMISSIONS: HealthConnectPermissions = {
   write: false,
   readBodyFat: false,
   readLeanBodyMass: false,
+  readSteps: false,
+  readActiveCalories: false,
 };
 
 export function isNativeHealthSyncSupported(): boolean {
@@ -197,9 +203,10 @@ export async function syncHealthConnectWeights(options?: {
       // Capture endDate before IPC so a sync crossing local midnight doesn't shift the replaceWindow.
       const startNow = new Date();
       const endDate = toDateKey(startNow);
-      // Run the permitted reads in parallel. Body composition reads are optional: each has its own
+      const activityDays = Math.max(requestedDays, DEFAULT_ACTIVITY_SYNC_DAYS);
+      // Run the permitted reads in parallel. Body composition and activity reads are optional: each has its own
       // catch so a failure there never fails the weight sync. A weight read failure still rejects.
-      const [rawRecords, mappedBodyFat, mappedLeanMass] = await Promise.all([
+      const [rawRecords, mappedBodyFat, mappedLeanMass, rawSteps, rawActiveCalories] = await Promise.all([
         readWeightRecords(requestedDays),
         (async () => {
           if (!perms.readBodyFat) return undefined;
@@ -219,6 +226,25 @@ export async function syncHealthConnectWeights(options?: {
             return undefined;
           }
         })(),
+        (async () => {
+          if (!perms.readSteps) return undefined;
+          try {
+            return await readDailyStepTotals(activityDays);
+          } catch {
+            // Non-fatal: keep weight sync successful even if daily steps read fails.
+            return undefined;
+          }
+        })(),
+        (async () => {
+          if (!perms.readActiveCalories) return undefined;
+          try {
+            return await readDailyActiveCalories(activityDays);
+          } catch {
+            // Non-fatal: keep weight sync successful even if active calories read fails.
+            return undefined;
+          }
+        })(),
+        activityStoreActions.hydrate().catch(() => {}),
       ]);
       const mapped = mapHealthConnectRecords(rawRecords);
       const replaceWindow = computeHealthConnectReplaceWindow(endDate, requestedDays);
@@ -262,6 +288,33 @@ export async function syncHealthConnectWeights(options?: {
         });
       } else if (!timestampPersisted && syncInFlightRequiresTimestamp) {
         foodLogActions.mergeBodyCompositionEntries({ syncedAt });
+      }
+
+      const clearAllSteps = !perms.readSteps;
+      const clearAllActiveKcal = !perms.readActiveCalories;
+      if (rawSteps !== undefined || rawActiveCalories !== undefined || clearAllSteps || clearAllActiveKcal) {
+        try {
+          const activitySource: ActivitySource = Platform.OS === "ios" ? "apple-health" : "health-connect";
+          const mappedActivity = mapHealthConnectDailyActivity({
+            steps: rawSteps,
+            activeCalories: rawActiveCalories,
+            source: activitySource,
+          });
+          const activityReplaceWindow = computeHealthConnectReplaceWindow(endDate, activityDays);
+          await activityStoreActions.mergeSyncedActivity(mappedActivity, {
+            replaceWindow: {
+              startDate: activityReplaceWindow.startDate,
+              endDate: activityReplaceWindow.endDate,
+            },
+            replaceSteps: rawSteps !== undefined,
+            replaceActiveKcal: rawActiveCalories !== undefined,
+            clearAllSteps,
+            clearAllActiveKcal,
+            retentionCutoffDate: shiftDateKey(endDate, -MAX_ACTIVITY_RETENTION_DAYS),
+          });
+        } catch {
+          // Non-fatal: activity cache errors never fail weight sync.
+        }
       }
 
       return { status: "synced", readingsCount: mapped.length, changedCount, syncedAt };

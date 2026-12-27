@@ -9,10 +9,13 @@ import androidx.activity.result.ActivityResultLauncher
 import androidx.health.connect.client.HealthConnectClient
 import androidx.health.connect.client.PermissionController
 import androidx.health.connect.client.permission.HealthPermission
+import androidx.health.connect.client.records.ActiveCaloriesBurnedRecord
 import androidx.health.connect.client.records.BodyFatRecord
 import androidx.health.connect.client.records.LeanBodyMassRecord
+import androidx.health.connect.client.records.StepsRecord
 import androidx.health.connect.client.records.WeightRecord
 import androidx.health.connect.client.records.metadata.Metadata
+import androidx.health.connect.client.request.AggregateGroupByPeriodRequest
 import androidx.health.connect.client.request.ReadRecordsRequest
 import androidx.health.connect.client.time.TimeRangeFilter
 import androidx.health.connect.client.units.Mass
@@ -24,6 +27,9 @@ import expo.modules.kotlin.functions.Coroutine
 import expo.modules.kotlin.modules.Module
 import expo.modules.kotlin.modules.ModuleDefinition
 import java.time.Instant
+import java.time.LocalDate
+import java.time.LocalDateTime
+import java.time.Period
 import java.time.ZoneId
 import java.time.format.DateTimeFormatter
 import java.time.temporal.ChronoUnit
@@ -39,17 +45,23 @@ class DianaHealthConnectModule : Module() {
     private val WRITE_WEIGHT_PERMISSION = HealthPermission.getWritePermission(WeightRecord::class)
     private val READ_BODY_FAT_PERMISSION = HealthPermission.getReadPermission(BodyFatRecord::class)
     private val READ_LEAN_BODY_MASS_PERMISSION = HealthPermission.getReadPermission(LeanBodyMassRecord::class)
+    private val READ_STEPS_PERMISSION = HealthPermission.getReadPermission(StepsRecord::class)
+    private val READ_ACTIVE_CALORIES_PERMISSION = HealthPermission.getReadPermission(ActiveCaloriesBurnedRecord::class)
     private val WEIGHT_PERMISSIONS = setOf(
       READ_WEIGHT_PERMISSION,
       WRITE_WEIGHT_PERMISSION,
       READ_BODY_FAT_PERMISSION,
       READ_LEAN_BODY_MASS_PERMISSION,
+      READ_STEPS_PERMISSION,
+      READ_ACTIVE_CALORIES_PERMISSION,
     )
     private val EMPTY_PERMISSIONS = mapOf(
       "read" to false,
       "write" to false,
       "readBodyFat" to false,
       "readLeanBodyMass" to false,
+      "readSteps" to false,
+      "readActiveCalories" to false,
     )
   }
 
@@ -84,6 +96,8 @@ class DianaHealthConnectModule : Module() {
         "write" to granted.contains(WRITE_WEIGHT_PERMISSION),
         "readBodyFat" to granted.contains(READ_BODY_FAT_PERMISSION),
         "readLeanBodyMass" to granted.contains(READ_LEAN_BODY_MASS_PERMISSION),
+        "readSteps" to granted.contains(READ_STEPS_PERMISSION),
+        "readActiveCalories" to granted.contains(READ_ACTIVE_CALORIES_PERMISSION),
       )
     }
 
@@ -114,7 +128,14 @@ class DianaHealthConnectModule : Module() {
         var lifecycleObserver: DefaultLifecycleObserver? = null
         var timeoutRunnable: Runnable? = null
 
-        fun finish(read: Boolean, write: Boolean, readBodyFat: Boolean, readLeanBodyMass: Boolean) {
+        fun finish(
+          read: Boolean,
+          write: Boolean,
+          readBodyFat: Boolean,
+          readLeanBodyMass: Boolean,
+          readSteps: Boolean,
+          readActiveCalories: Boolean,
+        ) {
           if (!resolved.compareAndSet(false, true)) return
           cancelPendingPermissionRequest = null
           permissionRequestInFlight.set(false)
@@ -137,12 +158,14 @@ class DianaHealthConnectModule : Module() {
               "write" to write,
               "readBodyFat" to readBodyFat,
               "readLeanBodyMass" to readLeanBodyMass,
+              "readSteps" to readSteps,
+              "readActiveCalories" to readActiveCalories,
             ),
           )
         }
 
         cancelPendingPermissionRequest = {
-          mainHandler.post { finish(false, false, false, false) }
+          mainHandler.post { finish(false, false, false, false, false, false) }
         }
 
         if (
@@ -150,19 +173,19 @@ class DianaHealthConnectModule : Module() {
           activity.isDestroyed ||
           activity.lifecycle.currentState == Lifecycle.State.DESTROYED
         ) {
-          finish(false, false, false, false)
+          finish(false, false, false, false, false, false)
           return@runOnUiThread
         }
 
         val observer = object : DefaultLifecycleObserver {
           override fun onDestroy(owner: LifecycleOwner) {
-            finish(false, false, false, false)
+            finish(false, false, false, false, false, false)
           }
         }
         lifecycleObserver = observer
         activity.lifecycle.addObserver(observer)
 
-        val timeout = Runnable { finish(false, false, false, false) }
+        val timeout = Runnable { finish(false, false, false, false, false, false) }
         timeoutRunnable = timeout
         mainHandler.postDelayed(timeout, PERMISSION_REQUEST_TIMEOUT_MS)
 
@@ -174,11 +197,13 @@ class DianaHealthConnectModule : Module() {
               granted.contains(WRITE_WEIGHT_PERMISSION),
               granted.contains(READ_BODY_FAT_PERMISSION),
               granted.contains(READ_LEAN_BODY_MASS_PERMISSION),
+              granted.contains(READ_STEPS_PERMISSION),
+              granted.contains(READ_ACTIVE_CALORIES_PERMISSION),
             )
           }
           launcher.launch(WEIGHT_PERMISSIONS)
         } catch (_: Throwable) {
-          finish(false, false, false, false)
+          finish(false, false, false, false, false, false)
         }
       }
     }
@@ -401,6 +426,75 @@ class DianaHealthConnectModule : Module() {
             "date" to date,
             "recordedAt" to record.time.toString(),
             "massKg" to (round(kg * 100.0) / 100.0),
+          )
+        }
+    }
+
+    AsyncFunction("readDailyStepTotals") Coroutine { days: Int ->
+      val context = appContext.reactContext
+        ?: throw IllegalStateException("React context is unavailable")
+      if (HealthConnectClient.getSdkStatus(context) != HealthConnectClient.SDK_AVAILABLE) {
+        throw IllegalStateException("Health Connect is unavailable on this device")
+      }
+
+      val safeDays = days.coerceIn(1, 365)
+      val zone = ZoneId.systemDefault()
+      val startLocalDateTime = LocalDate.now(zone).minusDays(safeDays.toLong()).atStartOfDay()
+      val endLocalDateTime = LocalDateTime.now(zone)
+      val client = HealthConnectClient.getOrCreate(context)
+      val buckets = client.aggregateGroupByPeriod(
+        AggregateGroupByPeriodRequest(
+          metrics = setOf(StepsRecord.COUNT_TOTAL),
+          timeRangeFilter = TimeRangeFilter.between(startLocalDateTime, endLocalDateTime),
+          timeRangeSlicer = Period.ofDays(1),
+        ),
+      )
+
+      buckets
+        .sortedBy { it.startTime }
+        .mapNotNull { bucket ->
+          val steps = bucket.result[StepsRecord.COUNT_TOTAL] ?: return@mapNotNull null
+          if (steps <= 0L) return@mapNotNull null
+          val date = bucket.startTime.toLocalDate().format(DateTimeFormatter.ISO_LOCAL_DATE)
+          mapOf<String, Any>(
+            "date" to date,
+            "steps" to steps.coerceAtMost(Int.MAX_VALUE.toLong()).toInt(),
+          )
+        }
+    }
+
+    AsyncFunction("readDailyActiveCalories") Coroutine { days: Int ->
+      val context = appContext.reactContext
+        ?: throw IllegalStateException("React context is unavailable")
+      if (HealthConnectClient.getSdkStatus(context) != HealthConnectClient.SDK_AVAILABLE) {
+        throw IllegalStateException("Health Connect is unavailable on this device")
+      }
+
+      val safeDays = days.coerceIn(1, 365)
+      val zone = ZoneId.systemDefault()
+      val startLocalDateTime = LocalDate.now(zone).minusDays(safeDays.toLong()).atStartOfDay()
+      val endLocalDateTime = LocalDateTime.now(zone)
+      val client = HealthConnectClient.getOrCreate(context)
+      val buckets = client.aggregateGroupByPeriod(
+        AggregateGroupByPeriodRequest(
+          metrics = setOf(ActiveCaloriesBurnedRecord.ACTIVE_CALORIES_TOTAL),
+          timeRangeFilter = TimeRangeFilter.between(startLocalDateTime, endLocalDateTime),
+          timeRangeSlicer = Period.ofDays(1),
+        ),
+      )
+
+      buckets
+        .sortedBy { it.startTime }
+        .mapNotNull { bucket ->
+          val kcal = bucket.result[ActiveCaloriesBurnedRecord.ACTIVE_CALORIES_TOTAL]?.inKilocalories
+            ?: return@mapNotNull null
+          if (!kcal.isFinite() || kcal <= 0.0) return@mapNotNull null
+          val roundedKcal = round(kcal)
+          if (roundedKcal <= 0.0) return@mapNotNull null
+          val date = bucket.startTime.toLocalDate().format(DateTimeFormatter.ISO_LOCAL_DATE)
+          mapOf<String, Any>(
+            "date" to date,
+            "activeKcal" to roundedKcal,
           )
         }
     }

@@ -1,5 +1,9 @@
 # Changelog
 
+## Build 46 — unpushed
+
+- Added optional Health Connect (Android) and Apple Health (iOS) daily steps and active calories reading, a new Dashboard **Activity** panel (`7D` / `30D` / `90D`, defaulting to `30D`) with steps bars and an active-calorie line overlay, a one-tap Health calibration chip under **Activity Level** on **Goal Plan & Macros**, per-metric 14-day averages in **Weight & Health Connect** settings, and a one-time startup popup when optional Health permissions are missing.
+
 ## Build 45 — 2026-12-27
 
 - Added privacy-safe mobile usage analytics and crash/diagnostics reporting stored on your local Diana server (`POST /api/analytics/events`, `POST /api/diagnostics/telemetry`), an internal-only server usage dashboard (`GET /diagnostics` with 24h/30d/90d active users, most-used and unused features, recent errors, and slow spans), and independent **Usage Analytics** and **Error & Crash Reporting** opt-out toggles under **More & Settings → Privacy & Diagnostics**.

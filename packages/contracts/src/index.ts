@@ -7,6 +7,7 @@ export * from "./polishText";
 export * from "./polishFoods";
 export * from "./offSearch";
 export * from "./goalPlanner";
+export * from "./activity";
 export * from "./macroFactorCsv";
 export * from "./tdee";
 export * from "./nutritionLabelOcr";

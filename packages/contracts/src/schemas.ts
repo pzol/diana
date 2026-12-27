@@ -192,6 +192,17 @@ export const LeanBodyMassEntrySchema = z.object({
 });
 export type LeanBodyMassEntry = z.infer<typeof LeanBodyMassEntrySchema>;
 
+export const ActivitySourceSchema = z.enum(["health-connect", "apple-health"]);
+export type ActivitySource = z.infer<typeof ActivitySourceSchema>;
+
+export const DailyActivityEntrySchema = z.object({
+  date: DateKeySchema,
+  steps: z.number().int().min(0).max(250_000).optional(),
+  activeKcal: z.number().min(0).max(15_000).optional(),
+  source: ActivitySourceSchema,
+});
+export type DailyActivityEntry = z.infer<typeof DailyActivityEntrySchema>;
+
 export const RemoteSourceStatusSchema = z.enum(["ok", "degraded", "skipped"]);
 export type RemoteSourceStatus = z.infer<typeof RemoteSourceStatusSchema>;
 

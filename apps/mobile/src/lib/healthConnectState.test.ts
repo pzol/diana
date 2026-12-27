@@ -1,9 +1,14 @@
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
 import {
+  formatMissingHealthPermissionsPromptBody,
   getAutoSyncControlState,
+  getMissingHealthPermissionLabels,
+  getUnpromptedMissingPermissions,
   isHealthConnectConnected,
+  mergeDismissedPermissionLabels,
   normalizePlatformHealthPermissions,
+  parseDismissedPermissionLabels,
   shouldDisableAutoSyncForStatus,
   type HealthConnectionStatus,
 } from "./healthConnectState";
@@ -26,6 +31,19 @@ describe("isHealthConnectConnected", () => {
   it("returns false when status is null or read permission is missing", () => {
     assert.equal(isHealthConnectConnected(null), false);
     assert.equal(isHealthConnectConnected(makeStatus({ permissions: { read: false } })), false);
+  });
+
+  it("returns true when weight read is granted even if optional steps and active calories permissions are denied", () => {
+    const status = makeStatus({
+      permissions: { read: true, write: false, readSteps: false, readActiveCalories: false },
+    });
+    assert.equal(isHealthConnectConnected(status), true);
+    assert.equal(shouldDisableAutoSyncForStatus(status, true), false);
+    assert.deepEqual(getAutoSyncControlState({ status, healthConnectEnabled: true, busy: false }), {
+      connected: true,
+      value: true,
+      disabled: false,
+    });
   });
 
   it("returns false when platform, module, or SDK is unavailable", () => {
@@ -98,21 +116,161 @@ describe("shouldDisableAutoSyncForStatus", () => {
 
 describe("normalizePlatformHealthPermissions", () => {
   it("treats iOS write-authorized HealthKit as readable/connected while keeping Android read strict", () => {
-    const writeOnly = { read: false, write: true, readBodyFat: false, readLeanBodyMass: false };
+    const writeOnly = {
+      read: false,
+      write: true,
+      readBodyFat: false,
+      readLeanBodyMass: false,
+      readSteps: false,
+      readActiveCalories: false,
+    };
     const normalizedIos = normalizePlatformHealthPermissions(writeOnly, true);
     assert.deepEqual(normalizedIos, {
       read: true,
       write: true,
       readBodyFat: false,
       readLeanBodyMass: false,
+      readSteps: false,
+      readActiveCalories: false,
     });
     assert.deepEqual(normalizePlatformHealthPermissions(writeOnly, false), writeOnly);
     assert.equal(shouldDisableAutoSyncForStatus(makeStatus({ permissions: normalizedIos }), true), false);
 
-    const none = { read: false, write: false, readBodyFat: false, readLeanBodyMass: false };
+    const none = {
+      read: false,
+      write: false,
+      readBodyFat: false,
+      readLeanBodyMass: false,
+      readSteps: false,
+      readActiveCalories: false,
+    };
     assert.deepEqual(normalizePlatformHealthPermissions(none, true), none);
 
-    const readOnly = { read: true, write: false, readBodyFat: false, readLeanBodyMass: false };
+    const readOnly = {
+      read: true,
+      write: false,
+      readBodyFat: false,
+      readLeanBodyMass: false,
+      readSteps: false,
+      readActiveCalories: false,
+    };
     assert.deepEqual(normalizePlatformHealthPermissions(readOnly, true), readOnly);
+  });
+});
+
+describe("getMissingHealthPermissionLabels", () => {
+  it("returns an empty list when all permissions are granted", () => {
+    const allGranted = makeStatus({
+      permissions: {
+        read: true,
+        write: true,
+        readBodyFat: true,
+        readLeanBodyMass: true,
+        readSteps: true,
+        readActiveCalories: true,
+      },
+    });
+    assert.deepEqual(getMissingHealthPermissionLabels(allGranted, false), []);
+    assert.deepEqual(getMissingHealthPermissionLabels(allGranted, true), []);
+  });
+
+  it("reports missing Steps and Active Calories", () => {
+    const status = makeStatus({
+      permissions: {
+        read: true,
+        write: true,
+        readBodyFat: true,
+        readLeanBodyMass: true,
+        readSteps: false,
+        readActiveCalories: false,
+      },
+    });
+    assert.deepEqual(getMissingHealthPermissionLabels(status, false), ["Steps", "Active Calories"]);
+    assert.deepEqual(getMissingHealthPermissionLabels(status, true), ["Steps", "Active Calories"]);
+  });
+
+  it("does not require write permission on iOS but does on Android", () => {
+    const noWrite = makeStatus({
+      permissions: {
+        read: true,
+        write: false,
+        readBodyFat: true,
+        readLeanBodyMass: true,
+        readSteps: true,
+        readActiveCalories: true,
+      },
+    });
+    assert.deepEqual(getMissingHealthPermissionLabels(noWrite, true), []);
+    assert.deepEqual(getMissingHealthPermissionLabels(noWrite, false), ["Write Weight"]);
+  });
+
+  it("returns an empty list when status is null, check failed, or SDK/platform is unavailable", () => {
+    const missingAll = {
+      read: false,
+      write: false,
+      readBodyFat: false,
+      readLeanBodyMass: false,
+      readSteps: false,
+      readActiveCalories: false,
+    };
+    assert.deepEqual(getMissingHealthPermissionLabels(null, false), []);
+    assert.deepEqual(
+      getMissingHealthPermissionLabels(makeStatus({ permissions: missingAll, checkFailed: true }), false),
+      [],
+    );
+    assert.deepEqual(
+      getMissingHealthPermissionLabels(makeStatus({ permissions: missingAll, isSupportedPlatform: false }), false),
+      [],
+    );
+    assert.deepEqual(
+      getMissingHealthPermissionLabels(makeStatus({ permissions: missingAll, moduleAvailable: false }), false),
+      [],
+    );
+    assert.deepEqual(
+      getMissingHealthPermissionLabels(makeStatus({ permissions: missingAll, sdkStatus: "unavailable" }), false),
+      [],
+    );
+    assert.deepEqual(
+      getMissingHealthPermissionLabels(makeStatus({ permissions: missingAll, sdkStatus: "update_required" }), false),
+      [],
+    );
+  });
+
+  it("parses, merges, and filters dismissed permission labels without re-nagging after partial grants", () => {
+    assert.deepEqual(parseDismissedPermissionLabels(null), []);
+    assert.deepEqual(parseDismissedPermissionLabels("not-json"), []);
+    assert.deepEqual(parseDismissedPermissionLabels("{}"), []);
+    assert.deepEqual(parseDismissedPermissionLabels(JSON.stringify(["Steps", "Active Calories", "Steps", "", 123])), [
+      "Steps",
+      "Active Calories",
+    ]);
+
+    const merged = mergeDismissedPermissionLabels(["Steps"], ["Active Calories", "Steps"]);
+    assert.deepEqual(merged, ["Active Calories", "Steps"]);
+
+    // After dismissing Steps & Active Calories, granting Steps later must not re-prompt for Active Calories.
+    assert.deepEqual(getUnpromptedMissingPermissions(["Active Calories"], merged), []);
+    // A brand-new missing permission not previously dismissed should be prompted.
+    assert.deepEqual(getUnpromptedMissingPermissions(["Active Calories", "Body Fat"], merged), ["Body Fat"]);
+  });
+
+  it("formats accurate prompt body wording for activity, body composition, and Write Weight permissions", () => {
+    const activityOnly = formatMissingHealthPermissionsPromptBody(["Steps", "Active Calories"], "Health Connect");
+    assert.match(activityOnly, /read Steps and Active Calories from Health Connect/);
+    assert.match(activityOnly, /Activity chart/);
+
+    const writeOnly = formatMissingHealthPermissionsPromptBody(["Write Weight"], "Health Connect");
+    assert.doesNotMatch(writeOnly, /read Write Weight/i);
+    assert.doesNotMatch(writeOnly, /Activity chart/i);
+    assert.match(writeOnly, /save manual weigh-ins to Health Connect \(Write Weight\)/);
+
+    const bodyAndWrite = formatMissingHealthPermissionsPromptBody(["Body Fat", "Write Weight"], "Health Connect");
+    assert.doesNotMatch(bodyAndWrite, /read Write Weight/i);
+    assert.doesNotMatch(bodyAndWrite, /Activity chart/i);
+    assert.match(bodyAndWrite, /read Body Fat and save manual weigh-ins \(Write Weight\) with Health Connect/);
+
+    const mixedIos = formatMissingHealthPermissionsPromptBody(["Body Fat", "Steps", "Active Calories"], "Apple Health");
+    assert.match(mixedIos, /read Body Fat, Steps, and Active Calories from Apple Health/);
+    assert.match(mixedIos, /body trends, Activity chart, and Goal Plan/);
   });
 });

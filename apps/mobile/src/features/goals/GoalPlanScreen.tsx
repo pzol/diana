@@ -2,6 +2,7 @@ import { useMemo, useState } from "react";
 import { View } from "react-native";
 import {
   ACTIVITY_LEVEL_META,
+  calibrateActivityLevel,
   computeGoalPlan,
   DailyTargetsSchema,
   daysBetweenDateKeys,
@@ -13,6 +14,7 @@ import {
   resolveGoalPlanMacroMode,
   resolveGoalPlanStartDateKey,
   shiftDateKey,
+  type ActivityCalibrationResult,
   type ActivityLevel,
   type DailyTargets,
   type DateKey,
@@ -24,6 +26,7 @@ import {
 import { track } from "@/features/analytics";
 import { SettingsSubscreen } from "@/features/settings/SettingsSubscreen";
 import { computeWeightTrend } from "@/lib/weightSync";
+import { useActivityStore } from "@/store/activityStore";
 import { foodLogActions, useFoodLog } from "@/store/foodLogStore";
 import { Badge, Button, Card, Heading, Icon, Tappable, Text, TextField, radius, space, themedStyles } from "@/ui";
 
@@ -203,6 +206,7 @@ function GoalPlanForm({
   todayKey,
   latestWeightKg,
   latestWeightSource,
+  activityCalibration,
   applied,
   onDirty,
   onApply,
@@ -212,6 +216,7 @@ function GoalPlanForm({
   todayKey: DateKey;
   latestWeightKg: number | null;
   latestWeightSource: string;
+  activityCalibration: ActivityCalibrationResult | null;
   applied: boolean;
   onDirty: () => void;
   onApply: (plan: GoalPlan) => void;
@@ -481,6 +486,44 @@ function GoalPlanForm({
             );
           })}
         </View>
+        {activityCalibration
+          ? (() => {
+              const metricParts: string[] = [];
+              if (activityCalibration.steps) {
+                metricParts.push(`${formatKcal(activityCalibration.steps.average)} steps`);
+              }
+              if (activityCalibration.activeKcal) {
+                metricParts.push(`${formatKcal(activityCalibration.activeKcal.average)} kcal/d`);
+              }
+              const metricText = metricParts.join(" · ");
+              const sourceLabel = activityCalibration.source === "apple-health" ? "Apple Health" : "Health Connect";
+              const suggestedLabel = ACTIVITY_LEVEL_META[activityCalibration.suggestedLevel].label;
+              const matches = activityLevel === activityCalibration.suggestedLevel;
+              const chipLabel = matches
+                ? `Matches ${suggestedLabel} · ${metricText} (${sourceLabel})`
+                : `Use ${suggestedLabel} · ${metricText} (${sourceLabel})`;
+              return (
+                <View style={st.chipRow}>
+                  <Tappable
+                    label={chipLabel}
+                    selected={matches}
+                    onPress={() => {
+                      if (!matches) {
+                        setActivityLevel(activityCalibration.suggestedLevel);
+                        onDirty();
+                      }
+                    }}
+                    style={[st.chip, matches ? st.chipActive : null]}
+                  >
+                    <Icon name={matches ? "check" : "bolt"} size={14} color="primary" />
+                    <Text variant="caption" color="primary" tabular>
+                      {chipLabel}
+                    </Text>
+                  </Tappable>
+                </View>
+              );
+            })()
+          : null}
       </View>
 
       <View style={st.divider} />
@@ -721,6 +764,7 @@ function GoalPlanForm({
 
 export function GoalPlanScreen() {
   const { state, todayDate: todayKey } = useFoodLog();
+  const activity = useActivityStore();
   const existingPlan = state.goalPlan;
   const planSig = goalPlanSignature(existingPlan);
   const [appliedSig, setAppliedSig] = useState<string | null>(null);
@@ -728,6 +772,10 @@ export function GoalPlanScreen() {
   const weightTrend = useMemo(() => computeWeightTrend(state.weightEntries), [state.weightEntries]);
   const latestWeightKg = weightTrend.latestScaleKg;
   const latestWeightSource = weightTrend.latestEntry?.source === "health-connect" ? "Health Connect" : "Latest log";
+  const activityCalibration = useMemo(
+    () => calibrateActivityLevel(activity.entries, todayKey),
+    [activity.entries, todayKey],
+  );
 
   const applied = appliedSig !== null && appliedSig === planSig;
 
@@ -752,6 +800,7 @@ export function GoalPlanScreen() {
         todayKey={todayKey}
         latestWeightKg={latestWeightKg}
         latestWeightSource={latestWeightSource}
+        activityCalibration={activityCalibration}
         applied={applied}
         onDirty={() => {
           if (appliedSig !== null) setAppliedSig(null);

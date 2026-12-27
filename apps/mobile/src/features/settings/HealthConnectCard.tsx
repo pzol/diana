@@ -1,10 +1,14 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { AppState, Platform, Switch, View } from "react-native";
 import { useIsFocused } from "expo-router";
-import type { WeightEntry } from "@diana/contracts";
+import { ACTIVITY_LEVEL_META, calibrateActivityLevel, formatKcal, toDateKey, type WeightEntry } from "@diana/contracts";
 import { track } from "@/features/analytics";
 import { formatSignedKg } from "@/features/dashboard/formatters";
-import { getAutoSyncControlState, shouldDisableAutoSyncForStatus } from "@/lib/healthConnectState";
+import {
+  getAutoSyncControlState,
+  getMissingHealthPermissionLabels,
+  shouldDisableAutoSyncForStatus,
+} from "@/lib/healthConnectState";
 import {
   getHealthConnectStatus,
   logManualWeightAndSync,
@@ -14,6 +18,7 @@ import {
   type HealthConnectStatusSnapshot,
 } from "@/lib/healthConnectSync";
 import { computeWeightTrend, DEFAULT_HEALTH_CONNECT_SYNC_DAYS } from "@/lib/weightSync";
+import { useActivityStore } from "@/store/activityStore";
 import { foodLogActions, getFoodLogStateSnapshot } from "@/store/foodLogStore";
 import { Badge, Button, Card, Heading, Text, TextField, themedStyles, useColors, radius, space } from "@/ui";
 
@@ -96,6 +101,13 @@ export function HealthConnectCard({
   const mountedRef = useRef(true);
   const statusSeqRef = useRef(0);
   const trend = useMemo(() => computeWeightTrend(weightEntries), [weightEntries]);
+  const activity = useActivityStore();
+  const todayKey = toDateKey(new Date());
+  const activityCalibration = useMemo(
+    () => calibrateActivityLevel(activity.entries, todayKey),
+    [activity.entries, todayKey],
+  );
+  const missingPermissionLabels = useMemo(() => getMissingHealthPermissionLabels(status, isIos), [status, isIos]);
 
   const refreshStatus = useCallback(async () => {
     const seq = ++statusSeqRef.current;
@@ -301,7 +313,7 @@ export function HealthConnectCard({
           <Heading level={3}>{platformLabel} (Body Sync)</Heading>
           <Text variant="small" color="textMuted">
             {isNativeHealthSupported
-              ? `Sync body weight, body fat %, and muscle / lean mass from smart scales & ${platformLabel}.`
+              ? `Sync body weight, body composition, daily steps, and active calories from smart scales & ${platformLabel}.`
               : "Native health sync is available on iOS & Android. You can still log your weight manually below to track your 7-day trend."}
           </Text>
         </View>
@@ -388,15 +400,55 @@ export function HealthConnectCard({
                 />
               </View>
 
-              {status.permissions.read && (!status.permissions.readBodyFat || !status.permissions.readLeanBodyMass) ? (
-                <Button
-                  title="Grant Body Fat % & Muscle Permissions"
-                  icon="check"
-                  variant="secondary"
-                  size="sm"
-                  loading={busy}
-                  onPress={() => void handleConnect()}
-                />
+              {status.permissions.read && activityCalibration ? (
+                <View style={st.statsRow}>
+                  <View style={st.statTile}>
+                    <Text variant="caption" color="textMuted">
+                      14D AVG STEPS
+                    </Text>
+                    <Text variant="bodyStrong" color="primary" tabular>
+                      {activityCalibration.steps ? formatKcal(activityCalibration.steps.average) : "—"}
+                    </Text>
+                    <Text variant="caption" color="textSubtle" tabular>
+                      {activityCalibration.steps
+                        ? `${ACTIVITY_LEVEL_META[activityCalibration.steps.level].label} · ${activityCalibration.steps.recordedDays}d`
+                        : "—"}
+                    </Text>
+                  </View>
+                  <View style={st.statTile}>
+                    <Text variant="caption" color="textMuted">
+                      14D ACTIVE BURN
+                    </Text>
+                    <Text variant="bodyStrong" color="fat" tabular>
+                      {activityCalibration.activeKcal
+                        ? `${formatKcal(activityCalibration.activeKcal.average)} kcal`
+                        : "—"}
+                    </Text>
+                    <Text variant="caption" color="textSubtle" tabular>
+                      {activityCalibration.activeKcal
+                        ? `${ACTIVITY_LEVEL_META[activityCalibration.activeKcal.level].label} · ${activityCalibration.activeKcal.recordedDays}d`
+                        : "—"}
+                    </Text>
+                  </View>
+                </View>
+              ) : null}
+
+              {status.permissions.read && missingPermissionLabels.length > 0 ? (
+                <View style={{ gap: space.xs }}>
+                  {!status.permissions.readSteps || !status.permissions.readActiveCalories ? (
+                    <Text variant="caption" color="textMuted">
+                      {`${[!status.permissions.readSteps ? "Steps" : null, !status.permissions.readActiveCalories ? "Active Calories" : null].filter(Boolean).join(" & ")} permission not yet granted — add permissions to show your Activity chart and calibrate Goal Plan.`}
+                    </Text>
+                  ) : null}
+                  <Button
+                    title={`Add Permissions (${missingPermissionLabels.join(", ")})`}
+                    icon="check"
+                    variant="secondary"
+                    size="sm"
+                    loading={busy}
+                    onPress={() => void handleConnect()}
+                  />
+                </View>
               ) : null}
             </>
           ) : status?.moduleAvailable ? (
