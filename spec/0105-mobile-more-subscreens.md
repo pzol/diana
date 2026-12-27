@@ -23,8 +23,18 @@ Related specs: [0204-api-and-mobile-account-deletion.md](./0204-api-and-mobile-a
 
 ### What
 
-- **Move Goal Planner & Daily Macro Targets behind the Dashboard (`Edit` / `Plan`):**
-  - Add a dedicated stack route **`/goal-plan` — Goal Plan & Targets** containing `GoalPlannerCard` (Weight & Calorie Goal Planner) and `TargetsCard` (Daily Macro Targets).
+- **Move a unified Goal Plan & Macro Targets screen behind the Dashboard (`Edit` / `Plan`):**
+  - Add a dedicated stack route **`/goal-plan` — Goal Plan & Macros** that integrates macro targets directly inside the Goal Plan (no separate `Daily Macro Targets` card).
+  - Keeps all existing Goal Planner inputs: `Current Weight`, `Target Weight`, `Use latest weight (Health Connect / Latest log)` chip, `Target Date (YYYY-MM-DD)` with **week horizon presets** (`+4 wks`, `+8 wks`, `+12 wks`, `+16 wks`, `+6 mo`), and `Activity Level` (`Sedentary`, `Light`, `Moderate`, `Active`).
+  - Integrates a **Macro Targets** segmented mode selector directly inside the plan:
+    - **Presets** (existing behavior): `High Protein`, `Balanced`, `Low Carb`, `High Carb` — computed automatically from weight & planned daily calories.
+    - **By %**: user enters `Protein %`, `Fat %`, `Carbs %` (validated to sum to `100%`, with live sum indicator) and grams are derived from the planned daily calories:
+      - `protein = round((kcal × proteinPct / 100) / 4)`
+      - `fat = round((kcal × fatPct / 100) / 9)`
+      - `carbs = max(0, round((kcal - protein × 4 - fat × 9) / 4))`
+      - Worked example (`2 160 kcal` at `35% P / 25% F / 40% C`): `Protein 189g`, `Fat 60g`, `Carbs 216g` (`189×4 + 60×9 + 216×4 = 2 160 kcal`).
+    - **Custom (g)**: direct manual inputs for `Daily Calories (kcal)`, `Protein (g)`, `Fat (g)`, and `Carbs (g)` with the `Macros = X kcal (sync)` shortcut.
+  - A single unified **Planned Daily Goal** summary box and **Apply Goal & Macro Targets** button persists both `goalPlan` (with optional backward-compatible `macroMode` and `macroPercents` on `GoalPlanSchema`) and `targets`.
   - Tapping **Edit** (or **Plan** when no goal plan exists) on the Dashboard's `Calorie & Weight Goal Plan` card pushes `/goal-plan` directly, with a back button returning to the Dashboard.
   - Remove `GoalPlannerCard` and `TargetsCard` from the `More` tab so `More` stays focused on settings and maintenance.
 - **Replace the monolithic `More & Settings` scroll with a compact Settings & Maintenance hub (`/(tabs)/more`)** that fits on one viewport and links to five dedicated stack subscreens, each showing a live status summary and chevron:
