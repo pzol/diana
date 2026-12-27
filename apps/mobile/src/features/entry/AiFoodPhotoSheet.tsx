@@ -6,14 +6,17 @@ import * as ImagePicker from "expo-image-picker";
 import {
   AI_DEFAULT_INITIAL_FREE_CREDITS,
   AI_PHOTO_MAX_NOTE_LENGTH,
+  alcoholGramsToStandardDrinks,
   formatGrams,
   formatKcal,
+  roundMacro,
   toAnalyticsCountBucket,
 } from "@diana/contracts";
 import { track } from "@/features/analytics";
 import { AiFoodClientError, recognizeFoodPhoto } from "@/lib/aiFoodClient";
 import { getSyncApiUrl } from "@/lib/runtimeInfo";
 import type { StagedMealItem } from "@/store/foodLogEngine";
+import { useFoodLog } from "@/store/foodLogStore";
 import {
   Badge,
   Button,
@@ -201,6 +204,8 @@ function AiFoodPhotoSheetContent({
 }: AiFoodPhotoSheetProps) {
   const st = useSt();
   const c = useColors();
+  const { state: foodLogState } = useFoodLog();
+  const { showAlcohol, standardDrinkGrams } = foodLogState;
   const cameraRef = useRef<ComponentRef<typeof CameraView>>(null);
   const [permission, requestPermission] = useCameraPermissions();
   const [torch, setTorch] = useState(false);
@@ -691,6 +696,12 @@ function AiFoodPhotoSheetContent({
               {(reviewSummary.macros.fiber ?? 0) > 0 ? (
                 <Badge label={`Fiber ${formatGrams(reviewSummary.macros.fiber ?? 0)}g`} tone="fiber" />
               ) : null}
+              {showAlcohol && (reviewSummary.macros.alcohol ?? 0) > 0 ? (
+                <Badge
+                  label={`Alcohol ${roundMacro(reviewSummary.macros.alcohol ?? 0)}g · ${alcoholGramsToStandardDrinks(reviewSummary.macros.alcohol ?? 0, standardDrinkGrams)} drinks`}
+                  tone="alcohol"
+                />
+              ) : null}
             </View>
           </Card>
 
@@ -728,11 +739,15 @@ function AiFoodPhotoSheetContent({
                       {formatKcal(macros.kcal)} kcal · P {formatGrams(macros.protein)}g · F {formatGrams(macros.fat)}g ·
                       C {formatGrams(macros.carbs)}g
                       {(macros.fiber ?? 0) > 0 ? ` · Fi ${formatGrams(macros.fiber ?? 0)}g` : ""}
+                      {showAlcohol && (macros.alcohol ?? 0) > 0 ? ` · Alc ${roundMacro(macros.alcohol ?? 0)}g` : ""}
                     </Text>
                     <Text variant="caption" color="textSubtle" tabular>
                       Per 100g: {formatKcal(item.per100g.kcal)} kcal · P {formatGrams(item.per100g.protein)}g · F{" "}
                       {formatGrams(item.per100g.fat)}g · C {formatGrams(item.per100g.carbs)}g
                       {(item.per100g.fiber ?? 0) > 0 ? ` · Fi ${formatGrams(item.per100g.fiber ?? 0)}g` : ""}
+                      {showAlcohol && (item.per100g.alcohol ?? 0) > 0
+                        ? ` · Alc ${roundMacro(item.per100g.alcohol ?? 0)}g`
+                        : ""}
                     </Text>
                   </View>
                   {showWarningBadge ? (
@@ -777,6 +792,18 @@ function AiFoodPhotoSheetContent({
                     keyboardType="decimal-pad"
                     style={{ flex: 1 }}
                   />
+                  {showAlcohol ? (
+                    <TextField
+                      label="Alcohol (g)"
+                      value={item.alcoholText}
+                      placeholder="—"
+                      onChangeText={(next) =>
+                        transformReviewItem(item.id, (cur) => updateEditableItemMacro(cur, "alcohol", next))
+                      }
+                      keyboardType="decimal-pad"
+                      style={{ flex: 1 }}
+                    />
+                  ) : null}
                 </View>
 
                 <View style={st.itemMacroEditRow}>

@@ -41,6 +41,7 @@ import {
   space,
 } from "@/ui";
 import { ActivityCard } from "./ActivityCard";
+import { AlcoholTrendCard } from "./AlcoholTrendCard";
 import { CalorieEmaChart } from "./CalorieEmaChart";
 import { DynamicTdeeCard } from "./DynamicTdeeCard";
 import { computeGoalPlanProgress, type GoalPlanProgressTone } from "./goalPlanProgress";
@@ -612,8 +613,19 @@ export function DashboardScreen() {
           targets={state.targets}
           endDateKey={todayKey}
           dayFlags={state.dayFlags}
+          showAlcohol={state.showAlcohol}
           onSelectDate={openFoodLogFor}
         />
+
+        {state.showAlcohol ? (
+          <AlcoholTrendCard
+            entries={state.entries}
+            endDateKey={todayKey}
+            dayFlags={state.dayFlags}
+            standardDrinkGrams={state.standardDrinkGrams}
+            onSelectDate={openFoodLogFor}
+          />
+        ) : null}
       </ScrollView>
 
       <MacroGapSheet visible={macroGapOpen} date={todayKey} onClose={() => setMacroGapOpen(false)} />
@@ -638,6 +650,8 @@ export function DashboardScreen() {
           dayFlags={state.dayFlags}
           weightEntries={state.weightEntries}
           activityEntries={activity.entries}
+          showAlcohol={state.showAlcohol}
+          standardDrinkGrams={state.standardDrinkGrams}
         />
       ) : null}
 

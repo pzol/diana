@@ -1,4 +1,4 @@
-import { roundKcal, roundMacro, roundSalt } from "./nutrition";
+import { abvToAlcoholGramsPer100ml, roundKcal, roundMacro, roundSalt } from "./nutrition";
 import { normalizePolish } from "./polishText";
 import type { FoodItem, ServingOption } from "./schemas";
 
@@ -24,6 +24,7 @@ export type OffNutriments = {
   "saturated-fat_100g"?: unknown;
   "salt_100g"?: unknown;
   "sodium_100g"?: unknown;
+  "alcohol_100g"?: unknown;
 };
 
 export type OffProduct = {
@@ -375,6 +376,8 @@ export function mapOffProductToFoodItem(product: OffProduct, region: OffRegion =
   const saltDirect = toNonNegativeNumber(nutriments["salt_100g"]);
   const sodium = toNonNegativeNumber(nutriments["sodium_100g"]);
   const salt = saltDirect !== null ? saltDirect : sodium !== null ? sodium * 2.5 : null;
+  const alcoholRaw = toNonNegativeNumber(nutriments["alcohol_100g"]);
+  const alcohol = alcoholRaw !== null && alcoholRaw <= 100 ? abvToAlcoholGramsPer100ml(alcoholRaw) : null;
   const code = typeof product.code === "string" && product.code.trim() ? product.code.trim() : undefined;
   const brand = extractOffBrandOrStore(product.brands, product.stores, rawName);
 
@@ -404,6 +407,7 @@ export function mapOffProductToFoodItem(product: OffProduct, region: OffRegion =
       ...(sugars !== null ? { sugars: roundMacro(sugars) } : {}),
       ...(saturatedFat !== null ? { saturatedFat: roundMacro(saturatedFat) } : {}),
       ...(salt !== null ? { salt: roundSalt(salt) } : {}),
+      ...(alcohol !== null ? { alcohol } : {}),
     },
     servings,
     defaultServingId: servingQty ? servingId : "g",

@@ -15,6 +15,7 @@ const CuratedMacrosSchema = z
     sugars: z.number().finite().min(0).max(100).optional(),
     saturatedFat: z.number().finite().min(0).max(100).optional(),
     salt: z.number().finite().min(0).max(100).optional(),
+    alcohol: z.number().finite().min(0).max(100).optional(),
   })
   .strict();
 

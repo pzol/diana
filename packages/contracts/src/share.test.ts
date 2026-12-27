@@ -46,4 +46,52 @@ describe("share contracts", () => {
     );
     assert.equal(CreateShareRequestSchema.safeParse({ ...validPayload, items: [] }).success, false);
   });
+
+  it("round-trips optional alcohol for both 0 and positive values and rejects invalid values", () => {
+    const baseItem = {
+      foodId: "pl-piwo-jasne",
+      name: "Piwo jasne pełne (5%)",
+      source: "polish-staples" as const,
+      servingId: "butelka",
+      servingLabel: "butelka / puszka (500 ml)",
+      servingGrams: 500,
+      amount: 1,
+      totalGrams: 500,
+      kcal: 215,
+      protein: 2.5,
+      fat: 0,
+      carbs: 18,
+    };
+
+    const zeroAlcohol = CreateShareRequestSchema.parse({
+      title: "Zero Beer",
+      typicalHour: 19,
+      items: [{ ...baseItem, alcohol: 0 }],
+    });
+    assert.equal(zeroAlcohol.items[0]?.alcohol, 0);
+
+    const positiveAlcohol = CreateShareRequestSchema.parse({
+      title: "Evening Beer",
+      typicalHour: 20,
+      items: [{ ...baseItem, alcohol: 19.5 }],
+    });
+    assert.equal(positiveAlcohol.items[0]?.alcohol, 19.5);
+
+    assert.equal(
+      CreateShareRequestSchema.safeParse({
+        title: "Negative Alcohol",
+        typicalHour: 20,
+        items: [{ ...baseItem, alcohol: -1 }],
+      }).success,
+      false,
+    );
+    assert.equal(
+      CreateShareRequestSchema.safeParse({
+        title: "Excessive Alcohol",
+        typicalHour: 20,
+        items: [{ ...baseItem, alcohol: 5_001 }],
+      }).success,
+      false,
+    );
+  });
 });

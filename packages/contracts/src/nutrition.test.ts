@@ -2,6 +2,10 @@ import assert from "node:assert/strict";
 import { describe, test } from "node:test";
 import fc from "fast-check";
 import {
+  ALCOHOL_KCAL_PER_GRAM,
+  DEFAULT_STANDARD_DRINK_GRAMS,
+  abvToAlcoholGramsPer100ml,
+  alcoholGramsToStandardDrinks,
   calorieAdherence,
   ceilMacro,
   computeEntryNutrition,
@@ -17,6 +21,7 @@ import {
   shiftDateKey,
   sumMacros,
 } from "./nutrition";
+import { StandardDrinkGramsSchema } from "./schemas";
 
 describe("nutrition arithmetic", () => {
   test("computes per-gram nutrition accurately", () => {
@@ -117,8 +122,56 @@ describe("nutrition arithmetic", () => {
     assert.equal("salt" in noneDefined, false);
   });
 
-  test("derives calories from P/F/C with 4/9/4 rule", () => {
+  test("derives calories from P/F/C with 4/9/4 rule and optional alcohol at 7 kcal/g", () => {
+    assert.equal(ALCOHOL_KCAL_PER_GRAM, 7);
     assert.equal(kcalFromMacros(160, 70, 230), 2190);
+    assert.equal(kcalFromMacros(0.4, 0, 3.5, 3.4), 39);
+    assert.equal(kcalFromMacros(0, 0, 0, 10), 70);
+    assert.equal(kcalFromMacros(10, 0, 0, -5), 40);
+  });
+
+  test("converts alcohol grams to standard drinks and ABV % to g/100ml", () => {
+    assert.equal(DEFAULT_STANDARD_DRINK_GRAMS, 10);
+    assert.equal(StandardDrinkGramsSchema.safeParse(8).success, true);
+    assert.equal(StandardDrinkGramsSchema.safeParse(10).success, true);
+    assert.equal(StandardDrinkGramsSchema.safeParse(14).success, true);
+    assert.equal(StandardDrinkGramsSchema.safeParse(12).success, false);
+
+    assert.equal(alcoholGramsToStandardDrinks(14.3), 1.4);
+    assert.equal(alcoholGramsToStandardDrinks(15.5), 1.6);
+    assert.equal(alcoholGramsToStandardDrinks(14, 14), 1);
+    assert.equal(alcoholGramsToStandardDrinks(14, 8), 1.8);
+    assert.equal(alcoholGramsToStandardDrinks(0), 0);
+    assert.equal(alcoholGramsToStandardDrinks(-5), 0);
+    assert.equal(alcoholGramsToStandardDrinks(Number.NaN), 0);
+    assert.equal(alcoholGramsToStandardDrinks(10, 0), 0);
+
+    assert.equal(abvToAlcoholGramsPer100ml(4.3), 3.4);
+    assert.equal(abvToAlcoholGramsPer100ml(5), 3.9);
+    assert.equal(abvToAlcoholGramsPer100ml(40), 31.6);
+    assert.equal(abvToAlcoholGramsPer100ml(120), 78.9);
+    assert.equal(abvToAlcoholGramsPer100ml(0), 0);
+    assert.equal(abvToAlcoholGramsPer100ml(-4), 0);
+    assert.equal(abvToAlcoholGramsPer100ml(Number.NaN), 0);
+  });
+
+  test("scales, picks, and sums optional alcohol cleanly", () => {
+    const paleAle = computeEntryNutrition({ kcal: 42, protein: 0.4, fat: 0, carbs: 3.5, alcohol: 3.4 }, 420);
+    assert.equal(paleAle.kcal, 176);
+    assert.equal(paleAle.alcohol, 14.3);
+
+    const picked = pickExtendedNutrients({ alcohol: 3.4 });
+    assert.deepEqual(picked, { alcohol: 3.4 });
+
+    const summed = sumMacros([
+      { kcal: 176, protein: 1.7, fat: 0, carbs: 14.7, alcohol: 14.3 },
+      { kcal: 300, protein: 25, fat: 10, carbs: 25 },
+      { kcal: 128, protein: 0.2, fat: 0, carbs: 3.9, alcohol: 15.5 },
+    ]);
+    assert.equal(summed.alcohol, 29.8);
+
+    const noAlcohol = sumMacros([{ kcal: 300, protein: 25, fat: 10, carbs: 25 }]);
+    assert.equal("alcohol" in noAlcohol, false);
   });
 
   test("formats hours and kcal cleanly", () => {

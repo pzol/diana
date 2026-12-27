@@ -152,8 +152,15 @@ describe("aiGateway", () => {
     };
     const promptText = requestBody.contents[0]?.parts[0]?.text ?? "";
     expect(promptText).toContain("fiber");
+    expect(promptText).toContain("alcohol");
+    expect(promptText).toContain("7*A");
     expect(
       requestBody.generationConfig.responseSchema.properties.items.items.properties.per100g.properties.fiber,
+    ).toEqual({
+      type: "NUMBER",
+    });
+    expect(
+      requestBody.generationConfig.responseSchema.properties.items.items.properties.per100g.properties.alcohol,
     ).toEqual({
       type: "NUMBER",
     });
@@ -404,6 +411,61 @@ describe("aiGateway", () => {
     expect(result.items[1]?.per100g.fiber).toBe(0);
     expect(result.items[2]?.per100g.fiber).toBeUndefined();
     expect("fiber" in (result.items[2]?.per100g ?? {})).toBe(false);
+  });
+
+  it("preserves per100g.alcohol for alcoholic drinks without false Atwater warnings", async () => {
+    const mockFetch: typeof fetch = vi.fn(
+      async () =>
+        new Response(
+          JSON.stringify({
+            candidates: [
+              {
+                content: {
+                  parts: [
+                    {
+                      text: JSON.stringify({
+                        mealTitle: "Hazy Pale Ale",
+                        confidence: "high",
+                        warnings: [],
+                        items: [
+                          {
+                            name: "Greene King Hazy Day Pale Ale",
+                            estimatedGrams: 420,
+                            per100g: { kcal: 42, protein: 0.4, fat: 0, carbs: 3.5, alcohol: 3.39 },
+                            confidence: "high",
+                          },
+                          {
+                            name: "Sparkling water",
+                            estimatedGrams: 250,
+                            per100g: { kcal: 0, protein: 0, fat: 0, carbs: 0 },
+                            confidence: "high",
+                          },
+                        ],
+                      }),
+                    },
+                  ],
+                },
+              },
+            ],
+            usageMetadata: {
+              promptTokenCount: 500,
+              candidatesTokenCount: 150,
+            },
+          }),
+          { status: 200, headers: { "Content-Type": "application/json" } },
+        ),
+    );
+
+    const result = await recognizeFoodWithGemini(
+      { imageBase64: SAMPLE_IMAGE_BASE64, mimeType: "image/jpeg", locale: "en" },
+      { fetchImpl: mockFetch },
+    );
+
+    expect(result.items).toHaveLength(2);
+    expect(result.items[0]?.per100g.alcohol).toBe(3.4);
+    expect(result.items[0]?.atwaterWarning).toBeUndefined();
+    expect(result.items[1]?.per100g.alcohol).toBeUndefined();
+    expect("alcohol" in (result.items[1]?.per100g ?? {})).toBe(false);
   });
 
   it("maps mid-body timeout during response.json() to 504 AI_TIMEOUT", async () => {

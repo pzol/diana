@@ -92,6 +92,38 @@ describe("curatedFoods contracts", () => {
       }).success,
       false,
     );
+    assert.equal(
+      CuratedFoodUpsertInputSchema.safeParse({
+        id: "bad-alcohol-neg",
+        name: "Test",
+        per100g: { kcal: 42, protein: 0.4, fat: 0, carbs: 3.5, alcohol: -0.1 },
+      }).success,
+      false,
+    );
+    assert.equal(
+      CuratedFoodUpsertInputSchema.safeParse({
+        id: "bad-alcohol-high",
+        name: "Test",
+        per100g: { kcal: 700, protein: 0, fat: 0, carbs: 0, alcohol: 101 },
+      }).success,
+      false,
+    );
+  });
+
+  test("preserves bounded per100g.alcohol on normalized curated food items", () => {
+    const beer = normalizeCuratedFoodItem({
+      id: "diana-pale-ale",
+      name: "Pale Ale (4,3%)",
+      per100g: { kcal: 42, protein: 0.4, fat: 0, carbs: 3.5, alcohol: 3.4 },
+    });
+    assert.equal(beer.per100g.alcohol, 3.4);
+
+    const zeroBeer = normalizeCuratedFoodItem({
+      id: "diana-zero-beer",
+      name: "Piwo 0%",
+      per100g: { kcal: 24, protein: 0.3, fat: 0, carbs: 5.5, alcohol: 0 },
+    });
+    assert.equal(zeroBeer.per100g.alcohol, 0);
   });
 
   test("mergeCuratedWithStaples puts curated first and overrides matching staple IDs", () => {

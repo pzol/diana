@@ -332,4 +332,25 @@ describe("historicFoods", () => {
     assert.equal(regularRecord?.food.aiRecognized, undefined);
     assert.equal("aiRecognized" in (regularRecord?.food ?? {}), false);
   });
+
+  test("backfills missing extended nutrients (including alcohol) on legacy staple recents", () => {
+    const beerStaple = POLISH_FOOD_STAPLES.find((s) => s.per100g.alcohol !== undefined && s.per100g.alcohol > 0);
+    assert.ok(beerStaple, "expected at least one alcoholic staple in POLISH_FOOD_STAPLES");
+
+    const { alcohol: _omitted, ...legacyPer100g } = beerStaple.per100g;
+    void _omitted;
+    const legacyRecent: RecentFood = {
+      food: { ...beerStaple, per100g: legacyPer100g },
+      lastServingId: beerStaple.defaultServingId,
+      lastAmount: beerStaple.defaultAmount,
+      lastUsedAt: "2026-12-26T20:00:00.000Z",
+      useCount: 4,
+    };
+
+    const catalog = buildLoggedFoodCatalog([legacyRecent], []);
+    assert.equal(catalog.length, 1);
+    assert.equal(catalog[0]?.food.per100g.alcohol, beerStaple.per100g.alcohol);
+    // Does not mutate the original recent food object
+    assert.equal(legacyRecent.food.per100g.alcohol, undefined);
+  });
 });

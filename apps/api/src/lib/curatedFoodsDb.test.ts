@@ -256,4 +256,49 @@ describe("curatedFoodsDb", () => {
       warnSpy.mockRestore();
     }
   });
+
+  it("migrates legacy curated_foods tables without alcohol_100g and round-trips alcohol", async () => {
+    // Simulate a pre-existing table created before alcohol_100g was added.
+    await client.execute(`CREATE TABLE curated_foods (
+      id TEXT PRIMARY KEY,
+      name TEXT NOT NULL,
+      brand TEXT,
+      category TEXT,
+      barcode TEXT,
+      aliases_json TEXT NOT NULL DEFAULT '[]',
+      kcal_100g REAL NOT NULL,
+      protein_100g REAL NOT NULL,
+      fat_100g REAL NOT NULL,
+      carbs_100g REAL NOT NULL,
+      fiber_100g REAL,
+      sugars_100g REAL,
+      saturated_fat_100g REAL,
+      salt_100g REAL,
+      servings_json TEXT NOT NULL,
+      default_serving_id TEXT NOT NULL,
+      default_amount REAL NOT NULL,
+      search_text TEXT NOT NULL,
+      archived INTEGER NOT NULL DEFAULT 0,
+      updated_at TEXT NOT NULL
+    )`);
+
+    const saved = await upsertCuratedFood(
+      client,
+      {
+        id: "diana-hazy-pale-ale",
+        name: "Hazy Day Pale Ale",
+        brand: "Greene King",
+        per100g: { kcal: 42, protein: 0.4, fat: 0, carbs: 3.5, alcohol: 3.39 },
+        servings: [{ id: "pint", label: "pint (568 ml)", grams: 568 }],
+        defaultServingId: "pint",
+        defaultAmount: 1,
+      },
+      "2026-12-27T12:00:00.000Z",
+    );
+
+    expect(saved.item.per100g.alcohol).toBe(3.39);
+    const active = await listCuratedFoods(client);
+    expect(active).toHaveLength(1);
+    expect(active[0]?.item.per100g.alcohol).toBe(3.4);
+  });
 });

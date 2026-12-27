@@ -31,6 +31,7 @@ function checkPalette(name: string, p: Palette) {
   assert.ok(contrast(p.success, p.successBg) >= 4.5, `${name}: success contrast too low`);
   assert.ok(contrast(p.warning, p.warningBg) >= 4.5, `${name}: warning contrast too low`);
   assert.ok(contrast(p.danger, p.dangerBg) >= 4.5, `${name}: danger contrast too low`);
+  assert.ok(contrast(p.alcohol, p.alcoholSoft) >= 4.5, `${name}: alcohol contrast too low`);
 }
 
 describe("UI tokens contrast & scheme resolution", () => {

@@ -1,7 +1,7 @@
 ---
 id: 0118-mobile-alcohol-tracking
 title: First-class alcohol tracking across AI photo capture, food log, dashboard, databases, CSV, and MCP
-status: spec
+status: built
 created: 2026-12-27
 updated: 2026-12-27
 owner: pzol
@@ -79,8 +79,8 @@ Track **grams of pure alcohol (ethanol, `g`)** as an optional first-class nutrie
   - Extend `DailyTrendPoint` with `alcohol: number` and `DailyTrendSummary` with `avgAlcohol`, `totalAlcohol`, and `alcoholDays` (days with `alcohol > 0`).
   - Keep `computeMacroCompliance` PFC overall gram compliance semantics (`spec/0103`, `spec/0104`) untouched; alcohol is reported alongside, never penalizing P/F/C targets.
 - **Dedicated Alcohol Graph Below Macros (`DashboardScreen`, `AlcoholTrendCard`):**
-  - Render a dedicated **Alcohol** trend graph card directly **below** `WeeklyMacrosChart` (Macro Compliance) on `DashboardScreen`, sharing the selected window (`7d` / `30d` / `90d`).
-  - Displays a daily bar chart of pure alcohol (g) with day tap-to-inspect (`g`, standard drinks, ethanol kcal), plus summary pills for window total (`Xg · Y drinks`), daily average, and alcohol-free days:
+  - Render a dedicated **Alcohol** trend graph card directly **below** `WeeklyMacrosChart` (Macro Compliance) on `DashboardScreen`, with its own `7d` / `30d` / `90d` window selector.
+  - Displays a daily bar chart of pure alcohol (g) with day tap-to-inspect (`g`, standard drinks, ethanol kcal, or `"No entries"` on unlogged days), plus summary pills for window total (`Xg · Y drinks`), alcohol-free days out of logged days, and daily average:
     ```text
     Alcohol                                     7d · 30d · 90d
     Total: 34.0 g (3.4 drinks) · 5 alcohol-free days · Avg 4.9 g/d
@@ -99,7 +99,7 @@ Track **grams of pure alcohol (ethanol, `g`)** as an optional first-class nutrie
 #### 5. New Preferences Subscreen — Disable Alcohol Display (`apps/mobile`)
 
 - Add a new **`/settings/preferences` — Preferences** stack subscreen linked under the `PREFERENCES` section of `More & Settings` (`MoreHubScreen.tsx`), with a live status summary (e.g. `Alcohol display on` / `Alcohol display off`).
-- Provide a **`Show alcohol`** toggle (enabled by default, persisted in local preferences):
+- Provide a **`Show alcohol`** toggle (enabled by default, persisted and synced) and a **Standard drink size** selector (`10 g` EU/PL/WHO default, `14 g` US, `8 g` UK):
   - When **disabled**, hides all alcohol UI across the app: the Alcohol graph card below Macros on `DashboardScreen`, the Alcohol segment/inspector metric in `WeeklyMacrosChart`, the Alcohol strip/compact pill in `MacroSummaryCard` and `TimelineScreen`, the Alcohol line in `WeeklyReviewSheet`, and Alcohol inputs/summaries in `AiFoodPhotoSheet`, `EntryEditSheet`, `AddFoodSheet`, `BarcodeScannerSheet`, and custom food forms.
   - Preserves stored alcohol values in entries/sync/CSV and keeps `7 kcal/g` Atwater validation active so alcoholic beverages never regress to false `"Check macros"` warnings.
 
@@ -124,12 +124,58 @@ Track **grams of pure alcohol (ethanol, `g`)** as an optional first-class nutrie
 
 ## Requirements
 
-_To be written in Stage 2 (`build`)._
+- **Contracts, Nutrition Math & Atwater Check:**
+  - `MacrosSchema`, `FoodEntrySchema`, and `SavedMealItemSchema` accept optional `alcohol` (`>= 0`, grams of pure ethanol); existing persisted/synced records without `alcohol` remain valid.
+  - `EXTENDED_NUTRIENT_KEYS`, `pickExtendedNutrients`, `scaleExtendedNutrients`, and `sumMacros` propagate `alcohol` rounded via `roundMacro` (0.1 g).
+  - `ALCOHOL_KCAL_PER_GRAM = 7`, `DEFAULT_STANDARD_DRINK_GRAMS = 10`, `StandardDrinkGramsSchema` (`8 | 10 | 14`), `alcoholGramsToStandardDrinks(grams, drinkGrams = 10)`, and `abvToAlcoholGramsPer100ml(abvPercent)` are exported from `@diana/contracts`.
+  - `computeAtwaterWarning` and `kcalFromMacros(protein, fat, carbs, alcohol?)` account for ethanol at `7 kcal/g`, eliminating false `"Check macros"` warnings on alcoholic drinks.
+  - `DailyTrendPoint` includes `alcohol: number`, `DailyTrendSummary` includes `avgAlcohol`, `totalAlcohol`, and `alcoholDays`, and `WeeklyReviewSummary` includes `totalAlcohol` and `alcoholDays` without altering `0103`/`0104` PFC gram compliance.
+  - `POLISH_FOOD_STAPLES` includes curated common alcoholic beverages with accurate `per100g.alcohol`, `kcal`, `carbs`, and realistic serving sizes.
+  - `MACROFACTOR_CSV_HEADERS` exports optional `"Alcohol (g)"` and `parseMacroFactorCsv` imports it optionally while staying 100% backward-compatible with older CSVs.
+  - `mapOffProductToFoodItem` parses `nutriments["alcohol_100g"]` (converting `% vol` to grams/100 g via `abvToAlcoholGramsPer100ml`).
+- **API — AI Food Photo, SQLite Food DB & MCP:**
+  - `apps/api/src/lib/aiGateway.ts` requests `alcohol` (g/100 g) in `FOOD_RECOGNITION_RESPONSE_SCHEMA` and `buildNutritionPrompt`; `normalizeAiRecognizedItems` clamps/rounds `per100g.alcohol` (`0..100`) and evaluates Atwater consistency with `7 * alcohol`.
+  - `apps/api/src/lib/sqliteFoods.ts` reads optional `alcohol_100g` (with `NULL AS alcohol_100g` fallback on older SQLite files) and maps it to `per100g.alcohol`.
+  - `apps/api/scripts/import-off-sqlite.py` and `apps/api/scripts/export-web-sqlite.mjs` support `alcohol_100g` (importing OFF `alcohol_100g` converted to g/100 g).
+  - `apps/api/src/lib/mcpServer.ts` surfaces `alcohol` (and `standardDrinks`) on `get_day_summary` totals and preserves `alcohol` on `get_food_log` entries.
+- **Mobile Core, Persistence & New Preferences Subscreen:**
+  - `apps/mobile/src/ui/tokens.ts` and `Badge.tsx` add `alcohol` / `alcoholSoft` theme tokens and `tone="alcohol"`.
+  - `foodLogEngine.ts`, `foodLogStore.ts`, and `foodLogSqliteCore.ts` persist `FoodEntry.alcohol` (`alcohol REAL` column migration), `showAlcohol` (default `true`), and `standardDrinkGrams` (`10 | 14 | 8`, default `10`) across native SQLite and web storage.
+  - A new `/settings/preferences` subscreen linked under `PREFERENCES` in `MoreHubScreen.tsx` lets the user toggle **`Show alcohol`** and choose the standard drink size (`10 g` EU/PL/WHO, `14 g` US, `8 g` UK).
+  - When `showAlcohol` is `false`, all alcohol UI surfaces hide across the app while stored data and `7 kcal/g` Atwater checks remain active.
+- **Food Log, Individual Food Views, Entry Edit & AI Food Photo:**
+  - `MacroSummaryCard` displays a dynamic violet alcohol strip (`Alcohol X g · Y drinks · Z kcal`) in expanded mode and `Alc Xg` in compact mode only when `showAlcohol && alcohol > 0`.
+  - `TimelineScreen` surfaces compact `Alc Xg` on meal/entry summaries when `showAlcohol && alcohol > 0`.
+  - `EntryEditSheet`, `AddFoodSheet`, `BarcodeScannerSheet`, and custom food creation/editing display live-scaled alcohol (when `showAlcohol` is enabled) and allow editing `Alcohol (g)` on entries and custom foods.
+  - `AiFoodPhotoSheet` and `aiFoodHelpers` display, allow editing, and propagate `alcohol` into staged meal items and logged entries (respecting `showAlcohol` for display while always preserving normalized alcohol in data/Atwater math).
+- **Dashboard Alcohol Graph, Stacked Energy Split & Weekly Review:**
+  - `WeeklyMacrosChart` adds a 4th `Alcohol` (`7 kcal/g`) segment in `Stacked` mode and shows Alcohol in the day inspector when `showAlcohol && alcohol > 0`.
+  - A dedicated `AlcoholTrendCard` graph renders directly below `WeeklyMacrosChart` on `DashboardScreen` when `showAlcohol` is enabled, supporting `7d` / `30d` / `90d` windows, tap-to-inspect daily bars, total grams + standard drinks, alcohol-free days, and daily average.
+  - `WeeklyReviewSheet` shows a weekly alcohol stat when `showAlcohol && totalAlcohol > 0`.
 
 ## Implementation plan
 
-_To be written in Stage 2 (`build`)._
+- [x] **Slice 1 — Contracts: alcohol schema, 7 kcal/g Atwater math, analytics, OFF mapping, CSV & Polish drink staples**
+  - **Files:** `packages/contracts/src/schemas.ts`, `packages/contracts/src/nutrition.ts`, `packages/contracts/src/nutriScore.ts`, `packages/contracts/src/share.ts`, `packages/contracts/src/curatedFoods.ts`, `packages/contracts/src/aiFoodRecognition.ts`, `packages/contracts/src/analytics.ts`, `packages/contracts/src/weeklyReview.ts`, `packages/contracts/src/offSearch.ts`, `packages/contracts/src/macroFactorCsv.ts`, `packages/contracts/src/polishFoods.ts`, `packages/contracts/src/index.ts`, and corresponding `*.test.ts` files.
+  - **Interfaces:** `Macros.alcohol`, `FoodEntry.alcohol`, `SavedMealItem.alcohol`, `SharedMealItemSchema.alcohol`, `CuratedMacrosSchema.alcohol`, `LABEL_EXTENDED_NUTRIENT_KEYS`, `StandardDrinkGrams`, `ALCOHOL_KCAL_PER_GRAM`, `DEFAULT_STANDARD_DRINK_GRAMS`, `alcoholGramsToStandardDrinks`, `abvToAlcoholGramsPer100ml`, `kcalFromMacros`, `computeAtwaterWarning`, `DailyTrendPoint.alcohol`, `DailyTrendSummary.totalAlcohol/avgAlcohol/alcoholDays/alcoholFreeDays`, `WeeklyReviewSummary.totalAlcohol/alcoholDays`, `MACROFACTOR_CSV_HEADERS` (`Alcohol (g)`).
+- [x] **Slice 2 — API: Gemini alcohol estimation, SQLite/OFF scripts, curated foods, backfill & MCP summary**
+  - **Files:** `apps/api/src/lib/aiGateway.ts`, `apps/api/src/lib/aiGateway.test.ts`, `apps/api/src/lib/sqliteFoods.ts`, `apps/api/src/lib/sqliteFoods.test.ts`, `apps/api/src/lib/curatedFoodsDb.ts`, `apps/api/src/lib/curatedFoodsDb.test.ts`, `apps/api/src/lib/nutrientBackfill.ts`, `apps/api/src/lib/nutrientBackfill.test.ts`, `apps/api/src/lib/mcpServer.ts`, `apps/api/src/lib/mcpServer.test.ts`, `apps/api/scripts/import-off-sqlite.py`, `scripts/export-web-sqlite.mjs`.
+  - **Interfaces:** `FOOD_RECOGNITION_RESPONSE_SCHEMA` (`per100g.alcohol`), `buildNutritionPrompt`, `SqliteFoodRow.alcohol_100g`, `curated_foods.alcohol_100g`, local alcohol backfill, MCP `get_day_summary` `alcohol`/`standardDrinks`/`standardDrinkGrams`.
+- [x] **Slice 3 — Mobile core: theme tokens, SQLite/store/sync persistence & `/settings/preferences` subscreen**
+  - **Files:** `apps/mobile/src/ui/tokens.ts`, `apps/mobile/src/ui/Badge.tsx`, `apps/mobile/src/store/foodLogEngine.ts`, `apps/mobile/src/store/foodLogEngine.test.ts`, `apps/mobile/src/store/foodLogStore.ts`, `apps/mobile/src/store/foodLogSqliteCore.ts`, `apps/mobile/src/store/foodLogSqliteCore.test.ts`, `apps/mobile/src/lib/sync/syncDiff.ts`, `apps/mobile/src/lib/sync/syncPull.ts`, `apps/mobile/src/lib/mealShare.ts`, `apps/mobile/src/lib/historicFoods.ts`, `apps/mobile/src/features/settings/PreferencesSettingsCard.tsx`, `apps/mobile/src/features/settings/MoreHubScreen.tsx`, `apps/mobile/src/app/settings/preferences.tsx`, `apps/mobile/src/app/_layout.tsx`, `apps/mobile/src/lib/localSqliteFoods.ts`.
+  - **Interfaces:** `Palette.alcohol` / `Palette.alcoholSoft`, `Badge tone="alcohol"`, `FoodLogState.showAlcohol` / `standardDrinkGrams`, `EntryUpdatePatch.alcohol`, `foodLogActions.setShowAlcohol` / `setStandardDrinkGrams`, `/settings/preferences` route.
+- [x] **Slice 4 — Mobile Food Log, Individual Food Views, Entry Edit & AI Food Photo**
+  - **Files:** `apps/mobile/src/features/shared/extendedNutrientsHelpers.ts`, `apps/mobile/src/features/shared/extendedNutrientsHelpers.test.ts`, `apps/mobile/src/features/timeline/MacroSummaryCard.tsx`, `apps/mobile/src/features/timeline/TimelineScreen.tsx`, `apps/mobile/src/features/timeline/EntryEditSheet.tsx`, `apps/mobile/src/features/entry/AddFoodSheet.tsx`, `apps/mobile/src/features/entry/BarcodeScannerSheet.tsx`, `apps/mobile/src/features/entry/aiFoodHelpers.ts`, `apps/mobile/src/features/entry/aiFoodHelpers.test.ts`, `apps/mobile/src/features/entry/AiFoodPhotoSheet.tsx`.
+  - **Interfaces:** `formatExtendedNutrientsSummary` (`alcohol`, `showAlcohol`), `MacroSummaryCard` dynamic alcohol strip, `EntryEditSheet` alcohol input, `EditableAiFoodItem.per100g.alcohol` & `updateEditableItemMacro("alcohol")`.
+- [x] **Slice 5 — Mobile Dashboard Alcohol Graph, Stacked Energy Split & Weekly Review**
+  - **Files:** `apps/mobile/src/features/dashboard/weeklyMacrosMath.ts`, `apps/mobile/src/features/dashboard/weeklyMacrosMath.test.ts`, `apps/mobile/src/features/dashboard/WeeklyMacrosChart.tsx`, `apps/mobile/src/features/dashboard/AlcoholTrendCard.tsx`, `apps/mobile/src/features/dashboard/DashboardScreen.tsx`, `apps/mobile/src/features/dashboard/WeeklyReviewSheet.tsx`.
+  - **Interfaces:** `EnergySplit.alcoholPct` / `alcoholKcal`, `topRoundedRectPath`, `AlcoholTrendCard` (below `WeeklyMacrosChart`, `7d/30d/90d`, interactive day inspector), `WeeklyReviewSheet` alcohol summary.
 
 ## Shipped
 
-_To be filled in Stage 4 (`built`)._
+- Added optional `alcohol` (g of pure ethanol, `7 kcal/g`) across `MacrosSchema`, `FoodEntrySchema`, `SavedMealItemSchema`, `SharedMealItemSchema`, `CuratedMacrosSchema`, `EXTENDED_NUTRIENT_KEYS`, `sumMacros`, `kcalFromMacros`, and `computeAtwaterWarning` in `@diana/contracts`, plus `StandardDrinkGramsSchema` (`8 | 10 | 14`), `alcoholGramsToStandardDrinks`, `abvToAlcoholGramsPer100ml`, and shared `LABEL_EXTENDED_NUTRIENT_KEYS`.
+- Extended `computeDailySeriesWithEma` (`alcohol`, `totalAlcohol`, `avgAlcohol`, `alcoholDays`, `alcoholFreeDays` consistently over logged days) and `buildWeeklyReviewSummary` (`totalAlcohol`, `alcoholDays`) without altering `0103`/`0104` PFC gram compliance semantics.
+- Added 26 curated alcoholic beverage staples (beers, wines, prosecco, cider, hard seltzer, vodka, tequila, whisky, gin, rum, brandy, liqueurs, and classic cocktails) to `POLISH_FOOD_STAPLES`, added `"Alcohol (g)"` to MacroFactor CSV export/import, and mapped Open Food Facts `alcohol_100g` (`% vol × 0.789`) in `offSearch.ts`.
+- Extended Gemini AI Food Photo Recognition (`apps/api/src/lib/aiGateway.ts`) to estimate `per100g.alcohol`, added `alcohol_100g` support to `sqliteFoods.ts`, `curatedFoodsDb.ts`, `import-off-sqlite.py`, and `export-web-sqlite.mjs`, enabled local-source alcohol backfill in `nutrientBackfill.ts`, surfaced `alcohol` / `standardDrinks` / synced `standardDrinkGrams` in MCP `get_day_summary`, added `apps/api/scripts/backfill-off-alcohol.py`, and rebuilt `apps/mobile/assets/data/foods-pl.db` (`DB_NAME = "diana-foods-pl-b57.db"`).
+- Added `alcohol` / `alcoholSoft` theme tokens and `Badge tone="alcohol"`, persisted `FoodEntry.alcohol`, `showAlcohol`, and `standardDrinkGrams` across mobile SQLite/store/sync, enriched legacy Recents from Polish staples, and added the `/settings/preferences` subscreen (**More & Settings → Preferences**) with a **`Show alcohol`** toggle and standard drink size selector (`10 g / 14 g / 8 g`).
+- Surfaced alcohol across `AiFoodPhotoSheet` (editable `Alcohol (g)` + badge + `7 kcal/g` Atwater check), `EntryEditSheet`, `AddFoodSheet` (including custom foods), `BarcodeScannerSheet`, `MacroSummaryCard` (dynamic alcohol strip only when `> 0`), `TimelineScreen`, `WeeklyMacrosChart` (4th `Alcohol` segment in Stacked mode + inspector), `WeeklyReviewSheet`, and the dedicated `AlcoholTrendCard` graph directly below `WeeklyMacrosChart` on `DashboardScreen`.

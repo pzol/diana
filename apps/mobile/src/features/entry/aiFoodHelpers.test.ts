@@ -318,4 +318,75 @@ describe("aiFoodHelpers", () => {
       assert.equal(second.food.per100g.fiber, 6.5);
     });
   });
+
+  describe("alcohol support", () => {
+    const DRINK_ITEMS: AiRecognizedFoodItem[] = [
+      {
+        name: "Hazy Day Pale Ale",
+        estimatedGrams: 420,
+        per100g: { kcal: 42, protein: 0.4, fat: 0, carbs: 3.5, alcohol: 3.4 },
+        confidence: "high",
+      },
+      {
+        name: "Dry red wine",
+        estimatedGrams: 150,
+        per100g: { kcal: 85, protein: 0.1, fat: 0, carbs: 2.6, alcohol: 10.3 },
+        confidence: "high",
+      },
+    ];
+
+    it("preserves alcohol, avoids false Atwater warning, and scales alcohol when grams change", () => {
+      const rows = buildEditableAiItems(DRINK_ITEMS);
+      const ale = rows[0]!;
+      assert.equal(ale.alcoholText, "14.3");
+      assert.equal(ale.per100g.alcohol, 3.4);
+      assert.equal(ale.atwaterWarning, undefined);
+      assert.equal(computeEditableItemMacros(ale).alcohol, 14.3);
+
+      const halfPint = updateEditableItemGrams(ale, "210");
+      assert.equal(halfPint.alcoholText, "7.1");
+      assert.equal(computeEditableItemMacros(halfPint).alcohol, 7.1);
+
+      const zeroed = updateEditableItemGrams(ale, "0");
+      assert.equal(zeroed.alcoholText, "0");
+      assert.equal(computeEditableItemMacros(zeroed).alcohol, 0);
+    });
+
+    it("edits alcohol via updateEditableItemMacro and re-evaluates Atwater warning on edit and clear", () => {
+      const [ale] = buildEditableAiItems([DRINK_ITEMS[0]!]);
+      assert.ok(ale);
+      assert.equal(ale.atwaterWarning, undefined);
+
+      // Clearing alcohol leaves 42 kcal/100g vs ~15.6 kcal from P/F/C -> triggers Atwater warning
+      const cleared = updateEditableItemMacro(ale, "alcohol", "");
+      assert.equal(cleared.alcoholText, "");
+      assert.equal(cleared.per100g.alcohol, undefined);
+      assert.equal(computeEditableItemMacros(cleared).alcohol, undefined);
+      assert.ok(cleared.atwaterWarning, "Expected Atwater warning after clearing alcohol on alcoholic drink");
+
+      // Restoring alcohol clears Atwater warning again
+      const restored = updateEditableItemMacro(cleared, "alcohol", "14.3");
+      assert.equal(restored.alcoholText, "14.3");
+      assert.equal(restored.per100g.alcohol, 3.4);
+      assert.equal(restored.atwaterWarning, undefined);
+    });
+
+    it("sums alcohol in summarizeSelectedAiItems and propagates alcohol in aiItemsToStagedMealItems", () => {
+      const rows = buildEditableAiItems(DRINK_ITEMS);
+      const summary = summarizeSelectedAiItems(rows);
+      assert.equal(summary.selectedCount, 2);
+      // 14.3g (ale) + 15.5g (wine) = 29.8g
+      assert.equal(summary.macros.alcohol, 29.8);
+
+      let seq = 0;
+      const staged = aiItemsToStagedMealItems(rows, () => `alc-id-${++seq}`);
+      assert.equal(staged.length, 2);
+      const first = staged[0];
+      const second = staged[1];
+      assert.ok(first && first.kind === "food");
+      assert.ok(second && second.kind === "food");
+      assert.equal(first.food.per100g.alcohol, 3.4);
+      assert.equal(second.food.per100g.alcohol, 10.3);
+    });
+  });
 });

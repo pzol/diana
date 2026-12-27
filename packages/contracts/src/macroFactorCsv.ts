@@ -18,6 +18,7 @@ export const MACROFACTOR_CSV_HEADERS = [
   "Carbs (g)",
   "Protein (g)",
   "Fiber (g)",
+  "Alcohol (g)",
 ] as const;
 
 export type ParsedMacroFactorRow = {
@@ -34,6 +35,7 @@ export type ParsedMacroFactorRow = {
   carbs: number;
   protein: number;
   fiber?: number;
+  alcohol?: number;
 };
 
 export type MacroFactorCsvParseResult = {
@@ -233,6 +235,7 @@ export function exportEntriesToMacroFactorCsv(
       String(roundMacro(entry.carbs)),
       String(roundMacro(entry.protein)),
       entry.fiber !== undefined ? String(roundMacro(entry.fiber)) : "",
+      entry.alcohol !== undefined ? String(roundMacro(entry.alcohol)) : "",
     ];
     lines.push(row.map(escapeCsvCell).join(","));
   }
@@ -277,6 +280,7 @@ export function parseMacroFactorCsv(csvText: string): MacroFactorCsvParseResult 
   const idxCarbs = colIndex.get("carbs (g)") ?? colIndex.get("carbs");
   const idxProtein = colIndex.get("protein (g)") ?? colIndex.get("protein");
   const idxFiber = colIndex.get("fiber (g)") ?? colIndex.get("fiber");
+  const idxAlcohol = colIndex.get("alcohol (g)") ?? colIndex.get("alcohol");
 
   if (idxDate === undefined || idxName === undefined || idxKcal === undefined) {
     return {
@@ -317,6 +321,8 @@ export function parseMacroFactorCsv(csvText: string): MacroFactorCsvParseResult 
     const protein = roundMacro(parseNonNegNumber(idxProtein !== undefined ? rec[idxProtein] : undefined, 0));
     const rawFiber = idxFiber !== undefined ? parseOptionalNonNegNumber(rec[idxFiber]) : undefined;
     const fiber = rawFiber !== undefined ? roundMacro(rawFiber) : undefined;
+    const rawAlcohol = idxAlcohol !== undefined ? parseOptionalNonNegNumber(rec[idxAlcohol]) : undefined;
+    const alcohol = rawAlcohol !== undefined ? roundMacro(rawAlcohol) : undefined;
 
     dateSet.add(rawDate);
     rows.push({
@@ -333,6 +339,7 @@ export function parseMacroFactorCsv(csvText: string): MacroFactorCsvParseResult 
       carbs,
       protein,
       ...(fiber !== undefined ? { fiber } : {}),
+      ...(alcohol !== undefined ? { alcohol } : {}),
     });
   }
 

@@ -54,6 +54,7 @@ dst.exec(`
     sugars_100g REAL,
     saturated_fat_100g REAL,
     salt_100g REAL,
+    alcohol_100g REAL,
     serving_grams REAL,
     serving_label TEXT,
     scans_n INTEGER NOT NULL DEFAULT 0
@@ -66,7 +67,7 @@ const srcColumns = new Set(
     .all()
     .map((r) => r.name),
 );
-const extSelect = ["fiber_100g", "sugars_100g", "saturated_fat_100g", "salt_100g"]
+const extSelect = ["fiber_100g", "sugars_100g", "saturated_fat_100g", "salt_100g", "alcohol_100g"]
   .map((col) => (srcColumns.has(col) ? col : `NULL AS ${col}`))
   .join(", ");
 
@@ -80,8 +81,8 @@ const rows = src
   .all();
 
 const insert = dst.prepare(
-  `INSERT INTO foods (code, name, brand, search_text, kcal, protein, fat, carbs, fiber_100g, sugars_100g, saturated_fat_100g, salt_100g, serving_grams, serving_label, scans_n)
-   VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+  `INSERT INTO foods (code, name, brand, search_text, kcal, protein, fat, carbs, fiber_100g, sugars_100g, saturated_fat_100g, salt_100g, alcohol_100g, serving_grams, serving_label, scans_n)
+   VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
 );
 
 let fiberCount = 0;
@@ -101,6 +102,7 @@ for (const r of rows) {
     r.sugars_100g ?? null,
     r.saturated_fat_100g ?? null,
     r.salt_100g ?? null,
+    r.alcohol_100g ?? null,
     r.serving_grams,
     r.serving_label,
     r.scans_n,

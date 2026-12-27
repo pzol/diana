@@ -13,6 +13,7 @@ import {
   NutriScoreSystemSchema,
   RecentFoodSchema,
   SavedMealSchema,
+  StandardDrinkGramsSchema,
   toDateKey,
   WeeklyCheckInPreferencesSchema,
   WeightEntrySchema,
@@ -29,6 +30,7 @@ import {
   type ParsedMacroFactorRow,
   type SavedMeal,
   type SharedMealPayload,
+  type StandardDrinkGrams,
   type SyncServerRecord,
   type WeightEntry,
 } from "@diana/contracts";
@@ -86,6 +88,8 @@ import {
   setHealthConnectEnabled as engineSetHealthConnectEnabled,
   setLiveActivityEnabled as engineSetLiveActivityEnabled,
   setNutriScoreSystem as engineSetNutriScoreSystem,
+  setShowAlcohol as engineSetShowAlcohol,
+  setStandardDrinkGrams as engineSetStandardDrinkGrams,
   setWeeklyCheckInPreferences as engineSetWeeklyCheckInPreferences,
   syncWeightToGoalPlan as engineSyncWeightToGoalPlan,
   updateEntry as engineUpdateEntry,
@@ -135,6 +139,7 @@ function parsePersistedStateDefensively(rawJson: unknown): FoodLogState | null {
   const startH = HourSchema.safeParse(obj.timelineStartHour);
   const endH = HourSchema.safeParse(obj.timelineEndHour);
   const parsedNutriScoreSystem = NutriScoreSystemSchema.safeParse(obj.nutriScoreSystem);
+  const parsedStandardDrinkGrams = StandardDrinkGramsSchema.safeParse(obj.standardDrinkGrams);
   const lastSynced = z.string().min(1).safeParse(obj.healthConnectLastSyncedAt);
   const parsedWeeklyCheckIn = WeeklyCheckInPreferencesSchema.safeParse(obj.weeklyCheckIn);
   const lastDismissedReview = DateKeySchema.safeParse(obj.lastDismissedReviewWeekKey);
@@ -157,6 +162,8 @@ function parsePersistedStateDefensively(rawJson: unknown): FoodLogState | null {
     usOnlineFoodDbEnabled:
       typeof obj.usOnlineFoodDbEnabled === "boolean" ? obj.usOnlineFoodDbEnabled : base.usOnlineFoodDbEnabled,
     nutriScoreSystem: parsedNutriScoreSystem.success ? parsedNutriScoreSystem.data : base.nutriScoreSystem,
+    showAlcohol: typeof obj.showAlcohol === "boolean" ? obj.showAlcohol : base.showAlcohol,
+    standardDrinkGrams: parsedStandardDrinkGrams.success ? parsedStandardDrinkGrams.data : base.standardDrinkGrams,
     weightEntries: filterValidItems(obj.weightEntries, WeightEntrySchema),
     bodyFatEntries: filterValidItems(obj.bodyFatEntries, BodyFatEntrySchema),
     leanBodyMassEntries: filterValidItems(obj.leanBodyMassEntries, LeanBodyMassEntrySchema),
@@ -508,6 +515,12 @@ export const foodLogActions = {
   },
   setNutriScoreSystem(system: NutriScoreSystem) {
     commit((prev) => engineSetNutriScoreSystem(prev, system));
+  },
+  setShowAlcohol(enabled: boolean) {
+    commit((prev) => engineSetShowAlcohol(prev, enabled));
+  },
+  setStandardDrinkGrams(grams: StandardDrinkGrams) {
+    commit((prev) => engineSetStandardDrinkGrams(prev, grams));
   },
   clearAllLogs() {
     commit((prev) => ({ ...prev, entries: [], recents: [], hiddenMealSignatures: [], dayFlags: {} }));

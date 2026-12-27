@@ -8,6 +8,7 @@ import {
   LeanBodyMassEntrySchema,
   NutriScoreSystemSchema,
   SavedMealSchema,
+  StandardDrinkGramsSchema,
   WeeklyCheckInPreferencesSchema,
   WeightEntrySchema,
   type BodyFatEntry,
@@ -30,6 +31,8 @@ const PreferencesPayloadSchema = z.object({
   onlineFoodDbEnabled: z.boolean().optional(),
   usOnlineFoodDbEnabled: z.boolean().optional(),
   nutriScoreSystem: z.unknown().optional(),
+  showAlcohol: z.boolean().optional(),
+  standardDrinkGrams: z.unknown().optional(),
   hiddenMealSignatures: z.array(z.string()).optional(),
   dayFlags: DayLogFlagsMapSchema.optional(),
   weeklyCheckIn: WeeklyCheckInPreferencesSchema.optional(),
@@ -99,6 +102,8 @@ export function applyServerSyncRecords(
   let onlineFoodDbEnabled = prev.onlineFoodDbEnabled;
   let usOnlineFoodDbEnabled = prev.usOnlineFoodDbEnabled;
   let nutriScoreSystem = prev.nutriScoreSystem;
+  let showAlcohol = prev.showAlcohol;
+  let standardDrinkGrams = prev.standardDrinkGrams;
   let hiddenMealSignatures = prev.hiddenMealSignatures;
   let dayFlags = prev.dayFlags;
   let weeklyCheckIn: WeeklyCheckInPreferences | undefined = prev.weeklyCheckIn;
@@ -236,6 +241,15 @@ export function applyServerSyncRecords(
                 nutriScoreSystem = parsedSystem.data;
               }
             }
+            if (parsed.data.showAlcohol !== undefined) {
+              showAlcohol = parsed.data.showAlcohol;
+            }
+            if (parsed.data.standardDrinkGrams !== undefined) {
+              const parsedDrinkGrams = StandardDrinkGramsSchema.safeParse(parsed.data.standardDrinkGrams);
+              if (parsedDrinkGrams.success) {
+                standardDrinkGrams = parsedDrinkGrams.data;
+              }
+            }
             if (parsed.data.hiddenMealSignatures !== undefined) {
               hiddenMealSignatures = parsed.data.hiddenMealSignatures;
             }
@@ -272,6 +286,8 @@ export function applyServerSyncRecords(
     onlineFoodDbEnabled,
     usOnlineFoodDbEnabled,
     nutriScoreSystem,
+    showAlcohol,
+    standardDrinkGrams,
     hiddenMealSignatures,
     dayFlags,
   };

@@ -1,5 +1,5 @@
 import { z } from "zod";
-import { roundKcal, roundMacro, roundSalt } from "./nutrition";
+import { ALCOHOL_KCAL_PER_GRAM, roundKcal, roundMacro, roundSalt } from "./nutrition";
 import { DateKeySchema, type Macros, MacrosSchema } from "./schemas";
 
 export const AI_CREDITS_MAX_TZ_OFFSET_MINUTES = 840;
@@ -177,6 +177,7 @@ export interface RawAiItemInput {
     fat?: unknown;
     carbs?: unknown;
     fiber?: unknown;
+    alcohol?: unknown;
   } | null;
   confidence?: unknown;
   notes?: unknown;
@@ -194,10 +195,11 @@ export function normalizeAiConfidence(raw: unknown): AiConfidence {
 }
 
 /**
- * Returns an Atwater consistency warning when kcal deviates > 25% from 4*P + 9*F + 4*C.
+ * Returns an Atwater consistency warning when kcal deviates > 25% from 4*P + 9*F + 4*C + 7*A.
  */
 export function computeAtwaterWarning(per100g: Macros): string | undefined {
-  const expectedKcal = 4 * per100g.protein + 9 * per100g.fat + 4 * per100g.carbs;
+  const expectedKcal =
+    4 * per100g.protein + 9 * per100g.fat + 4 * per100g.carbs + ALCOHOL_KCAL_PER_GRAM * (per100g.alcohol ?? 0);
   const diffRatio = Math.abs(per100g.kcal - expectedKcal) / Math.max(per100g.kcal, 1);
   if (diffRatio > AI_ATWATER_TOLERANCE) {
     return `Calories (${per100g.kcal} kcal) differ from macro math (~${Math.round(expectedKcal)} kcal).`;
@@ -207,7 +209,7 @@ export function computeAtwaterWarning(per100g: Macros): string | undefined {
 
 /**
  * Filters out invalid or physically impossible AI food items, normalizes rounding,
- * and attaches an Atwater consistency warning when kcal deviates > 25% from 4*P + 9*F + 4*C.
+ * and attaches an Atwater consistency warning when kcal deviates > 25% from 4*P + 9*F + 4*C + 7*A.
  */
 export function normalizeAiRecognizedItems(rawItems: readonly RawAiItemInput[]): AiRecognizedFoodItem[] {
   const normalized: AiRecognizedFoodItem[] = [];
@@ -246,12 +248,14 @@ export function normalizeAiRecognizedItems(rawItems: readonly RawAiItemInput[]):
     }
 
     const fiber = isFiniteNonNegative(rawMacros.fiber) ? roundMacro(Math.min(100, rawMacros.fiber)) : undefined;
+    const alcohol = isFiniteNonNegative(rawMacros.alcohol) ? roundMacro(Math.min(100, rawMacros.alcohol)) : undefined;
     const per100g: Macros = {
       kcal,
       protein,
       fat,
       carbs,
       ...(fiber !== undefined ? { fiber } : {}),
+      ...(alcohol !== undefined ? { alcohol } : {}),
     };
     const atwaterWarning = computeAtwaterWarning(per100g);
 

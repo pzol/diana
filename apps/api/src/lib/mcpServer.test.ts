@@ -569,7 +569,7 @@ describe("Diana MCP server", () => {
     expect(goalRes.rowsRead).toBe(2);
     expect(goalRes.data).toEqual({ ownerId, targets, goalPlan });
 
-    // 2. get_day_summary: 1 round-trip, only today's 3 entries (incl. NULL date_key) + daily_targets, no tombstone
+    // 2. get_day_summary: 1 round-trip, only today's 3 entries (incl. NULL date_key) + daily_targets + preferences, no tombstone
     const todayEntries = allFoodEntries.filter((e) => e.date === todayKey);
     const dayRes = await callTool<{
       ownerId: string;
@@ -582,7 +582,7 @@ describe("Diana MCP server", () => {
       entries: Array<{ id: string }>;
     }>("get_day_summary", { date: todayKey });
     expect(dayRes.roundTrips).toBe(1);
-    expect(dayRes.rowsRead).toBe(4); // 3 today food entries + 1 daily_targets
+    expect(dayRes.rowsRead).toBe(5); // 3 today food entries + 1 daily_targets + 1 preferences
     expect(dayRes.data.entryCount).toBe(3);
     expect(dayRes.data.entries.map((e) => e.id)).toEqual(todayEntries.map((e) => e.id));
     expect(dayRes.data.eaten).toEqual(sumMacros(todayEntries.filter((e) => e.status !== "planned")));
@@ -1019,5 +1019,175 @@ describe("Diana MCP server", () => {
         expect(log.truncated).toBe(true);
       }
     });
+  });
+
+  it("surfaces alcohol and standardDrinks on get_day_summary and preserves alcohol on get_food_log", async () => {
+    const ownerId = "alcohol-owner";
+    const date = "2026-12-25";
+    const beerEntry: FoodEntry = {
+      id: "entry-beer",
+      date,
+      hour: 19,
+      foodId: "pl-piwo-pale-ale",
+      name: "Greene King Hazy Day Pale Ale",
+      source: "custom",
+      servingId: "g",
+      servingLabel: "g",
+      servingGrams: 1,
+      amount: 420,
+      totalGrams: 420,
+      kcal: 176,
+      protein: 1.7,
+      fat: 0,
+      carbs: 14.7,
+      alcohol: 14.3,
+      status: "eaten",
+      loggedAt: "2026-12-25T19:00:00.000Z",
+    };
+    const plannedWine: FoodEntry = {
+      id: "entry-wine",
+      date,
+      hour: 21,
+      foodId: "pl-wino-czerwone",
+      name: "Dry red wine",
+      source: "polish-staples",
+      servingId: "g",
+      servingLabel: "g",
+      servingGrams: 1,
+      amount: 150,
+      totalGrams: 150,
+      kcal: 128,
+      protein: 0.2,
+      fat: 0,
+      carbs: 3.9,
+      alcohol: 15.5,
+      status: "planned",
+      loggedAt: "2026-12-25T21:00:00.000Z",
+    };
+
+    await applySyncPush(client, {
+      schemaVersion: SYNC_SCHEMA_VERSION,
+      ownerId,
+      deviceId: "test-device",
+      platform: "ios",
+      records: [
+        {
+          mutationId: "mut-beer",
+          ownerId,
+          entityType: "food_entry",
+          recordId: beerEntry.id,
+          op: "upsert",
+          updatedAt: "2026-12-25T19:00:00.000Z",
+          dateKey: date,
+          payload: beerEntry as unknown as Record<string, unknown>,
+        },
+        {
+          mutationId: "mut-wine",
+          ownerId,
+          entityType: "food_entry",
+          recordId: plannedWine.id,
+          op: "upsert",
+          updatedAt: "2026-12-25T21:00:00.000Z",
+          dateKey: date,
+          payload: plannedWine as unknown as Record<string, unknown>,
+        },
+      ],
+    });
+
+    const summaryRes = await handleMcpRpc(
+      client,
+      "sqlite",
+      {
+        jsonrpc: "2.0",
+        id: 1,
+        method: "tools/call",
+        params: { name: "get_day_summary", arguments: { date } },
+      },
+      fixedNow,
+      { mode: "session", ownerId },
+    );
+    const summary = (
+      summaryRes?.result as {
+        structuredContent: {
+          eaten: { kcal: number; alcohol?: number; standardDrinks?: number; standardDrinkGrams?: number };
+          planned: { kcal: number; alcohol?: number; standardDrinks?: number; standardDrinkGrams?: number };
+          entries: Array<{ id: string; alcohol?: number }>;
+        };
+      }
+    ).structuredContent;
+
+    expect(summary.eaten.alcohol).toBe(14.3);
+    expect(summary.eaten.standardDrinks).toBe(1.4);
+    expect(summary.eaten.standardDrinkGrams).toBe(10);
+    expect(summary.planned.alcohol).toBe(15.5);
+    expect(summary.planned.standardDrinks).toBe(1.6);
+    expect(summary.planned.standardDrinkGrams).toBe(10);
+    expect(summary.entries).toEqual([
+      expect.objectContaining({ id: "entry-beer", alcohol: 14.3 }),
+      expect.objectContaining({ id: "entry-wine", alcohol: 15.5 }),
+    ]);
+
+    // Sync a custom standardDrinkGrams preference (US 14g) and verify get_day_summary respects it.
+    await applySyncPush(client, {
+      schemaVersion: SYNC_SCHEMA_VERSION,
+      ownerId,
+      deviceId: "test-device",
+      platform: "ios",
+      records: [
+        {
+          mutationId: "mut-prefs-us",
+          ownerId,
+          entityType: "preferences",
+          recordId: "singleton",
+          op: "upsert",
+          updatedAt: "2026-12-25T21:05:00.000Z",
+          payload: {
+            standardDrinkGrams: 14,
+          },
+        },
+      ],
+    });
+
+    const usSummaryRes = await handleMcpRpc(
+      client,
+      "sqlite",
+      {
+        jsonrpc: "2.0",
+        id: 101,
+        method: "tools/call",
+        params: { name: "get_day_summary", arguments: { date } },
+      },
+      fixedNow,
+      { mode: "session", ownerId },
+    );
+    const usSummary = (
+      usSummaryRes?.result as {
+        structuredContent: {
+          eaten: { alcohol?: number; standardDrinks?: number; standardDrinkGrams?: number };
+          planned: { alcohol?: number; standardDrinks?: number; standardDrinkGrams?: number };
+        };
+      }
+    ).structuredContent;
+    expect(usSummary.eaten.standardDrinks).toBe(1);
+    expect(usSummary.eaten.standardDrinkGrams).toBe(14);
+    expect(usSummary.planned.standardDrinks).toBe(1.1);
+    expect(usSummary.planned.standardDrinkGrams).toBe(14);
+
+    const logRes = await handleMcpRpc(
+      client,
+      "sqlite",
+      {
+        jsonrpc: "2.0",
+        id: 2,
+        method: "tools/call",
+        params: { name: "get_food_log", arguments: { dateFrom: date, dateTo: date } },
+      },
+      fixedNow,
+      { mode: "session", ownerId },
+    );
+    const log = (logRes?.result as { structuredContent: { entries: FoodEntry[] } }).structuredContent;
+    expect(log.entries).toHaveLength(2);
+    expect(log.entries[0]?.alcohol).toBe(14.3);
+    expect(log.entries[1]?.alcohol).toBe(15.5);
   });
 });

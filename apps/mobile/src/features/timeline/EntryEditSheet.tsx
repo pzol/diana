@@ -26,6 +26,8 @@ import {
   isGramServing,
   useAutoCenterHourStrip,
 } from "@/features/shared/mealFormHelpers";
+import type { EntryUpdatePatch } from "@/store/foodLogEngine";
+import { useFoodLog } from "@/store/foodLogStore";
 import { Badge, Button, Card, Sheet, Tappable, Text, TextField, themedStyles, radius, space } from "@/ui";
 
 const useSt = themedStyles((c) => ({
@@ -84,22 +86,7 @@ type EntryEditProps = {
   recents?: readonly RecentFood[];
   customFoods?: readonly FoodItem[];
   onClose: () => void;
-  onSave: (
-    entryId: string,
-    patch: {
-      amount?: number;
-      servingId?: string;
-      servingLabel?: string;
-      servingGrams?: number;
-      hour: Hour;
-      kcal?: number;
-      protein?: number;
-      fat?: number;
-      carbs?: number;
-      fiber?: number | null;
-      name?: string;
-    },
-  ) => void;
+  onSave: (entryId: string, patch: EntryUpdatePatch) => void;
   onCopy: (entry: FoodEntry) => void;
   onMove: (entry: FoodEntry) => void;
   onDelete: (entryId: string) => void;
@@ -121,6 +108,8 @@ function EntryEditSheetContent({
   onDelete,
 }: EntryEditProps) {
   const st = useSt();
+  const { state: foodLogState } = useFoodLog();
+  const showAlcohol = foodLogState.showAlcohol;
   const servingOptions = useMemo(() => buildServingOptions(entry, recents, customFoods), [entry, recents, customFoods]);
   const [selectedServingId, setSelectedServingId] = useState(entry.servingId);
   const [amountText, setAmountText] = useState(String(entry.amount));
@@ -135,6 +124,8 @@ function EntryEditSheetContent({
   const [carbsText, setCarbsText] = useState(String(entry.carbs));
   const [fiberText, setFiberText] = useState(entry.fiber !== undefined ? String(entry.fiber) : "");
   const [fiberTouched, setFiberTouched] = useState(false);
+  const [alcoholText, setAlcoholText] = useState(entry.alcohol !== undefined ? String(entry.alcohol) : "");
+  const [alcoholTouched, setAlcoholTouched] = useState(false);
 
   const isQuickAdd = entry.source === "quick-add";
   const activeServing = servingOptions.find((s) => s.id === selectedServingId) ??
@@ -169,10 +160,31 @@ function EntryEditSheetContent({
       : undefined
     : scaledFiber;
 
+  const scaledAlcohol = !isQuickAdd && entry.alcohol !== undefined ? roundMacro(entry.alcohol * ratio) : entry.alcohol;
+  const displayedAlcoholText = alcoholTouched ? alcoholText : scaledAlcohol !== undefined ? String(scaledAlcohol) : "";
+  const trimmedAlcoholText = alcoholText.trim().replace(",", ".");
+  const parsedEditedAlcohol = trimmedAlcoholText === "" ? null : Number(trimmedAlcoholText);
+  const validEditedAlcohol =
+    parsedEditedAlcohol !== null &&
+    Number.isFinite(parsedEditedAlcohol) &&
+    parsedEditedAlcohol >= 0 &&
+    parsedEditedAlcohol <= 500
+      ? roundMacro(parsedEditedAlcohol)
+      : null;
+  const alcoholInvalid = showAlcohol && alcoholTouched && trimmedAlcoholText !== "" && validEditedAlcohol === null;
+  const previewAlcohol: number | undefined = alcoholTouched
+    ? validEditedAlcohol !== null
+      ? validEditedAlcohol
+      : undefined
+    : scaledAlcohol;
+
   const resolvedExtended = resolveEntryExtendedNutrients(entry, nextTotalGrams, recents, customFoods);
-  const previewExtendedSummary = formatExtendedNutrientsSummary(
-    fiberTouched ? { ...resolvedExtended, fiber: previewFiber } : resolvedExtended,
-  );
+  const previewExtended = {
+    ...resolvedExtended,
+    ...(fiberTouched ? { fiber: previewFiber } : {}),
+    ...(alcoholTouched ? { alcohol: previewAlcohol } : {}),
+  };
+  const previewExtendedSummary = formatExtendedNutrientsSummary(previewExtended, { showAlcohol });
 
   const isGramUnit = isGramServing(activeServing);
   const presets = isGramUnit ? [50, 100, 150, 200, 250] : [0.5, 1, 1.5, 2, 3];
@@ -187,13 +199,22 @@ function EntryEditSheetContent({
   };
 
   const handleSave = () => {
-    if (fiberInvalid) return;
+    if (fiberInvalid || alcoholInvalid) return;
     let fiberPatch: number | null | undefined;
     if (fiberTouched) {
       if (trimmedFiberText === "") {
         fiberPatch = entry.fiber !== undefined ? null : undefined;
       } else if (validEditedFiber !== null) {
         fiberPatch = validEditedFiber;
+      }
+    }
+
+    let alcoholPatch: number | null | undefined;
+    if (showAlcohol && alcoholTouched) {
+      if (trimmedAlcoholText === "") {
+        alcoholPatch = entry.alcohol !== undefined ? null : undefined;
+      } else if (validEditedAlcohol !== null) {
+        alcoholPatch = validEditedAlcohol;
       }
     }
 
@@ -206,6 +227,7 @@ function EntryEditSheetContent({
         fat: previewF,
         carbs: previewC,
         ...(fiberPatch !== undefined ? { fiber: fiberPatch } : {}),
+        ...(alcoholPatch !== undefined ? { alcohol: alcoholPatch } : {}),
       });
     } else {
       onSave(entry.id, {
@@ -215,6 +237,7 @@ function EntryEditSheetContent({
         servingGrams: activeServing.grams,
         hour,
         ...(fiberPatch !== undefined ? { fiber: fiberPatch } : {}),
+        ...(alcoholPatch !== undefined ? { alcohol: alcoholPatch } : {}),
       });
     }
     track("food_entry_edit", {});
@@ -227,7 +250,15 @@ function EntryEditSheetContent({
       onClose={onClose}
       title={entry.name}
       subtitle={entry.brand ? `${entry.brand} · ${formatHour(entry.hour)}` : formatHour(entry.hour)}
-      footer={<Button title="Save Changes" icon="check" fullWidth disabled={fiberInvalid} onPress={handleSave} />}
+      footer={
+        <Button
+          title="Save Changes"
+          icon="check"
+          fullWidth
+          disabled={fiberInvalid || alcoholInvalid}
+          onPress={handleSave}
+        />
+      }
     >
       <ScrollView contentContainerStyle={st.content}>
         <Card tone="muted" style={st.summaryCard}>
@@ -247,6 +278,9 @@ function EntryEditSheetContent({
               <Badge label={`F ${formatGrams(previewF)}g`} tone="fat" />
               <Badge label={`C ${formatGrams(previewC)}g`} tone="carbs" />
               {previewFiber !== undefined ? <Badge label={`Fi ${formatGrams(previewFiber)}g`} tone="fiber" /> : null}
+              {showAlcohol && previewAlcohol !== undefined && previewAlcohol > 0 ? (
+                <Badge label={`Alc ${roundMacro(previewAlcohol)}g`} tone="alcohol" />
+              ) : null}
             </View>
           </View>
           {previewExtendedSummary !== null ? (
@@ -343,20 +377,42 @@ function EntryEditSheetContent({
         )}
 
         <View style={{ gap: 4 }}>
-          <TextField
-            label="Fiber (g)"
-            value={displayedFiberText}
-            onChangeText={(text) => {
-              setFiberTouched(true);
-              setFiberText(text);
-            }}
-            keyboardType="decimal-pad"
-            placeholder="Optional"
-            suffix="g"
-          />
+          <View style={{ flexDirection: "row", gap: space.sm }}>
+            <TextField
+              label="Fiber (g)"
+              value={displayedFiberText}
+              onChangeText={(text) => {
+                setFiberTouched(true);
+                setFiberText(text);
+              }}
+              keyboardType="decimal-pad"
+              placeholder="Optional"
+              suffix="g"
+              style={{ flex: 1 }}
+            />
+            {showAlcohol ? (
+              <TextField
+                label="Alcohol (g)"
+                value={displayedAlcoholText}
+                onChangeText={(text) => {
+                  setAlcoholTouched(true);
+                  setAlcoholText(text);
+                }}
+                keyboardType="decimal-pad"
+                placeholder="Optional"
+                suffix="g"
+                style={{ flex: 1 }}
+              />
+            ) : null}
+          </View>
           {fiberInvalid ? (
             <Text variant="caption" color="danger">
-              Enter a valid non-negative number or leave blank to clear.
+              Enter a valid non-negative fiber value or leave blank to clear.
+            </Text>
+          ) : null}
+          {alcoholInvalid ? (
+            <Text variant="caption" color="danger">
+              Enter a valid alcohol value (0–500 g) or leave blank to clear.
             </Text>
           ) : null}
         </View>

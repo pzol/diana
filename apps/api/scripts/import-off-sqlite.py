@@ -92,6 +92,13 @@ def parse_optional_nutrient(value: object, max_value: float, decimals: int = 1) 
     return round(parsed, decimals)
 
 
+def parse_alcohol_from_abv(value: object) -> float | None:
+    parsed = parse_float(value)
+    if parsed is None or parsed < 0.0 or parsed > 100.0:
+        return None
+    return round(parsed * 0.789, 1)
+
+
 def parse_serving_grams(serving_quantity: str | None, serving_size: str | None) -> float | None:
     val = parse_float(serving_quantity)
     if val is not None and 5.0 <= val <= 1500.0:
@@ -197,7 +204,8 @@ def iter_parquet_rows(
         COALESCE(
           list_extract(list_filter(nutriments, lambda x: x.name = 'salt'), 1)."100g",
           list_extract(list_filter(nutriments, lambda x: x.name = 'sodium'), 1)."100g" * 2.5
-        ) AS salt_100g
+        ) AS salt_100g,
+        list_extract(list_filter(nutriments, lambda x: x.name = 'alcohol'), 1)."100g" AS alcohol_100g
       FROM read_parquet('{resolved_sql}')
       WHERE {' AND '.join(where_clauses)}
     )
@@ -205,7 +213,7 @@ def iter_parquet_rows(
       code, trim(name) AS name, brands, categories,
       serving_quantity, serving_size, scans_n, completeness,
       kcal_100g, protein_100g, fat_100g, carbs_100g,
-      fiber_100g, sugars_100g, saturated_fat_100g, salt_100g
+      fiber_100g, sugars_100g, saturated_fat_100g, salt_100g, alcohol_100g
     FROM raw
     WHERE name IS NOT NULL
       AND length(trim(name)) > 0
@@ -313,6 +321,7 @@ def iter_csv_gz_rows(source: str, country: str, limit: int) -> Iterable[tuple[ob
         idx_sat_fat = col.get("saturated-fat_100g")
         idx_salt = col.get("salt_100g")
         idx_sodium = col.get("sodium_100g")
+        idx_alcohol = col.get("alcohol_100g")
         max_col_idx = max(
             idx_code,
             idx_name,
@@ -389,6 +398,7 @@ def iter_csv_gz_rows(source: str, country: str, limit: int) -> Iterable[tuple[ob
                 sodium = parse_float(row[idx_sodium])
                 if sodium is not None:
                     salt = sodium * 2.5
+            alcohol = parse_float(row[idx_alcohol]) if idx_alcohol is not None and idx_alcohol < len(row) else None
 
             yield (
                 code,
@@ -407,6 +417,7 @@ def iter_csv_gz_rows(source: str, country: str, limit: int) -> Iterable[tuple[ob
                 sugars,
                 sat_fat,
                 salt,
+                alcohol,
             )
             yielded += 1
             if limit > 0 and yielded >= limit:
@@ -537,6 +548,7 @@ def main() -> int:
           sugars_100g REAL,
           saturated_fat_100g REAL,
           salt_100g REAL,
+          alcohol_100g REAL,
           serving_grams REAL,
           serving_label TEXT,
           scans_n INTEGER NOT NULL DEFAULT 0,
@@ -582,9 +594,9 @@ def main() -> int:
             INSERT OR IGNORE INTO foods (
               code, name, brand, category, name_norm, brand_norm,
               kcal_100g, protein_100g, fat_100g, carbs_100g,
-              fiber_100g, sugars_100g, saturated_fat_100g, salt_100g,
+              fiber_100g, sugars_100g, saturated_fat_100g, salt_100g, alcohol_100g,
               serving_grams, serving_label, scans_n, completeness
-            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
             """,
             batch,
         )
@@ -609,6 +621,7 @@ def main() -> int:
             raw_sugars_100g,
             raw_saturated_fat_100g,
             raw_salt_100g,
+            raw_alcohol_100g,
         ) = row
         code_str = str(code).strip()
         if not code_str or code_str in seen_codes:
@@ -644,6 +657,7 @@ def main() -> int:
                 parse_optional_nutrient(raw_sugars_100g, 105.0, 1),
                 parse_optional_nutrient(raw_saturated_fat_100g, 105.0, 1),
                 parse_optional_nutrient(raw_salt_100g, 100.0, 2),
+                parse_alcohol_from_abv(raw_alcohol_100g),
                 serving_grams,
                 serving_label,
                 int(scans_n or 0),
