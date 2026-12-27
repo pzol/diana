@@ -1,0 +1,79 @@
+<?xml version="1.0" encoding="utf-8"?>
+<LinearLayout xmlns:android="http://schemas.android.com/apk/res/android"
+  android:id="@+id/streak_widget_root"
+  android:layout_width="match_parent"
+  android:layout_height="match_parent"
+  android:background="@drawable/diana_widget_card_bg"
+  android:orientation="vertical"
+  android:paddingStart="14dp"
+  android:paddingTop="10dp"
+  android:paddingEnd="14dp"
+  android:paddingBottom="10dp">
+
+  <!-- Header row: DIANA STREAK + Best Nd -->
+  <LinearLayout
+    android:layout_width="match_parent"
+    android:layout_height="wrap_content"
+    android:gravity="center_vertical"
+    android:orientation="horizontal">
+
+    <TextView
+      android:layout_width="0dp"
+      android:layout_height="wrap_content"
+      android:layout_weight="1"
+      android:ellipsize="end"
+      android:letterSpacing="0.06"
+      android:maxLines="1"
+      android:text="@string/diana_streak_widget_hdr"
+      android:textColor="#94A3B8"
+      android:textSize="10sp"
+      android:textStyle="bold" />
+
+    <TextView
+      android:id="@+id/streak_best_badge"
+      android:layout_width="wrap_content"
+      android:layout_height="wrap_content"
+      android:maxLines="1"
+      android:text="Best 0d"
+      android:textColor="#94A3B8"
+      android:textSize="10sp"
+      android:textStyle="bold" />
+  </LinearLayout>
+
+  <!-- Prominent streak count -->
+  <TextView
+    android:id="@+id/streak_count_value"
+    android:layout_width="wrap_content"
+    android:layout_height="wrap_content"
+    android:layout_marginTop="2dp"
+    android:includeFontPadding="false"
+    android:maxLines="1"
+    android:text="0 days"
+    android:textColor="#10B981"
+    android:textSize="26sp"
+    android:textStyle="bold" />
+
+  <!-- 7-day status dot & weekday strip -->
+  <ImageView
+    android:id="@+id/streak_days_strip"
+    android:layout_width="match_parent"
+    android:layout_height="0dp"
+    android:layout_marginTop="6dp"
+    android:layout_weight="1"
+    android:contentDescription="@string/diana_streak_widget_hdr"
+    android:scaleType="fitCenter" />
+
+  <!-- 1-line status or recovery cue -->
+  <TextView
+    android:id="@+id/streak_status_line"
+    android:layout_width="match_parent"
+    android:layout_height="wrap_content"
+    android:layout_marginTop="4dp"
+    android:ellipsize="end"
+    android:maxLines="1"
+    android:text="Start a streak today"
+    android:textColor="#94A3B8"
+    android:textSize="11sp"
+    android:textStyle="bold" />
+
+</LinearLayout>

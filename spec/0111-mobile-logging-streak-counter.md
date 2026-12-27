@@ -1,7 +1,7 @@
 ---
 id: 0111-mobile-logging-streak-counter
 title: Recoverable logging streak counter with fasting and partial day exemptions
-status: spec
+status: built
 created: 2026-12-27
 updated: 2026-12-27
 owner: pzol
@@ -69,12 +69,35 @@ Related specs: [0101-mobile-food-log-timeline-and-calendar.md](./0101-mobile-foo
 
 ## Requirements
 
-_To be written in Stage 2 (`build`)._
+1. **Pure streak computation (`@diana/contracts`):**
+   - `computeLoggingStreak(entries, dayLogFlags, todayKey)` derives `currentStreak`, `longestStreak`, `todayStatus` (`"logged" | "exempt" | "pending"`), `todayLogged`, `recoverableGap` (`{ gapDate, restoredStreakIfLogged, restoredStreakIfExempt } | null`), and `recent7Days` (7 chronological entries ending on `todayKey`) solely from eaten `FoodEntry[]` (`status !== "planned"`), `DayLogFlagsMap`, and `todayKey`.
+   - Days flagged `fasting` or `partial` are exempt: they bridge across without breaking or incrementing the streak, even if eaten entries exist on a `partial` day.
+   - Today grace rule: when `todayKey` has no eaten entries and no flag (`todayStatus === "pending"`), the active streak walk starts at yesterday; logging today immediately adds `+1`.
+   - Retroactive recovery: a single missed day within the last 7 days (`1..7` days before `todayKey`) that is the sole break before a prior streak of `>= 2` logged days is surfaced as `recoverableGap`.
+   - Future entries/flags (`date > todayKey`) are ignored.
+2. **In-app Streak Pill & Detail Sheet (`@diana/mobile`):**
+   - `LoggingStreakPill` is shown in the `DashboardScreen` header and `CalendarScreen` header, styled with `@/ui` tokens (active vs. pending-today state).
+   - Tapping the pill opens `LoggingStreakSheet`, showing current streak, best streak, a 7-day status strip, an exemptions explainer (`Fasting` & `Partially Logged` days are exempt), and—when `recoverableGap` is present—a recovery callout with a 1-tap **Open <Date>** button that sets `selectedDate` and navigates to `/food-log`.
+3. **Native Home Screen Widget (`Diana Logging Streak` for iOS WidgetKit + Android AppWidget):**
+   - `WidgetSnapshot` includes streak fields (`streakCurrent`, `streakLongest`, `streakTodayStatus`, `streakRecent7Days`, `streakRecoverableGapDate`, `streakStatusLine`) and syncs automatically on food entry or `dayFlags` updates.
+   - iOS `DianaWidget.swift` adds `DianaStreakWidget` (`systemSmall` and `systemMedium`) to `DianaWidgetBundle`.
+   - Android adds `DianaStreakWidgetProvider`, `diana_streak_widget.xml` (RemoteViews-compatible layout with no raw `<View>` tags), `diana_streak_widget_info.xml`, manifest receiver, and module reload wiring.
+   - Tapping the streak widget deep-links to `diana://food-log` (or `diana://food-log?date=<gapDate>` when a recoverable gap exists), and the Food Log route honors the `date` query param.
 
 ## Implementation plan
 
-_To be written in Stage 2 (`build`)._
+- [x] **Slice 1 — Contracts streak engine & tests**
+  - **Files:** `packages/contracts/src/streak.ts`, `packages/contracts/src/streak.test.ts`, `packages/contracts/src/index.ts`
+  - **Interfaces:** `LoggingStreakDayStatus`, `LoggingStreakTodayStatus`, `LoggingStreakRecentDay`, `RecoverableStreakGap`, `LoggingStreakSummary`, `computeLoggingStreak(entries, dayLogFlags, todayKey)`
+- [x] **Slice 2 — Dashboard & Calendar streak pill + detail sheet**
+  - **Files:** `apps/mobile/src/features/dashboard/LoggingStreakPill.tsx`, `apps/mobile/src/features/dashboard/LoggingStreakSheet.tsx`, `apps/mobile/src/features/dashboard/DashboardScreen.tsx`, `apps/mobile/src/features/calendar/CalendarScreen.tsx`, `apps/mobile/src/ui/Icon.tsx`
+  - **Interfaces:** `LoggingStreakPill`, `LoggingStreakSheet`
+- [x] **Slice 3 — Native Home Screen Widget (iOS WidgetKit + Android AppWidget) & deep-link support**
+  - **Files:** `apps/mobile/src/lib/widgetSnapshot.ts`, `apps/mobile/src/lib/widgetSnapshot.test.ts`, `apps/mobile/src/app/(tabs)/food-log.tsx`, `apps/mobile/modules/diana-widget/ios-widget/DianaWidget.swift`, `apps/mobile/modules/diana-widget/android/src/main/java/app/diana/calories/widget/DianaStreakWidgetProvider.kt`, `apps/mobile/modules/diana-widget/android/src/main/java/app/diana/calories/widget/DianaWidgetModule.kt`, `apps/mobile/modules/diana-widget/android/src/main/res/layout/diana_streak_widget.xml`, `apps/mobile/modules/diana-widget/android/src/main/res/xml/diana_streak_widget_info.xml`, `apps/mobile/modules/diana-widget/android/src/main/res/values/strings.xml`, `apps/mobile/modules/diana-widget/android/src/main/AndroidManifest.xml`, `apps/mobile/plugins/withDianaWidget.js`
+  - **Interfaces:** `WidgetSnapshot` streak fields, `parseWidgetDateParam`, `DianaStreakWidget` (iOS), `DianaStreakWidgetProvider` (Android)
 
 ## Shipped
 
-_To be filled in Stage 4 (`built`)._
+- Added pure history-derived `computeLoggingStreak` in `packages/contracts/src/streak.ts` (with `fasting`/`partial` exemptions, today grace rule, all-time `longestStreak`, 7-day strip, and 1-gap retroactive recovery detection) with unit and property tests.
+- Added `LoggingStreakPill.tsx` on `DashboardScreen.tsx` and `CalendarScreen.tsx` headers and `LoggingStreakSheet.tsx` with 1-tap gap recovery jump + warm deep-link date protection in `activeDate.ts`.
+- Added the **Diana Logging Streak** Home Screen Widget for iOS WidgetKit (`DianaWidget.swift`, lenient decoding) and Android AppWidget (`DianaStreakWidgetProvider.kt`, `@RemoteView`-compatible XML) powered by precomputed TypeScript rollover projections (`+1d`, `+2d`, `stale`) in `widgetSnapshot.ts`.

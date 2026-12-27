@@ -7,6 +7,71 @@ import ActivityKit
 private let dianaAppGroupId = "group.app.diana.calories"
 private let dianaSnapshotKey = "diana_widget_snapshot_json"
 
+private struct StreakRecentDayPayload: Decodable {
+  let date: String
+  let weekdayLabel: String
+  let status: String
+}
+
+private struct LossyDecodableArray<Element: Decodable>: Decodable {
+  let elements: [Element]
+
+  private struct AnyDecodable: Decodable {}
+
+  init(from decoder: Decoder) throws {
+    var container = try decoder.unkeyedContainer()
+    var result: [Element] = []
+    while !container.isAtEnd {
+      if let item = try? container.decode(Element.self) {
+        result.append(item)
+      } else {
+        _ = try? container.decode(AnyDecodable.self)
+      }
+    }
+    self.elements = result
+  }
+}
+
+private struct StreakProjectionPayload: Decodable {
+  let current: Int
+  let longest: Int
+  let todayStatus: String
+  let recent7Days: [StreakRecentDayPayload]
+  let recoverableGapDate: String?
+  let statusLine: String
+
+  private enum CodingKeys: String, CodingKey {
+    case current, longest, todayStatus, recent7Days, recoverableGapDate, statusLine
+  }
+
+  init(from decoder: Decoder) throws {
+    let c = try decoder.container(keyedBy: CodingKeys.self)
+    self.current = max(0, (try? c.decode(Int.self, forKey: .current)) ?? 0)
+    self.longest = max(self.current, (try? c.decode(Int.self, forKey: .longest)) ?? 0)
+    self.todayStatus = (try? c.decode(String.self, forKey: .todayStatus)) ?? "pending"
+    self.recent7Days = (try? c.decode(LossyDecodableArray<StreakRecentDayPayload>.self, forKey: .recent7Days))?.elements ?? []
+    self.recoverableGapDate = try? c.decodeIfPresent(String.self, forKey: .recoverableGapDate)
+    self.statusLine = (try? c.decode(String.self, forKey: .statusLine)) ?? "Start a streak today"
+  }
+}
+
+private struct StreakRolloverPayload: Decodable {
+  let plus1Day: StreakProjectionPayload?
+  let plus2Days: StreakProjectionPayload?
+  let stale: StreakProjectionPayload?
+
+  private enum CodingKeys: String, CodingKey {
+    case plus1Day, plus2Days, stale
+  }
+
+  init(from decoder: Decoder) throws {
+    let c = try decoder.container(keyedBy: CodingKeys.self)
+    self.plus1Day = try? c.decodeIfPresent(StreakProjectionPayload.self, forKey: .plus1Day)
+    self.plus2Days = try? c.decodeIfPresent(StreakProjectionPayload.self, forKey: .plus2Days)
+    self.stale = try? c.decodeIfPresent(StreakProjectionPayload.self, forKey: .stale)
+  }
+}
+
 private struct WidgetSnapshotPayload: Decodable {
   let dateKey: String
   let kcal: Int
@@ -24,6 +89,49 @@ private struct WidgetSnapshotPayload: Decodable {
   let weightDelta7dKg: Double?
   let weightTrendPoints: [Double]?
   let weightScalePoints: [Double]?
+  let streakCurrent: Int?
+  let streakLongest: Int?
+  let streakTodayStatus: String?
+  let streakRecent7Days: [StreakRecentDayPayload]?
+  let streakRecoverableGapDate: String?
+  let streakStatusLine: String?
+  let streakRollover: StreakRolloverPayload?
+
+  private enum CodingKeys: String, CodingKey {
+    case dateKey, kcal, kcalTarget, kcalProgress
+    case protein, proteinPct, fat, fatPct, carbs, carbsPct
+    case weightScaleKg, weightTrendKg, weightTargetKg, weightDelta7dKg
+    case weightTrendPoints, weightScalePoints
+    case streakCurrent, streakLongest, streakTodayStatus
+    case streakRecent7Days, streakRecoverableGapDate, streakStatusLine, streakRollover
+  }
+
+  init(from decoder: Decoder) throws {
+    let c = try decoder.container(keyedBy: CodingKeys.self)
+    self.dateKey = try c.decode(String.self, forKey: .dateKey)
+    self.kcal = try c.decode(Int.self, forKey: .kcal)
+    self.kcalTarget = try c.decode(Int.self, forKey: .kcalTarget)
+    self.kcalProgress = try c.decode(Double.self, forKey: .kcalProgress)
+    self.protein = try c.decode(Int.self, forKey: .protein)
+    self.proteinPct = try c.decode(Int.self, forKey: .proteinPct)
+    self.fat = try c.decode(Int.self, forKey: .fat)
+    self.fatPct = try c.decode(Int.self, forKey: .fatPct)
+    self.carbs = try c.decode(Int.self, forKey: .carbs)
+    self.carbsPct = try c.decode(Int.self, forKey: .carbsPct)
+    self.weightScaleKg = try? c.decodeIfPresent(Double.self, forKey: .weightScaleKg)
+    self.weightTrendKg = try? c.decodeIfPresent(Double.self, forKey: .weightTrendKg)
+    self.weightTargetKg = try? c.decodeIfPresent(Double.self, forKey: .weightTargetKg)
+    self.weightDelta7dKg = try? c.decodeIfPresent(Double.self, forKey: .weightDelta7dKg)
+    self.weightTrendPoints = try? c.decodeIfPresent([Double].self, forKey: .weightTrendPoints)
+    self.weightScalePoints = try? c.decodeIfPresent([Double].self, forKey: .weightScalePoints)
+    self.streakCurrent = try? c.decodeIfPresent(Int.self, forKey: .streakCurrent)
+    self.streakLongest = try? c.decodeIfPresent(Int.self, forKey: .streakLongest)
+    self.streakTodayStatus = try? c.decodeIfPresent(String.self, forKey: .streakTodayStatus)
+    self.streakRecent7Days = (try? c.decodeIfPresent(LossyDecodableArray<StreakRecentDayPayload>.self, forKey: .streakRecent7Days))?.elements
+    self.streakRecoverableGapDate = try? c.decodeIfPresent(String.self, forKey: .streakRecoverableGapDate)
+    self.streakStatusLine = try? c.decodeIfPresent(String.self, forKey: .streakStatusLine)
+    self.streakRollover = try? c.decodeIfPresent(StreakRolloverPayload.self, forKey: .streakRollover)
+  }
 }
 
 private struct DianaWidgetEntry: TimelineEntry {
@@ -43,6 +151,12 @@ private struct DianaWidgetEntry: TimelineEntry {
   let weightDelta7dKg: Double?
   let weightTrendPoints: [Double]
   let weightScalePoints: [Double]
+  let streakCurrent: Int
+  let streakLongest: Int
+  let streakTodayStatus: String
+  let streakRecent7Days: [StreakRecentDayPayload]
+  let streakRecoverableGapDate: String?
+  let streakStatusLine: String
 
   static let placeholder = DianaWidgetEntry(
     date: Date(),
@@ -60,7 +174,21 @@ private struct DianaWidgetEntry: TimelineEntry {
     weightTargetKg: 78.0,
     weightDelta7dKg: -0.4,
     weightTrendPoints: [82.1, 82.0, 81.9, 81.8, 81.7, 81.5, 81.4],
-    weightScalePoints: [82.2, 81.9, 82.1, 81.6, 81.8, 81.4, 81.2]
+    weightScalePoints: [82.2, 81.9, 82.1, 81.6, 81.8, 81.4, 81.2],
+    streakCurrent: 12,
+    streakLongest: 24,
+    streakTodayStatus: "pending",
+    streakRecent7Days: [
+      StreakRecentDayPayload(date: "2026-12-21", weekdayLabel: "M", status: "logged"),
+      StreakRecentDayPayload(date: "2026-12-22", weekdayLabel: "T", status: "logged"),
+      StreakRecentDayPayload(date: "2026-12-23", weekdayLabel: "W", status: "exempt"),
+      StreakRecentDayPayload(date: "2026-12-24", weekdayLabel: "T", status: "logged"),
+      StreakRecentDayPayload(date: "2026-12-25", weekdayLabel: "F", status: "logged"),
+      StreakRecentDayPayload(date: "2026-12-26", weekdayLabel: "S", status: "logged"),
+      StreakRecentDayPayload(date: "2026-12-27", weekdayLabel: "S", status: "pending"),
+    ],
+    streakRecoverableGapDate: nil,
+    streakStatusLine: "Log today to reach 13d"
   )
 
   static func empty(
@@ -71,7 +199,13 @@ private struct DianaWidgetEntry: TimelineEntry {
     weightTargetKg: Double? = nil,
     weightDelta7dKg: Double? = nil,
     weightTrendPoints: [Double] = [],
-    weightScalePoints: [Double] = []
+    weightScalePoints: [Double] = [],
+    streakCurrent: Int = 0,
+    streakLongest: Int = 0,
+    streakTodayStatus: String = "pending",
+    streakRecent7Days: [StreakRecentDayPayload] = [],
+    streakRecoverableGapDate: String? = nil,
+    streakStatusLine: String = "Start a streak today"
   ) -> DianaWidgetEntry {
     DianaWidgetEntry(
       date: date,
@@ -89,7 +223,13 @@ private struct DianaWidgetEntry: TimelineEntry {
       weightTargetKg: weightTargetKg,
       weightDelta7dKg: weightDelta7dKg,
       weightTrendPoints: weightTrendPoints,
-      weightScalePoints: weightScalePoints
+      weightScalePoints: weightScalePoints,
+      streakCurrent: streakCurrent,
+      streakLongest: streakLongest,
+      streakTodayStatus: streakTodayStatus,
+      streakRecent7Days: streakRecent7Days,
+      streakRecoverableGapDate: streakRecoverableGapDate,
+      streakStatusLine: streakStatusLine
     )
   }
 }
@@ -99,6 +239,32 @@ private func currentDateKey(for date: Date = Date()) -> String {
   formatter.locale = Locale(identifier: "en_US_POSIX")
   formatter.dateFormat = "yyyy-MM-dd"
   return formatter.string(from: date)
+}
+
+private func calendarDayDelta(from startKey: String, to endKey: String) -> Int? {
+  let formatter = DateFormatter()
+  formatter.locale = Locale(identifier: "en_US_POSIX")
+  formatter.timeZone = TimeZone(secondsFromGMT: 0)
+  formatter.dateFormat = "yyyy-MM-dd"
+  guard let start = formatter.date(from: startKey), let end = formatter.date(from: endKey) else {
+    return nil
+  }
+  return Int((end.timeIntervalSince(start) / 86400.0).rounded())
+}
+
+private func staleRecentDays(endingOn now: Date) -> [StreakRecentDayPayload] {
+  let labels = ["S", "M", "T", "W", "T", "F", "S"]
+  let calendar = Calendar.current
+  return (-6...0).map { offset in
+    let day = calendar.date(byAdding: .day, value: offset, to: now) ?? now
+    let weekday = calendar.component(.weekday, from: day) // 1 = Sun ... 7 = Sat
+    let label = labels[max(0, min(6, weekday - 1))]
+    return StreakRecentDayPayload(
+      date: currentDateKey(for: day),
+      weekdayLabel: label,
+      status: offset == 0 ? "pending" : "missed"
+    )
+  }
 }
 
 private func loadCurrentEntry(now: Date = Date()) -> DianaWidgetEntry {
@@ -114,7 +280,29 @@ private func loadCurrentEntry(now: Date = Date()) -> DianaWidgetEntry {
   let today = currentDateKey(for: now)
   let trendPts = (payload.weightTrendPoints ?? []).filter { $0.isFinite && $0 > 0 }
   let scalePts = (payload.weightScalePoints ?? []).filter { $0.isFinite && $0 > 0 }
+  let streakCurrent = max(0, payload.streakCurrent ?? 0)
+  let streakLongest = max(streakCurrent, payload.streakLongest ?? 0)
+  let streakDays = payload.streakRecent7Days ?? []
   if payload.dateKey != today {
+    let dayDelta = calendarDayDelta(from: payload.dateKey, to: today) ?? 3
+    let projection: StreakProjectionPayload?
+    if dayDelta == 1 {
+      projection = payload.streakRollover?.plus1Day
+    } else if dayDelta == 2 {
+      projection = payload.streakRollover?.plus2Days
+    } else {
+      projection = payload.streakRollover?.stale
+    }
+
+    let resolvedCurrent = projection?.current ?? 0
+    let resolvedLongest = max(resolvedCurrent, projection?.longest ?? streakLongest)
+    let resolvedTodayStatus = projection?.todayStatus ?? "pending"
+    let resolvedDays = (dayDelta >= 3 || (projection?.recent7Days.isEmpty ?? true))
+      ? staleRecentDays(endingOn: now)
+      : (projection?.recent7Days ?? staleRecentDays(endingOn: now))
+    let resolvedGap = projection?.recoverableGapDate
+    let resolvedStatusLine = projection?.statusLine ?? "Start a streak today"
+
     return .empty(
       date: now,
       kcalTarget: max(0, payload.kcalTarget),
@@ -123,7 +311,13 @@ private func loadCurrentEntry(now: Date = Date()) -> DianaWidgetEntry {
       weightTargetKg: payload.weightTargetKg,
       weightDelta7dKg: payload.weightDelta7dKg,
       weightTrendPoints: trendPts,
-      weightScalePoints: scalePts
+      weightScalePoints: scalePts,
+      streakCurrent: resolvedCurrent,
+      streakLongest: resolvedLongest,
+      streakTodayStatus: resolvedTodayStatus,
+      streakRecent7Days: resolvedDays,
+      streakRecoverableGapDate: resolvedGap,
+      streakStatusLine: resolvedStatusLine
     )
   }
 
@@ -143,7 +337,13 @@ private func loadCurrentEntry(now: Date = Date()) -> DianaWidgetEntry {
     weightTargetKg: payload.weightTargetKg,
     weightDelta7dKg: payload.weightDelta7dKg,
     weightTrendPoints: trendPts,
-    weightScalePoints: scalePts
+    weightScalePoints: scalePts,
+    streakCurrent: streakCurrent,
+    streakLongest: streakLongest,
+    streakTodayStatus: payload.streakTodayStatus ?? "pending",
+    streakRecent7Days: streakDays,
+    streakRecoverableGapDate: payload.streakRecoverableGapDate,
+    streakStatusLine: payload.streakStatusLine ?? "Start a streak today"
   )
 }
 
@@ -536,6 +736,157 @@ struct DianaTrendWidget: Widget {
   }
 }
 
+private struct StreakDayDotView: View {
+  let status: String
+  let size: CGFloat
+
+  private let emerald = Color(hex: 0x10B981)
+  private let amber = Color(hex: 0xF5B841)
+  private let mutedTrack = Color(hex: 0x1E293B)
+
+  var body: some View {
+    switch status {
+    case "logged":
+      Circle()
+        .fill(emerald)
+        .frame(width: size, height: size)
+    case "exempt":
+      Circle()
+        .fill(emerald.opacity(0.18))
+        .overlay(Circle().stroke(emerald, lineWidth: 1.8))
+        .frame(width: size, height: size)
+    case "pending":
+      Circle()
+        .fill(amber.opacity(0.18))
+        .overlay(Circle().stroke(amber, lineWidth: 1.8))
+        .frame(width: size, height: size)
+    default:
+      Circle()
+        .fill(mutedTrack)
+        .frame(width: size, height: size)
+    }
+  }
+}
+
+private struct DianaStreakWidgetView: View {
+  @Environment(\.widgetFamily) private var family
+  let entry: DianaWidgetEntry
+
+  private let cardBg = Color(hex: 0x10161F)
+  private let mutedColor = Color(hex: 0x94A3B8)
+  private let subtleColor = Color(hex: 0x64748B)
+  private let emerald = Color(hex: 0x10B981)
+  private let amber = Color(hex: 0xF5B841)
+
+  private var destinationUrl: URL {
+    if let gap = entry.streakRecoverableGapDate, !gap.isEmpty,
+       let url = URL(string: "diana://food-log?date=\(gap)") {
+      return url
+    }
+    return URL(string: "diana://food-log")!
+  }
+
+  private var accentColor: Color {
+    if entry.streakTodayStatus == "logged" || entry.streakTodayStatus == "exempt" {
+      return emerald
+    }
+    return entry.streakCurrent > 0 ? amber : Color(hex: 0xF8FAFC)
+  }
+
+  private var daysStrip: [StreakRecentDayPayload] {
+    if !entry.streakRecent7Days.isEmpty {
+      return Array(entry.streakRecent7Days.suffix(7))
+    }
+    let labels = ["M", "T", "W", "T", "F", "S", "S"]
+    return labels.enumerated().map { idx, label in
+      StreakRecentDayPayload(
+        date: "d-\(idx)",
+        weekdayLabel: label,
+        status: idx == 6 ? "pending" : "missed"
+      )
+    }
+  }
+
+  var body: some View {
+    let isSmall = family == .systemSmall
+    let dotSize: CGFloat = isSmall ? 12 : 16
+
+    VStack(alignment: .leading, spacing: isSmall ? 6 : 8) {
+      HStack(alignment: .center, spacing: 4) {
+        Text(isSmall ? "STREAK" : "DIANA STREAK")
+          .font(.system(size: 9, weight: .bold))
+          .foregroundColor(mutedColor)
+          .lineLimit(1)
+
+        Spacer(minLength: 4)
+
+        Text("Best \(entry.streakLongest)d")
+          .font(.system(size: 10, weight: .semibold))
+          .foregroundColor(mutedColor)
+          .monospacedDigit()
+          .lineLimit(1)
+      }
+
+      HStack(alignment: .firstTextBaseline, spacing: 5) {
+        Text("\(entry.streakCurrent)")
+          .font(.system(size: isSmall ? 28 : 30, weight: .bold))
+          .foregroundColor(accentColor)
+          .monospacedDigit()
+          .lineLimit(1)
+        Text(entry.streakCurrent == 1 ? "day" : "days")
+          .font(.system(size: isSmall ? 13 : 15, weight: .semibold))
+          .foregroundColor(Color(hex: 0xF8FAFC))
+          .lineLimit(1)
+      }
+
+      Spacer(minLength: 0)
+
+      HStack(spacing: 0) {
+        ForEach(Array(daysStrip.enumerated()), id: \.offset) { idx, day in
+          VStack(spacing: 3) {
+            StreakDayDotView(status: day.status, size: dotSize)
+            Text(day.weekdayLabel)
+              .font(.system(size: 9, weight: idx == daysStrip.count - 1 ? .bold : .medium))
+              .foregroundColor(idx == daysStrip.count - 1 ? Color(hex: 0xF8FAFC) : subtleColor)
+          }
+          .frame(maxWidth: .infinity)
+        }
+      }
+
+      Text(entry.streakStatusLine)
+        .font(.system(size: 10, weight: .semibold))
+        .foregroundColor(entry.streakRecoverableGapDate != nil ? amber : mutedColor)
+        .lineLimit(1)
+        .minimumScaleFactor(0.85)
+    }
+    .padding(.horizontal, isSmall ? 12 : 14)
+    .padding(.vertical, 10)
+    .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .leading)
+    .background(cardBg)
+    .widgetURL(destinationUrl)
+  }
+}
+
+struct DianaStreakWidget: Widget {
+  let kind: String = "DianaLoggingStreakWidget"
+
+  var body: some WidgetConfiguration {
+    StaticConfiguration(kind: kind, provider: DianaWidgetProvider()) { entry in
+      if #available(iOSApplicationExtension 17.0, *) {
+        DianaStreakWidgetView(entry: entry)
+          .containerBackground(Color(hex: 0x10161F), for: .widget)
+      } else {
+        DianaStreakWidgetView(entry: entry)
+          .background(Color(hex: 0x10161F))
+      }
+    }
+    .configurationDisplayName("Diana Logging Streak")
+    .description("Your consecutive logging streak with fasting/partial exemptions and 7-day history.")
+    .supportedFamilies([.systemSmall, .systemMedium])
+    .dianaContentMarginsDisabled()
+  }
+}
+
 #if canImport(ActivityKit)
 private extension DianaLiveActivityAttributes.ContentState {
   var remainingKcal: Int {
@@ -723,6 +1074,7 @@ struct DianaWidgetBundle: WidgetBundle {
   var body: some Widget {
     DianaWidget()
     DianaTrendWidget()
+    DianaStreakWidget()
     #if canImport(ActivityKit)
     DianaCaloriesLiveActivity()
     #endif

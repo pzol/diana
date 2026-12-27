@@ -2,17 +2,40 @@ import {
   ceilMacro,
   computeDailySeriesWithEma,
   computeDynamicTdee,
+  computeLoggingStreak,
   getTargetsForDate,
+  isValidCalendarDateKey,
+  parseDateKey,
   roundKcal,
+  shiftDateKey,
   sumMacros,
   type DailyTargets,
   type DateKey,
   type DayLogFlag,
   type FoodEntry,
   type GoalPlan,
+  type LoggingStreakRecentDay,
+  type LoggingStreakSummary,
+  type LoggingStreakTodayStatus,
   type WeightEntry,
 } from "@diana/contracts";
+import { formatShortDate } from "../features/dashboard/formatters";
 import { computeWeightTrend } from "./weightSync";
+
+export type StreakWidgetProjection = {
+  current: number;
+  longest: number;
+  todayStatus: LoggingStreakTodayStatus;
+  recent7Days: LoggingStreakRecentDay[];
+  recoverableGapDate: DateKey | null;
+  statusLine: string;
+};
+
+export type StreakWidgetRollover = {
+  plus1Day: StreakWidgetProjection;
+  plus2Days: StreakWidgetProjection;
+  stale: StreakWidgetProjection;
+};
 
 export type WidgetSnapshot = {
   dateKey: DateKey;
@@ -45,8 +68,71 @@ export type WidgetSnapshot = {
   weightTrendPoints: number[];
   /** Matching up to 30 chronological scale weights for sparkline dots. */
   weightScalePoints: number[];
+  /** Active consecutive logged days (with fasting/partial exemptions & today grace rule). */
+  streakCurrent: number;
+  /** All-time best consecutive logged days. */
+  streakLongest: number;
+  /** Today's logging streak status ("logged" | "exempt" | "pending"). */
+  streakTodayStatus: LoggingStreakTodayStatus;
+  /** Chronological 7-day strip ending on `dateKey`. */
+  streakRecent7Days: LoggingStreakRecentDay[];
+  /** Optional single missed date within the last 7 days that can restore a prior streak. */
+  streakRecoverableGapDate: DateKey | null;
+  /** Short 1-line status cue displayed in the Home Screen Streak Widget. */
+  streakStatusLine: string;
+  /** Precomputed rollover streak states for +1 day, +2 days, and >=3 days without app sync. */
+  streakRollover: StreakWidgetRollover;
   updatedAt: string;
 };
+
+const WEEKDAY_LABELS = ["S", "M", "T", "W", "T", "F", "S"] as const;
+
+function buildStreakStatusLine(streak: LoggingStreakSummary): string {
+  if (streak.recoverableGap) {
+    const label = formatShortDate(streak.recoverableGap.gapDate);
+    return `Backfill ${label} to restore ${streak.recoverableGap.restoredStreakIfLogged}d`;
+  }
+  if (streak.todayStatus === "logged") {
+    return "Logged today";
+  }
+  if (streak.todayStatus === "exempt") {
+    return "Exempt today · streak safe";
+  }
+  return streak.currentStreak > 0 ? `Log today to reach ${streak.currentStreak + 1}d` : "Start a streak today";
+}
+
+function toStreakProjection(streak: LoggingStreakSummary): StreakWidgetProjection {
+  return {
+    current: streak.currentStreak,
+    longest: streak.longestStreak,
+    todayStatus: streak.todayStatus,
+    recent7Days: streak.recent7Days,
+    recoverableGapDate: streak.recoverableGap?.gapDate ?? null,
+    statusLine: buildStreakStatusLine(streak),
+  };
+}
+
+function buildStaleStreakProjection(longest: number, anchorDateKey: DateKey): StreakWidgetProjection {
+  const staleToday = shiftDateKey(anchorDateKey, 3);
+  const recent7Days: LoggingStreakRecentDay[] = [];
+  for (let offset = -6; offset <= 0; offset += 1) {
+    const date = shiftDateKey(staleToday, offset);
+    const weekdayLabel = WEEKDAY_LABELS[parseDateKey(date).getDay()] ?? "";
+    recent7Days.push({
+      date,
+      weekdayLabel,
+      status: offset === 0 ? "pending" : "missed",
+    });
+  }
+  return {
+    current: 0,
+    longest,
+    todayStatus: "pending",
+    recent7Days,
+    recoverableGapDate: null,
+    statusLine: "Start a streak today",
+  };
+}
 
 function clampUnit(value: number): number {
   if (!Number.isFinite(value) || value <= 0) return 0;
@@ -114,6 +200,11 @@ export function computeWidgetSnapshot(input: {
       : null;
   const dynamicTdeeKcal = tdee && tdee.status === "ready" ? tdee.estimatedTdeeKcal : null;
 
+  const streak = computeLoggingStreak(entries, dayFlags, dateKey);
+  const streakPlus1 = computeLoggingStreak(entries, dayFlags, shiftDateKey(dateKey, 1));
+  const streakPlus2 = computeLoggingStreak(entries, dayFlags, shiftDateKey(dateKey, 2));
+  const primaryStreak = toStreakProjection(streak);
+
   return {
     dateKey,
     kcal,
@@ -136,6 +227,17 @@ export function computeWidgetSnapshot(input: {
     weightDelta7dKg: weightTrend.delta7dKg,
     weightTrendPoints,
     weightScalePoints,
+    streakCurrent: primaryStreak.current,
+    streakLongest: primaryStreak.longest,
+    streakTodayStatus: primaryStreak.todayStatus,
+    streakRecent7Days: primaryStreak.recent7Days,
+    streakRecoverableGapDate: primaryStreak.recoverableGapDate,
+    streakStatusLine: primaryStreak.statusLine,
+    streakRollover: {
+      plus1Day: toStreakProjection(streakPlus1),
+      plus2Days: toStreakProjection(streakPlus2),
+      stale: buildStaleStreakProjection(primaryStreak.longest, dateKey),
+    },
     updatedAt: input.updatedAt ?? new Date().toISOString(),
   };
 }
@@ -183,4 +285,12 @@ export function parseWidgetScanParam(scan: string | string[] | undefined): boole
   if (!raw) return false;
   const normalized = raw.trim().toLowerCase();
   return normalized === "1" || normalized === "true";
+}
+
+export function parseWidgetDateParam(date: string | string[] | undefined): DateKey | null {
+  const raw = Array.isArray(date) ? date[0] : date;
+  if (!raw) return null;
+  const trimmed = raw.trim();
+  if (!isValidCalendarDateKey(trimmed)) return null;
+  return trimmed;
 }

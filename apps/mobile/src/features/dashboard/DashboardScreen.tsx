@@ -7,6 +7,7 @@ import {
   computeActivityWindowSummary,
   computeDailySeriesWithEma,
   computeDynamicTdee,
+  computeLoggingStreak,
   daysBetweenDateKeys,
   evaluateWeeklyCheckIn,
   findSevenDayReferencePoint,
@@ -43,6 +44,8 @@ import { ActivityCard } from "./ActivityCard";
 import { CalorieEmaChart } from "./CalorieEmaChart";
 import { DynamicTdeeCard } from "./DynamicTdeeCard";
 import { computeGoalPlanProgress, type GoalPlanProgressTone } from "./goalPlanProgress";
+import { LoggingStreakPill } from "./LoggingStreakPill";
+import { LoggingStreakSheet } from "./LoggingStreakSheet";
 import { WeeklyCheckInCard } from "./WeeklyCheckInCard";
 import { WeeklyCheckInSheet } from "./WeeklyCheckInSheet";
 import { WeeklyMacrosChart } from "./WeeklyMacrosChart";
@@ -148,7 +151,12 @@ export function DashboardScreen() {
   const [prevDeepLinkActive, setPrevDeepLinkActive] = useState(false);
   const [prevCheckInDue, setPrevCheckInDue] = useState(false);
   const [weeklyReviewOpen, setWeeklyReviewOpen] = useState(false);
+  const [streakSheetOpen, setStreakSheetOpen] = useState(false);
   const todayTargets = useMemo(() => getTargetsForDate(todayKey, state.targets), [todayKey, state.targets]);
+  const loggingStreak = useMemo(
+    () => computeLoggingStreak(state.entries, state.dayFlags, todayKey),
+    [state.entries, state.dayFlags, todayKey],
+  );
   const todayTotals = useMemo(() => dayMacros({ entries: state.entries }, todayKey), [state.entries, todayKey]);
   const latestCompletedWeek = useMemo(() => getCompletedWeekRange(todayKey, 0), [todayKey]);
   const latestWeeklyReview = useMemo(
@@ -359,6 +367,7 @@ export function DashboardScreen() {
           </Text>
         </View>
         <View style={{ flexDirection: "row", alignItems: "center", gap: space.xs }}>
+          <LoggingStreakPill streak={loggingStreak} onPress={() => setStreakSheetOpen(true)} />
           <IconButton
             icon="history"
             label="Open Weekly Review"
@@ -631,6 +640,13 @@ export function DashboardScreen() {
           activityEntries={activity.entries}
         />
       ) : null}
+
+      <LoggingStreakSheet
+        visible={streakSheetOpen}
+        streak={loggingStreak}
+        onClose={() => setStreakSheetOpen(false)}
+        onOpenDate={openFoodLogFor}
+      />
     </Screen>
   );
 }

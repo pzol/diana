@@ -3,6 +3,7 @@ import { ScrollView, View } from "react-native";
 import { router } from "expo-router";
 import {
   calorieAdherence,
+  computeLoggingStreak,
   formatGrams,
   formatHour,
   formatKcal,
@@ -13,6 +14,8 @@ import {
   type CalorieAdherence,
   type DateKey,
 } from "@diana/contracts";
+import { LoggingStreakPill } from "@/features/dashboard/LoggingStreakPill";
+import { LoggingStreakSheet } from "@/features/dashboard/LoggingStreakSheet";
 import { CopyMoveSheet } from "@/features/timeline/CopyMoveSheet";
 import { dayCaloriesMap, dayMacros, entriesByHour, monthSummary } from "@/store/foodLogEngine";
 import { foodLogActions, useFoodLog } from "@/store/foodLogStore";
@@ -167,6 +170,12 @@ export function CalendarScreen() {
   const [viewMonth, setViewMonth] = useState(initialParsed.getMonth());
   const [pickedDate, setPickedDate] = useState<DateKey>(selectedDate);
   const [copyDaySource, setCopyDaySource] = useState<DateKey | null>(null);
+  const [streakSheetOpen, setStreakSheetOpen] = useState(false);
+
+  const loggingStreak = useMemo(
+    () => computeLoggingStreak(state.entries, state.dayFlags, todayKey),
+    [state.entries, state.dayFlags, todayKey],
+  );
 
   const caloriesByDate = useMemo(() => dayCaloriesMap(state), [state]);
   const grid = useMemo(() => getMonthGrid(viewYear, viewMonth), [viewYear, viewMonth]);
@@ -201,17 +210,20 @@ export function CalendarScreen() {
           <IconButton icon="chevronLeft" label="Back" onPress={() => router.back()} />
           <Heading level={2}>Calendar</Heading>
         </View>
-        <Button
-          title="Today"
-          variant="outline"
-          size="sm"
-          onPress={() => {
-            const now = new Date();
-            setViewYear(now.getFullYear());
-            setViewMonth(now.getMonth());
-            setPickedDate(todayKey);
-          }}
-        />
+        <View style={st.monthNav}>
+          <LoggingStreakPill streak={loggingStreak} onPress={() => setStreakSheetOpen(true)} />
+          <Button
+            title="Today"
+            variant="outline"
+            size="sm"
+            onPress={() => {
+              const now = new Date();
+              setViewYear(now.getFullYear());
+              setViewMonth(now.getMonth());
+              setPickedDate(todayKey);
+            }}
+          />
+        </View>
       </View>
 
       <View
@@ -407,6 +419,16 @@ export function CalendarScreen() {
           if (!copyDaySource) return;
           foodLogActions.copyDay(copyDaySource, targetDate);
           setPickedDate(targetDate);
+        }}
+      />
+
+      <LoggingStreakSheet
+        visible={streakSheetOpen}
+        streak={loggingStreak}
+        onClose={() => setStreakSheetOpen(false)}
+        onOpenDate={(date) => {
+          foodLogActions.setSelectedDate(date);
+          router.navigate("/food-log");
         }}
       />
     </Screen>
