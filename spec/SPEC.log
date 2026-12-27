@@ -6,6 +6,7 @@
 0104-mobile-macro-compliance-gram-percentage	Calculate Macro Compliance percentages in grams across the window	[mobile, contracts, dashboard, analytics, macro-compliance]	0104-mobile-macro-compliance-gram-percentage.md
 0105-mobile-more-subscreens	Organize More & Settings into a hub with dedicated subscreens	[mobile, settings, navigation, ux]	0105-mobile-more-subscreens.md
 0106-mobile-health-steps-activity-calibration	Health steps & active calories for Dashboard Activity panel and Goal Plan calibration	[mobile, health-connect, healthkit, dashboard, goals, tdee]	0106-mobile-health-steps-activity-calibration.md
+0107-mobile-meal-nutri-score	Manual A–E Nutri-Score for Saved Meals and Food Log entries	[mobile, contracts, meals, food-log, plan, sync]	0107-mobile-meal-nutri-score.md
 0201-api-and-mobile-record-sync	Idempotent record-level sync backend (Turso / SQLite) and Xenia-style mobile sync queue	[api, mobile, contracts, sync, turso, sqlite, tailscale]	0201-api-and-mobile-record-sync.md
 0202-google-auth-and-owner-binding	Google Sign-In authentication and binding ownerId to Google accounts	[api, mobile, contracts, auth, google, sync]	0202-google-auth-and-owner-binding.md
 0203-apple-auth-and-owner-binding	Sign in with Apple authentication and ownerId binding alongside Google Sign-In	[api, mobile, contracts, auth, apple, ios, sync]	0203-apple-auth-and-owner-binding.md
