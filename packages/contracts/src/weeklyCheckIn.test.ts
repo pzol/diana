@@ -592,6 +592,43 @@ describe("evaluateWeeklyCheckIn", () => {
     const mutedPrefs: WeeklyCheckInPreferences = { ...DEFAULT_WEEKLY_CHECK_IN_PREFERENCES, notifyEnabled: false };
     assert.equal(getWeeklyCheckInNotificationSummary(evalRes, mutedPrefs).shouldNotify, false);
   });
+
+  it("preserves explicit fiber target on proposedTargets across preset, percent, and custom modes", () => {
+    for (const mode of ["preset", "percent", "custom"] as const) {
+      const currentTargets: DailyTargets = { kcal: 2100, protein: 171, fat: 58, carbs: 224, fiber: 42 };
+      const goalPlan = makeBaseGoalPlan({
+        macroMode: mode,
+        ...(mode === "percent" ? { macroPercents: { protein: 30, fat: 30, carbs: 40 } } : {}),
+        plannedTargets: currentTargets,
+      });
+      const res = evaluateWeeklyCheckIn({
+        todayKey: monday,
+        goalPlan,
+        currentTargets,
+        dynamicTdee: makeReadyTdee({ estimatedTdeeKcal: 2640 }),
+        entries: makeRecentEntries(monday, 6),
+        weightEntries: makeRecentWeights(monday, 3),
+        preferences: DEFAULT_WEEKLY_CHECK_IN_PREFERENCES,
+      });
+      assert.equal(res.status, "due");
+      assert.equal(res.snapshot.proposedTargets.kcal, 2190);
+      assert.equal(res.snapshot.proposedTargets.fiber, 42);
+    }
+
+    // When fiber is not explicitly set, proposedTargets leaves fiber undefined so auto-default applies
+    const autoPlan = makeBaseGoalPlan();
+    const autoRes = evaluateWeeklyCheckIn({
+      todayKey: monday,
+      goalPlan: autoPlan,
+      currentTargets: autoPlan.plannedTargets,
+      dynamicTdee: makeReadyTdee({ estimatedTdeeKcal: 2640 }),
+      entries: makeRecentEntries(monday, 6),
+      weightEntries: makeRecentWeights(monday, 3),
+      preferences: DEFAULT_WEEKLY_CHECK_IN_PREFERENCES,
+    });
+    assert.equal(autoRes.status, "due");
+    assert.equal(autoRes.snapshot.proposedTargets.fiber, undefined);
+  });
 });
 
 describe("weeklyCheckIn property invariants", () => {

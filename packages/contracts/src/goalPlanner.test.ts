@@ -4,13 +4,15 @@ import * as fc from "fast-check";
 import {
   ACTIVITY_LEVEL_META,
   allocateMacrosFromPercents,
+  computeDefaultFiberTarget,
   computeGoalPlan,
   daysBetweenDateKeys,
   goalDirectionLabel,
+  resolveFiberTarget,
   resolveGoalPlanMacroMode,
 } from "./goalPlanner";
 import { shiftDateKey } from "./nutrition";
-import { GoalPlanSchema, MacroPercentsSchema } from "./schemas";
+import { DailyTargetsSchema, GoalPlanSchema, MacroPercentsSchema } from "./schemas";
 
 describe("Weight & Calorie Goal Planner", () => {
   it("plans a steady cut with high-protein priority", () => {
@@ -252,6 +254,77 @@ describe("Weight & Calorie Goal Planner", () => {
     });
     assert.deepEqual(plan.plannedTargets.dayBudgetSchedule, { mode: "higher-weekends" });
     assert.equal(GoalPlanSchema.safeParse(plan).success, true);
+  });
+
+  it("computes default fiber targets, resolves explicit overrides, and validates DailyTargetsSchema.fiber", () => {
+    // Worked examples from spec
+    assert.equal(computeDefaultFiberTarget(1800), 25);
+    assert.equal(computeDefaultFiberTarget(2200), 31);
+    assert.equal(computeDefaultFiberTarget(3000), 42);
+
+    // Clamping and edge cases
+    assert.equal(computeDefaultFiberTarget(500), 15);
+    assert.equal(computeDefaultFiberTarget(5000), 60);
+    assert.equal(computeDefaultFiberTarget(0), 15);
+    assert.equal(computeDefaultFiberTarget(-500), 15);
+    assert.equal(computeDefaultFiberTarget(Number.NaN), 15);
+    assert.equal(computeDefaultFiberTarget(Number.POSITIVE_INFINITY), 15);
+
+    // resolveFiberTarget
+    assert.equal(resolveFiberTarget({ kcal: 2200 }), 31);
+    assert.equal(resolveFiberTarget({ kcal: 2200, fiber: 40 }), 40);
+    assert.equal(resolveFiberTarget({ kcal: 2200, fiber: 0 }), 0);
+
+    // DailyTargetsSchema validation
+    assert.equal(DailyTargetsSchema.safeParse({ kcal: 2200, protein: 160, fat: 70, carbs: 230 }).success, true);
+    assert.equal(
+      DailyTargetsSchema.safeParse({ kcal: 2200, protein: 160, fat: 70, carbs: 230, fiber: 35 }).success,
+      true,
+    );
+    assert.equal(
+      DailyTargetsSchema.safeParse({ kcal: 2200, protein: 160, fat: 70, carbs: 230, fiber: 0 }).success,
+      true,
+    );
+    assert.equal(
+      DailyTargetsSchema.safeParse({ kcal: 2200, protein: 160, fat: 70, carbs: 230, fiber: 200 }).success,
+      true,
+    );
+    assert.equal(
+      DailyTargetsSchema.safeParse({ kcal: 2200, protein: 160, fat: 70, carbs: 230, fiber: -1 }).success,
+      false,
+    );
+    assert.equal(
+      DailyTargetsSchema.safeParse({ kcal: 2200, protein: 160, fat: 70, carbs: 230, fiber: 201 }).success,
+      false,
+    );
+    assert.equal(
+      DailyTargetsSchema.safeParse({ kcal: 2200, protein: 160, fat: 70, carbs: 230, fiber: 30.5 }).success,
+      false,
+    );
+
+    // computeGoalPlan preserves explicit fiber when provided and omits it otherwise
+    const presetWithFiber = computeGoalPlan({
+      currentWeightKg: 82,
+      targetWeightKg: 76,
+      targetDate: "2027-03-20",
+      todayKey: "2026-12-20",
+      priority: "high-protein",
+      customFiber: 38,
+    });
+    assert.equal(presetWithFiber.plannedTargets.fiber, 38);
+    assert.equal(GoalPlanSchema.safeParse(presetWithFiber).success, true);
+
+    const customWithFiber = computeGoalPlan({
+      currentWeightKg: 82,
+      targetWeightKg: 76,
+      targetDate: "2027-03-20",
+      todayKey: "2026-12-20",
+      priority: "balanced",
+      macroMode: "custom",
+      customTargets: { kcal: 2000, protein: 160, fat: 65, carbs: 194, fiber: 42 },
+    });
+    assert.equal(customWithFiber.plannedTargets.fiber, 42);
+    assert.equal(GoalPlanSchema.safeParse(customWithFiber).success, true);
   });
 
   it("property: always produces a valid schema-compliant plan with bounded kcal and macros", () => {

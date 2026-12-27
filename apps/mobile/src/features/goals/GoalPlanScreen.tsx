@@ -5,6 +5,7 @@ import {
   balanceCustomOffsets,
   buildDayBudgetSchedule,
   calibrateActivityLevel,
+  computeDefaultFiberTarget,
   computeGoalPlan,
   DailyTargetsSchema,
   daysBetweenDateKeys,
@@ -15,6 +16,7 @@ import {
   isValidCalendarDateKey,
   kcalFromMacros,
   MIN_SAFE_SHIFTED_KCAL,
+  resolveFiberTarget,
   resolveGoalPlanMacroMode,
   resolveGoalPlanStartDateKey,
   shiftDateKey,
@@ -330,6 +332,9 @@ function GoalPlanForm({
   const [customFatInput, setCustomFatInput] = useState(() => String(currentTargets.fat));
   const [customCarbsInput, setCustomCarbsInput] = useState(() => String(currentTargets.carbs));
 
+  const initialFiber = existingPlan?.plannedTargets.fiber ?? currentTargets.fiber;
+  const [fiberInput, setFiberInput] = useState(() => (initialFiber !== undefined ? String(initialFiber) : ""));
+
   const currentWeightKg = parseDecimal(currentWeightInput);
   const targetWeightKg = parseDecimal(targetWeightInput);
   const weightsValid =
@@ -376,8 +381,13 @@ function GoalPlanForm({
   const customTargets = parsedCustomTargets?.success ? parsedCustomTargets.data : null;
   const customValid = customTargets !== null;
 
+  const trimmedFiber = fiberInput.trim();
+  const parsedFiber = trimmedFiber === "" ? null : parseIntStrict(trimmedFiber);
+  const fiberValid = trimmedFiber === "" || (parsedFiber !== null && parsedFiber >= 0 && parsedFiber <= 200);
+  const customFiberOverride = trimmedFiber !== "" && fiberValid && parsedFiber !== null ? parsedFiber : undefined;
+
   let previewPlan: GoalPlan | null = null;
-  if (weightsValid && dateValid && currentWeightKg !== null && targetWeightKg !== null) {
+  if (weightsValid && dateValid && fiberValid && currentWeightKg !== null && targetWeightKg !== null) {
     const resolvedStartDate: DateKey =
       existingPlan && Math.abs(currentWeightKg - existingPlan.currentWeightKg) < 0.05
         ? resolveGoalPlanStartDateKey(existingPlan, todayKey)
@@ -395,6 +405,7 @@ function GoalPlanForm({
           activityLevel,
           macroMode: "percent",
           macroPercents: { protein: parsedP, fat: parsedF, carbs: parsedC },
+          ...(customFiberOverride !== undefined ? { customFiber: customFiberOverride } : {}),
         });
       }
     } else if (macroMode === "custom") {
@@ -409,6 +420,7 @@ function GoalPlanForm({
           activityLevel,
           macroMode: "custom",
           customTargets,
+          ...(customFiberOverride !== undefined ? { customFiber: customFiberOverride } : {}),
         });
       }
     } else {
@@ -421,9 +433,15 @@ function GoalPlanForm({
         priority,
         activityLevel,
         macroMode: "preset",
+        ...(customFiberOverride !== undefined ? { customFiber: customFiberOverride } : {}),
       });
     }
   }
+
+  const autoDefaultFiber = computeDefaultFiberTarget(
+    previewPlan?.plannedTargets.kcal ??
+      (macroMode === "custom" ? (parsedCustomKcal ?? currentTargets.kcal) : currentTargets.kcal),
+  );
 
   const baseTargetsForDistribution = previewPlan?.plannedTargets ?? currentTargets;
   const activeSchedule: DayBudgetSchedule = buildDayBudgetSchedule(
@@ -815,6 +833,44 @@ function GoalPlanForm({
             ) : null}
           </View>
         ) : null}
+
+        <View style={{ gap: space.xs }}>
+          <TextField
+            label="Fiber Target"
+            value={fiberInput}
+            onChangeText={(text) => {
+              setFiberInput(text);
+              onDirty();
+            }}
+            keyboardType="number-pad"
+            suffix="g"
+            placeholder={`${autoDefaultFiber} (auto)`}
+          />
+          <View style={st.rowBetween}>
+            <Text variant="caption" color="textMuted" tabular>
+              Default: {autoDefaultFiber}g (14g / 1,000 kcal)
+            </Text>
+            {trimmedFiber !== "" ? (
+              <Tappable
+                label={`Reset fiber target to auto default ${autoDefaultFiber} grams`}
+                onPress={() => {
+                  setFiberInput("");
+                  onDirty();
+                }}
+                style={st.chip}
+              >
+                <Text variant="caption" color="primary">
+                  Use auto ({autoDefaultFiber}g)
+                </Text>
+              </Tappable>
+            ) : null}
+          </View>
+          {!fiberValid ? (
+            <Text variant="caption" color="danger">
+              Enter a whole number between 0 and 200 g, or leave blank for auto default.
+            </Text>
+          ) : null}
+        </View>
       </View>
 
       <View style={st.divider} />
@@ -944,6 +1000,7 @@ function GoalPlanForm({
             />
             <Badge label={`Fat ${previewPlan.plannedTargets.fat}g (${previewMacroPercents.fat}%)`} tone="fat" />
             <Badge label={`Carbs ${previewPlan.plannedTargets.carbs}g (${previewMacroPercents.carbs}%)`} tone="carbs" />
+            <Badge label={`Fiber ${resolveFiberTarget(previewPlan.plannedTargets)}g`} tone="fiber" />
           </View>
 
           {previewPlan.safetyNote ? (

@@ -250,5 +250,72 @@ describe("aiFoodHelpers", () => {
     assert.deepEqual(first.food.servings, [{ id: "g", label: "g", grams: 1 }]);
     assert.equal(first.food.defaultServingId, "g");
     assert.equal(first.food.defaultAmount, 200);
+    assert.equal(first.food.per100g.fiber, undefined);
+  });
+
+  describe("fiber support", () => {
+    const FIBER_ITEMS: AiRecognizedFoodItem[] = [
+      {
+        name: "Oatmeal",
+        estimatedGrams: 150,
+        per100g: { kcal: 70, protein: 2.5, fat: 1.5, carbs: 12, fiber: 2.2 },
+        confidence: "high",
+      },
+      {
+        name: "Raspberries",
+        estimatedGrams: 80,
+        per100g: { kcal: 52, protein: 1.2, fat: 0.7, carbs: 11.9, fiber: 6.5 },
+        confidence: "high",
+      },
+    ];
+
+    it("preserves and scales fiber when building items and changing grams", () => {
+      const rows = buildEditableAiItems(FIBER_ITEMS);
+      const oats = rows[0]!;
+      assert.equal(oats.fiberText, "3.3");
+      assert.equal(oats.per100g.fiber, 2.2);
+      assert.equal(computeEditableItemMacros(oats).fiber, 3.3);
+
+      const scaled = updateEditableItemGrams(oats, "200");
+      assert.equal(scaled.fiberText, "4.4");
+      assert.equal(computeEditableItemMacros(scaled).fiber, 4.4);
+
+      const zeroed = updateEditableItemGrams(oats, "0");
+      assert.equal(zeroed.fiberText, "0");
+      assert.equal(computeEditableItemMacros(zeroed).fiber, 0);
+    });
+
+    it("edits fiber directly via updateEditableItemMacro and supports clearing fiber", () => {
+      const [oats] = buildEditableAiItems([FIBER_ITEMS[0]!]);
+      assert.ok(oats);
+
+      const edited = updateEditableItemMacro(oats, "fiber", "6");
+      assert.equal(edited.fiberText, "6");
+      assert.equal(edited.per100g.fiber, 4);
+      assert.equal(computeEditableItemMacros(edited).fiber, 6);
+
+      const cleared = updateEditableItemMacro(edited, "fiber", "");
+      assert.equal(cleared.fiberText, "");
+      assert.equal(cleared.per100g.fiber, undefined);
+      assert.equal(computeEditableItemMacros(cleared).fiber, undefined);
+    });
+
+    it("sums fiber in summarizeSelectedAiItems and propagates fiber in aiItemsToStagedMealItems", () => {
+      const rows = buildEditableAiItems(FIBER_ITEMS);
+      const summary = summarizeSelectedAiItems(rows);
+      assert.equal(summary.selectedCount, 2);
+      // 3.3g (oats) + 5.2g (raspberries) = 8.5g
+      assert.equal(summary.macros.fiber, 8.5);
+
+      let seq = 0;
+      const staged = aiItemsToStagedMealItems(rows, () => `fiber-id-${++seq}`);
+      assert.equal(staged.length, 2);
+      const first = staged[0];
+      const second = staged[1];
+      assert.ok(first && first.kind === "food");
+      assert.ok(second && second.kind === "food");
+      assert.equal(first.food.per100g.fiber, 2.2);
+      assert.equal(second.food.per100g.fiber, 6.5);
+    });
   });
 });

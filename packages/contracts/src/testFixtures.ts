@@ -19,6 +19,7 @@ export function makeFoodEntry(overrides: Partial<FoodEntry> = {}): FoodEntry {
     protein: overrides.protein ?? 100,
     fat: overrides.fat ?? 50,
     carbs: overrides.carbs ?? 150,
+    ...(overrides.fiber !== undefined ? { fiber: overrides.fiber } : {}),
     status: overrides.status ?? "eaten",
     loggedAt: overrides.loggedAt ?? `${date}T12:00:00.000Z`,
   };

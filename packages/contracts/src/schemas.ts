@@ -158,6 +158,7 @@ export const DailyTargetsSchema = z.object({
   protein: z.number().int().min(0).max(600),
   fat: z.number().int().min(0).max(400),
   carbs: z.number().int().min(0).max(1200),
+  fiber: z.number().int().min(0).max(200).optional(),
   dayBudgetSchedule: DayBudgetScheduleSchema.optional(),
 });
 export type DailyTargets = z.infer<typeof DailyTargetsSchema>;
