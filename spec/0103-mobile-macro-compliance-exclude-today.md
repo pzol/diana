@@ -1,7 +1,8 @@
 ---
 id: 0103-mobile-macro-compliance-exclude-today
 title: Show 7d + today on Macro Compliance while excluding today from compliance
-status: built
+status: release
+build: 40
 created: 2026-12-27
 updated: 2026-12-27
 owner: pzol

@@ -1,6 +1,6 @@
 # Changelog
 
-## Build 40 — unpushed
+## Build 40 — 2026-12-27
 
 - Adopted the mandatory five-stage delivery factory (`spec` → `build` → `review` → `built` / `WRAPUP` → `release`) in `AGENTS.md`, `README.md`, `docs/five-stage-factory.svg`, `scripts/spec-gate.mjs`, and `worktree:start` / `worktree:remove` scripts.
 - Fixed barcode scanning getting stuck after a failed lookup: aiming at a different barcode now scans immediately without tapping **Scan Again**, while keeping the native camera analyzer continuously attached on Android to avoid camera rebind stalls.
