@@ -14,6 +14,7 @@ import {
   type RecentFood,
   type ServingOption,
 } from "@diana/contracts";
+import { track } from "@/features/analytics";
 import {
   buildServingOptions,
   DAYTIME_HOURS,
@@ -170,6 +171,7 @@ function EntryEditSheetContent({
         hour,
       });
     }
+    track("food_entry_edit", {});
     onClose();
   };
 
@@ -346,6 +348,7 @@ function EntryEditSheetContent({
             size="sm"
             style={{ flex: 1 }}
             onPress={() => {
+              track("food_entry_delete", { count: 1 });
               onDelete(entry.id);
               onClose();
             }}

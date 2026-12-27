@@ -2,6 +2,7 @@ import { useMemo, useState } from "react";
 import { Alert, ScrollView, View } from "react-native";
 import { router } from "expo-router";
 import { formatGrams, formatHour, formatKcal, shiftDateKey, type DateKey, type SavedMeal } from "@diana/contracts";
+import { track } from "@/features/analytics";
 import { useTimedUndo } from "@/features/shared/useTimedUndo";
 import { SwipeToDeleteRow } from "@/features/timeline/SwipeToDeleteRow";
 import { shareMealBundle } from "@/lib/mealShare";
@@ -376,6 +377,7 @@ export function PlanScreen() {
         openDate: tomorrowKey,
       });
     } else {
+      track("food_entry_add", { source: "plan", item_count: Math.min(100, count) });
       setNotice({
         text: `Planned ${count} ${count === 1 ? "meal" : "meals"} across the week.`,
         openDate: tomorrowKey,
@@ -398,6 +400,7 @@ export function PlanScreen() {
     if (count === 0) {
       setNotice({ text: `${bundle.title} slot is already filled across ${label}.`, openDate });
     } else {
+      track("food_entry_add", { source: "plan", item_count: Math.min(100, count) });
       setNotice({
         text:
           dates.length === 1

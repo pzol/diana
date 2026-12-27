@@ -1,6 +1,7 @@
 import { useState } from "react";
 import { ScrollView, View } from "react-native";
 import { formatHour, parseDateKey, shiftDateKey, toDateKey, type DateKey, type Hour } from "@diana/contracts";
+import { track } from "@/features/analytics";
 import { Button, IconButton, Sheet, Tappable, Text, themedStyles, radius, space } from "@/ui";
 
 export type CopyMoveMode = "copy" | "move";
@@ -89,6 +90,7 @@ type CopyMoveSheetProps = {
   allowModeSwitch?: boolean;
   allowKeepHour?: boolean;
   subjectLabel: string;
+  itemCount?: number;
   defaultDate: DateKey;
   defaultHour: Hour | "keep";
   onClose: () => void;
@@ -110,6 +112,7 @@ function CopyMoveSheetContent({
   allowModeSwitch = true,
   allowKeepHour = false,
   subjectLabel,
+  itemCount = 1,
   defaultDate,
   defaultHour,
   onClose,
@@ -139,6 +142,11 @@ function CopyMoveSheetContent({
           icon={mode === "move" ? "move" : "copy"}
           fullWidth
           onPress={() => {
+            track("food_entry_copy_move", {
+              action: mode,
+              count: Math.max(1, Math.min(100, itemCount)),
+              cross_day: targetDate !== defaultDate,
+            });
             onConfirm(mode, targetDate, targetHour);
             onClose();
           }}

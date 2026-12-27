@@ -1,0 +1,487 @@
+import { headers } from "next/headers";
+import {
+  DiagnosticsSummaryWindowSchema,
+  type DiagnosticsDailyActiveRow,
+  type DiagnosticsSummaryWindow,
+} from "@diana/contracts";
+import { getDiagnosticsSummary } from "@/lib/diagnosticsDb";
+import { isInternalHeaders } from "@/lib/internalAccess";
+import { getDefaultSyncDb } from "@/lib/syncDb";
+
+export const dynamic = "force-dynamic";
+
+const WINDOWS: readonly DiagnosticsSummaryWindow[] = ["24h", "30d", "90d"];
+
+function parseWindowParam(raw: string | string[] | undefined): DiagnosticsSummaryWindow {
+  const first = Array.isArray(raw) ? raw[0] : raw;
+  const parsed = DiagnosticsSummaryWindowSchema.safeParse(first?.trim() || "30d");
+  return parsed.success ? parsed.data : "30d";
+}
+
+function DailyActiveChart({ series }: { series: readonly DiagnosticsDailyActiveRow[] }) {
+  const width = 760;
+  const height = 160;
+  const padTop = 14;
+  const padBottom = 26;
+  const padX = 10;
+  const plotHeight = height - padTop - padBottom;
+  const maxVal = Math.max(1, ...series.map((d) => d.activeInstalls));
+  const barGap = 4;
+  const barWidth = Math.max(8, (width - padX * 2 - barGap * (series.length - 1)) / Math.max(1, series.length));
+
+  return (
+    <svg
+      viewBox={`0 0 ${width} ${height}`}
+      role="img"
+      aria-label="30-day Daily Active Users chart"
+      style={{ width: "100%", height: "auto", display: "block" }}
+    >
+      <line
+        x1={padX}
+        y1={padTop + plotHeight}
+        x2={width - padX}
+        y2={padTop + plotHeight}
+        stroke="currentColor"
+        strokeOpacity={0.18}
+        strokeWidth={1}
+      />
+      {series.map((point, idx) => {
+        const x = padX + idx * (barWidth + barGap);
+        const barH = point.activeInstalls > 0 ? Math.max(4, (point.activeInstalls / maxVal) * plotHeight) : 2;
+        const y = padTop + plotHeight - barH;
+        const showLabel = idx === 0 || idx === series.length - 1 || idx % 5 === 0;
+        return (
+          <g key={point.date}>
+            <rect
+              x={x}
+              y={y}
+              width={barWidth}
+              height={barH}
+              rx={3}
+              fill={point.activeInstalls > 0 ? "#2563eb" : "currentColor"}
+              fillOpacity={point.activeInstalls > 0 ? 0.85 : 0.12}
+            >
+              <title>{`${point.date}: ${point.activeInstalls} active installs, ${point.events} events`}</title>
+            </rect>
+            {showLabel && (
+              <text
+                x={x + barWidth / 2}
+                y={height - 6}
+                textAnchor="middle"
+                fontSize={10}
+                fill="currentColor"
+                fillOpacity={0.6}
+              >
+                {point.date.slice(5)}
+              </text>
+            )}
+          </g>
+        );
+      })}
+    </svg>
+  );
+}
+
+export default async function DiagnosticsPage({
+  searchParams,
+}: {
+  searchParams: Promise<Record<string, string | string[] | undefined>>;
+}) {
+  const reqHeaders = await headers();
+  if (!isInternalHeaders(reqHeaders)) {
+    return (
+      <main
+        style={{
+          fontFamily: "system-ui, -apple-system, sans-serif",
+          minHeight: "100vh",
+          display: "flex",
+          alignItems: "center",
+          justifyContent: "center",
+          padding: 24,
+          colorScheme: "light dark",
+        }}
+      >
+        <div
+          style={{
+            maxWidth: 440,
+            width: "100%",
+            padding: 28,
+            borderRadius: 12,
+            border: "1px solid rgba(128,128,128,0.28)",
+          }}
+        >
+          <div style={{ fontSize: 12, fontWeight: 700, letterSpacing: "0.08em", color: "#dc2626" }}>403 FORBIDDEN</div>
+          <h1 style={{ margin: "8px 0 8px", fontSize: 22 }}>Access Denied</h1>
+          <p style={{ margin: 0, opacity: 0.75, lineHeight: 1.5, fontSize: 14 }}>
+            The Diana diagnostics dashboard is restricted to internal network clients (loopback, LAN, or Tailscale) or
+            authorized requests.
+          </p>
+        </div>
+      </main>
+    );
+  }
+
+  const sp = await searchParams;
+  const window = parseWindowParam(sp.window);
+  const { client } = getDefaultSyncDb();
+  const summary = await getDiagnosticsSummary(client, window);
+
+  const maxFeatureEvents = Math.max(1, ...summary.mostUsedFeatures.map((f) => f.events));
+
+  const unusedByCategory = new Map<string, Array<{ key: string; label: string }>>();
+  for (const item of summary.unusedFeatures) {
+    const list = unusedByCategory.get(item.category) ?? [];
+    list.push({ key: item.key, label: item.label });
+    unusedByCategory.set(item.category, list);
+  }
+
+  const cardStyle: React.CSSProperties = {
+    border: "1px solid rgba(128,128,128,0.25)",
+    borderRadius: 12,
+    padding: 16,
+  };
+
+  return (
+    <main
+      style={{
+        fontFamily: "system-ui, -apple-system, BlinkMacSystemFont, sans-serif",
+        maxWidth: 1120,
+        margin: "0 auto",
+        padding: "24px 20px 56px",
+        colorScheme: "light dark",
+      }}
+    >
+      <header
+        style={{
+          display: "flex",
+          flexWrap: "wrap",
+          alignItems: "center",
+          justifyContent: "space-between",
+          gap: 12,
+          marginBottom: 24,
+          paddingBottom: 16,
+          borderBottom: "1px solid rgba(128,128,128,0.22)",
+        }}
+      >
+        <div>
+          <h1 style={{ margin: 0, fontSize: 24, fontWeight: 700 }}>Diana Usage &amp; Diagnostics</h1>
+          <div style={{ marginTop: 4, fontSize: 12, opacity: 0.65 }}>
+            Internal server dashboard · Generated {summary.generatedAt}
+          </div>
+        </div>
+        <nav aria-label="Time window" style={{ display: "flex", gap: 8 }}>
+          {WINDOWS.map((w) => {
+            const active = w === window;
+            return (
+              <a
+                key={w}
+                href={`/diagnostics?window=${w}`}
+                style={{
+                  padding: "6px 14px",
+                  borderRadius: 8,
+                  textDecoration: "none",
+                  fontSize: 13,
+                  fontWeight: 600,
+                  border: active ? "1px solid #2563eb" : "1px solid rgba(128,128,128,0.3)",
+                  backgroundColor: active ? "#2563eb" : "transparent",
+                  color: active ? "#ffffff" : "inherit",
+                }}
+              >
+                {w}
+              </a>
+            );
+          })}
+        </nav>
+      </header>
+
+      {/* KPI Cards */}
+      <section
+        style={{
+          display: "grid",
+          gridTemplateColumns: "repeat(auto-fit, minmax(180px, 1fr))",
+          gap: 12,
+          marginBottom: 24,
+        }}
+      >
+        <div style={cardStyle}>
+          <div style={{ fontSize: 12, opacity: 0.65 }}>Active Users (24h)</div>
+          <div style={{ fontSize: 30, fontWeight: 700, marginTop: 6 }}>{summary.activeUsers.last24h}</div>
+        </div>
+        <div style={cardStyle}>
+          <div style={{ fontSize: 12, opacity: 0.65 }}>Active Users (30d)</div>
+          <div style={{ fontSize: 30, fontWeight: 700, marginTop: 6 }}>{summary.activeUsers.last30d}</div>
+        </div>
+        <div style={cardStyle}>
+          <div style={{ fontSize: 12, opacity: 0.65 }}>Active Users (90d)</div>
+          <div style={{ fontSize: 30, fontWeight: 700, marginTop: 6 }}>{summary.activeUsers.last90d}</div>
+        </div>
+        <div style={cardStyle}>
+          <div style={{ fontSize: 12, opacity: 0.65 }}>Events ({window})</div>
+          <div style={{ fontSize: 30, fontWeight: 700, marginTop: 6 }}>{summary.totals.eventsInWindow}</div>
+          <div style={{ fontSize: 11, opacity: 0.6, marginTop: 4 }}>{summary.totals.sessionsInWindow} sessions</div>
+        </div>
+        <div style={cardStyle}>
+          <div style={{ fontSize: 12, opacity: 0.65 }}>Errors (24h)</div>
+          <div
+            style={{
+              fontSize: 30,
+              fontWeight: 700,
+              marginTop: 6,
+              color: summary.totals.errorsLast24h > 0 ? "#dc2626" : "inherit",
+            }}
+          >
+            {summary.totals.errorsLast24h}
+          </div>
+          <div style={{ fontSize: 11, opacity: 0.6, marginTop: 4 }}>{summary.totals.spansLast24h} spans (24h)</div>
+        </div>
+      </section>
+
+      {/* 30-day DAU chart */}
+      <section style={{ ...cardStyle, marginBottom: 24 }}>
+        <h2 style={{ margin: "0 0 12px", fontSize: 16, fontWeight: 600 }}>Daily Active Installs (Last 30 Days)</h2>
+        <DailyActiveChart series={summary.dailyActive30d} />
+      </section>
+
+      {/* Most Used vs Unused Features */}
+      <section
+        style={{
+          display: "grid",
+          gridTemplateColumns: "repeat(auto-fit, minmax(340px, 1fr))",
+          gap: 16,
+          marginBottom: 24,
+        }}
+      >
+        <div style={cardStyle}>
+          <h2 style={{ margin: "0 0 12px", fontSize: 16, fontWeight: 600 }}>Most Used Features ({window})</h2>
+          {summary.mostUsedFeatures.length === 0 ? (
+            <p style={{ margin: 0, fontSize: 13, opacity: 0.65 }}>No feature events recorded in this window.</p>
+          ) : (
+            <table style={{ width: "100%", borderCollapse: "collapse", fontSize: 13 }}>
+              <thead>
+                <tr style={{ textAlign: "left", borderBottom: "1px solid rgba(128,128,128,0.22)", opacity: 0.7 }}>
+                  <th style={{ padding: "6px 4px" }}>Feature</th>
+                  <th style={{ padding: "6px 4px", textAlign: "right" }}>Events</th>
+                  <th style={{ padding: "6px 4px", textAlign: "right" }}>Installs</th>
+                  <th style={{ padding: "6px 4px", textAlign: "right" }}>% Active</th>
+                </tr>
+              </thead>
+              <tbody>
+                {summary.mostUsedFeatures.map((feat) => {
+                  const barPct = Math.max(4, Math.round((feat.events / maxFeatureEvents) * 100));
+                  return (
+                    <tr key={feat.key} style={{ borderBottom: "1px solid rgba(128,128,128,0.12)" }}>
+                      <td style={{ padding: "8px 4px" }}>
+                        <div style={{ fontWeight: 500 }}>{feat.label}</div>
+                        <div
+                          style={{
+                            marginTop: 4,
+                            height: 6,
+                            borderRadius: 3,
+                            backgroundColor: "rgba(128,128,128,0.16)",
+                            overflow: "hidden",
+                          }}
+                        >
+                          <div
+                            style={{
+                              width: `${barPct}%`,
+                              height: "100%",
+                              backgroundColor: "#2563eb",
+                              borderRadius: 3,
+                            }}
+                          />
+                        </div>
+                      </td>
+                      <td style={{ padding: "8px 4px", textAlign: "right", fontVariantNumeric: "tabular-nums" }}>
+                        {feat.events}
+                      </td>
+                      <td style={{ padding: "8px 4px", textAlign: "right", fontVariantNumeric: "tabular-nums" }}>
+                        {feat.uniqueInstalls}
+                      </td>
+                      <td style={{ padding: "8px 4px", textAlign: "right", fontVariantNumeric: "tabular-nums" }}>
+                        {feat.pctOfActiveInstalls.toFixed(1)}%
+                      </td>
+                    </tr>
+                  );
+                })}
+              </tbody>
+            </table>
+          )}
+        </div>
+
+        <div style={cardStyle}>
+          <h2 style={{ margin: "0 0 12px", fontSize: 16, fontWeight: 600 }}>
+            Unused Features (0 events in {window}) · {summary.unusedFeatures.length}
+          </h2>
+          {summary.unusedFeatures.length === 0 ? (
+            <p style={{ margin: 0, fontSize: 13, opacity: 0.65 }}>
+              Every catalogued feature was used in the {window} window.
+            </p>
+          ) : (
+            <div style={{ display: "flex", flexDirection: "column", gap: 14 }}>
+              {Array.from(unusedByCategory.entries()).map(([category, items]) => (
+                <div key={category}>
+                  <div
+                    style={{
+                      fontSize: 11,
+                      fontWeight: 700,
+                      textTransform: "uppercase",
+                      letterSpacing: "0.06em",
+                      opacity: 0.6,
+                      marginBottom: 6,
+                    }}
+                  >
+                    {category}
+                  </div>
+                  <div style={{ display: "flex", flexWrap: "wrap", gap: 6 }}>
+                    {items.map((item) => (
+                      <span
+                        key={item.key}
+                        title={item.key}
+                        style={{
+                          fontSize: 12,
+                          padding: "4px 10px",
+                          borderRadius: 999,
+                          border: "1px solid rgba(128,128,128,0.28)",
+                          backgroundColor: "rgba(128,128,128,0.08)",
+                        }}
+                      >
+                        {item.label}
+                      </span>
+                    ))}
+                  </div>
+                </div>
+              ))}
+            </div>
+          )}
+        </div>
+      </section>
+
+      {/* Slowest Spans */}
+      <section style={{ ...cardStyle, marginBottom: 24 }}>
+        <h2 style={{ margin: "0 0 12px", fontSize: 16, fontWeight: 600 }}>Slowest Spans (Last 7 Days)</h2>
+        {summary.slowSpans.length === 0 ? (
+          <p style={{ margin: 0, fontSize: 13, opacity: 0.65 }}>No diagnostic spans recorded in the last 7 days.</p>
+        ) : (
+          <div style={{ overflowX: "auto" }}>
+            <table style={{ width: "100%", borderCollapse: "collapse", fontSize: 13 }}>
+              <thead>
+                <tr style={{ textAlign: "left", borderBottom: "1px solid rgba(128,128,128,0.22)", opacity: 0.7 }}>
+                  <th style={{ padding: "6px 6px" }}>Span Name</th>
+                  <th style={{ padding: "6px 6px", textAlign: "right" }}>Count</th>
+                  <th style={{ padding: "6px 6px", textAlign: "right" }}>Errors</th>
+                  <th style={{ padding: "6px 6px", textAlign: "right" }}>p50 (ms)</th>
+                  <th style={{ padding: "6px 6px", textAlign: "right" }}>p95 (ms)</th>
+                  <th style={{ padding: "6px 6px", textAlign: "right" }}>Max (ms)</th>
+                </tr>
+              </thead>
+              <tbody>
+                {summary.slowSpans.map((span) => (
+                  <tr key={span.name} style={{ borderBottom: "1px solid rgba(128,128,128,0.12)" }}>
+                    <td style={{ padding: "7px 6px", fontFamily: "ui-monospace, SFMono-Regular, monospace" }}>
+                      {span.name}
+                    </td>
+                    <td style={{ padding: "7px 6px", textAlign: "right", fontVariantNumeric: "tabular-nums" }}>
+                      {span.count}
+                    </td>
+                    <td
+                      style={{
+                        padding: "7px 6px",
+                        textAlign: "right",
+                        fontVariantNumeric: "tabular-nums",
+                        color: span.errorCount > 0 ? "#dc2626" : "inherit",
+                      }}
+                    >
+                      {span.errorCount}
+                    </td>
+                    <td style={{ padding: "7px 6px", textAlign: "right", fontVariantNumeric: "tabular-nums" }}>
+                      {span.p50Ms.toFixed(1)}
+                    </td>
+                    <td
+                      style={{
+                        padding: "7px 6px",
+                        textAlign: "right",
+                        fontWeight: 600,
+                        fontVariantNumeric: "tabular-nums",
+                      }}
+                    >
+                      {span.p95Ms.toFixed(1)}
+                    </td>
+                    <td style={{ padding: "7px 6px", textAlign: "right", fontVariantNumeric: "tabular-nums" }}>
+                      {span.maxMs.toFixed(1)}
+                    </td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+        )}
+      </section>
+
+      {/* Recent Errors */}
+      <section style={cardStyle}>
+        <h2 style={{ margin: "0 0 12px", fontSize: 16, fontWeight: 600 }}>Recent Errors (Latest 25)</h2>
+        {summary.recentErrors.length === 0 ? (
+          <p style={{ margin: 0, fontSize: 13, opacity: 0.65 }}>No error logs recorded.</p>
+        ) : (
+          <div style={{ overflowX: "auto" }}>
+            <table style={{ width: "100%", borderCollapse: "collapse", fontSize: 13 }}>
+              <thead>
+                <tr style={{ textAlign: "left", borderBottom: "1px solid rgba(128,128,128,0.22)", opacity: 0.7 }}>
+                  <th style={{ padding: "6px 6px" }}>Received</th>
+                  <th style={{ padding: "6px 6px" }}>Severity</th>
+                  <th style={{ padding: "6px 6px" }}>Type / Screen</th>
+                  <th style={{ padding: "6px 6px" }}>Platform</th>
+                  <th style={{ padding: "6px 6px" }}>Message</th>
+                </tr>
+              </thead>
+              <tbody>
+                {summary.recentErrors.map((err) => (
+                  <tr key={err.id} style={{ borderBottom: "1px solid rgba(128,128,128,0.12)" }}>
+                    <td style={{ padding: "7px 6px", whiteSpace: "nowrap", fontSize: 12, opacity: 0.75 }}>
+                      {err.receivedAt.replace("T", " ").slice(0, 19)}
+                    </td>
+                    <td style={{ padding: "7px 6px", fontWeight: 600, color: "#dc2626", whiteSpace: "nowrap" }}>
+                      {err.severity}
+                      {(err.count ?? 1) > 1 && (
+                        <span
+                          style={{
+                            marginLeft: 6,
+                            padding: "1px 6px",
+                            borderRadius: 999,
+                            fontSize: 11,
+                            fontWeight: 700,
+                            backgroundColor: "rgba(220,38,38,0.14)",
+                            color: "#dc2626",
+                          }}
+                        >
+                          ×{err.count}
+                        </span>
+                      )}
+                    </td>
+                    <td style={{ padding: "7px 6px", whiteSpace: "nowrap" }}>
+                      <div>{err.errorType ?? "—"}</div>
+                      {err.screenId && <div style={{ fontSize: 11, opacity: 0.65 }}>{err.screenId}</div>}
+                    </td>
+                    <td style={{ padding: "7px 6px", whiteSpace: "nowrap", fontSize: 12 }}>
+                      {[err.platform, err.appVersion].filter(Boolean).join(" · ") || "—"}
+                    </td>
+                    <td
+                      style={{
+                        padding: "7px 6px",
+                        fontFamily: "ui-monospace, SFMono-Regular, monospace",
+                        fontSize: 12,
+                        wordBreak: "break-word",
+                      }}
+                    >
+                      {err.body}
+                    </td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+        )}
+      </section>
+    </main>
+  );
+}

@@ -5,6 +5,7 @@ import * as Google from "expo-auth-session/providers/google";
 import * as Crypto from "expo-crypto";
 import * as WebBrowser from "expo-web-browser";
 import type { AuthUser } from "@diana/contracts";
+import { track } from "@/features/analytics";
 import {
   exchangeAppleIdentityToken,
   exchangeGoogleIdToken,
@@ -449,6 +450,7 @@ export function SyncStatusCard() {
     setAuthNotice(null);
     try {
       await signOutAccount();
+      track("auth_sign_out", {});
     } catch (err) {
       if (mountedRef.current) {
         setAuthError(err instanceof Error ? err.message : "Failed to sign out.");
@@ -460,6 +462,7 @@ export function SyncStatusCard() {
 
   const handleAuthSuccess = (user: AuthUser, linkedProvider?: "apple" | "google") => {
     setAuthError(null);
+    track("auth_sign_in", { provider: linkedProvider ?? user.provider });
     if (linkedProvider) {
       const providerLabel = linkedProvider === "apple" ? "Apple" : "Google";
       setAuthNotice(`Linked ${providerLabel} account (${getAuthDisplayLabel(user)})`);

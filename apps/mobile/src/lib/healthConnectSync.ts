@@ -1,5 +1,6 @@
 import { AppState, Platform } from "react-native";
 import { toDateKey, type WeightEntry } from "@diana/contracts";
+import { track } from "@/features/analytics";
 import { foodLogActions, getFoodLogStateSnapshot } from "@/store/foodLogStore";
 import {
   getSdkStatus,
@@ -295,6 +296,8 @@ export async function maybeAutoSyncHealthConnectWeights(): Promise<void> {
   const result = await syncHealthConnectWeights({ days: DEFAULT_HEALTH_CONNECT_SYNC_DAYS, silentIfUnchanged: true });
   if (result.status === "no-permission") {
     foodLogActions.setHealthConnectEnabled(false);
+  } else if (result.status === "synced" && result.changedCount > 0) {
+    track("weight_log", { source: "health_connect" });
   }
 }
 

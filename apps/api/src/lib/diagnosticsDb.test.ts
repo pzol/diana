@@ -1,0 +1,661 @@
+import crypto from "node:crypto";
+import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { createClient, type Client } from "@libsql/client";
+import {
+  APP_ANALYTICS_FEATURE_CATALOGUE,
+  APP_ANALYTICS_MAX_EVENT_AGE_MS,
+  APP_ANALYTICS_SCHEMA_VERSION,
+  DiagnosticsSummaryResponseSchema,
+  type AppAnalyticsBatchRequest,
+  type OtlpTelemetryRequest,
+} from "@diana/contracts";
+import {
+  ensureDiagnosticsSchema,
+  getDiagnosticsSummary,
+  ingestAnalyticsBatch,
+  ingestTelemetryBatch,
+  pruneDiagnosticsTables,
+} from "./diagnosticsDb";
+
+const BASE_NOW_MS = Date.parse("2026-12-27T12:00:00.000Z");
+const HOUR_MS = 60 * 60 * 1000;
+const DAY_MS = 24 * HOUR_MS;
+
+function makeAnalyticsBatch(
+  overrides: Partial<AppAnalyticsBatchRequest> & {
+    events: AppAnalyticsBatchRequest["events"];
+  },
+): AppAnalyticsBatchRequest {
+  return {
+    schemaVersion: APP_ANALYTICS_SCHEMA_VERSION,
+    install_id: overrides.install_id ?? crypto.randomUUID(),
+    consent: overrides.consent ?? { analytics: true, version: 1 },
+    user_properties: overrides.user_properties ?? {
+      platform: "ios",
+      app_version: "1.2.0",
+      build: 42,
+      logged_in: true,
+    },
+    events: overrides.events,
+  };
+}
+
+describe("diagnosticsDb", () => {
+  let client: Client;
+
+  beforeEach(async () => {
+    client = createClient({ url: ":memory:" });
+    await ensureDiagnosticsSchema(client);
+  });
+
+  afterEach(() => {
+    client.close();
+  });
+
+  describe("ingestAnalyticsBatch", () => {
+    it("ingests valid events, derives feature_key, strips unknown params, and deduplicates by event_id", async () => {
+      const installId = crypto.randomUUID();
+      const ev1Id = crypto.randomUUID();
+      const ev2Id = crypto.randomUUID();
+
+      const batch = makeAnalyticsBatch({
+        install_id: installId,
+        events: [
+          {
+            id: "food_entry_add",
+            event_id: ev1Id,
+            timestamp: BASE_NOW_MS - 10_000,
+            session_id: 1_700_000_001,
+            engagement_time_msec: 1200,
+            screen: "timeline",
+            params: {
+              source: "recents",
+              item_count: 2,
+              secret_food_name: "Jogurt naturalny",
+              extra_unknown: 123,
+            },
+          },
+          {
+            id: "food_search",
+            event_id: ev2Id,
+            timestamp: BASE_NOW_MS - 5_000,
+            session_id: 1_700_000_001,
+            engagement_time_msec: 800,
+            screen: "search",
+            params: {
+              online_enabled: true,
+              result_count_bucket: "2-5",
+              query_text: "should be stripped",
+            },
+          },
+        ],
+      });
+
+      const first = await ingestAnalyticsBatch(client, batch, BASE_NOW_MS);
+      expect(first).toEqual({ ok: true, accepted: 2, dropped: 0 });
+
+      // Duplicate retry should be ignored and counted as dropped
+      const second = await ingestAnalyticsBatch(client, batch, BASE_NOW_MS);
+      expect(second).toEqual({ ok: true, accepted: 0, dropped: 2 });
+
+      const rows = await client.execute(
+        "SELECT event_id, feature_key, params_json FROM analytics_events ORDER BY event_ts_ms ASC",
+      );
+      expect(rows.rows).toHaveLength(2);
+      expect(rows.rows[0]?.feature_key).toBe("food_entry_add:recents");
+      expect(JSON.parse(String(rows.rows[0]?.params_json))).toEqual({ source: "recents", item_count: 2 });
+      expect(rows.rows[1]?.feature_key).toBe("food_search");
+      expect(JSON.parse(String(rows.rows[1]?.params_json))).toEqual({
+        online_enabled: true,
+        result_count_bucket: "2-5",
+      });
+    });
+
+    it("drops unknown event ids, events older than 72h, future events > 5m, invalid params, and PII", async () => {
+      const batch = makeAnalyticsBatch({
+        events: [
+          // Unknown event id
+          {
+            id: "not_in_catalogue",
+            event_id: crypto.randomUUID(),
+            timestamp: BASE_NOW_MS - 1_000,
+            session_id: 100,
+            engagement_time_msec: 100,
+            params: {},
+          },
+          // Older than 72h
+          {
+            id: "app_open",
+            event_id: crypto.randomUUID(),
+            timestamp: BASE_NOW_MS - APP_ANALYTICS_MAX_EVENT_AGE_MS - 1_000,
+            session_id: 100,
+            engagement_time_msec: 100,
+            params: {},
+          },
+          // More than 5 minutes in the future
+          {
+            id: "app_open",
+            event_id: crypto.randomUUID(),
+            timestamp: BASE_NOW_MS + 6 * 60 * 1000,
+            session_id: 100,
+            engagement_time_msec: 100,
+            params: {},
+          },
+          // Invalid param enum value
+          {
+            id: "food_entry_add",
+            event_id: crypto.randomUUID(),
+            timestamp: BASE_NOW_MS - 1_000,
+            session_id: 100,
+            engagement_time_msec: 100,
+            params: { source: "invalid_source" },
+          },
+          // PII in screen_id param
+          {
+            id: "screen_view",
+            event_id: crypto.randomUUID(),
+            timestamp: BASE_NOW_MS - 1_000,
+            session_id: 100,
+            engagement_time_msec: 100,
+            params: { screen_id: "user@example.com" },
+          },
+          // PII in envelope screen field
+          {
+            id: "app_open",
+            event_id: crypto.randomUUID(),
+            timestamp: BASE_NOW_MS - 1_000,
+            session_id: 100,
+            engagement_time_msec: 100,
+            screen: "192.168.1.42",
+            params: {},
+          },
+          // One valid event
+          {
+            id: "targets_update",
+            event_id: crypto.randomUUID(),
+            timestamp: BASE_NOW_MS - 1_000,
+            session_id: 100,
+            engagement_time_msec: 500,
+            screen: "targets",
+            params: {},
+          },
+        ],
+      });
+
+      const res = await ingestAnalyticsBatch(client, batch, BASE_NOW_MS);
+      expect(res).toEqual({ ok: true, accepted: 1, dropped: 6 });
+    });
+  });
+
+  describe("ingestTelemetryBatch", () => {
+    it("sanitizes attributes, forces service.name & diana.origin, redacts PII/query strings, and computes duration_ms", async () => {
+      const longMsg = `Crash at https://diana.local/api/foods?q=milk&token=abc for alice@example.com from 203.0.113.5 ${"x".repeat(600)}`;
+      const payload: OtlpTelemetryRequest = {
+        resourceSpans: [
+          {
+            resource: {
+              attributes: [
+                { key: "service.name", value: { stringValue: "spoofed-service" } },
+                { key: "app.platform", value: { stringValue: "android" } },
+                { key: "app.version", value: { stringValue: "1.3.0" } },
+                { key: "app.build", value: { intValue: 55 } },
+                { key: "secret.user_email", value: { stringValue: "nope@example.com" } },
+              ],
+            },
+            scopeSpans: [
+              {
+                spans: [
+                  {
+                    traceId: "a".repeat(32),
+                    spanId: "1".repeat(16),
+                    name: "screen.navigation.timeline",
+                    kind: 1,
+                    startTimeUnixNano: "1700000000000000000",
+                    endTimeUnixNano: "1700000000250500000",
+                    attributes: [
+                      { key: "screen.id", value: { stringValue: "timeline" } },
+                      { key: "http.route", value: { stringValue: "/api/foods?q=secret" } },
+                      { key: "error.message", value: { stringValue: "contact bob@example.com" } },
+                      { key: "not.allowlisted", value: { stringValue: "drop-me" } },
+                    ],
+                    status: { code: 1 },
+                  },
+                  // Span name containing PII should be dropped
+                  {
+                    traceId: "b".repeat(32),
+                    spanId: "2".repeat(16),
+                    name: "fetch alice@example.com",
+                    startTimeUnixNano: "1700000000000000000",
+                    endTimeUnixNano: "1700000000100000000",
+                  },
+                ],
+              },
+            ],
+          },
+        ],
+        resourceLogs: [
+          {
+            resource: {
+              attributes: [
+                { key: "app.platform", value: { stringValue: "android" } },
+                { key: "app.version", value: { stringValue: "1.3.0" } },
+              ],
+            },
+            scopeLogs: [
+              {
+                logRecords: [
+                  {
+                    severityNumber: 17,
+                    severityText: "ERROR",
+                    body: { stringValue: longMsg },
+                    attributes: [
+                      { key: "error.type", value: { stringValue: "TypeError" } },
+                      { key: "screen.id", value: { stringValue: "timeline" } },
+                      { key: "custom.disallowed", value: { stringValue: "ignored" } },
+                    ],
+                  },
+                ],
+              },
+            ],
+          },
+        ],
+      };
+
+      const res = await ingestTelemetryBatch(client, payload, BASE_NOW_MS);
+      expect(res).toEqual({
+        ok: true,
+        accepted: { spans: 1, logs: 1 },
+        dropped: { spans: 1, logs: 0 },
+      });
+
+      const spanRows = await client.execute("SELECT * FROM diagnostics_spans");
+      expect(spanRows.rows).toHaveLength(1);
+      const span = spanRows.rows[0]!;
+      expect(span.service_name).toBe("diana-mobile");
+      expect(span.duration_ms).toBe(250.5);
+      expect(span.platform).toBe("android");
+      expect(span.app_version).toBe("1.3.0");
+      expect(span.build_number).toBe(55);
+      const spanAttrs = JSON.parse(String(span.attrs_json)) as Record<string, unknown>;
+      expect(spanAttrs["service.name"]).toBe("diana-mobile");
+      expect(spanAttrs["diana.origin"]).toBe("app");
+      expect(spanAttrs["screen.id"]).toBe("timeline");
+      expect(spanAttrs["http.route"]).toBeUndefined();
+      expect(spanAttrs["error.message"]).toBeUndefined();
+      expect(spanAttrs["not.allowlisted"]).toBeUndefined();
+      expect(spanAttrs["secret.user_email"]).toBeUndefined();
+
+      const logRows = await client.execute("SELECT * FROM diagnostics_logs");
+      expect(logRows.rows).toHaveLength(1);
+      const log = logRows.rows[0]!;
+      const body = String(log.body);
+      expect(body.length).toBeLessThanOrEqual(512);
+      expect(body).not.toContain("alice@example.com");
+      expect(body).not.toContain("203.0.113.5");
+      expect(body).not.toContain("token=abc");
+      expect(log.error_type).toBe("TypeError");
+      expect(log.screen_id).toBe("timeline");
+      expect(log.service_name).toBe("diana-mobile");
+    });
+
+    it("redacts Bearer tokens and JWTs and derives severity_text deterministically from severity_number", async () => {
+      const fakeJwt = "eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiJ1c2VyMTIzIn0.signaturePayload1234";
+      const payload: OtlpTelemetryRequest = {
+        resourceLogs: [
+          {
+            scopeLogs: [
+              {
+                logRecords: [
+                  {
+                    severityNumber: 21,
+                    severityText: "SPOOFED_TEXT",
+                    body: { stringValue: `Auth failed Bearer superSecretToken12345 jwt=${fakeJwt}` },
+                    attributes: [
+                      { key: "error.type", value: { stringValue: "AuthError" } },
+                      { key: "error.message", value: { stringValue: `Bearer superSecretToken12345` } },
+                    ],
+                  },
+                  {
+                    severityNumber: 13,
+                    severityText: "CRITICAL_FAKE",
+                    body: { stringValue: "Minor warning message" },
+                  },
+                ],
+              },
+            ],
+          },
+        ],
+      };
+
+      const res = await ingestTelemetryBatch(client, payload, BASE_NOW_MS);
+      expect(res).toEqual({
+        ok: true,
+        accepted: { spans: 0, logs: 2 },
+        dropped: { spans: 0, logs: 0 },
+      });
+
+      const logRows = await client.execute(
+        "SELECT severity_number, severity_text, body, attrs_json FROM diagnostics_logs ORDER BY severity_number DESC",
+      );
+      expect(logRows.rows).toHaveLength(2);
+
+      const fatal = logRows.rows[0]!;
+      expect(fatal.severity_text).toBe("FATAL");
+      expect(String(fatal.body)).not.toContain("superSecretToken12345");
+      expect(String(fatal.body)).not.toContain(fakeJwt);
+      const fatalAttrs = JSON.parse(String(fatal.attrs_json)) as Record<string, unknown>;
+      expect(fatalAttrs["error.message"]).toBeUndefined();
+
+      const warn = logRows.rows[1]!;
+      expect(warn.severity_text).toBe("WARN");
+    });
+  });
+
+  describe("pruneDiagnosticsTables", () => {
+    it("deletes rows past retention days and enforces maxRows cap oldest-first", async () => {
+      // Insert 4 analytics events: 1 expired (> 100d), 3 within retention
+      const oldTs = BASE_NOW_MS - 105 * DAY_MS;
+      for (const [idx, ts] of [
+        oldTs,
+        BASE_NOW_MS - 3 * DAY_MS,
+        BASE_NOW_MS - 2 * DAY_MS,
+        BASE_NOW_MS - DAY_MS,
+      ].entries()) {
+        await client.execute({
+          sql: `INSERT INTO analytics_events (
+                  event_id, install_id, session_id, event_name, feature_key, screen,
+                  engagement_time_msec, event_ts_ms, platform, app_version, build_number,
+                  logged_in, params_json, received_at
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+          args: [
+            `ev-${idx}`,
+            "inst-1",
+            1,
+            "app_open",
+            "app_open",
+            null,
+            100,
+            ts,
+            "ios",
+            "1.0.0",
+            1,
+            0,
+            "{}",
+            new Date(ts).toISOString(),
+          ],
+        });
+      }
+
+      // Insert 3 spans: 1 expired (> 30d), 2 recent
+      for (const [idx, ageDays] of [35, 5, 1].entries()) {
+        const recAt = new Date(BASE_NOW_MS - ageDays * DAY_MS).toISOString();
+        await client.execute({
+          sql: `INSERT INTO diagnostics_spans (
+                  id, trace_id, span_id, parent_span_id, name, kind, start_time_ns, end_time_ns,
+                  duration_ms, status_code, service_name, platform, app_version, build_number, attrs_json, received_at
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+          args: [
+            `sp-${idx}`,
+            "a".repeat(32),
+            `${idx}`.padStart(16, "0"),
+            null,
+            "span.test",
+            1,
+            "0",
+            "1000000",
+            1,
+            1,
+            "diana-mobile",
+            "ios",
+            "1.0.0",
+            1,
+            "{}",
+            recAt,
+          ],
+        });
+      }
+
+      // Prune with maxRows=2 so oldest in-retention analytics event (ev-1) is also removed
+      const pruned = await pruneDiagnosticsTables(client, BASE_NOW_MS, {
+        analyticsRetentionDays: 100,
+        diagnosticsRetentionDays: 30,
+        maxRows: 2,
+      });
+
+      expect(pruned.analyticsDeleted).toBe(2);
+      expect(pruned.spansDeleted).toBe(1);
+
+      const remainingAnalytics = await client.execute("SELECT event_id FROM analytics_events ORDER BY event_ts_ms ASC");
+      expect(remainingAnalytics.rows.map((r) => r.event_id)).toEqual(["ev-2", "ev-3"]);
+
+      const remainingSpans = await client.execute("SELECT id FROM diagnostics_spans ORDER BY received_at ASC");
+      expect(remainingSpans.rows.map((r) => r.id)).toEqual(["sp-1", "sp-2"]);
+    });
+  });
+
+  describe("getDiagnosticsSummary", () => {
+    it("computes 24h/30d/90d active users, 30d daily series, most-used vs unused features, recent errors, and slow spans", async () => {
+      const insertAnalytics = async (
+        installId: string,
+        eventName: string,
+        featureKey: string,
+        ageMs: number,
+        sessionId = 1,
+      ) => {
+        const ts = BASE_NOW_MS - ageMs;
+        await client.execute({
+          sql: `INSERT INTO analytics_events (
+                  event_id, install_id, session_id, event_name, feature_key, screen,
+                  engagement_time_msec, event_ts_ms, platform, app_version, build_number,
+                  logged_in, params_json, received_at
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+          args: [
+            crypto.randomUUID(),
+            installId,
+            sessionId,
+            eventName,
+            featureKey,
+            "timeline",
+            500,
+            ts,
+            "ios",
+            "1.2.0",
+            42,
+            1,
+            "{}",
+            new Date(ts).toISOString(),
+          ],
+        });
+      };
+
+      // User A active in last 24h (3 events: 2 recents, 1 search)
+      await insertAnalytics("install-a", "food_entry_add", "food_entry_add:recents", 2 * HOUR_MS, 10);
+      await insertAnalytics("install-a", "food_entry_add", "food_entry_add:recents", 1 * HOUR_MS, 10);
+      await insertAnalytics("install-a", "food_search", "food_search", 1 * HOUR_MS, 11);
+
+      // User B active 10 days ago (in 30d & 90d, not 24h)
+      await insertAnalytics("install-b", "food_entry_add", "food_entry_add:recents", 10 * DAY_MS, 20);
+      await insertAnalytics("install-b", "weight_log", "weight_log", 10 * DAY_MS, 20);
+
+      // User C active 60 days ago (only in 90d)
+      await insertAnalytics("install-c", "csv_export", "csv_export", 60 * DAY_MS, 30);
+
+      // Spans in last 7d
+      for (const [idx, [name, dur, status]] of [
+        ["api.foods.search", 100, 1],
+        ["api.foods.search", 200, 1],
+        ["api.foods.search", 900, 2],
+        ["screen.navigation.timeline", 40, 1],
+        ["screen.navigation.timeline", 60, 1],
+      ].entries() as IterableIterator<[number, [string, number, number]]>) {
+        await client.execute({
+          sql: `INSERT INTO diagnostics_spans (
+                  id, trace_id, span_id, parent_span_id, name, kind, start_time_ns, end_time_ns,
+                  duration_ms, status_code, service_name, platform, app_version, build_number, attrs_json, received_at
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+          args: [
+            `span-${idx}`,
+            "c".repeat(32),
+            `${idx}`.padStart(16, "0"),
+            null,
+            name,
+            1,
+            "0",
+            "1000000",
+            dur,
+            status,
+            "diana-mobile",
+            "ios",
+            "1.2.0",
+            42,
+            "{}",
+            new Date(BASE_NOW_MS - HOUR_MS).toISOString(),
+          ],
+        });
+      }
+
+      // Error logs in last 24h: 2 duplicate errors + 1 WARN log (which must be excluded from errorsLast24h & recentErrors)
+      await client.execute({
+        sql: `INSERT INTO diagnostics_logs (
+                id, trace_id, span_id, severity_number, severity_text, body, error_type,
+                screen_id, service_name, platform, app_version, build_number, attrs_json, time_ns, received_at
+              ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+        args: [
+          "err-1-older",
+          null,
+          null,
+          17,
+          "ERROR",
+          "Sync push failed",
+          "NetworkError",
+          "settings",
+          "diana-mobile",
+          "ios",
+          "1.1.0",
+          41,
+          "{}",
+          null,
+          new Date(BASE_NOW_MS - 60 * 60 * 1000).toISOString(),
+        ],
+      });
+      await client.execute({
+        sql: `INSERT INTO diagnostics_logs (
+                id, trace_id, span_id, severity_number, severity_text, body, error_type,
+                screen_id, service_name, platform, app_version, build_number, attrs_json, time_ns, received_at
+              ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+        args: [
+          "err-1-latest",
+          null,
+          null,
+          17,
+          "ERROR",
+          "Sync push failed",
+          "NetworkError",
+          "settings",
+          "diana-mobile",
+          "ios",
+          "1.2.0",
+          42,
+          "{}",
+          null,
+          new Date(BASE_NOW_MS - 30 * 60 * 1000).toISOString(),
+        ],
+      });
+      await client.execute({
+        sql: `INSERT INTO diagnostics_logs (
+                id, trace_id, span_id, severity_number, severity_text, body, error_type,
+                screen_id, service_name, platform, app_version, build_number, attrs_json, time_ns, received_at
+              ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+        args: [
+          "warn-1",
+          null,
+          null,
+          13,
+          "WARN",
+          "Slow network warning",
+          null,
+          "settings",
+          "diana-mobile",
+          "ios",
+          "1.2.0",
+          42,
+          "{}",
+          null,
+          new Date(BASE_NOW_MS - 15 * 60 * 1000).toISOString(),
+        ],
+      });
+
+      const summary30d = await getDiagnosticsSummary(client, "30d", BASE_NOW_MS);
+      expect(() => DiagnosticsSummaryResponseSchema.parse(summary30d)).not.toThrow();
+
+      expect(summary30d.activeUsers).toEqual({
+        last24h: 1,
+        last30d: 2,
+        last90d: 3,
+      });
+      expect(summary30d.totals).toEqual({
+        eventsInWindow: 5,
+        sessionsInWindow: 3,
+        errorsLast24h: 2,
+        spansLast24h: 5,
+      });
+
+      expect(summary30d.dailyActive30d).toHaveLength(30);
+      const todayRow = summary30d.dailyActive30d[29];
+      expect(todayRow?.date).toBe("2026-12-27");
+      expect(todayRow?.activeInstalls).toBe(1);
+      expect(todayRow?.events).toBe(3);
+
+      // Most used features in 30d: food_entry_add:recents (3 events, 2 installs, 100%), food_search (1, 1, 50%), weight_log (1, 1, 50%)
+      expect(summary30d.mostUsedFeatures.map((f) => f.key)).toEqual([
+        "food_entry_add:recents",
+        "food_search",
+        "weight_log",
+      ]);
+      expect(summary30d.mostUsedFeatures[0]).toMatchObject({
+        events: 3,
+        uniqueInstalls: 2,
+        pctOfActiveInstalls: 100,
+      });
+
+      // Unused features = full catalogue minus 3 used features (includes csv_export which was 60d ago)
+      expect(summary30d.unusedFeatures.length).toBe(APP_ANALYTICS_FEATURE_CATALOGUE.length - 3);
+      expect(summary30d.unusedFeatures.some((f) => f.key === "csv_export")).toBe(true);
+      expect(summary30d.unusedFeatures.some((f) => f.key === "food_entry_add:recents")).toBe(false);
+
+      // Recent errors (grouped by error_type, screen_id, body; excludes WARN) & slow spans
+      expect(summary30d.recentErrors).toHaveLength(1);
+      expect(summary30d.recentErrors[0]).toMatchObject({
+        id: "err-1-latest",
+        severity: "ERROR",
+        errorType: "NetworkError",
+        screenId: "settings",
+        body: "Sync push failed",
+        appVersion: "1.2.0",
+        count: 2,
+      });
+
+      expect(summary30d.slowSpans[0]).toEqual({
+        name: "api.foods.search",
+        count: 3,
+        errorCount: 1,
+        p50Ms: 200,
+        p95Ms: 900,
+        maxMs: 900,
+      });
+      expect(summary30d.slowSpans[1]).toEqual({
+        name: "screen.navigation.timeline",
+        count: 2,
+        errorCount: 0,
+        p50Ms: 40,
+        p95Ms: 60,
+        maxMs: 60,
+      });
+
+      // 90d window includes csv_export
+      const summary90d = await getDiagnosticsSummary(client, "90d", BASE_NOW_MS);
+      expect(summary90d.mostUsedFeatures.some((f) => f.key === "csv_export")).toBe(true);
+      expect(summary90d.unusedFeatures.some((f) => f.key === "csv_export")).toBe(false);
+    });
+  });
+});

@@ -6,7 +6,7 @@ export interface RateLimitRule {
   windowMs: number;
 }
 
-export type RateLimitBucket = "auth" | "sync" | "foods" | "mcp" | "share";
+export type RateLimitBucket = "auth" | "sync" | "foods" | "mcp" | "share" | "analytics" | "diagnostics";
 
 export const RATE_LIMIT_RULES: Record<RateLimitBucket, RateLimitRule> = {
   auth: { maxRequests: 20, windowMs: 60_000 },
@@ -14,6 +14,8 @@ export const RATE_LIMIT_RULES: Record<RateLimitBucket, RateLimitRule> = {
   foods: { maxRequests: 60, windowMs: 60_000 },
   mcp: { maxRequests: 60, windowMs: 60_000 },
   share: { maxRequests: 60, windowMs: 60_000 },
+  analytics: { maxRequests: 60, windowMs: 60_000 },
+  diagnostics: { maxRequests: 30, windowMs: 60_000 },
 };
 
 interface CounterEntry {
@@ -29,11 +31,12 @@ export function resetRateLimiterForTests(): void {
 }
 
 export function extractClientIp(request: Request): string {
+  const headers = request.headers;
   if (process.env.DIANA_TRUST_CF_HEADER === "true") {
-    const cfIp = request.headers.get("cf-connecting-ip")?.trim();
+    const cfIp = headers.get("cf-connecting-ip")?.trim();
     if (cfIp) return cfIp;
   }
-  const xff = request.headers.get("x-forwarded-for");
+  const xff = headers.get("x-forwarded-for");
   if (xff) {
     // Use the rightmost entry appended by the trusted immediate proxy (e.g. Tailscale Funnel)
     // so clients cannot spoof arbitrary leftmost X-Forwarded-For or CF-Connecting-IP headers.
@@ -44,7 +47,7 @@ export function extractClientIp(request: Request): string {
     const last = parts[parts.length - 1];
     if (last) return last;
   }
-  const realIp = request.headers.get("x-real-ip")?.trim();
+  const realIp = headers.get("x-real-ip")?.trim();
   if (realIp) return realIp;
   return "local";
 }

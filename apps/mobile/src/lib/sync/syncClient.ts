@@ -1,24 +1,21 @@
 import { useSyncExternalStore } from "react";
-import { Platform } from "react-native";
 import AsyncStorage from "@react-native-async-storage/async-storage";
 import Constants from "expo-constants";
-import * as Crypto from "expo-crypto";
-import type { SyncPlatform, SyncServerRecord } from "@diana/contracts";
+import {
+  toAnalyticsCountBucket,
+  type AppAnalyticsErrorCode,
+  type SyncPlatform,
+  type SyncServerRecord,
+} from "@diana/contracts";
+import { track } from "@/features/analytics";
+import { startBridgedApiSpan } from "@/features/telemetry/apiSpanBridge";
+import { getSyncApiUrl, makeUuidV4, resolveBuildNumber, resolveRuntimePlatform } from "@/lib/runtimeInfo";
 import type { FoodLogState } from "../../store/foodLogEngine";
 import { diffFoodLogState, hasSyncableUserData, snapshotAllSyncRecords } from "./syncDiff";
 import { SyncEngine, type SyncClientStatus } from "./syncEngine";
 
 export type { SyncClientStatus };
-
-const DEFAULT_SYNC_API_URL = "https://mini2.tail5a0500.ts.net:10000";
-
-function resolveSyncApiUrl(): string {
-  const configured =
-    process.env.EXPO_PUBLIC_SYNC_API_URL?.trim() ||
-    (Constants.expoConfig?.extra as { syncApiUrl?: string } | undefined)?.syncApiUrl?.trim() ||
-    DEFAULT_SYNC_API_URL;
-  return configured.replace(/\/+$/, "");
-}
+export { getSyncApiUrl };
 
 function resolveSyncToken(): string | undefined {
   const configured =
@@ -27,58 +24,63 @@ function resolveSyncToken(): string | undefined {
   return configured || undefined;
 }
 
-function resolveSyncPlatform(): SyncPlatform {
-  if (Platform.OS === "android" || Platform.OS === "ios" || Platform.OS === "web") {
-    return Platform.OS;
-  }
-  return "web";
-}
-
-function resolveBuildNumber(): number | undefined {
-  const raw = (Constants.expoConfig?.extra as { build?: unknown } | undefined)?.build;
-  return typeof raw === "number" && Number.isInteger(raw) && raw > 0 ? raw : undefined;
-}
-
-function makeUuidV4(): string {
-  try {
-    if (typeof Crypto.randomUUID === "function") {
-      return Crypto.randomUUID();
-    }
-  } catch {
-    // Fall through to Web Crypto / Math.random fallback.
-  }
-  const cryptoObj = globalThis.crypto as
-    { randomUUID?: () => string; getRandomValues?: (arr: Uint8Array) => Uint8Array } | undefined;
-  if (typeof cryptoObj?.randomUUID === "function") {
-    return cryptoObj.randomUUID();
-  }
-  const bytes = new Uint8Array(16);
-  if (typeof cryptoObj?.getRandomValues === "function") {
-    cryptoObj.getRandomValues(bytes);
-  } else {
-    for (let i = 0; i < 16; i += 1) {
-      bytes[i] = Math.floor(Math.random() * 256);
-    }
-  }
-  bytes[6] = ((bytes[6] ?? 0) & 0x0f) | 0x40;
-  bytes[8] = ((bytes[8] ?? 0) & 0x3f) | 0x80;
-  const hex = Array.from(bytes, (b) => b.toString(16).padStart(2, "0")).join("");
-  return `${hex.slice(0, 8)}-${hex.slice(8, 12)}-${hex.slice(12, 16)}-${hex.slice(16, 20)}-${hex.slice(20)}`;
-}
-
 let engineInstance: SyncEngine | null = null;
+
+function classifySyncErrorCode(statusCode?: number, error?: unknown): AppAnalyticsErrorCode {
+  if (statusCode === 401 || statusCode === 403) return "auth_error";
+  if (typeof statusCode === "number" && statusCode >= 500) return "server_error";
+  if (error instanceof Error && /timed?\s*out/i.test(error.message)) return "timeout";
+  if (error && statusCode === undefined) return "network_error";
+  return "sync_error";
+}
 
 function getEngine(): SyncEngine {
   if (!engineInstance) {
     engineInstance = new SyncEngine({
       storage: AsyncStorage,
-      fetchFn: (url, init) => fetch(url, init),
-      serverUrl: resolveSyncApiUrl,
+      fetchFn: async (input, init) => {
+        const urlStr = typeof input === "string" ? input : input instanceof URL ? input.toString() : input.url;
+        let pathname = "/api/sync";
+        try {
+          pathname = new URL(urlStr).pathname;
+        } catch {
+          // Keep default pathname when URL parsing fails.
+        }
+        const method = (init?.method ?? "GET").toUpperCase();
+        const span = startBridgedApiSpan(method, pathname, { detached: true });
+        const headers = new Headers(init?.headers);
+        if (span.traceparent) {
+          headers.set("traceparent", span.traceparent);
+        }
+        try {
+          const res = await fetch(input, { ...init, headers });
+          span.end({ statusCode: res.status });
+          return res;
+        } catch (err) {
+          span.end({ error: err });
+          throw err;
+        }
+      },
+      serverUrl: getSyncApiUrl,
       syncToken: resolveSyncToken,
-      platform: resolveSyncPlatform(),
+      platform: resolveRuntimePlatform(),
       appVersion: Constants.expoConfig?.version,
-      build: resolveBuildNumber(),
+      build: (() => {
+        const b = resolveBuildNumber();
+        return b > 0 ? b : undefined;
+      })(),
       randomUUID: makeUuidV4,
+      onSyncComplete: ({ direction, recordCount }) => {
+        track("sync_complete", {
+          direction,
+          record_count_bucket: toAnalyticsCountBucket(recordCount),
+        });
+      },
+      onSyncError: ({ statusCode, error }) => {
+        track("sync_error", {
+          error_code: classifySyncErrorCode(statusCode, error),
+        });
+      },
     });
   }
   return engineInstance;
@@ -86,10 +88,6 @@ function getEngine(): SyncEngine {
 
 export function initMobileSync(): Promise<void> {
   return getEngine().init();
-}
-
-export function getSyncApiUrl(): string {
-  return resolveSyncApiUrl();
 }
 
 export function getSyncOwnerId(): string {
@@ -101,7 +99,7 @@ export function getSyncDeviceId(): string {
 }
 
 export function getSyncPlatform(): SyncPlatform {
-  return resolveSyncPlatform();
+  return resolveRuntimePlatform();
 }
 
 export function applyAuthSessionToSync(ownerId: string, sessionToken: string): Promise<{ switchedOwner: boolean }> {

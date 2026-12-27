@@ -9,6 +9,7 @@ import {
   type FoodEntry,
   type MacroFactorCsvParseResult,
 } from "@diana/contracts";
+import { track } from "@/features/analytics";
 import { copyTextToClipboard, exportCsvFile, pickCsvFileText, shareCsvFileWeb } from "@/lib/csvFileIO";
 import type { CsvImportClearMode, CsvImportProgress } from "@/store/foodLogEngine";
 import { foodLogActions } from "@/store/foodLogStore";
@@ -132,6 +133,7 @@ export function ImportExportCsvCard({ entries }: { entries: readonly FoodEntry[]
     csv: string;
     rowCount: number;
     dayCount: number;
+    range: CsvExportRange;
     rangeLabel: string;
   } | null>(null);
   const [webExportError, setWebExportError] = useState<string | null>(null);
@@ -140,6 +142,7 @@ export function ImportExportCsvCard({ entries }: { entries: readonly FoodEntry[]
   const openParsedImport = (fileName: string, content: string) => {
     const parsed = parseMacroFactorCsv(content);
     if (parsed.error || parsed.rows.length === 0) {
+      track("csv_import", { result: "error" });
       setNotice({ tone: "error", text: parsed.error ?? "No valid rows found in CSV file." });
       return;
     }
@@ -176,12 +179,14 @@ export function ImportExportCsvCard({ entries }: { entries: readonly FoodEntry[]
           csv: exported.csv,
           rowCount: exported.rowCount,
           dayCount: exported.dayCount,
+          range,
           rangeLabel,
         });
         return;
       }
       const result = await exportCsvFile(filename, exported.csv);
       if (result.ok) {
+        track("csv_export", { range });
         setNotice({
           tone: "success",
           text: `Exported ${formatKcal(exported.rowCount)} entries (${rangeLabel}) to ${filename}.`,
@@ -226,6 +231,7 @@ export function ImportExportCsvCard({ entries }: { entries: readonly FoodEntry[]
         }
       });
       if (!mountedRef.current) return;
+      track("csv_import", { result: "success" });
       setImportState(null);
       setPendingImport(null);
       const clearedSuffix =
@@ -240,6 +246,7 @@ export function ImportExportCsvCard({ entries }: { entries: readonly FoodEntry[]
       });
     } catch (err: unknown) {
       if (!mountedRef.current) return;
+      track("csv_import", { result: "error" });
       setImportState(null);
       setPendingImport(null);
       setNotice({
@@ -269,6 +276,7 @@ export function ImportExportCsvCard({ entries }: { entries: readonly FoodEntry[]
     try {
       const res = await shareCsvFileWeb(webExport.filename, webExport.csv);
       if (res.ok) {
+        track("csv_export", { range: webExport.range });
         setWebExport(null);
         setNotice({
           tone: "success",
@@ -289,6 +297,7 @@ export function ImportExportCsvCard({ entries }: { entries: readonly FoodEntry[]
     try {
       const copied = await copyTextToClipboard(webExport.csv);
       if (copied) {
+        track("csv_export", { range: webExport.range });
         setWebExport(null);
         setNotice({
           tone: "success",
@@ -419,7 +428,8 @@ export function ImportExportCsvCard({ entries }: { entries: readonly FoodEntry[]
                 filename={webExport.filename}
                 csvContent={webExport.csv}
                 onDownloaded={() => {
-                  const { rowCount, rangeLabel, filename } = webExport;
+                  const { rowCount, range, rangeLabel, filename } = webExport;
+                  track("csv_export", { range });
                   setWebExport(null);
                   setNotice({
                     tone: "success",

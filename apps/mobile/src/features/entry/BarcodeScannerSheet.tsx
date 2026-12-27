@@ -2,6 +2,7 @@ import { useEffect, useRef, useState, type ComponentRef } from "react";
 import { ActivityIndicator, Platform, ScrollView, View } from "react-native";
 import { CameraView, useCameraPermissions, type BarcodeScanningResult } from "expo-camera";
 import { formatAmountLabel, formatGrams, formatKcal, type FoodItem } from "@diana/contracts";
+import { track } from "@/features/analytics";
 import { lookupBarcodePolish } from "@/lib/foodSearch";
 import {
   Badge,
@@ -375,6 +376,7 @@ function BarcodeScannerSheetContent({
       const res = await lookupBarcodePolish(clean, { customFoods });
       if (lookupSeqRef.current !== seq) return;
       if (res.item) {
+        track("barcode_scan", { result: "hit" });
         const normalizedFood = ensureGramServing(res.item);
         const initialPortion = createInitialScannerPortion(normalizedFood);
         scanGateRef.current = { kind: "found", code: clean };
@@ -386,6 +388,7 @@ function BarcodeScannerSheetContent({
           amountText: initialPortion.amountText,
         });
       } else {
+        track("barcode_scan", { result: res.status === "degraded" ? "error" : "miss" });
         scanGateRef.current = { kind: "not-found", code: clean };
         setLookupState({
           kind: "not-found",
@@ -398,6 +401,7 @@ function BarcodeScannerSheetContent({
       }
     } catch {
       if (lookupSeqRef.current !== seq) return;
+      track("barcode_scan", { result: "error" });
       scanGateRef.current = { kind: "not-found", code: clean };
       setLookupState({
         kind: "not-found",
