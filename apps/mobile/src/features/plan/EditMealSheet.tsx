@@ -110,6 +110,7 @@ type EditMealSheetProps = {
   recents: readonly RecentFood[];
   customFoods: readonly FoodItem[];
   onlineFoodDbEnabled: boolean;
+  usOnlineFoodDbEnabled?: boolean;
   onClose: () => void;
   onSave: (meal: SavedMeal) => void;
   onDelete?: (mealId: string) => void;
@@ -127,6 +128,7 @@ function EditMealSheetContent({
   recents,
   customFoods,
   onlineFoodDbEnabled,
+  usOnlineFoodDbEnabled = false,
   onClose,
   onSave,
   onDelete,
@@ -164,7 +166,7 @@ function EditMealSheetContent({
 
   const trimmedQuery = searchQuery.trim();
   const looksLikeBarcode = /^\d{6,14}$/.test(trimmedQuery);
-  const canQueryCatalog = Platform.OS !== "web" || onlineFoodDbEnabled;
+  const canQueryCatalog = Platform.OS !== "web" || onlineFoodDbEnabled || usOnlineFoodDbEnabled;
   const shouldFetchRemote = canQueryCatalog && trimmedQuery.length >= 2 && !looksLikeBarcode;
 
   useEffect(() => {
@@ -175,6 +177,7 @@ function EditMealSheetContent({
     const timer = setTimeout(() => {
       void searchRemotePolishFoods(activeQuery, {
         enabled: onlineFoodDbEnabled,
+        usEnabled: usOnlineFoodDbEnabled,
         limit: 12,
         signal: controller.signal,
       }).then((res) => {
@@ -186,7 +189,7 @@ function EditMealSheetContent({
       clearTimeout(timer);
       controller.abort();
     };
-  }, [shouldFetchRemote, trimmedQuery, onlineFoodDbEnabled]);
+  }, [shouldFetchRemote, trimmedQuery, onlineFoodDbEnabled, usOnlineFoodDbEnabled]);
 
   const remoteLoading = shouldFetchRemote && remoteState.forQuery !== trimmedQuery;
 
@@ -247,12 +250,16 @@ function EditMealSheetContent({
     if (!looksLikeBarcode) return;
     setBarcodeLoading(true);
     setBarcodeError(null);
-    const res = await lookupBarcodePolish(trimmedQuery, { customFoods });
+    const res = await lookupBarcodePolish(trimmedQuery, {
+      customFoods,
+      onlineEnabled: onlineFoodDbEnabled,
+      usEnabled: usOnlineFoodDbEnabled,
+    });
     setBarcodeLoading(false);
     if (res.item) {
       addFood(res.item);
     } else {
-      setBarcodeError(`No Polish product found for barcode ${trimmedQuery}.`);
+      setBarcodeError(`No product found for barcode ${trimmedQuery}.`);
     }
   };
 
@@ -300,6 +307,8 @@ function EditMealSheetContent({
       <BarcodeScannerSheet
         visible
         customFoods={customFoods}
+        onlineFoodDbEnabled={onlineFoodDbEnabled}
+        usOnlineFoodDbEnabled={usOnlineFoodDbEnabled}
         onClose={() => setScannerOpen(false)}
         onFoodFound={(food, servingId, amount) => addFood(food, servingId, amount)}
       />
@@ -453,7 +462,18 @@ function EditMealSheetContent({
             {remoteLoading ? (
               <ActivityIndicator size="small" color={c.primary} />
             ) : (
-              <Badge label="Recents + PL + OFF" tone="primary" />
+              <Badge
+                label={
+                  onlineFoodDbEnabled && usOnlineFoodDbEnabled
+                    ? "Recents + OFF PL & US"
+                    : onlineFoodDbEnabled
+                      ? "Recents + OFF PL"
+                      : usOnlineFoodDbEnabled
+                        ? "Recents + OFF US"
+                        : "Recents + Local DB"
+                }
+                tone="primary"
+              />
             )}
           </View>
           <View style={{ flexDirection: "row", alignItems: "center", gap: space.xs }}>
@@ -488,7 +508,7 @@ function EditMealSheetContent({
           {looksLikeBarcode ? (
             <View style={{ gap: space.xs }}>
               <Button
-                title={`Add barcode ${trimmedQuery} from Polish DB`}
+                title={`Add barcode ${trimmedQuery} from Food DB`}
                 icon="barcode"
                 variant="secondary"
                 size="sm"
@@ -504,7 +524,7 @@ function EditMealSheetContent({
           ) : null}
           {autocompleteHits.length === 0 && !remoteLoading ? (
             <Text variant="small" color="textMuted">
-              No matching Polish products for &ldquo;{trimmedQuery}&rdquo;.
+              No matching products for &ldquo;{trimmedQuery}&rdquo;.
             </Text>
           ) : (
             autocompleteHits.map(({ food, origin, servingId, amount }) => {

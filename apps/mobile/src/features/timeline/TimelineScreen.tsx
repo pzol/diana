@@ -1066,6 +1066,7 @@ export function TimelineScreen() {
         recents={state.recents}
         customFoods={state.customFoods}
         onlineFoodDbEnabled={state.onlineFoodDbEnabled}
+        usOnlineFoodDbEnabled={state.usOnlineFoodDbEnabled}
         onClose={() => setMealDraft(null)}
         onSave={(meal) => foodLogActions.saveMeal(meal)}
         onDelete={(mealId) => foodLogActions.deleteSavedMeal(mealId)}

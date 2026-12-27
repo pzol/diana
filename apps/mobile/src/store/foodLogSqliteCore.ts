@@ -256,6 +256,7 @@ function hasMetaChanged(prev: FoodLogState | null, next: FoodLogState): boolean 
     prev.timelineEndHour !== next.timelineEndHour ||
     prev.showAllHours !== next.showAllHours ||
     prev.onlineFoodDbEnabled !== next.onlineFoodDbEnabled ||
+    prev.usOnlineFoodDbEnabled !== next.usOnlineFoodDbEnabled ||
     prev.nutriScoreSystem !== next.nutriScoreSystem ||
     prev.weightEntries !== next.weightEntries ||
     prev.bodyFatEntries !== next.bodyFatEntries ||

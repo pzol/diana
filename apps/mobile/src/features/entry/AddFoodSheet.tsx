@@ -493,7 +493,7 @@ export function AddFoodSheet() {
 
 function AddFoodSheetContent({ date, initialHour, initialOpenScanner }: AddFoodSheetContentProps) {
   const { state: logState } = useFoodLog();
-  const { entries, recents, customFoods, onlineFoodDbEnabled } = logState;
+  const { entries, recents, customFoods, onlineFoodDbEnabled, usOnlineFoodDbEnabled } = logState;
   const curatedOverlay = useCuratedFoodsOverlay();
   const mergedPolishCatalog = useMemo(
     () => mergeCuratedWithStaples(curatedOverlay.items, POLISH_FOOD_STAPLES),
@@ -606,7 +606,7 @@ function AddFoodSheetContent({ date, initialHour, initialOpenScanner }: AddFoodS
 
   const searchSeqRef = useRef(0);
   const trimmedQuery = query.trim();
-  const canQueryCatalog = Platform.OS !== "web" || onlineFoodDbEnabled;
+  const canQueryCatalog = Platform.OS !== "web" || onlineFoodDbEnabled || usOnlineFoodDbEnabled;
   const shouldFetchRemote = mode === "search" && canQueryCatalog && trimmedQuery.length >= 2;
 
   const scrollResultsToTop = useCallback(() => {
@@ -647,7 +647,7 @@ function AddFoodSheetContent({ date, initialHour, initialOpenScanner }: AddFoodS
       if (!shouldFetchRemote) {
         if (!controller.signal.aborted && searchSeqRef.current === seq) {
           track("food_search", {
-            online_enabled: onlineFoodDbEnabled,
+            online_enabled: onlineFoodDbEnabled || usOnlineFoodDbEnabled,
             result_count_bucket: toAnalyticsCountBucket(localHitCountRef.current),
           });
         }
@@ -655,13 +655,14 @@ function AddFoodSheetContent({ date, initialHour, initialOpenScanner }: AddFoodS
       }
       void searchRemotePolishFoods(activeQuery, {
         enabled: onlineFoodDbEnabled,
+        usEnabled: usOnlineFoodDbEnabled,
         limit: 15,
         signal: controller.signal,
       }).then((res) => {
         if (controller.signal.aborted || searchSeqRef.current !== seq) return;
         setRemoteState({ forQuery: activeQuery, items: res.items, status: res.status });
         track("food_search", {
-          online_enabled: onlineFoodDbEnabled,
+          online_enabled: onlineFoodDbEnabled || usOnlineFoodDbEnabled,
           result_count_bucket: toAnalyticsCountBucket(localHitCountRef.current + res.items.length),
         });
       });
@@ -671,7 +672,7 @@ function AddFoodSheetContent({ date, initialHour, initialOpenScanner }: AddFoodS
       clearTimeout(timer);
       controller.abort();
     };
-  }, [mode, shouldFetchRemote, trimmedQuery, onlineFoodDbEnabled]);
+  }, [mode, shouldFetchRemote, trimmedQuery, onlineFoodDbEnabled, usOnlineFoodDbEnabled]);
 
   const remoteLoading = shouldFetchRemote && remoteState.forQuery !== trimmedQuery;
   const remoteItems = shouldFetchRemote && remoteState.forQuery === trimmedQuery ? remoteState.items : [];
@@ -805,7 +806,11 @@ function AddFoodSheetContent({ date, initialHour, initialOpenScanner }: AddFoodS
     if (!looksLikeBarcode) return;
     setBarcodeLoading(true);
     setBarcodeError(null);
-    const res = await lookupBarcodePolish(trimmedQuery, { customFoods });
+    const res = await lookupBarcodePolish(trimmedQuery, {
+      customFoods,
+      onlineEnabled: onlineFoodDbEnabled,
+      usEnabled: usOnlineFoodDbEnabled,
+    });
     setBarcodeLoading(false);
     if (res.item) {
       setSelectedFood({
@@ -817,8 +822,8 @@ function AddFoodSheetContent({ date, initialHour, initialOpenScanner }: AddFoodS
     } else {
       setBarcodeError(
         res.status === "degraded"
-          ? "Could not reach Polish food database right now."
-          : `No Polish product found for barcode ${trimmedQuery}.`,
+          ? "Could not reach food database right now."
+          : `No product found for barcode ${trimmedQuery}.`,
       );
     }
   };
@@ -955,6 +960,8 @@ function AddFoodSheetContent({ date, initialHour, initialOpenScanner }: AddFoodS
       <BarcodeScannerSheet
         visible
         customFoods={customFoods}
+        onlineFoodDbEnabled={onlineFoodDbEnabled}
+        usOnlineFoodDbEnabled={usOnlineFoodDbEnabled}
         onClose={() => setScannerOpen(false)}
         onFoodFound={(food, servingId, amount) => stageFoodItem(food, servingId, amount, "barcode")}
         onScanNutritionLabel={(code) => {
@@ -1250,7 +1257,7 @@ function AddFoodSheetContent({ date, initialHour, initialOpenScanner }: AddFoodS
                 EAN Barcode detected ({trimmedQuery})
               </Text>
               <Button
-                title="Lookup in Polish Food Database"
+                title="Lookup in Food Database"
                 icon="barcode"
                 size="sm"
                 loading={barcodeLoading}
@@ -1382,22 +1389,39 @@ function AddFoodSheetContent({ date, initialHour, initialOpenScanner }: AddFoodS
             <>
               <View style={st.sectionHeader}>
                 <Text variant="smallStrong" color="textMuted">
-                  OPEN FOOD FACTS POLAND
+                  {onlineFoodDbEnabled && usOnlineFoodDbEnabled
+                    ? "OPEN FOOD FACTS (PL & US)"
+                    : onlineFoodDbEnabled
+                      ? "OPEN FOOD FACTS (PL)"
+                      : usOnlineFoodDbEnabled
+                        ? "OPEN FOOD FACTS (US)"
+                        : "LOCAL FOOD DATABASE"}
                 </Text>
                 {remoteLoading ? (
                   <ActivityIndicator size="small" color={c.primary} />
                 ) : (
-                  <Badge label="SQLite / OFF PL" tone="carbs" />
+                  <Badge
+                    label={
+                      onlineFoodDbEnabled && usOnlineFoodDbEnabled
+                        ? "SQLite / OFF PL & US"
+                        : onlineFoodDbEnabled
+                          ? "SQLite / OFF PL"
+                          : usOnlineFoodDbEnabled
+                            ? "SQLite / OFF US"
+                            : "SQLite DB"
+                    }
+                    tone="carbs"
+                  />
                 )}
               </View>
               {remoteStatus === "degraded" && !remoteLoading ? (
                 <Text variant="small" color="textMuted">
-                  Remote lookup unavailable right now — showing local Polish staples & recents.
+                  Some online results couldn&apos;t be loaded — showing available results.
                 </Text>
               ) : null}
               {!remoteLoading && remoteStatus === "ok" && remoteItems.length === 0 ? (
                 <Text variant="small" color="textMuted">
-                  No additional branded Polish products found for &ldquo;{trimmedQuery}&rdquo;.
+                  No additional branded products found for &ldquo;{trimmedQuery}&rdquo;.
                 </Text>
               ) : null}
               {remoteItems.map((food) => (

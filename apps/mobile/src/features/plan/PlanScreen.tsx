@@ -871,6 +871,7 @@ export function PlanScreen() {
         recents={state.recents}
         customFoods={state.customFoods}
         onlineFoodDbEnabled={state.onlineFoodDbEnabled}
+        usOnlineFoodDbEnabled={state.usOnlineFoodDbEnabled}
         onClose={() => setEditDraft(null)}
         onSave={(meal) => {
           foodLogActions.saveMeal(meal);

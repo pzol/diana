@@ -170,7 +170,7 @@ export function FoodDatabaseSettingsCard() {
     <>
       <Card style={st.sectionCard}>
         <View style={st.rowBetween}>
-          <Heading level={3}>Polish Food Database</Heading>
+          <Heading level={3}>Food Database</Heading>
           <Badge
             label={dbStatus ? `${formatKcal(totalDbCount)}${dbStatus.isCountExact ? "" : "+"} foods` : "Checking…"}
             tone={dbStatus?.onlineReachable ? "primary" : "neutral"}
@@ -224,6 +224,20 @@ export function FoodDatabaseSettingsCard() {
           <Switch
             value={state.onlineFoodDbEnabled}
             onValueChange={(value) => foodLogActions.updateTimelinePrefs({ onlineFoodDbEnabled: value })}
+            trackColor={{ false: c.borderStrong, true: c.primary }}
+          />
+        </View>
+
+        <View style={st.rowBetween}>
+          <View style={{ flex: 1 }}>
+            <Text variant="bodyStrong">Open Food Facts US (online)</Text>
+            <Text variant="small" color="textMuted">
+              Searches us.openfoodfacts.org for US supermarket products & UPC barcodes.
+            </Text>
+          </View>
+          <Switch
+            value={state.usOnlineFoodDbEnabled}
+            onValueChange={(value) => foodLogActions.updateTimelinePrefs({ usOnlineFoodDbEnabled: value })}
             trackColor={{ false: c.borderStrong, true: c.primary }}
           />
         </View>

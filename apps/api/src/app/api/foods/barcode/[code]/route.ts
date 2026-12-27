@@ -15,8 +15,11 @@ export async function GET(request: Request, context: { params: Promise<{ code: s
     return rateLimitedResponse(rl.retryAfterSec, request);
   }
 
+  const { searchParams } = new URL(request.url);
+  const includePl = searchParams.get("pl") !== "0";
+  const includeUs = searchParams.get("us") === "1";
   const { code } = await context.params;
-  const result = await lookupPolishBarcode(code);
+  const result = await lookupPolishBarcode(code, { includePl, includeUs });
   const validated = BarcodeLookupResponseSchema.parse(result);
   const response = jsonWithCors(validated, 200, request);
   response.headers.set("Cache-Control", validated.remoteStatus === "ok" ? OK_CACHE_CONTROL : "no-store");

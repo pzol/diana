@@ -28,6 +28,7 @@ const PreferencesPayloadSchema = z.object({
   timelineEndHour: z.number().int().min(0).max(23).optional(),
   showAllHours: z.boolean().optional(),
   onlineFoodDbEnabled: z.boolean().optional(),
+  usOnlineFoodDbEnabled: z.boolean().optional(),
   nutriScoreSystem: z.unknown().optional(),
   hiddenMealSignatures: z.array(z.string()).optional(),
   dayFlags: DayLogFlagsMapSchema.optional(),
@@ -96,6 +97,7 @@ export function applyServerSyncRecords(
   let timelineEndHour = prev.timelineEndHour;
   let showAllHours = prev.showAllHours;
   let onlineFoodDbEnabled = prev.onlineFoodDbEnabled;
+  let usOnlineFoodDbEnabled = prev.usOnlineFoodDbEnabled;
   let nutriScoreSystem = prev.nutriScoreSystem;
   let hiddenMealSignatures = prev.hiddenMealSignatures;
   let dayFlags = prev.dayFlags;
@@ -225,6 +227,9 @@ export function applyServerSyncRecords(
             if (parsed.data.onlineFoodDbEnabled !== undefined) {
               onlineFoodDbEnabled = parsed.data.onlineFoodDbEnabled;
             }
+            if (parsed.data.usOnlineFoodDbEnabled !== undefined) {
+              usOnlineFoodDbEnabled = parsed.data.usOnlineFoodDbEnabled;
+            }
             if (parsed.data.nutriScoreSystem !== undefined) {
               const parsedSystem = NutriScoreSystemSchema.safeParse(parsed.data.nutriScoreSystem);
               if (parsedSystem.success) {
@@ -265,6 +270,7 @@ export function applyServerSyncRecords(
     timelineEndHour,
     showAllHours,
     onlineFoodDbEnabled,
+    usOnlineFoodDbEnabled,
     nutriScoreSystem,
     hiddenMealSignatures,
     dayFlags,

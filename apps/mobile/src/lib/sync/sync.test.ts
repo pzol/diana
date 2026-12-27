@@ -504,6 +504,31 @@ describe("applyServerSyncRecords", () => {
     assert.equal(legacyPull.state.showAllHours, true);
     assert.deepEqual(legacyPull.state.weeklyCheckIn, prefs);
   });
+
+  it("diffs and pulls usOnlineFoodDbEnabled while staying backward-compatible with older payloads", () => {
+    const base = createInitialFoodLogState();
+    assert.equal(base.usOnlineFoodDbEnabled, false);
+
+    const next: FoodLogState = { ...base, usOnlineFoodDbEnabled: true };
+    const diff = diffFoodLogState(base, next, "owner-1", "2026-12-27T10:00:00.000Z", makeCounterId());
+    assert.equal(diff.length, 1);
+    assert.equal(diff[0]?.entityType, "preferences");
+    assert.equal(diff[0]?.payload?.usOnlineFoodDbEnabled, true);
+
+    const pulled = applyServerSyncRecords(base, [
+      serverUpsert("preferences", { usOnlineFoodDbEnabled: true }, "singleton"),
+    ]);
+    assert.equal(pulled.appliedCount, 1);
+    assert.equal(pulled.state.usOnlineFoodDbEnabled, true);
+
+    // Older payload omitting usOnlineFoodDbEnabled preserves local value.
+    const legacyPull = applyServerSyncRecords(pulled.state, [
+      serverUpsert("preferences", { showAllHours: true }, "singleton"),
+    ]);
+    assert.equal(legacyPull.appliedCount, 1);
+    assert.equal(legacyPull.state.showAllHours, true);
+    assert.equal(legacyPull.state.usOnlineFoodDbEnabled, true);
+  });
 });
 
 describe("SyncOutboxQueue", () => {
