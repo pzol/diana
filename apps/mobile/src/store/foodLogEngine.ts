@@ -4,6 +4,7 @@ import {
   computeTotalGrams,
   DEFAULT_DAILY_TARGETS,
   DEFAULT_NUTRI_SCORE_SYSTEM,
+  inferUsualMealHours,
   normalizePolish,
   NutriScoreSystemSchema,
   parseDateKey,
@@ -702,6 +703,104 @@ export function getRepeatDayOptions(state: EntriesSlice, targetDate: DateKey, to
   }
 
   return options;
+}
+
+export type InferredMealCopySuggestion = {
+  targetHour: Hour;
+  sourceDate: DateKey;
+  sourceHour: Hour;
+  entryIds: string[];
+  questionLabel: string;
+  shortSourceLabel: "yesterday" | "today" | "previous day";
+  mealSummary: string;
+  totalKcal: number;
+};
+
+function summarizeMealEntries(entries: readonly FoodEntry[]): string {
+  const explicitLabel = entries.find((e) => e.mealLabel?.trim())?.mealLabel?.trim();
+  if (explicitLabel) return explicitLabel;
+  const leadName = entries.find((e) => e.name.trim())?.name.trim() ?? "Meal";
+  return entries.length > 1 ? `${leadName} + ${entries.length - 1}` : leadName;
+}
+
+/**
+ * For each inferred usual meal hour on `selectedDate`, returns a 1-tap suggestion to copy the
+ * matching eaten meal from `prevDate = shiftDateKey(selectedDate, -1)`.
+ * Suppressed on fasting days, when fewer than 4 logged days exist in the 14-day lookback, or
+ * when `selectedDate` already has any entry (eaten or planned) within `[h - 1, h + 1]`.
+ */
+export function getInferredMealCopySuggestions(
+  state: EntriesSlice,
+  selectedDate: DateKey,
+  todayDate: DateKey,
+  options?: { isFastingDay?: boolean },
+): Map<Hour, InferredMealCopySuggestion> {
+  const suggestions = new Map<Hour, InferredMealCopySuggestion>();
+  if (options?.isFastingDay) return suggestions;
+
+  const inferredHours = inferUsualMealHours(state.entries, todayDate);
+  if (inferredHours.length === 0) return suggestions;
+
+  const prevDate = shiftDateKey(selectedDate, -1);
+  const selectedHours = new Set<Hour>();
+  const prevEatenByHour = new Map<Hour, FoodEntry[]>();
+
+  for (const entry of state.entries) {
+    if (entry.date === selectedDate) {
+      selectedHours.add(entry.hour);
+    } else if (entry.date === prevDate && entry.status !== "planned") {
+      const bucket = prevEatenByHour.get(entry.hour);
+      if (bucket) {
+        bucket.push(entry);
+      } else {
+        prevEatenByHour.set(entry.hour, [entry]);
+      }
+    }
+  }
+
+  const yesterdayDate = shiftDateKey(todayDate, -1);
+  let questionLabel: string;
+  let shortSourceLabel: "yesterday" | "today" | "previous day";
+  if (prevDate === yesterdayDate) {
+    questionLabel = "Copy from yesterday?";
+    shortSourceLabel = "yesterday";
+  } else if (prevDate === todayDate) {
+    questionLabel = "Copy from today?";
+    shortSourceLabel = "today";
+  } else {
+    questionLabel = "Copy from previous day?";
+    shortSourceLabel = "previous day";
+  }
+
+  for (const h of inferredHours) {
+    const candidates = [h, h - 1, h + 1].filter((c): c is Hour => c >= 0 && c <= 23);
+    if (candidates.some((c) => selectedHours.has(c))) continue;
+
+    let matchedHour: Hour | undefined;
+    let matchedEntries: FoodEntry[] | undefined;
+    for (const candidate of candidates) {
+      const entriesAtHour = prevEatenByHour.get(candidate);
+      if (entriesAtHour && entriesAtHour.length > 0) {
+        matchedHour = candidate;
+        matchedEntries = entriesAtHour;
+        break;
+      }
+    }
+    if (matchedHour === undefined || !matchedEntries) continue;
+
+    suggestions.set(h, {
+      targetHour: h,
+      sourceDate: prevDate,
+      sourceHour: matchedHour,
+      entryIds: matchedEntries.map((e) => e.id),
+      questionLabel,
+      shortSourceLabel,
+      mealSummary: summarizeMealEntries(matchedEntries),
+      totalKcal: Math.round(sumMacros(matchedEntries).kcal),
+    });
+  }
+
+  return suggestions;
 }
 
 export function saveCustomFood(state: FoodLogState, food: FoodItem): FoodLogState {

@@ -1,7 +1,7 @@
 ---
 id: 0115-mobile-inferred-meal-copy-yesterday
 title: Prompt to copy yesterday's meal on empty inferred meal rows
-status: spec
+status: built
 created: 2026-12-27
 updated: 2026-12-27
 owner: pzol
@@ -78,12 +78,31 @@ On empty timeline rows (`TimelineScreen`) that correspond to the user's inferred
 
 ## Requirements
 
-_To be written in Stage 2 (`build`)._
+- **Previous-day meal matching (`apps/mobile`):**
+  - `getInferredMealCopySuggestions(state, selectedDate, todayDate, options)` reuses `inferUsualMealHours(state.entries, todayDate)` from `@diana/contracts` to identify up to 3 usual meal hours (`≥ 3h` apart, `≥ 4` logged days in the preceding 14 days).
+  - Returns no suggestions when `isFastingDay` is true or when fewer than 4 logged days exist in the 14-day lookback.
+  - For each inferred hour `h`, suppresses the suggestion if `selectedDate` already has any entry (eaten or planned) within `[h - 1, h + 1]`.
+  - Matches eaten entries (`status !== "planned"`) on `prevDate = shiftDateKey(selectedDate, -1)` within `[h - 1, h + 1]`, preferring exact hour `h`, then `h - 1`, then `h + 1` (clamped to valid hours `0..23`).
+  - Produces relative day copy wording: `"Copy from yesterday?"` when `prevDate === shiftDateKey(todayDate, -1)`, `"Copy from today?"` when `prevDate === todayDate`, and `"Copy from previous day?"` otherwise, along with a concise meal summary (explicit `mealLabel` if present, else lead food name with `+ N` for multi-item meals) and rounded total kcal.
+  - Unit tests in `foodLogEngine.test.ts` cover exact-hour match, `h - 1` / `h + 1` fallback preference, suppression when `[h - 1, h + 1]` is populated on `selectedDate`, fasting-day suppression, planned-only exclusion on `prevDate`, and relative day labels.
+- **Copy action returning created IDs (`apps/mobile`):**
+  - `foodLogActions.copyEntries(entryIds, targetDate, targetHour)` returns `string[]` (the created entry IDs, using `copyEntriesWithIds` and preserving created IDs on rebase/re-apply like `copyDay`), so callers can wire exact-ID Undo without duplicating copy logic.
+- **Timeline empty-row prompt & Undo (`apps/mobile`):**
+  - On empty hour rows (`items.length === 0`) in `TimelineScreen` where a suggestion exists for `hour`, keeps the `Tap to log at HH:00` + `+` row intact and renders an inline prompt row inside the same dashed empty slot showing the question (`Copy from yesterday?`), meal summary + kcal, and a `Copy` pill button using `@/ui` primitives and `themedStyles((c) => ...)`.
+  - Tapping the copy action guards against rapid double-taps (checks live snapshot for entries at `(selectedDate, hour)`), copies the matched `entryIds` to `(selectedDate, hour)` (preserving `eaten` vs future `planned` status via `copyEntriesWithIds`), shows the timed Undo banner (`Copied N items from yesterday` with `Undo` deleting only `createdIds`), and tracks `food_entry_add` (`source: "repeat_day"`, `item_count`).
 
 ## Implementation plan
 
-_To be written in Stage 2 (`build`)._
+- [x] **Slice 1 — Previous-day meal matching & ID-returning copy action (`apps/mobile`):**
+  - **Files:** `apps/mobile/src/store/foodLogEngine.ts`, `apps/mobile/src/store/foodLogEngine.test.ts`, `apps/mobile/src/store/foodLogStore.ts`
+  - **Interfaces:** `InferredMealCopySuggestion`, `getInferredMealCopySuggestions`, `foodLogActions.copyEntries` (returning `string[]`)
+- [x] **Slice 2 — Inline empty-row copy prompt in `TimelineScreen` (`apps/mobile`):**
+  - **Files:** `apps/mobile/src/features/timeline/TimelineScreen.tsx`
+  - **Interfaces:** `TimelineScreen` (`inferredMealCopyByHour`, `handleCopyInferredMeal`, dashed empty-slot copy prompt row, Undo banner integration)
 
 ## Shipped
 
-_To be filled in Stage 4 (`built`)._
+- Added `InferredMealCopySuggestion` and `getInferredMealCopySuggestions` in `apps/mobile/src/store/foodLogEngine.ts`, reusing `inferUsualMealHours` from `@diana/contracts` to match eaten entries from the previous day in `[h, h - 1, h + 1]` preference order (clamped to `0..23`), suppress prompts on fasting days or when `[h - 1, h + 1]` is already populated on `selectedDate`, and format relative day labels (`Copy from yesterday?` / `Copy from today?` / `Copy from previous day?`) with meal summaries and kcal.
+- Extracted `commitCopyWithIds` in `apps/mobile/src/store/foodLogStore.ts` so `foodLogActions.copyEntries` returns exact created entry IDs for Undo and preserves IDs on replay, matching `copyDay`.
+- Updated empty hour rows in `apps/mobile/src/features/timeline/TimelineScreen.tsx` to render an inline `Copy from yesterday?` prompt row (hidden during selection mode) beneath `Tap to log at HH:00` with a 1-tap `Copy` pill, double-tap guard, analytics tracking, and timed Undo banner.
+- Added unit tests in `apps/mobile/src/store/foodLogEngine.test.ts` and `apps/mobile/src/store/foodLogStore.test.ts` covering exact and fallback matching, suppression rules, boundary hours `0` and `23`, relative labels, and exact-ID Undo.

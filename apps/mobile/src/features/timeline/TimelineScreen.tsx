@@ -32,9 +32,11 @@ import {
   eatenMacros,
   entriesForDate,
   extractFrequentMeals,
+  getInferredMealCopySuggestions,
   getRepeatDayOptions,
   type FrequentMealBundle,
   groupEntriesByHour,
+  type InferredMealCopySuggestion,
   plannedMacros,
   type RepeatDayOption,
 } from "@/store/foodLogEngine";
@@ -179,15 +181,42 @@ const useSt = themedStyles((c) => ({
     borderLeftColor: c.primary,
   },
   emptyHourSlot: {
-    minHeight: 38,
     borderRadius: radius.md,
     borderWidth: 1,
     borderStyle: "dashed",
     borderColor: c.border,
+    overflow: "hidden",
+  },
+  emptyHourTopRow: {
+    minHeight: 38,
     paddingHorizontal: space.md,
     flexDirection: "row",
     alignItems: "center",
     justifyContent: "space-between",
+  },
+  inferredCopyRow: {
+    borderTopWidth: 1,
+    borderTopColor: c.border,
+    paddingHorizontal: space.md,
+    paddingVertical: space.sm,
+    flexDirection: "row",
+    alignItems: "center",
+    gap: space.sm,
+  },
+  inferredCopyTextCol: {
+    flex: 1,
+    gap: 2,
+  },
+  inferredCopyPill: {
+    flexDirection: "row",
+    alignItems: "center",
+    gap: 4,
+    paddingHorizontal: space.sm,
+    paddingVertical: 6,
+    borderRadius: radius.pill,
+    backgroundColor: c.primarySoft,
+    borderWidth: 1,
+    borderColor: c.primaryTint,
   },
   hourPopulatedHeader: {
     flexDirection: "row",
@@ -391,6 +420,24 @@ export function TimelineScreen() {
     });
   };
 
+  const handleCopyInferredMeal = (suggestion: InferredMealCopySuggestion) => {
+    // Guard against rapid double-taps before the empty-hour prompt unmounts.
+    if (entriesForDate(getFoodLogStateSnapshot(), selectedDate).some((e) => e.hour === suggestion.targetHour)) {
+      return;
+    }
+    const createdIds = foodLogActions.copyEntries(suggestion.entryIds, selectedDate, suggestion.targetHour);
+    if (createdIds.length === 0) return;
+    track("food_entry_add", {
+      source: "repeat_day",
+      item_count: Math.min(100, createdIds.length),
+    });
+    showUndoBanner({
+      kind: "copy-day",
+      label: `Copied ${createdIds.length} ${createdIds.length === 1 ? "item" : "items"} from ${suggestion.shortSourceLabel}`,
+      createdIds,
+    });
+  };
+
   const { eaten: caloriesByDate, planned: plannedCaloriesByDate } = useMemo(
     () => dayCaloriesAndPlannedMaps(entries),
     [entries],
@@ -444,6 +491,13 @@ export function TimelineScreen() {
 
   const hasEntriesToday = byHour.size > 0;
   const activeDayFlag: DayLogFlag | null = state.dayFlags[selectedDate] ?? null;
+  const inferredMealCopyByHour = useMemo(
+    () =>
+      getInferredMealCopySuggestions({ entries }, selectedDate, todayKey, {
+        isFastingDay: activeDayFlag === "fasting",
+      }),
+    [entries, selectedDate, todayKey, activeDayFlag],
+  );
 
   const toggleDayFlag = (flag: DayLogFlag) => {
     foodLogActions.setDayFlag(selectedDate, activeDayFlag === flag ? null : flag);
@@ -648,6 +702,8 @@ export function TimelineScreen() {
               : `${formatHour(hour)} meal`;
             const plannedInHour = items.filter((e) => e.status === "planned");
             const isCurrentHour = selectedDate === todayKey && hour === currentHour;
+            const inferredCopySuggestion =
+              !selectionMode && items.length === 0 ? inferredMealCopyByHour.get(hour) : undefined;
 
             return (
               <View key={hour} style={st.hourBlock}>
@@ -661,16 +717,40 @@ export function TimelineScreen() {
 
                 <View style={[st.hourBody, items.length > 0 || isCurrentHour ? st.hourBodyActive : null]}>
                   {items.length === 0 ? (
-                    <Tappable
-                      label={`Add food at ${formatHour(hour)}`}
-                      onPress={() => openAddFoodModal(selectedDate, hour)}
-                      style={st.emptyHourSlot}
-                    >
-                      <Text variant="small" color="textSubtle">
-                        Tap to log at {formatHour(hour)}
-                      </Text>
-                      <Icon name="plus" size={16} color="textSubtle" />
-                    </Tappable>
+                    <View style={st.emptyHourSlot}>
+                      <Tappable
+                        label={`Add food at ${formatHour(hour)}`}
+                        onPress={() => openAddFoodModal(selectedDate, hour)}
+                        style={st.emptyHourTopRow}
+                      >
+                        <Text variant="small" color="textSubtle">
+                          Tap to log at {formatHour(hour)}
+                        </Text>
+                        <Icon name="plus" size={16} color="textSubtle" />
+                      </Tappable>
+                      {inferredCopySuggestion ? (
+                        <Tappable
+                          label={`${inferredCopySuggestion.questionLabel} ${inferredCopySuggestion.mealSummary}, ${formatKcal(inferredCopySuggestion.totalKcal)} kcal`}
+                          onPress={() => handleCopyInferredMeal(inferredCopySuggestion)}
+                          style={st.inferredCopyRow}
+                        >
+                          <View style={st.inferredCopyTextCol}>
+                            <Text variant="smallStrong" color="primary" numberOfLines={1}>
+                              {inferredCopySuggestion.questionLabel}
+                            </Text>
+                            <Text variant="caption" color="textMuted" numberOfLines={1} tabular>
+                              {inferredCopySuggestion.mealSummary} · {formatKcal(inferredCopySuggestion.totalKcal)} kcal
+                            </Text>
+                          </View>
+                          <View style={st.inferredCopyPill}>
+                            <Icon name="copy" size={14} color="primary" />
+                            <Text variant="caption" color="primary">
+                              Copy
+                            </Text>
+                          </View>
+                        </Tappable>
+                      ) : null}
+                    </View>
                   ) : (
                     <>
                       <View style={st.hourPopulatedHeader}>

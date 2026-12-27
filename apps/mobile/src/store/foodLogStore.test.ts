@@ -218,3 +218,34 @@ test("disabling and re-enabling Live Activity delivers the same payload again", 
   assert.equal(calls.liveStart, 2);
   assert.equal(native.liveActive, true);
 });
+
+test("copyEntries returns exact created IDs for Undo and [] for unknown IDs", () => {
+  quickAdd(350);
+  quickAdd(170);
+  const initialEntries = store.getFoodLogStateSnapshot().entries;
+  assert.equal(initialEntries.length, 2);
+  const sourceIds = initialEntries.map((e) => e.id);
+
+  const createdIds = store.foodLogActions.copyEntries(sourceIds, "2026-12-28", 8);
+  assert.equal(createdIds.length, 2);
+  assert.notEqual(createdIds[0], sourceIds[0]);
+  assert.notEqual(createdIds[1], sourceIds[1]);
+
+  const afterCopy = store.getFoodLogStateSnapshot().entries;
+  assert.equal(afterCopy.length, 4);
+  const copied = afterCopy.filter((e) => createdIds.includes(e.id));
+  assert.equal(copied.length, 2);
+  assert.ok(copied.every((e) => e.date === "2026-12-28" && e.hour === 8));
+
+  // Deleting returned IDs leaves the original entries intact
+  store.foodLogActions.deleteEntries(createdIds);
+  const afterUndo = store.getFoodLogStateSnapshot().entries;
+  assert.deepEqual(
+    afterUndo.map((e) => e.id),
+    sourceIds,
+  );
+
+  // Unknown IDs return [] without modifying entries
+  assert.deepEqual(store.foodLogActions.copyEntries(["non-existent-id"], "2026-12-28", 8), []);
+  assert.equal(store.getFoodLogStateSnapshot().entries.length, 2);
+});

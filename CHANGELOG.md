@@ -2,6 +2,7 @@
 
 ## Build 54 — unpushed
 
+- Added an inline **Copy from yesterday?** (or previous day) prompt on empty Food Log timeline rows at your inferred usual meal hours, previewing the matched meal and calories with 1-tap copy and timed Undo.
 - Added live-scaled extended nutrients (**Fiber**, **Sugars**, **Sat. fat**, and **Salt**) to individual food views — the logged entry editor, the food portion picker (including per-100g values), and the barcode scanner preview — omitting unknown fields and falling back to local food catalogs for older entries.
 - Added first-class daily **Fiber** tracking across Goal Plan (auto-default `14 g / 1,000 kcal`, editable), Food Log summary bar & timeline, entry editing, Macro Compliance trends, **What Should I Eat?** (`High Fiber` filter), AI Food Photo Recognition, and MacroFactor CSV export/import, and rebuilt the Polish Open Food Facts catalog (`39,563` products) with `fiber`, `sugars`, `saturated fat`, and `salt` (100% fiber coverage).
 - Added an **AI Credits** item under **Account & Sync** in **More & Settings** with a dedicated subscreen showing your remaining credit balance, last-7-days daily usage breakdown, and a coming-soon **Buy Credits** placeholder.
