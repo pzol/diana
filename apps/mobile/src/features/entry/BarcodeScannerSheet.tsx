@@ -3,6 +3,7 @@ import { ActivityIndicator, Platform, ScrollView, View } from "react-native";
 import { CameraView, useCameraPermissions, type BarcodeScanningResult } from "expo-camera";
 import { formatAmountLabel, formatGrams, formatKcal, type FoodItem } from "@diana/contracts";
 import { track } from "@/features/analytics";
+import { formatExtendedNutrientsSummary } from "@/features/shared/extendedNutrientsHelpers";
 import { lookupBarcodePolish } from "@/lib/foodSearch";
 import {
   Badge,
@@ -533,6 +534,7 @@ function BarcodeScannerSheetContent({
             const { food, servingId, amountText } = lookupState;
             const servingOptions = buildScannerServingOptions(food);
             const summary = computeScannerPortionSummary(food, servingOptions, { servingId, amountText });
+            const extendedSummary = summary.isValid ? formatExtendedNutrientsSummary(summary.macros) : null;
             const isGram = isScannerGramServing(summary.serving);
             const presets = getScannerPortionPresets(summary.serving);
 
@@ -562,6 +564,11 @@ function BarcodeScannerSheetContent({
                     ? `${formatAmountLabel(summary.amount, summary.serving.label, summary.totalGrams)} · P ${formatGrams(summary.macros.protein)}g · F ${formatGrams(summary.macros.fat)}g · C ${formatGrams(summary.macros.carbs)}g`
                     : `Enter a valid amount (${summary.serving.label})`}
                 </Text>
+                {extendedSummary !== null ? (
+                  <Text variant="caption" color="textMuted" tabular>
+                    {extendedSummary}
+                  </Text>
+                ) : null}
 
                 <View style={st.portionSection}>
                   {servingOptions.length > 1 ? (

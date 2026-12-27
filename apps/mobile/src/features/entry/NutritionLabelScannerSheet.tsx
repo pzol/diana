@@ -10,7 +10,7 @@ import {
   type ParsedNutritionLabel,
 } from "@diana/contracts";
 import { track } from "@/features/analytics";
-import { formatExtendedNutrientsSummary } from "@/features/shared/mealFormHelpers";
+import { formatExtendedNutrientsSummary } from "@/features/shared/extendedNutrientsHelpers";
 import { recognizeNutritionLabel } from "@/lib/aiFoodClient";
 import { getSyncApiUrl } from "@/lib/runtimeInfo";
 import { Badge, Button, Card, Icon, Sheet, Text, themedStyles, useColors, radius, space } from "@/ui";

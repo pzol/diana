@@ -1,10 +1,7 @@
 import { useCallback, useEffect, useRef, type ComponentRef } from "react";
 import { type LayoutChangeEvent, type ScrollView } from "react-native";
 import {
-  formatGrams,
   POLISH_FOOD_STAPLES,
-  roundSalt,
-  type ExtendedNutrients,
   type FoodItem,
   type FoodSource,
   type Hour,
@@ -44,15 +41,6 @@ export function formatServingChipLabel(opt: ServingOption): string {
   if (isGramServing(opt)) return "g (grams)";
   const gramsPattern = new RegExp(`(^|\\D)${opt.grams}(?:[.,]0+)?\\s*g\\b`, "i");
   return gramsPattern.test(opt.label) ? opt.label : `${opt.label} (${opt.grams} g)`;
-}
-
-export function formatExtendedNutrientsSummary(nutrients: ExtendedNutrients): string | null {
-  const parts: string[] = [];
-  if (nutrients.fiber !== undefined) parts.push(`Fiber ${formatGrams(nutrients.fiber)}g`);
-  if (nutrients.sugars !== undefined) parts.push(`Sugars ${formatGrams(nutrients.sugars)}g`);
-  if (nutrients.saturatedFat !== undefined) parts.push(`Sat. fat ${formatGrams(nutrients.saturatedFat)}g`);
-  if (nutrients.salt !== undefined) parts.push(`Salt ${roundSalt(nutrients.salt)}g`);
-  return parts.length > 0 ? parts.join(" · ") : null;
 }
 
 export function buildServingOptions(
