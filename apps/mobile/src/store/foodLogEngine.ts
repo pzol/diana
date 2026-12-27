@@ -33,6 +33,7 @@ import {
   type SavedMealItem,
   type SharedMealPayload,
   type ServingOption,
+  type WeeklyCheckInPreferences,
   type WeightEntry,
 } from "@diana/contracts";
 import { mergeBodyFatEntries, mergeLeanBodyMassEntries } from "../lib/bodyCompositionSync";
@@ -58,6 +59,7 @@ export type FoodLogState = {
   healthConnectEnabled: boolean;
   healthConnectLastSyncedAt?: string;
   liveActivityEnabled: boolean;
+  weeklyCheckIn?: WeeklyCheckInPreferences;
 };
 
 type EntriesSlice = Pick<FoodLogState, "entries">;
@@ -945,6 +947,13 @@ export function setNutriScoreSystem(state: FoodLogState, system: NutriScoreSyste
     ...state,
     nutriScoreSystem: parsed.data,
   };
+}
+
+export function setWeeklyCheckInPreferences(
+  state: FoodLogState,
+  weeklyCheckIn: WeeklyCheckInPreferences,
+): FoodLogState {
+  return { ...state, weeklyCheckIn };
 }
 
 function compareTimelineOrder(a: FoodEntry, b: FoodEntry): number {

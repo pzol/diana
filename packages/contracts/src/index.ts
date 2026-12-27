@@ -11,6 +11,7 @@ export * from "./goalPlanner";
 export * from "./activity";
 export * from "./macroFactorCsv";
 export * from "./tdee";
+export * from "./weeklyCheckIn";
 export * from "./nutritionLabelOcr";
 export * from "./share";
 export * from "./telemetry";

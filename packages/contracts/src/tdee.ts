@@ -10,7 +10,7 @@ import {
 } from "./schemas";
 
 const KCAL_PER_KG_BODY_TISSUE = 7700;
-const MIN_TRACKED_DAY_KCAL = 400;
+export const MIN_TRACKED_DAY_KCAL = 400;
 const MIN_SPAN_DAYS = 7;
 const MAX_SPAN_DAYS = 30;
 const TARGET_SPAN_DAYS = 14;
@@ -144,7 +144,7 @@ function buildWeightTrendSeries(weightEntries: readonly WeightEntry[], todayKey:
 /**
  * Aggregates finite eaten (non-planned) calories per calendar day.
  */
-function buildDailyEatenKcal(entries: readonly FoodEntry[]): Map<DateKey, number> {
+export function buildDailyEatenKcal(entries: readonly FoodEntry[]): Map<DateKey, number> {
   const map = new Map<DateKey, number>();
   for (const entry of entries) {
     if (entry.status === "planned") continue;

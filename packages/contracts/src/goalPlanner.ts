@@ -11,8 +11,8 @@ import {
 } from "./schemas";
 
 const KCAL_PER_KG = 7700;
-const MIN_SAFE_KCAL = 1200;
-const MAX_SAFE_KCAL = 5000;
+export const MIN_SAFE_KCAL = 1200;
+export const MAX_SAFE_KCAL = 5000;
 
 export const GOAL_PRIORITY_META: Readonly<
   Record<GoalPriority, { label: string; shortLabel: string; description: string }>
@@ -128,7 +128,7 @@ export function allocateMacrosFromPercents(kcal: number, percents: MacroPercents
   };
 }
 
-function allocatePresetMacros(
+export function allocatePresetMacros(
   kcal: number,
   currentWeightKg: number,
   targetWeightKg: number,
