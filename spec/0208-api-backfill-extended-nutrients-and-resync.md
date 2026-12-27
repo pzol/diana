@@ -1,7 +1,8 @@
 ---
 id: 0208-api-backfill-extended-nutrients-and-resync
 title: Server-side extended nutrient backfill and client resync stamping
-status: built
+status: release
+build: 50
 created: 2026-12-27
 updated: 2026-12-27
 owner: pzol

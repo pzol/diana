@@ -1,7 +1,8 @@
 ---
 id: 0110-mobile-weekly-review-and-day-budgets
 title: Weekly Review summary and Day-of-Week Calorie Shifting
-status: built
+status: release
+build: 50
 created: 2026-12-27
 updated: 2026-12-27
 owner: pzol

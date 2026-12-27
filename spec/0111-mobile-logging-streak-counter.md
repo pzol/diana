@@ -1,7 +1,8 @@
 ---
 id: 0111-mobile-logging-streak-counter
 title: Recoverable logging streak counter with fasting and partial day exemptions
-status: built
+status: release
+build: 50
 created: 2026-12-27
 updated: 2026-12-27
 owner: pzol

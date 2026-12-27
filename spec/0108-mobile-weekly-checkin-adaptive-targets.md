@@ -1,7 +1,8 @@
 ---
 id: 0108-mobile-weekly-checkin-adaptive-targets
 title: Weekly Check-In with adaptive Dynamic TDEE target updates
-status: built
+status: release
+build: 50
 created: 2026-12-27
 updated: 2026-12-27
 owner: pzol

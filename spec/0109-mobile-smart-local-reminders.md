@@ -1,7 +1,8 @@
 ---
 id: 0109-mobile-smart-local-reminders
 title: Smart adherence-neutral local reminders for meals, evening close-out, and weigh-ins
-status: built
+status: release
+build: 50
 created: 2026-12-27
 updated: 2026-12-27
 owner: pzol

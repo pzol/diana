@@ -1,7 +1,8 @@
 ---
 id: 0206-api-and-mobile-ai-food-photo-recognition
 title: AI food photo recognition via server Gemini gateway
-status: built
+status: release
+build: 50
 created: 2026-12-27
 updated: 2026-12-27
 owner: pzol

@@ -1,6 +1,6 @@
 # Changelog
 
-## Build 50 — unpushed
+## Build 50 — 2026-12-27
 
 - Added **Weekly Check-In** on the Dashboard to review your 7-day intake, weight trend, and Dynamic TDEE shift once a week and accept or keep adaptive calorie and macro target updates (capped at ±150 kcal/week), synced across devices and configurable in **Goal Plan & Macros**.
 - Added smart on-device **Reminders & Notifications** (`expo-notifications`, no remote push) with a dedicated **More & Settings → Reminders & Notifications** screen, quiet hours, and four adherence-neutral reminders (**Weekly Check-In**, **Usual-Hour Meal Nudge** that suppresses on fasting days, today-only **Evening Close-Out** for half-logged days, and **Morning Weigh-In**).
