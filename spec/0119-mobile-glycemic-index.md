@@ -1,7 +1,7 @@
 ---
 id: 0119-mobile-glycemic-index
 title: Glycemic Index (GI) and Glycemic Load (GL) on foods, meals, and daily summary
-status: spec
+status: built
 created: 2026-12-27
 updated: 2026-12-27
 owner: pzol
@@ -37,7 +37,9 @@ Display color-coded **Glycemic Index (`GI`, 0–100)** and portion-scaled **Glyc
 - **Meal GI & Meal GL (Wolever & Jenkins carb-weighted average):**
   - Across all items in a meal with a resolved `GI`:
     - `mealGL = round1(Σ GL_i)`
-    - `mealGI = totalCoveredAvailableCarbs < 1 ? 0 : Math.round(Σ(GI_i * availableCarbs_i) / Σ(availableCarbs_i))`
+    - If `totalAvailableCarbs < 1`, return `mealGI = 0` and `mealGL = 0`.
+    - If `totalAvailableCarbs >= 1` and `coveredAvailableCarbs < 1`, return `null` (insufficient coverage to report a reliable GI/GL).
+    - Otherwise, `mealGI = Math.round(Σ(GI_i * availableCarbs_i) / Σ(availableCarbs_i))`.
   - If any carb-contributing item (`availableCarbs >= 1 g`) lacks a resolved `GI`, flag `isEstimated = true` and compute `carbCoveragePct` so partial coverage is never hidden.
 - **Standard Clinical Bands & Colors:**
   - **GI (`0–100`):** `Low` (`≤ 55`, green), `Medium` (`56–69`, amber), `High` (`≥ 70`, red).
@@ -99,12 +101,46 @@ Display color-coded **Glycemic Index (`GI`, 0–100)** and portion-scaled **Glyc
 
 ## Requirements
 
-_To be written in Stage 2 (`build`) after reviewing applicable ADRs._
+- **Intrinsic `glycemicIndex` across contracts & persistence:**
+  - `FoodItemSchema`, `FoodEntrySchema`, `SavedMealItemSchema`, `SharedMealItemSchema`, `CuratedFoodUpsertInputSchema`, and `AiRecognizedFoodItemSchema` accept optional integer `glycemicIndex` (`0–100`), remaining backward-compatible with records that omit it.
+  - `glycemicIndex` is never scaled with portion weight; `GL` is always derived from `GI` and available carbohydrates for the portion.
+  - Local SQLite (`foodLogSqliteCore.ts`) persists `glycemic_index` on `entries` via an idempotent `ALTER TABLE` migration.
+- **Deterministic GI/GL engine & fallback estimator (`@diana/contracts`):**
+  - `computeAvailableCarbs(carbs, fiber, source)` uses `carbs` for EU/Polish sources and `Math.max(0, carbs - (fiber ?? 0))` for `openfoodfacts-us`.
+  - `computeFoodGlycemicLoad(gi, availableCarbs)` returns `round1((gi * availableCarbs) / 100)`.
+  - Clinical bands: GI (`<= 55` low, `56–69` medium, `>= 70` high), food/meal GL (`<= 10` low, `10.1–19.9` medium, `>= 20` high), daily GL (`< 80` low, `80–119.9` medium, `>= 120` high).
+  - `estimateFoodGlycemicIndex` returns exact `gi` when explicitly provided or when `availableCarbsPer100g < 1` (`gi: 0, isEstimated: false`), matches ~80 curated Polish/English food patterns with bounded sugar/fiber adjustment (`isEstimated: true`), and returns `null` when no reliable match exists.
+  - `computeMealGlycemicSummary` computes Wolever & Jenkins carb-weighted `mealGI`, summed `mealGL`, bands, `isEstimated`, `carbCoveragePct`, and per-item breakdown; `computeDailyGlycemicSummary` aggregates daily `GL`, band, `isEstimated`, and `carbCoveragePct`.
+- **Curated staples, overlay, and AI photo support:**
+  - All bundled Polish staples in `polishFoods.ts` include evidence-based `glycemicIndex` (`0–100`).
+  - Curated Diana food SQL overlay (`curatedFoodsDb.ts`) persists and serves optional `glycemicIndex`.
+  - AI Food Photo (`aiGateway.ts`, `aiFoodRecognition.ts`) requests and normalizes optional `glycemicIndex` (`0–100`).
+- **Synced preference & Mobile UI:**
+  - `FoodLogState` stores `showGlycemicIndex` (default `true`), persisted locally and synced in `preferences`.
+  - `More → Food Database` (`FoodDatabaseSettingsCard`) provides a **Show Glycemic Index (GI / GL)** toggle with Low/Med/High legend; disabling it hides all GI/GL indicators across the app.
+  - `AddFoodSheet`, `BarcodeScannerSheet`, `EntryEditSheet`, and `AiFoodPhotoSheet` display live-scaled GI/GL pills when resolved, and custom food / entry editors allow optional `GI (0–100)` entry.
+  - `TimelineScreen` meal groups and `PlanScreen` saved meals display tappable GI pills (`GI 51` / `~GI 64`), and `MacroSummaryCard` displays a tappable daily `GL` badge; tapping opens `GlycemicBreakdownSheet`.
 
 ## Implementation plan
 
-_To be written in Stage 2 (`build`)._
+- [x] **Slice 1 — Contracts schemas, pure GI/GL engine, fallback estimator, and Polish staples**
+  - `Files`: `packages/contracts/src/schemas.ts`, `packages/contracts/src/share.ts`, `packages/contracts/src/curatedFoods.ts`, `packages/contracts/src/aiFoodRecognition.ts`, `packages/contracts/src/glycemicIndex.ts`, `packages/contracts/src/glycemicIndex.test.ts`, `packages/contracts/src/glycemicIndex.property.test.ts`, `packages/contracts/src/polishFoods.ts`, `packages/contracts/src/polishFoods.test.ts`, `packages/contracts/src/index.ts`
+  - `Interfaces`: `GlycemicBandSchema`, `DEFAULT_SHOW_GLYCEMIC_INDEX`, optional `glycemicIndex` on `FoodItemSchema`/`FoodEntrySchema`/`SavedMealItemSchema`/`SharedMealItemSchema`/`CuratedFoodUpsertInputSchema`/`AiRecognizedFoodItemSchema`, `computeAvailableCarbs`, `classifyGiBand`, `classifyFoodGlBand`, `classifyDailyGlBand`, `computeFoodGlycemicLoad`, `estimateFoodGlycemicIndex`, `computeMealGlycemicSummary`, `computeDailyGlycemicSummary`.
+- [x] **Slice 2 — API Curated Food SQL Overlay and AI Food Photo GI support**
+  - `Files`: `apps/api/src/lib/curatedFoodsDb.ts`, `apps/api/src/lib/curatedFoodsDb.test.ts`, `apps/api/src/lib/aiGateway.ts`, `apps/api/src/lib/aiGateway.test.ts`
+  - `Interfaces`: persist/read optional `glycemicIndex` in `curatedFoodsDb`, request and normalize optional `glycemicIndex` (`0–100`) in `aiGateway` food photo recognition.
+- [x] **Slice 3 — Mobile state, SQLite migration, sync, and Food Database Settings toggle**
+  - `Files`: `apps/mobile/src/store/foodLogEngine.ts`, `apps/mobile/src/store/foodLogEngine.test.ts`, `apps/mobile/src/store/foodLogRuntime.ts`, `apps/mobile/src/store/foodLogSqliteCore.ts`, `apps/mobile/src/store/foodLogSqliteCore.test.ts`, `apps/mobile/src/store/foodLogStore.ts`, `apps/mobile/src/features/settings/FoodDatabaseSettingsCard.tsx`, `apps/mobile/src/lib/mealShare.ts`
+  - `Interfaces`: `showGlycemicIndex` preference in `FoodLogState` + `preferences` sync envelope, `setShowGlycemicIndex` action, `glycemic_index` SQLite column migration & persistence on `FoodEntry`, `Show Glycemic Index (GI / GL)` toggle in `FoodDatabaseSettingsCard`.
+- [x] **Slice 4 — Mobile GI/GL UI components, Breakdown Sheet, Food Views, Timeline, Plan, and Day Summary**
+  - `Files`: `apps/mobile/src/features/shared/GlycemicPill.tsx`, `apps/mobile/src/features/shared/GlycemicBreakdownSheet.tsx`, `apps/mobile/src/features/entry/AddFoodSheet.tsx`, `apps/mobile/src/features/entry/BarcodeScannerSheet.tsx`, `apps/mobile/src/features/entry/AiFoodPhotoSheet.tsx`, `apps/mobile/src/features/timeline/EntryEditSheet.tsx`, `apps/mobile/src/features/timeline/MacroSummaryCard.tsx`, `apps/mobile/src/features/timeline/TimelineScreen.tsx`, `apps/mobile/src/features/plan/PlanScreen.tsx`, `apps/mobile/src/features/plan/EditMealSheet.tsx`
+  - `Interfaces`: `GlycemicPill`, `GlycemicBreakdownSheet` (meal & daily modes), live-scaled GI/GL display + optional GI input on individual food views, tappable meal GI pills on `TimelineScreen` & `PlanScreen`, tappable daily GL badge on `MacroSummaryCard`.
 
 ## Shipped
 
-_To be completed in Stage 4 (`built` / `WRAPUP`)._
+- Added optional intrinsic `glycemicIndex` (`0–100`) to `FoodItemSchema`, `FoodEntrySchema`, `SavedMealItemSchema`, `SharedMealItemSchema`, `CuratedFoodUpsertInputSchema`, and `AiRecognizedFoodItemSchema`, plus `GlycemicBandSchema` and `DEFAULT_SHOW_GLYCEMIC_INDEX` in `packages/contracts/src/schemas.ts`, `share.ts`, `curatedFoods.ts`, and `aiFoodRecognition.ts`.
+- Implemented the pure GI/GL engine and deterministic Polish + English fallback estimator in `packages/contracts/src/glycemicIndex.ts` (`normalizeGlycemicIndex`, `computeAvailableCarbs`, `classifyGiBand`, `classifyFoodGlBand`, `classifyDailyGlBand`, `computeFoodGlycemicLoad`, `estimateFoodGlycemicIndex`, `resolveMealItemGi`, `computeMealGlycemicSummary`, `computeDailyGlycemicSummary`) with unit and fast-check property tests.
+- Populated evidence-based `glycemicIndex` (`0–100`) values across all 120 bundled Polish staples in `packages/contracts/src/polishFoods.ts`.
+- Added additive `glycemic_index` persistence and idempotent migration to `apps/api/src/lib/curatedFoodsDb.ts`, and added Gemini Food Photo GI estimation and normalization in `apps/api/src/lib/aiGateway.ts`.
+- Added the synced `showGlycemicIndex` preference (default `true`), additive SQLite `entries.glycemic_index` migration, historic food & meal-share GI propagation, and the **Show Glycemic Index (GI / GL)** toggle in `apps/mobile/src/features/settings/FoodDatabaseSettingsCard.tsx`.
+- Built `GlycemicPill`, `GlycemicBreakdownSheet` (meal and daily modes), and shared `glycemicHelpers` in `apps/mobile/src/features/shared/`, and wired live-scaled GI/GL indicators, optional custom GI inputs, meal GI pills, and daily GL badges across `AddFoodSheet`, `BarcodeScannerSheet`, `AiFoodPhotoSheet`, `EntryEditSheet`, `MacroSummaryCard`, `TimelineScreen`, `PlanScreen`, and `EditMealSheet`.

@@ -30,6 +30,7 @@ const PreferencesPayloadSchema = z.object({
   onlineFoodDbEnabled: z.boolean().optional(),
   usOnlineFoodDbEnabled: z.boolean().optional(),
   nutriScoreSystem: z.unknown().optional(),
+  showGlycemicIndex: z.boolean().optional(),
   hiddenMealSignatures: z.array(z.string()).optional(),
   dayFlags: DayLogFlagsMapSchema.optional(),
   weeklyCheckIn: WeeklyCheckInPreferencesSchema.optional(),
@@ -99,6 +100,7 @@ export function applyServerSyncRecords(
   let onlineFoodDbEnabled = prev.onlineFoodDbEnabled;
   let usOnlineFoodDbEnabled = prev.usOnlineFoodDbEnabled;
   let nutriScoreSystem = prev.nutriScoreSystem;
+  let showGlycemicIndex = prev.showGlycemicIndex;
   let hiddenMealSignatures = prev.hiddenMealSignatures;
   let dayFlags = prev.dayFlags;
   let weeklyCheckIn: WeeklyCheckInPreferences | undefined = prev.weeklyCheckIn;
@@ -236,6 +238,9 @@ export function applyServerSyncRecords(
                 nutriScoreSystem = parsedSystem.data;
               }
             }
+            if (parsed.data.showGlycemicIndex !== undefined) {
+              showGlycemicIndex = parsed.data.showGlycemicIndex;
+            }
             if (parsed.data.hiddenMealSignatures !== undefined) {
               hiddenMealSignatures = parsed.data.hiddenMealSignatures;
             }
@@ -272,6 +277,7 @@ export function applyServerSyncRecords(
     onlineFoodDbEnabled,
     usOnlineFoodDbEnabled,
     nutriScoreSystem,
+    showGlycemicIndex,
     hiddenMealSignatures,
     dayFlags,
   };

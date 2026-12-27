@@ -3,10 +3,12 @@ import {
   formatGrams,
   formatKcal,
   resolveFiberTarget,
+  type DailyGlycemicSummary,
   type DailyTargets,
   type Macros,
   type MealNutriScoreResult,
 } from "@diana/contracts";
+import { GlycemicPill } from "@/features/shared/GlycemicPill";
 import { NutriScoreBadge } from "@/features/shared/NutriScoreBadge";
 import { Card, Tappable, Text, themedStyles, useColors, radius, space, type ColorToken } from "@/ui";
 
@@ -57,6 +59,7 @@ const useSt = themedStyles((c) => ({
     flexDirection: "row",
     alignItems: "center",
     gap: space.xs,
+    flexWrap: "wrap",
   },
   kcalBlock: {
     flexDirection: "row",
@@ -149,6 +152,8 @@ export function MacroSummaryCard({
   dynamicTargetKcal,
   nutriScore,
   onNutriScorePress,
+  dailyGlycemic,
+  onPressDailyGlycemic,
   compact = false,
   onPress,
 }: {
@@ -158,6 +163,8 @@ export function MacroSummaryCard({
   dynamicTargetKcal?: number | null;
   nutriScore?: MealNutriScoreResult | null;
   onNutriScorePress?: () => void;
+  dailyGlycemic?: DailyGlycemicSummary | null;
+  onPressDailyGlycemic?: () => void;
   compact?: boolean;
   onPress?: () => void;
 }) {
@@ -283,6 +290,18 @@ export function MacroSummaryCard({
                 size="sm"
                 onPress={onNutriScorePress}
                 accessibilityLabel={`Day Nutri-Score ${nutriScore.grade}${nutriScore.isEstimated ? " (estimated)" : ""}, tap for breakdown`}
+              />
+            ) : null}
+            {dailyGlycemic ? (
+              <GlycemicPill
+                kind="gl"
+                value={dailyGlycemic.dailyGL}
+                band={dailyGlycemic.glBand}
+                isEstimated={dailyGlycemic.isEstimated}
+                showBandLabel
+                size="sm"
+                onPress={onPressDailyGlycemic}
+                accessibilityLabel={`Daily Glycemic Load ${dailyGlycemic.dailyGL}${dailyGlycemic.isEstimated ? " (estimated)" : ""}, tap for breakdown`}
               />
             ) : null}
           </View>

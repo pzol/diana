@@ -4,7 +4,9 @@ import {
   computeTotalGrams,
   DEFAULT_DAILY_TARGETS,
   DEFAULT_NUTRI_SCORE_SYSTEM,
+  DEFAULT_SHOW_GLYCEMIC_INDEX,
   inferUsualMealHours,
+  normalizeGlycemicIndex,
   normalizePolish,
   NutriScoreSystemSchema,
   parseDateKey,
@@ -55,6 +57,7 @@ export type FoodLogState = {
   onlineFoodDbEnabled: boolean;
   usOnlineFoodDbEnabled: boolean;
   nutriScoreSystem: NutriScoreSystem;
+  showGlycemicIndex: boolean;
   weightEntries: WeightEntry[];
   bodyFatEntries: BodyFatEntry[];
   leanBodyMassEntries: LeanBodyMassEntry[];
@@ -84,6 +87,7 @@ export function createInitialFoodLogState(): FoodLogState {
     onlineFoodDbEnabled: true,
     usOnlineFoodDbEnabled: false,
     nutriScoreSystem: DEFAULT_NUTRI_SCORE_SYSTEM,
+    showGlycemicIndex: DEFAULT_SHOW_GLYCEMIC_INDEX,
     weightEntries: [],
     bodyFatEntries: [],
     leanBodyMassEntries: [],
@@ -188,6 +192,7 @@ export function logFoodItem(
   const amount = Math.max(0.1, input.amount ?? input.food.defaultAmount);
   const totalGrams = Math.max(0.1, computeTotalGrams(serving.grams, amount));
   const macros = computeEntryNutrition(input.food.per100g, totalGrams);
+  const glycemicIndex = normalizeGlycemicIndex(input.food.glycemicIndex);
   const nowIso = input.nowIso ?? new Date().toISOString();
 
   const entry: FoodEntry = {
@@ -209,6 +214,7 @@ export function logFoodItem(
     fat: macros.fat,
     carbs: macros.carbs,
     ...pickExtendedNutrients(macros),
+    ...(glycemicIndex !== undefined ? { glycemicIndex } : {}),
     loggedAt: nowIso,
   };
 
@@ -235,6 +241,7 @@ export function logQuickAdd(
     sugars?: number;
     saturatedFat?: number;
     salt?: number;
+    glycemicIndex?: number;
     name?: string;
     id?: string;
     nowIso?: string;
@@ -246,6 +253,7 @@ export function logQuickAdd(
   const fat = roundMacro(input.fat ?? 0);
   const carbs = roundMacro(input.carbs ?? 0);
   const extended = scaleExtendedNutrients(input, 1);
+  const glycemicIndex = normalizeGlycemicIndex(input.glycemicIndex);
   const cleanName = input.name?.trim() || `Quick Add (${kcal} kcal)`;
   const foodId = `quick-${cleanName.toLowerCase().replace(/[^a-z0-9ąęćłńóśźż]+/gi, "-")}-${kcal}`;
 
@@ -254,6 +262,7 @@ export function logQuickAdd(
     name: cleanName,
     source: "quick-add",
     per100g: { kcal, protein, fat, carbs, ...extended },
+    ...(glycemicIndex !== undefined ? { glycemicIndex } : {}),
     servings: [{ id: "porcja", label: "porcja", grams: 100 }],
     defaultServingId: "porcja",
     defaultAmount: 1,
@@ -276,6 +285,7 @@ export function logQuickAdd(
     fat,
     carbs,
     ...extended,
+    ...(glycemicIndex !== undefined ? { glycemicIndex } : {}),
     loggedAt: nowIso,
   };
 
@@ -308,6 +318,7 @@ export type StagedMealItem =
       sugars?: number;
       saturatedFat?: number;
       salt?: number;
+      glycemicIndex?: number;
       name?: string;
     };
 
@@ -355,6 +366,7 @@ export function logMealBatch(
         fat: item.fat,
         carbs: item.carbs,
         ...pickExtendedNutrients(item),
+        ...(item.glycemicIndex !== undefined ? { glycemicIndex: item.glycemicIndex } : {}),
         name: item.name,
         nowIso,
       });
@@ -386,6 +398,18 @@ function applyFiberPatch(entry: FoodEntry, fiberPatch: number | null | undefined
   return { ...entry, fiber: safeFiber };
 }
 
+function applyGlycemicIndexPatch(entry: FoodEntry, giPatch: number | null | undefined): FoodEntry {
+  if (giPatch === undefined) return entry;
+  if (giPatch === null) {
+    const { glycemicIndex: _gi, ...rest } = entry;
+    void _gi;
+    return rest;
+  }
+  if (!Number.isFinite(giPatch)) return entry;
+  const safeGi = Math.max(0, Math.min(100, Math.round(giPatch)));
+  return { ...entry, glycemicIndex: safeGi };
+}
+
 export function updateEntry(
   state: FoodLogState,
   entryId: string,
@@ -403,6 +427,7 @@ export function updateEntry(
     fat?: number;
     carbs?: number;
     fiber?: number | null;
+    glycemicIndex?: number | null;
   },
 ): FoodLogState {
   return {
@@ -418,24 +443,30 @@ export function updateEntry(
         const amount = Math.max(0.1, patch.amount ?? entry.amount);
         const totalGrams = Math.max(0.1, computeTotalGrams(serving.grams, amount));
         const macros = computeEntryNutrition(patch.food.per100g, totalGrams);
-        return applyFiberPatch(
-          {
-            ...stripExtendedNutrients(entry),
-            date: nextDate,
-            hour: nextHour,
-            name: nextName,
-            servingId: serving.id,
-            servingLabel: serving.label,
-            servingGrams: serving.grams,
-            amount,
-            totalGrams,
-            kcal: patch.kcal !== undefined ? roundKcal(patch.kcal) : macros.kcal,
-            protein: patch.protein !== undefined ? roundMacro(patch.protein) : macros.protein,
-            fat: patch.fat !== undefined ? roundMacro(patch.fat) : macros.fat,
-            carbs: patch.carbs !== undefined ? roundMacro(patch.carbs) : macros.carbs,
-            ...pickExtendedNutrients(macros),
-          },
-          patch.fiber,
+        const inheritedGi =
+          entry.glycemicIndex !== undefined ? entry.glycemicIndex : normalizeGlycemicIndex(patch.food.glycemicIndex);
+        return applyGlycemicIndexPatch(
+          applyFiberPatch(
+            {
+              ...stripExtendedNutrients(entry),
+              date: nextDate,
+              hour: nextHour,
+              name: nextName,
+              servingId: serving.id,
+              servingLabel: serving.label,
+              servingGrams: serving.grams,
+              amount,
+              totalGrams,
+              kcal: patch.kcal !== undefined ? roundKcal(patch.kcal) : macros.kcal,
+              protein: patch.protein !== undefined ? roundMacro(patch.protein) : macros.protein,
+              fat: patch.fat !== undefined ? roundMacro(patch.fat) : macros.fat,
+              carbs: patch.carbs !== undefined ? roundMacro(patch.carbs) : macros.carbs,
+              ...pickExtendedNutrients(macros),
+              ...(inheritedGi !== undefined ? { glycemicIndex: inheritedGi } : {}),
+            },
+            patch.fiber,
+          ),
+          patch.glycemicIndex,
         );
       }
 
@@ -450,9 +481,34 @@ export function updateEntry(
 
       if (hasPortionChange && entry.totalGrams > 0 && patch.kcal === undefined) {
         const ratio = nextTotalGrams / entry.totalGrams;
-        return applyFiberPatch(
+        return applyGlycemicIndexPatch(
+          applyFiberPatch(
+            {
+              ...stripExtendedNutrients(entry),
+              date: nextDate,
+              hour: nextHour,
+              name: nextName,
+              servingId: nextServingId,
+              servingLabel: nextServingLabel,
+              servingGrams: nextServingGrams,
+              amount: nextAmount,
+              totalGrams: nextTotalGrams,
+              kcal: roundKcal(entry.kcal * ratio),
+              protein: patch.protein !== undefined ? roundMacro(patch.protein) : roundMacro(entry.protein * ratio),
+              fat: patch.fat !== undefined ? roundMacro(patch.fat) : roundMacro(entry.fat * ratio),
+              carbs: patch.carbs !== undefined ? roundMacro(patch.carbs) : roundMacro(entry.carbs * ratio),
+              ...scaleExtendedNutrients(entry, ratio),
+            },
+            patch.fiber,
+          ),
+          patch.glycemicIndex,
+        );
+      }
+
+      return applyGlycemicIndexPatch(
+        applyFiberPatch(
           {
-            ...stripExtendedNutrients(entry),
+            ...entry,
             date: nextDate,
             hour: nextHour,
             name: nextName,
@@ -461,33 +517,14 @@ export function updateEntry(
             servingGrams: nextServingGrams,
             amount: nextAmount,
             totalGrams: nextTotalGrams,
-            kcal: roundKcal(entry.kcal * ratio),
-            protein: patch.protein !== undefined ? roundMacro(patch.protein) : roundMacro(entry.protein * ratio),
-            fat: patch.fat !== undefined ? roundMacro(patch.fat) : roundMacro(entry.fat * ratio),
-            carbs: patch.carbs !== undefined ? roundMacro(patch.carbs) : roundMacro(entry.carbs * ratio),
-            ...scaleExtendedNutrients(entry, ratio),
+            kcal: patch.kcal !== undefined ? roundKcal(patch.kcal) : entry.kcal,
+            protein: patch.protein !== undefined ? roundMacro(patch.protein) : entry.protein,
+            fat: patch.fat !== undefined ? roundMacro(patch.fat) : entry.fat,
+            carbs: patch.carbs !== undefined ? roundMacro(patch.carbs) : entry.carbs,
           },
           patch.fiber,
-        );
-      }
-
-      return applyFiberPatch(
-        {
-          ...entry,
-          date: nextDate,
-          hour: nextHour,
-          name: nextName,
-          servingId: nextServingId,
-          servingLabel: nextServingLabel,
-          servingGrams: nextServingGrams,
-          amount: nextAmount,
-          totalGrams: nextTotalGrams,
-          kcal: patch.kcal !== undefined ? roundKcal(patch.kcal) : entry.kcal,
-          protein: patch.protein !== undefined ? roundMacro(patch.protein) : entry.protein,
-          fat: patch.fat !== undefined ? roundMacro(patch.fat) : entry.fat,
-          carbs: patch.carbs !== undefined ? roundMacro(patch.carbs) : entry.carbs,
-        },
-        patch.fiber,
+        ),
+        patch.glycemicIndex,
       );
     }),
   };
@@ -954,6 +991,7 @@ export function importSharedMeal(
       fat: item.fat,
       carbs: item.carbs,
       ...pickExtendedNutrients(item),
+      ...(item.glycemicIndex !== undefined ? { glycemicIndex: item.glycemicIndex } : {}),
       loggedAt: new Date((Number.isFinite(baseMs) ? baseMs : Date.now()) + idx).toISOString(),
     }));
     next = {
@@ -983,6 +1021,7 @@ export function importSharedMeal(
         fat: item.fat,
         carbs: item.carbs,
         ...pickExtendedNutrients(item),
+        ...(item.glycemicIndex !== undefined ? { glycemicIndex: item.glycemicIndex } : {}),
       })),
       updatedAt: nowIso,
     };
@@ -997,6 +1036,7 @@ export function stagedItemsToSavedMealItems(items: readonly StagedMealItem[]): S
     if (item.kind === "quick") {
       const kcal = roundKcal(item.kcal);
       const name = item.name?.trim() || `Quick Add (${kcal} kcal)`;
+      const glycemicIndex = normalizeGlycemicIndex(item.glycemicIndex);
       return {
         id: generateId("smi"),
         foodId: `quick-${name.toLowerCase().replace(/[^a-z0-9ąęćłńóśźż]+/gi, "-")}-${kcal}`,
@@ -1012,12 +1052,14 @@ export function stagedItemsToSavedMealItems(items: readonly StagedMealItem[]): S
         fat: roundMacro(item.fat),
         carbs: roundMacro(item.carbs),
         ...scaleExtendedNutrients(item, 1),
+        ...(glycemicIndex !== undefined ? { glycemicIndex } : {}),
       };
     }
     const serving = resolveServing(item.food, item.servingId);
     const amount = Math.max(0.1, item.amount);
     const totalGrams = Math.max(0.1, computeTotalGrams(serving.grams, amount));
     const macros = computeEntryNutrition(item.food.per100g, totalGrams);
+    const glycemicIndex = normalizeGlycemicIndex(item.food.glycemicIndex);
     return {
       id: generateId("smi"),
       foodId: item.food.id,
@@ -1035,6 +1077,7 @@ export function stagedItemsToSavedMealItems(items: readonly StagedMealItem[]): S
       fat: macros.fat,
       carbs: macros.carbs,
       ...pickExtendedNutrients(macros),
+      ...(glycemicIndex !== undefined ? { glycemicIndex } : {}),
     };
   });
 }
@@ -1092,6 +1135,14 @@ export function setNutriScoreSystem(state: FoodLogState, system: NutriScoreSyste
   return {
     ...state,
     nutriScoreSystem: parsed.data,
+  };
+}
+
+export function setShowGlycemicIndex(state: FoodLogState, enabled: boolean): FoodLogState {
+  if (typeof enabled !== "boolean" || state.showGlycemicIndex === enabled) return state;
+  return {
+    ...state,
+    showGlycemicIndex: enabled,
   };
 }
 
@@ -1251,6 +1302,7 @@ export type FrequentMealItemSnapshot = {
   sugars?: number;
   saturatedFat?: number;
   salt?: number;
+  glycemicIndex?: number;
 };
 
 export type FrequentMealBundle = {
@@ -1294,6 +1346,7 @@ function toMealItemSnapshot(item: FrequentMealItemSnapshot): FrequentMealItemSna
     fat: item.fat,
     carbs: item.carbs,
     ...pickExtendedNutrients(item),
+    ...(item.glycemicIndex !== undefined ? { glycemicIndex: item.glycemicIndex } : {}),
   };
 }
 
@@ -1506,6 +1559,7 @@ export function planMealBundle(
     fat: item.fat,
     carbs: item.carbs,
     ...pickExtendedNutrients(item),
+    ...(item.glycemicIndex !== undefined ? { glycemicIndex: item.glycemicIndex } : {}),
     loggedAt: new Date(baseMs + idx).toISOString(),
   }));
 

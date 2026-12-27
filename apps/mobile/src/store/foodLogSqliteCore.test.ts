@@ -8,6 +8,7 @@ import {
   dismissWeeklyReview,
   logFoodItem,
   setNutriScoreSystem,
+  setShowGlycemicIndex,
   updateEntry,
   updateTargets,
   type FoodLogState,
@@ -829,6 +830,119 @@ describe("foodLogSqliteCore", () => {
     assert.equal(regEntry?.aiRecognized, undefined);
     assert.equal("aiRecognized" in (regEntry ?? {}), false);
     assert.equal(preEntry?.aiRecognized, undefined);
+    db.close();
+  });
+
+  it("persists glycemicIndex on entries, round-trips showGlycemicIndex in kv_meta, and migrates legacy tables", async () => {
+    const db = new DatabaseSync(":memory:");
+    db.exec(`
+      CREATE TABLE entries (
+        id TEXT PRIMARY KEY,
+        date TEXT NOT NULL,
+        hour INTEGER NOT NULL,
+        status TEXT,
+        meal_id TEXT,
+        meal_label TEXT,
+        food_id TEXT NOT NULL,
+        name TEXT NOT NULL,
+        brand TEXT,
+        source TEXT NOT NULL,
+        ai_recognized INTEGER,
+        serving_id TEXT NOT NULL,
+        serving_label TEXT NOT NULL,
+        serving_grams REAL NOT NULL,
+        amount REAL NOT NULL,
+        total_grams REAL NOT NULL,
+        kcal REAL NOT NULL,
+        protein REAL NOT NULL,
+        fat REAL NOT NULL,
+        carbs REAL NOT NULL,
+        fiber REAL,
+        sugars REAL,
+        saturated_fat REAL,
+        salt REAL,
+        logged_at TEXT NOT NULL
+      );
+      CREATE TABLE kv_meta (
+        key TEXT PRIMARY KEY,
+        value TEXT NOT NULL
+      );
+    `);
+
+    const { showGlycemicIndex: _omittedGiPref, entries: _e, ...legacyMeta } = createInitialFoodLogState();
+    void _omittedGiPref;
+    void _e;
+    db.prepare("INSERT INTO kv_meta (key, value) VALUES (?, ?)").run("meta_v1", JSON.stringify(legacyMeta));
+    db.prepare("INSERT INTO kv_meta (key, value) VALUES (?, ?)").run("migrated_from_async_v1", "1");
+
+    const { adapter } = createNodeSqliteAdapter(db);
+    const store = createSqliteFoodLogPersistence(adapter, makeLegacyBridge(null).bridge);
+    const loaded = await store.loadState();
+    assert.equal(loaded.status, "ok");
+    assert.equal(loaded.state.showGlycemicIndex, true);
+
+    const oatsFood = {
+      id: "custom-oats-gi",
+      name: "Oats",
+      source: "custom" as const,
+      glycemicIndex: 55,
+      per100g: { kcal: 370, protein: 13, fat: 7, carbs: 60 },
+      servings: [{ id: "g", label: "g", grams: 1 }],
+      defaultServingId: "g",
+      defaultAmount: 50,
+    };
+    const chickenFood = {
+      id: "custom-chicken-gi",
+      name: "Chicken",
+      source: "custom" as const,
+      glycemicIndex: 0,
+      per100g: { kcal: 165, protein: 31, fat: 3.6, carbs: 0 },
+      servings: [{ id: "g", label: "g", grams: 1 }],
+      defaultServingId: "g",
+      defaultAmount: 150,
+    };
+    const unannotatedFood = {
+      id: "custom-no-gi",
+      name: "Mystery Snack",
+      source: "custom" as const,
+      per100g: { kcal: 200, protein: 5, fat: 8, carbs: 28 },
+      servings: [{ id: "g", label: "g", grams: 1 }],
+      defaultServingId: "g",
+      defaultAmount: 100,
+    };
+
+    let state = loaded.state;
+    state = logFoodItem(state, { food: oatsFood, date: "2026-12-27", hour: 8, id: "e-oats-gi" }).state;
+    state = logFoodItem(state, { food: chickenFood, date: "2026-12-27", hour: 13, id: "e-chicken-gi" }).state;
+    state = logFoodItem(state, { food: unannotatedFood, date: "2026-12-27", hour: 16, id: "e-no-gi" }).state;
+    await store.persistState(state);
+
+    // Updating only showGlycemicIndex must trigger kv_meta persistence
+    state = setShowGlycemicIndex(state, false);
+    await store.persistState(state);
+
+    const reloaded = await createSqliteFoodLogPersistence(adapter, makeLegacyBridge(null).bridge).loadState();
+    assert.equal(reloaded.status, "ok");
+    assert.equal(reloaded.state.showGlycemicIndex, false);
+
+    const oatsEntry = reloaded.state.entries.find((e) => e.id === "e-oats-gi")!;
+    assert.equal(oatsEntry.glycemicIndex, 55);
+
+    const chickenEntry = reloaded.state.entries.find((e) => e.id === "e-chicken-gi")!;
+    assert.equal(chickenEntry.glycemicIndex, 0);
+
+    const noGiEntry = reloaded.state.entries.find((e) => e.id === "e-no-gi")!;
+    assert.equal(noGiEntry.glycemicIndex, undefined);
+    assert.equal("glycemicIndex" in noGiEntry, false);
+
+    // Clearing glycemicIndex via updateEntry persists NULL and omits the property on reload
+    const cleared = updateEntry(reloaded.state, "e-oats-gi", { glycemicIndex: null });
+    await store.persistState(cleared);
+    const reloadedCleared = await createSqliteFoodLogPersistence(adapter, makeLegacyBridge(null).bridge).loadState();
+    assert.equal(reloadedCleared.status, "ok");
+    const clearedOats = reloadedCleared.state.entries.find((e) => e.id === "e-oats-gi")!;
+    assert.equal(clearedOats.glycemicIndex, undefined);
+    assert.equal("glycemicIndex" in clearedOats, false);
     db.close();
   });
 });

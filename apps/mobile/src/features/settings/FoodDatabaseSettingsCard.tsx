@@ -83,6 +83,12 @@ const useSt = themedStyles((c) => ({
     gap: space.xs,
     flexWrap: "wrap",
   },
+  giLegendRow: {
+    flexDirection: "row",
+    alignItems: "center",
+    gap: space.xs,
+    flexWrap: "wrap",
+  },
 }));
 
 function formatDbTimestamp(iso: string | null): string {
@@ -288,6 +294,29 @@ export function FoodDatabaseSettingsCard() {
               </Tappable>
             );
           })}
+        </View>
+      </Card>
+
+      <Card style={st.sectionCard}>
+        <View style={st.rowBetween}>
+          <View style={{ flex: 1, gap: 2 }}>
+            <Heading level={3}>Show Glycemic Index (GI / GL)</Heading>
+            <Text variant="small" color="textMuted">
+              Display GI &amp; portion GL on foods, meals, and daily summary. Uses curated staples + ~estimated fallback
+              for packaged foods.
+            </Text>
+          </View>
+          <Switch
+            value={state.showGlycemicIndex}
+            onValueChange={(value) => foodLogActions.setShowGlycemicIndex(value)}
+            trackColor={{ false: c.borderStrong, true: c.primary }}
+          />
+        </View>
+
+        <View style={st.giLegendRow}>
+          <Badge label="Low GI ≤ 55" tone="success" />
+          <Badge label="Med 56–69" tone="warning" />
+          <Badge label="High ≥ 70" tone="danger" />
         </View>
       </Card>
     </>

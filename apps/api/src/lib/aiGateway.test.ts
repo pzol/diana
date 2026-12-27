@@ -143,6 +143,7 @@ describe("aiGateway", () => {
                   per100g: {
                     properties: Record<string, { type: string }>;
                   };
+                  glycemicIndex?: { type: string };
                 };
               };
             };
@@ -152,10 +153,14 @@ describe("aiGateway", () => {
     };
     const promptText = requestBody.contents[0]?.parts[0]?.text ?? "";
     expect(promptText).toContain("fiber");
+    expect(promptText).toContain("glycemicIndex");
     expect(
       requestBody.generationConfig.responseSchema.properties.items.items.properties.per100g.properties.fiber,
     ).toEqual({
       type: "NUMBER",
+    });
+    expect(requestBody.generationConfig.responseSchema.properties.items.items.properties.glycemicIndex).toEqual({
+      type: "INTEGER",
     });
 
     expect(result.model).toBe("gemini-4-hydrogen");
@@ -404,6 +409,77 @@ describe("aiGateway", () => {
     expect(result.items[1]?.per100g.fiber).toBe(0);
     expect(result.items[2]?.per100g.fiber).toBeUndefined();
     expect("fiber" in (result.items[2]?.per100g ?? {})).toBe(false);
+  });
+
+  it("normalizes optional glycemicIndex per recognized item (clamping, rounding, zero, and omission)", async () => {
+    const mockFetch: typeof fetch = vi.fn(
+      async () =>
+        new Response(
+          JSON.stringify({
+            candidates: [
+              {
+                content: {
+                  parts: [
+                    {
+                      text: JSON.stringify({
+                        mealTitle: "Kurczak z owsianką",
+                        confidence: "high",
+                        warnings: [],
+                        items: [
+                          {
+                            name: "Rolled oats",
+                            estimatedGrams: 50,
+                            per100g: { kcal: 389, protein: 16.9, fat: 6.9, carbs: 66.3, fiber: 10.6 },
+                            glycemicIndex: 55.4,
+                            confidence: "high",
+                          },
+                          {
+                            name: "Chicken breast",
+                            estimatedGrams: 150,
+                            per100g: { kcal: 165, protein: 31, fat: 3.6, carbs: 0, fiber: 0 },
+                            glycemicIndex: 0,
+                            confidence: "high",
+                          },
+                          {
+                            name: "Glucose gel",
+                            estimatedGrams: 30,
+                            per100g: { kcal: 320, protein: 0, fat: 0, carbs: 80 },
+                            glycemicIndex: 115,
+                            confidence: "medium",
+                          },
+                          {
+                            name: "Unknown dressing",
+                            estimatedGrams: 20,
+                            per100g: { kcal: 350, protein: 1, fat: 35, carbs: 8 },
+                            confidence: "low",
+                          },
+                        ],
+                      }),
+                    },
+                  ],
+                },
+              },
+            ],
+            usageMetadata: {
+              promptTokenCount: 500,
+              candidatesTokenCount: 150,
+            },
+          }),
+          { status: 200, headers: { "Content-Type": "application/json" } },
+        ),
+    );
+
+    const result = await recognizeFoodWithGemini(
+      { imageBase64: SAMPLE_IMAGE_BASE64, mimeType: "image/jpeg", locale: "pl" },
+      { fetchImpl: mockFetch },
+    );
+
+    expect(result.items).toHaveLength(4);
+    expect(result.items[0]?.glycemicIndex).toBe(55);
+    expect(result.items[1]?.glycemicIndex).toBe(0);
+    expect(result.items[2]?.glycemicIndex).toBe(100);
+    expect(result.items[3]?.glycemicIndex).toBeUndefined();
+    expect("glycemicIndex" in (result.items[3] ?? {})).toBe(false);
   });
 
   it("maps mid-body timeout during response.json() to 504 AI_TIMEOUT", async () => {

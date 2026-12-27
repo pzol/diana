@@ -4,6 +4,9 @@ import { router } from "expo-router";
 import {
   aggregateMealNutriScoreInput,
   clampHour,
+  computeAvailableCarbs,
+  computeDailyGlycemicSummary,
+  computeMealGlycemicSummary,
   computeMealNutriScore,
   formatAmountLabel,
   formatGrams,
@@ -21,6 +24,13 @@ import {
 } from "@diana/contracts";
 import { track } from "@/features/analytics";
 import { EditMealSheet, type EditMealDraft } from "@/features/plan/EditMealSheet";
+import {
+  GlycemicBreakdownSheet,
+  type DailyGlycemicMealRow,
+  type GlycemicBreakdownData,
+} from "@/features/shared/GlycemicBreakdownSheet";
+import { toGlycemicMealItems } from "@/features/shared/glycemicHelpers";
+import { GlycemicPill } from "@/features/shared/GlycemicPill";
 import { NutriScoreBadge } from "@/features/shared/NutriScoreBadge";
 import { NutriScoreBreakdownSheet } from "@/features/shared/NutriScoreBreakdownSheet";
 import { useTimedUndo } from "@/features/shared/useTimedUndo";
@@ -359,6 +369,7 @@ export function TimelineScreen() {
   const [copyMoveReq, setCopyMoveReq] = useState<CopyMoveRequest | null>(null);
   const [macroGapOpen, setMacroGapOpen] = useState(false);
   const [nutriScoreSheet, setNutriScoreSheet] = useState<{ title: string; result: MealNutriScoreResult } | null>(null);
+  const [glycemicSheet, setGlycemicSheet] = useState<GlycemicBreakdownData | null>(null);
   const [showEarlyHours, setShowEarlyHours] = useState(false);
   const [showFloatingSummary, setShowFloatingSummary] = useState(false);
   const { undoItem: undoBanner, scheduleUndo: showUndoBanner, clearUndo } = useTimedUndo<UndoBanner>();
@@ -439,6 +450,47 @@ export function TimelineScreen() {
         })
     : undefined;
   const byHour = useMemo(() => groupEntriesByHour(dayEntries), [dayEntries]);
+  const dayGlycemic = useMemo(() => {
+    if (!state.showGlycemicIndex) return null;
+    const eaten = dayEntries.filter((entry) => entry.status !== "planned");
+    if (eaten.length === 0) return null;
+    const mealItems = toGlycemicMealItems(eaten, state.recents, state.customFoods);
+    return computeDailyGlycemicSummary(mealItems);
+  }, [dayEntries, state.showGlycemicIndex, state.recents, state.customFoods]);
+  const openDayGlycemic = dayGlycemic
+    ? () => {
+        const meals: DailyGlycemicMealRow[] = [];
+        for (const [hour, hourEntries] of byHour.entries()) {
+          const eatenInHour = hourEntries.filter((entry) => entry.status !== "planned");
+          if (eatenInHour.length === 0) continue;
+          const summary = computeMealGlycemicSummary(
+            toGlycemicMealItems(eatenInHour, state.recents, state.customFoods),
+          );
+          const availableCarbs =
+            summary?.totalAvailableCarbs ??
+            Math.round(
+              eatenInHour.reduce(
+                (sum, entry) => sum + computeAvailableCarbs(entry.carbs, entry.fiber, entry.source),
+                0,
+              ) * 10,
+            ) / 10;
+          const label = eatenInHour.find((e) => e.mealLabel)?.mealLabel;
+          meals.push({
+            key: `${selectedDate}-${hour}`,
+            title: label ? `${label} · ${formatHour(hour)}` : `${formatHour(hour)} meal`,
+            hour,
+            availableCarbs,
+            summary,
+          });
+        }
+        setGlycemicSheet({
+          mode: "daily",
+          title: `${formatHeaderDate(selectedDate, todayKey)} · Glycemic Load`,
+          summary: dayGlycemic,
+          meals,
+        });
+      }
+    : undefined;
   const frequentMeals = useMemo(
     () => extractFrequentMeals({ entries, savedMeals, hiddenMealSignatures }, 5),
     [entries, savedMeals, hiddenMealSignatures],
@@ -639,6 +691,8 @@ export function TimelineScreen() {
               targets={selectedDayTargets}
               nutriScore={dayNutriScore}
               onNutriScorePress={openDayNutriScore}
+              dailyGlycemic={dayGlycemic}
+              onPressDailyGlycemic={openDayGlycemic}
             />
           </View>
           {!hasEntriesToday && activeDayFlag !== "fasting" && repeatDayOptions.length > 0 ? (
@@ -675,6 +729,10 @@ export function TimelineScreen() {
             const hourNutriScore =
               items.length > 0 && state.nutriScoreSystem !== "off"
                 ? computeMealNutriScore(aggregateMealNutriScoreInput(items), state.nutriScoreSystem)
+                : null;
+            const hourGlycemic =
+              items.length > 0 && state.showGlycemicIndex
+                ? computeMealGlycemicSummary(toGlycemicMealItems(items, state.recents, state.customFoods))
                 : null;
             const hourMealLabel = items.find((e) => e.mealLabel)?.mealLabel;
             const hourScoreTitle = hourMealLabel
@@ -741,6 +799,25 @@ export function TimelineScreen() {
                                 selectionMode
                                   ? undefined
                                   : () => setNutriScoreSheet({ title: hourScoreTitle, result: hourNutriScore })
+                              }
+                            />
+                          ) : null}
+                          {hourGlycemic ? (
+                            <GlycemicPill
+                              kind="gi"
+                              value={hourGlycemic.mealGI}
+                              band={hourGlycemic.giBand}
+                              isEstimated={hourGlycemic.isEstimated}
+                              size="sm"
+                              onPress={
+                                selectionMode
+                                  ? undefined
+                                  : () =>
+                                      setGlycemicSheet({
+                                        mode: "meal",
+                                        title: hourScoreTitle,
+                                        summary: hourGlycemic,
+                                      })
                               }
                             />
                           ) : null}
@@ -1082,6 +1159,7 @@ export function TimelineScreen() {
         entry={editingEntry}
         recents={state.recents}
         customFoods={state.customFoods}
+        showGlycemicIndex={state.showGlycemicIndex}
         onClose={() => setEditingEntry(null)}
         onSave={(entryId, patch) => foodLogActions.updateEntry(entryId, patch)}
         onCopy={(entry) =>
@@ -1112,6 +1190,7 @@ export function TimelineScreen() {
         customFoods={state.customFoods}
         onlineFoodDbEnabled={state.onlineFoodDbEnabled}
         usOnlineFoodDbEnabled={state.usOnlineFoodDbEnabled}
+        showGlycemicIndex={state.showGlycemicIndex}
         onClose={() => setMealDraft(null)}
         onSave={(meal) => foodLogActions.saveMeal(meal)}
         onDelete={(mealId) => foodLogActions.deleteSavedMeal(mealId)}
@@ -1159,6 +1238,12 @@ export function TimelineScreen() {
         title={nutriScoreSheet?.title ?? ""}
         result={nutriScoreSheet?.result ?? null}
         onClose={() => setNutriScoreSheet(null)}
+      />
+
+      <GlycemicBreakdownSheet
+        visible={glycemicSheet !== null}
+        data={glycemicSheet}
+        onClose={() => setGlycemicSheet(null)}
       />
     </Screen>
   );

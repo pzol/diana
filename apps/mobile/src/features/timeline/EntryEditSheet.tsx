@@ -1,6 +1,10 @@
 import { useMemo, useState } from "react";
 import { ScrollView, View } from "react-native";
 import {
+  classifyFoodGlBand,
+  classifyGiBand,
+  computeAvailableCarbs,
+  computeFoodGlycemicLoad,
   computeTotalGrams,
   formatAmountLabel,
   formatGrams,
@@ -19,6 +23,8 @@ import {
   formatExtendedNutrientsSummary,
   resolveEntryExtendedNutrients,
 } from "@/features/shared/extendedNutrientsHelpers";
+import { parseOptionalGlycemicIndex, resolveEntryGlycemicIndex } from "@/features/shared/glycemicHelpers";
+import { GlycemicPill } from "@/features/shared/GlycemicPill";
 import {
   buildServingOptions,
   DAYTIME_HOURS,
@@ -46,6 +52,13 @@ const useSt = themedStyles((c) => ({
     borderTopWidth: 1,
     borderTopColor: c.border,
     paddingTop: space.sm,
+    gap: space.xs,
+  },
+  glycemicRow: {
+    flexDirection: "row",
+    alignItems: "center",
+    gap: space.xs,
+    flexWrap: "wrap",
   },
   macroBadges: {
     flexDirection: "row",
@@ -83,6 +96,7 @@ type EntryEditProps = {
   entry: FoodEntry;
   recents?: readonly RecentFood[];
   customFoods?: readonly FoodItem[];
+  showGlycemicIndex?: boolean;
   onClose: () => void;
   onSave: (
     entryId: string,
@@ -97,6 +111,7 @@ type EntryEditProps = {
       fat?: number;
       carbs?: number;
       fiber?: number | null;
+      glycemicIndex?: number | null;
       name?: string;
     },
   ) => void;
@@ -114,6 +129,7 @@ function EntryEditSheetContent({
   entry,
   recents = [],
   customFoods = [],
+  showGlycemicIndex = false,
   onClose,
   onSave,
   onCopy,
@@ -135,6 +151,8 @@ function EntryEditSheetContent({
   const [carbsText, setCarbsText] = useState(String(entry.carbs));
   const [fiberText, setFiberText] = useState(entry.fiber !== undefined ? String(entry.fiber) : "");
   const [fiberTouched, setFiberTouched] = useState(false);
+  const [giText, setGiText] = useState(entry.glycemicIndex !== undefined ? String(entry.glycemicIndex) : "");
+  const [giTouched, setGiTouched] = useState(false);
 
   const isQuickAdd = entry.source === "quick-add";
   const activeServing = servingOptions.find((s) => s.id === selectedServingId) ??
@@ -174,6 +192,37 @@ function EntryEditSheetContent({
     fiberTouched ? { ...resolvedExtended, fiber: previewFiber } : resolvedExtended,
   );
 
+  const parsedGi = parseOptionalGlycemicIndex(giText);
+  const giInvalid = giTouched && !parsedGi.valid;
+  const previewGlycemic = (() => {
+    if (!showGlycemicIndex) return null;
+    const previewGiValue = giTouched ? parsedGi.value : entry.glycemicIndex;
+    const previewEntry = {
+      foodId: entry.foodId,
+      name: isQuickAdd ? name.trim() || entry.name : entry.name,
+      totalGrams: nextTotalGrams,
+      kcal: previewKcal,
+      protein: previewP,
+      fat: previewF,
+      carbs: previewC,
+      ...(previewFiber !== undefined ? { fiber: previewFiber } : {}),
+      ...(resolvedExtended.sugars !== undefined ? { sugars: resolvedExtended.sugars } : {}),
+      source: entry.source,
+      ...(previewGiValue !== undefined ? { glycemicIndex: previewGiValue } : {}),
+    };
+    const resolved = resolveEntryGlycemicIndex(previewEntry, recents, customFoods);
+    if (!resolved) return null;
+    const availCarbs = computeAvailableCarbs(previewC, previewFiber, entry.source);
+    const gl = computeFoodGlycemicLoad(resolved.gi, availCarbs);
+    return {
+      gi: resolved.gi,
+      gl,
+      giBand: classifyGiBand(resolved.gi),
+      glBand: classifyFoodGlBand(gl),
+      isEstimated: resolved.isEstimated,
+    };
+  })();
+
   const isGramUnit = isGramServing(activeServing);
   const presets = isGramUnit ? [50, 100, 150, 200, 250] : [0.5, 1, 1.5, 2, 3];
 
@@ -187,13 +236,22 @@ function EntryEditSheetContent({
   };
 
   const handleSave = () => {
-    if (fiberInvalid) return;
+    if (fiberInvalid || giInvalid) return;
     let fiberPatch: number | null | undefined;
     if (fiberTouched) {
       if (trimmedFiberText === "") {
         fiberPatch = entry.fiber !== undefined ? null : undefined;
       } else if (validEditedFiber !== null) {
         fiberPatch = validEditedFiber;
+      }
+    }
+
+    let giPatch: number | null | undefined;
+    if (giTouched) {
+      if (giText.trim() === "") {
+        giPatch = entry.glycemicIndex !== undefined ? null : undefined;
+      } else if (parsedGi.valid && parsedGi.value !== undefined) {
+        giPatch = parsedGi.value;
       }
     }
 
@@ -206,6 +264,7 @@ function EntryEditSheetContent({
         fat: previewF,
         carbs: previewC,
         ...(fiberPatch !== undefined ? { fiber: fiberPatch } : {}),
+        ...(giPatch !== undefined ? { glycemicIndex: giPatch } : {}),
       });
     } else {
       onSave(entry.id, {
@@ -215,6 +274,7 @@ function EntryEditSheetContent({
         servingGrams: activeServing.grams,
         hour,
         ...(fiberPatch !== undefined ? { fiber: fiberPatch } : {}),
+        ...(giPatch !== undefined ? { glycemicIndex: giPatch } : {}),
       });
     }
     track("food_entry_edit", {});
@@ -227,7 +287,9 @@ function EntryEditSheetContent({
       onClose={onClose}
       title={entry.name}
       subtitle={entry.brand ? `${entry.brand} · ${formatHour(entry.hour)}` : formatHour(entry.hour)}
-      footer={<Button title="Save Changes" icon="check" fullWidth disabled={fiberInvalid} onPress={handleSave} />}
+      footer={
+        <Button title="Save Changes" icon="check" fullWidth disabled={fiberInvalid || giInvalid} onPress={handleSave} />
+      }
     >
       <ScrollView contentContainerStyle={st.content}>
         <Card tone="muted" style={st.summaryCard}>
@@ -249,11 +311,33 @@ function EntryEditSheetContent({
               {previewFiber !== undefined ? <Badge label={`Fi ${formatGrams(previewFiber)}g`} tone="fiber" /> : null}
             </View>
           </View>
-          {previewExtendedSummary !== null ? (
+          {previewExtendedSummary !== null || previewGlycemic !== null ? (
             <View style={st.extendedRow}>
-              <Text variant="caption" color="textMuted" tabular>
-                {previewExtendedSummary}
-              </Text>
+              {previewExtendedSummary !== null ? (
+                <Text variant="caption" color="textMuted" tabular>
+                  {previewExtendedSummary}
+                </Text>
+              ) : null}
+              {previewGlycemic !== null ? (
+                <View style={st.glycemicRow}>
+                  <GlycemicPill
+                    kind="gi"
+                    value={previewGlycemic.gi}
+                    band={previewGlycemic.giBand}
+                    isEstimated={previewGlycemic.isEstimated}
+                    showBandLabel
+                    size="sm"
+                  />
+                  <GlycemicPill
+                    kind="gl"
+                    value={previewGlycemic.gl}
+                    band={previewGlycemic.glBand}
+                    isEstimated={previewGlycemic.isEstimated}
+                    showBandLabel
+                    size="sm"
+                  />
+                </View>
+              ) : null}
             </View>
           ) : null}
         </Card>
@@ -360,6 +444,26 @@ function EntryEditSheetContent({
             </Text>
           ) : null}
         </View>
+
+        {showGlycemicIndex ? (
+          <View style={{ gap: 4 }}>
+            <TextField
+              label="GI (0–100)"
+              value={giText}
+              onChangeText={(text) => {
+                setGiTouched(true);
+                setGiText(text);
+              }}
+              keyboardType="numeric"
+              placeholder="Optional"
+            />
+            {giInvalid ? (
+              <Text variant="caption" color="danger">
+                Enter an integer between 0 and 100, or leave blank to clear.
+              </Text>
+            ) : null}
+          </View>
+        ) : null}
 
         <View style={{ gap: space.xs }}>
           <Text variant="smallStrong" color="textMuted">

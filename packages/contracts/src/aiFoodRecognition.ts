@@ -1,6 +1,6 @@
 import { z } from "zod";
 import { roundKcal, roundMacro, roundSalt } from "./nutrition";
-import { DateKeySchema, type Macros, MacrosSchema } from "./schemas";
+import { DateKeySchema, GlycemicIndexSchema, type Macros, MacrosSchema } from "./schemas";
 
 export const AI_CREDITS_MAX_TZ_OFFSET_MINUTES = 840;
 
@@ -87,6 +87,7 @@ export const AiRecognizedFoodItemSchema = z.object({
   name: z.string().trim().min(1).max(AI_MAX_ITEM_NAME_LENGTH),
   estimatedGrams: z.number().positive().max(AI_MAX_ESTIMATED_GRAMS),
   per100g: MacrosSchema,
+  glycemicIndex: GlycemicIndexSchema.optional(),
   confidence: AiConfidenceSchema,
   notes: z.string().trim().max(AI_MAX_ITEM_NOTES_LENGTH).optional(),
   atwaterWarning: z.string().trim().max(160).optional(),
@@ -178,6 +179,7 @@ export interface RawAiItemInput {
     carbs?: unknown;
     fiber?: unknown;
   } | null;
+  glycemicIndex?: unknown;
   confidence?: unknown;
   notes?: unknown;
 }
@@ -255,12 +257,18 @@ export function normalizeAiRecognizedItems(rawItems: readonly RawAiItemInput[]):
     };
     const atwaterWarning = computeAtwaterWarning(per100g);
 
+    const glycemicIndex =
+      typeof raw.glycemicIndex === "number" && Number.isFinite(raw.glycemicIndex)
+        ? Math.min(100, Math.max(0, Math.round(raw.glycemicIndex)))
+        : undefined;
+
     const notes = typeof raw.notes === "string" ? raw.notes.trim().slice(0, AI_MAX_ITEM_NOTES_LENGTH) : "";
 
     normalized.push({
       name,
       estimatedGrams,
       per100g,
+      ...(glycemicIndex !== undefined ? { glycemicIndex } : {}),
       confidence: normalizeAiConfidence(raw.confidence),
       ...(notes ? { notes } : {}),
       ...(atwaterWarning ? { atwaterWarning } : {}),

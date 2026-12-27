@@ -26,6 +26,13 @@ export type NutriScoreSystem = z.infer<typeof NutriScoreSystemSchema>;
 
 export const DEFAULT_NUTRI_SCORE_SYSTEM: NutriScoreSystem = "satiety";
 
+export const GlycemicBandSchema = z.enum(["low", "medium", "high"]);
+export type GlycemicBand = z.infer<typeof GlycemicBandSchema>;
+
+export const GlycemicIndexSchema = z.number().int().min(0).max(100);
+
+export const DEFAULT_SHOW_GLYCEMIC_INDEX = true;
+
 export const DayLogFlagSchema = z.enum(["partial", "fasting"]);
 export type DayLogFlag = z.infer<typeof DayLogFlagSchema>;
 
@@ -61,6 +68,7 @@ export const FoodItemSchema = z.object({
   category: z.string().min(1).optional(),
   aliases: z.array(z.string()).optional(),
   per100g: MacrosSchema,
+  glycemicIndex: GlycemicIndexSchema.optional(),
   servings: z.array(ServingOptionSchema).min(1),
   defaultServingId: z.string().min(1),
   defaultAmount: z.number().positive(),
@@ -92,6 +100,7 @@ export const FoodEntrySchema = z.object({
   sugars: z.number().min(0).optional(),
   saturatedFat: z.number().min(0).optional(),
   salt: z.number().min(0).optional(),
+  glycemicIndex: GlycemicIndexSchema.optional(),
   loggedAt: z.string().min(1),
 });
 export type FoodEntry = z.infer<typeof FoodEntrySchema>;
@@ -125,6 +134,7 @@ export const SavedMealItemSchema = z.object({
   sugars: z.number().min(0).optional(),
   saturatedFat: z.number().min(0).optional(),
   salt: z.number().min(0).optional(),
+  glycemicIndex: GlycemicIndexSchema.optional(),
 });
 export type SavedMealItem = z.infer<typeof SavedMealItemSchema>;
 

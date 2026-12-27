@@ -1,5 +1,5 @@
 import { z } from "zod";
-import { FoodSourceSchema, HourSchema } from "./schemas";
+import { FoodSourceSchema, GlycemicIndexSchema, HourSchema } from "./schemas";
 
 /**
  * Cryptographically random URL-safe base64url share IDs (16–43 chars, server-generated with 128 bits of entropy).
@@ -32,6 +32,7 @@ export const SharedMealItemSchema = z
     sugars: z.number().finite().min(0).max(5_000).optional(),
     saturatedFat: z.number().finite().min(0).max(5_000).optional(),
     salt: z.number().finite().min(0).max(5_000).optional(),
+    glycemicIndex: GlycemicIndexSchema.optional(),
   })
   .strict();
 export type SharedMealItem = z.infer<typeof SharedMealItemSchema>;

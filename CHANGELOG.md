@@ -1,5 +1,9 @@
 # Changelog
 
+## Build 57 — unpushed
+
+- Added color-coded **Glycemic Index (GI)** and live portion-scaled **Glycemic Load (GL)** across individual food views (`AddFoodSheet`, `BarcodeScannerSheet`, `AiFoodPhotoSheet`, and `EntryEditSheet`), meal groups on the Food Log timeline, Saved Meals in **Plan**, and the Food Log daily summary bar — backed by curated GI values on all 120 Polish staples, optional custom/overlay/AI values, a deterministic `~GI` fallback estimator for packaged foods, tappable meal & daily **Glycemic Breakdown** sheets, and a synced **Show Glycemic Index (GI / GL)** toggle in **More & Settings → Food Database**.
+
 ## Build 56 — 2026-12-27
 
 - Added Android 12+ exact-alarm support (`SCHEDULE_EXACT_ALARM` + **Exact Timing** status and settings shortcut in **Reminders & Notifications**, with automatic re-registration on permission changes) and an **Upcoming Scheduled** card showing the next queued local reminders on iOS and Android.

@@ -55,12 +55,14 @@ function buildHistoricFoodItem(acc: HistoricAccumulator, knownFood: FoodItem | u
   if (knownFood) {
     const hasLatestServing = knownFood.servings.some((s) => s.id === latest.servingId);
     const shouldAddAiBadge = Boolean(latest.aiRecognized && !knownFood.aiRecognized);
-    if (hasLatestServing && !shouldAddAiBadge) {
+    const shouldCopyGi = latest.glycemicIndex !== undefined && knownFood.glycemicIndex === undefined;
+    if (hasLatestServing && !shouldAddAiBadge && !shouldCopyGi) {
       return knownFood;
     }
     return {
       ...knownFood,
       ...(shouldAddAiBadge ? { aiRecognized: true } : {}),
+      ...(shouldCopyGi ? { glycemicIndex: latest.glycemicIndex } : {}),
       ...(hasLatestServing
         ? {}
         : {
@@ -93,6 +95,7 @@ function buildHistoricFoodItem(acc: HistoricAccumulator, knownFood: FoodItem | u
     source: latest.source,
     ...(latest.aiRecognized ? { aiRecognized: true } : {}),
     per100g: sanitizePer100g(latest),
+    ...(latest.glycemicIndex !== undefined ? { glycemicIndex: latest.glycemicIndex } : {}),
     servings,
     defaultServingId: latest.servingId,
     defaultAmount: safeAmount,

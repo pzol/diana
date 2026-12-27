@@ -4,6 +4,8 @@ import { CameraView, useCameraPermissions, type BarcodeScanningResult } from "ex
 import { formatAmountLabel, formatGrams, formatKcal, type FoodItem } from "@diana/contracts";
 import { track } from "@/features/analytics";
 import { formatExtendedNutrientsSummary } from "@/features/shared/extendedNutrientsHelpers";
+import { resolveFoodItemGlycemic } from "@/features/shared/glycemicHelpers";
+import { GlycemicPill } from "@/features/shared/GlycemicPill";
 import { lookupBarcodePolish } from "@/lib/foodSearch";
 import {
   Badge,
@@ -320,6 +322,7 @@ type BarcodeScannerSheetProps = {
   customFoods?: readonly FoodItem[];
   onlineFoodDbEnabled?: boolean;
   usOnlineFoodDbEnabled?: boolean;
+  showGlycemicIndex?: boolean;
   onClose: () => void;
   onFoodFound: (food: FoodItem, servingId?: string, amount?: number) => void;
   onScanNutritionLabel?: (barcode?: string) => void;
@@ -335,6 +338,7 @@ function BarcodeScannerSheetContent({
   customFoods,
   onlineFoodDbEnabled = true,
   usOnlineFoodDbEnabled = false,
+  showGlycemicIndex = false,
   onClose,
   onFoodFound,
   onScanNutritionLabel,
@@ -551,6 +555,8 @@ function BarcodeScannerSheetContent({
             const servingOptions = buildScannerServingOptions(food);
             const summary = computeScannerPortionSummary(food, servingOptions, { servingId, amountText });
             const extendedSummary = summary.isValid ? formatExtendedNutrientsSummary(summary.macros) : null;
+            const foodGlycemic =
+              showGlycemicIndex && summary.isValid ? resolveFoodItemGlycemic(food, summary.totalGrams) : null;
             const isGram = isScannerGramServing(summary.serving);
             const presets = getScannerPortionPresets(summary.serving);
 
@@ -584,6 +590,26 @@ function BarcodeScannerSheetContent({
                   <Text variant="caption" color="textMuted" tabular>
                     {extendedSummary}
                   </Text>
+                ) : null}
+                {foodGlycemic !== null ? (
+                  <View style={st.chipRow}>
+                    <GlycemicPill
+                      kind="gi"
+                      value={foodGlycemic.gi}
+                      band={foodGlycemic.giBand}
+                      isEstimated={foodGlycemic.isEstimated}
+                      showBandLabel
+                      size="sm"
+                    />
+                    <GlycemicPill
+                      kind="gl"
+                      value={foodGlycemic.gl}
+                      band={foodGlycemic.glBand}
+                      isEstimated={foodGlycemic.isEstimated}
+                      showBandLabel
+                      size="sm"
+                    />
+                  </View>
                 ) : null}
 
                 <View style={st.portionSection}>

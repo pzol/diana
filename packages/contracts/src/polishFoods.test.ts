@@ -30,6 +30,29 @@ describe("Polish food catalog & search", () => {
     }
   });
 
+  test("every bundled Polish staple has an integer glycemicIndex in 0..100", () => {
+    for (const item of POLISH_FOOD_STAPLES) {
+      assert.ok(
+        typeof item.glycemicIndex === "number" &&
+          Number.isInteger(item.glycemicIndex) &&
+          item.glycemicIndex >= 0 &&
+          item.glycemicIndex <= 100,
+        `${item.id} invalid glycemicIndex: ${String(item.glycemicIndex)}`,
+      );
+    }
+  });
+
+  test("no bundled Polish staple with carbs >= 1 g/100g has glycemicIndex === 0", () => {
+    for (const item of POLISH_FOOD_STAPLES) {
+      if (item.per100g.carbs >= 1) {
+        assert.ok(
+          (item.glycemicIndex ?? 0) > 0,
+          `${item.id} has carbs=${item.per100g.carbs} g/100g but glycemicIndex=${String(item.glycemicIndex)}`,
+        );
+      }
+    }
+  });
+
   test("normalizes Polish diacritics accurately", () => {
     assert.equal(normalizePolish("Twaróg półtłusty"), "twarog poltlusty");
     assert.equal(normalizePolish("Żurek z jajkiem i kiełbasą"), "zurek z jajkiem i kielbasa");

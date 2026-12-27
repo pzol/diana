@@ -6,11 +6,17 @@ import * as ImagePicker from "expo-image-picker";
 import {
   AI_DEFAULT_INITIAL_FREE_CREDITS,
   AI_PHOTO_MAX_NOTE_LENGTH,
+  classifyFoodGlBand,
+  classifyGiBand,
+  computeAvailableCarbs,
+  computeFoodGlycemicLoad,
   formatGrams,
   formatKcal,
+  resolveMealItemGi,
   toAnalyticsCountBucket,
 } from "@diana/contracts";
 import { track } from "@/features/analytics";
+import { GlycemicPill } from "@/features/shared/GlycemicPill";
 import { AiFoodClientError, recognizeFoodPhoto } from "@/lib/aiFoodClient";
 import { getSyncApiUrl } from "@/lib/runtimeInfo";
 import type { StagedMealItem } from "@/store/foodLogEngine";
@@ -33,6 +39,7 @@ import {
   buildEditableAiItems,
   computeEditableItemMacros,
   detectAiLocale,
+  parseEditableGrams,
   pickBoundedPictureSize,
   resolveAiSheetView,
   shouldDeleteSourcePhotoUri,
@@ -178,6 +185,7 @@ export type AiFoodPhotoSheetProps = {
   sessionToken: string | null;
   creditsRemaining: number | null;
   hasStagedItems?: boolean;
+  showGlycemicIndex?: boolean;
   onCreditsChange: (balance: number) => void;
   onClose: () => void;
   onRequestSignIn: () => void;
@@ -194,6 +202,7 @@ function AiFoodPhotoSheetContent({
   sessionToken,
   creditsRemaining,
   hasStagedItems = false,
+  showGlycemicIndex = false,
   onCreditsChange,
   onClose,
   onRequestSignIn,
@@ -710,6 +719,36 @@ function AiFoodPhotoSheetContent({
           {viewState.items.map((item) => {
             const macros = computeEditableItemMacros(item);
             const showWarningBadge = Boolean(item.atwaterWarning) || item.confidence === "low";
+            const itemGlycemic = (() => {
+              if (!showGlycemicIndex) return null;
+              const grams = parseEditableGrams(item.gramsText);
+              const availableCarbs = computeAvailableCarbs(macros.carbs, macros.fiber, "custom");
+              const resolved = resolveMealItemGi(
+                {
+                  name: item.name,
+                  totalGrams: grams,
+                  carbs: macros.carbs,
+                  ...(macros.fiber !== undefined ? { fiber: macros.fiber } : {}),
+                  ...(item.per100g.sugars !== undefined && grams > 0
+                    ? { sugars: (item.per100g.sugars * grams) / 100 }
+                    : {}),
+                  kcal: macros.kcal,
+                  protein: macros.protein,
+                  fat: macros.fat,
+                  source: "custom",
+                  ...(item.glycemicIndex !== undefined ? { glycemicIndex: item.glycemicIndex } : {}),
+                },
+                availableCarbs,
+              );
+              if (!resolved) return null;
+              const gl = computeFoodGlycemicLoad(resolved.gi, availableCarbs);
+              return {
+                gi: resolved.gi,
+                gl,
+                giBand: classifyGiBand(resolved.gi),
+                glBand: classifyFoodGlBand(gl),
+              };
+            })();
             return (
               <Card key={item.id} style={[st.itemCard, !item.selected ? st.itemCardUnselected : null]}>
                 <View style={st.itemTopRow}>
@@ -739,6 +778,27 @@ function AiFoodPhotoSheetContent({
                     <Badge label={item.atwaterWarning ? "Check macros" : "Low confidence"} tone="warning" />
                   ) : null}
                 </View>
+
+                {itemGlycemic ? (
+                  <View style={st.macroRow}>
+                    <GlycemicPill
+                      kind="gi"
+                      value={itemGlycemic.gi}
+                      band={itemGlycemic.giBand}
+                      isEstimated
+                      showBandLabel
+                      size="sm"
+                    />
+                    <GlycemicPill
+                      kind="gl"
+                      value={itemGlycemic.gl}
+                      band={itemGlycemic.glBand}
+                      isEstimated
+                      showBandLabel
+                      size="sm"
+                    />
+                  </View>
+                ) : null}
 
                 <View style={st.itemEditRow}>
                   <TextField
