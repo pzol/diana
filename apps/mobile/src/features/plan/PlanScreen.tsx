@@ -1,8 +1,20 @@
 import { useMemo, useState } from "react";
 import { Alert, ScrollView, View } from "react-native";
 import { router } from "expo-router";
-import { formatGrams, formatHour, formatKcal, shiftDateKey, type DateKey, type SavedMeal } from "@diana/contracts";
+import {
+  aggregateMealNutriScoreInput,
+  computeMealNutriScore,
+  formatGrams,
+  formatHour,
+  formatKcal,
+  shiftDateKey,
+  type DateKey,
+  type MealNutriScoreResult,
+  type SavedMeal,
+} from "@diana/contracts";
 import { track } from "@/features/analytics";
+import { NutriScoreBadge } from "@/features/shared/NutriScoreBadge";
+import { NutriScoreBreakdownSheet } from "@/features/shared/NutriScoreBreakdownSheet";
 import { useTimedUndo } from "@/features/shared/useTimedUndo";
 import { SwipeToDeleteRow } from "@/features/timeline/SwipeToDeleteRow";
 import { shareMealBundle } from "@/lib/mealShare";
@@ -302,6 +314,7 @@ export function PlanScreen() {
   const [sharingBundleId, setSharingBundleId] = useState<string | null>(null);
   const [notice, setNotice] = useState<{ text: string; openDate: DateKey } | null>(null);
   const [editDraft, setEditDraft] = useState<EditMealDraft | null>(null);
+  const [nutriScoreSheet, setNutriScoreSheet] = useState<{ title: string; result: MealNutriScoreResult } | null>(null);
   const { undoItem: undoAction, scheduleUndo, clearUndo } = useTimedUndo<UndoMealAction>();
 
   const selectedBundles = useMemo(() => getSelectedBundles(visibleMeals, selectedIds), [visibleMeals, selectedIds]);
@@ -648,6 +661,10 @@ export function PlanScreen() {
           visibleMeals.map((bundle) => {
             const ingredients = bundle.items.map((item) => item.name).join(" · ");
             const isChecked = selectionMode && selectedIds.has(bundle.id);
+            const nutriScore =
+              state.nutriScoreSystem !== "off"
+                ? computeMealNutriScore(aggregateMealNutriScoreInput(bundle.items), state.nutriScoreSystem)
+                : null;
 
             const cardContent = (
               <Card style={[st.mealCard, isChecked ? st.mealCardSelected : null]}>
@@ -662,6 +679,18 @@ export function PlanScreen() {
                   ) : null}
                   <View style={{ flex: 1, gap: 4 }}>
                     <View style={st.mealTitleRow}>
+                      {nutriScore ? (
+                        <NutriScoreBadge
+                          grade={nutriScore.grade}
+                          isEstimated={nutriScore.isEstimated}
+                          size="sm"
+                          onPress={
+                            selectionMode
+                              ? undefined
+                              : () => setNutriScoreSheet({ title: bundle.title, result: nutriScore })
+                          }
+                        />
+                      ) : null}
                       <Heading level={3}>
                         {bundle.title} · {formatHour(bundle.typicalHour)}
                       </Heading>
@@ -851,6 +880,13 @@ export function PlanScreen() {
           foodLogActions.deleteSavedMeal(mealId);
           setNotice({ text: "Deleted saved meal.", openDate: todayKey });
         }}
+      />
+
+      <NutriScoreBreakdownSheet
+        visible={nutriScoreSheet !== null}
+        title={nutriScoreSheet?.title ?? ""}
+        result={nutriScoreSheet?.result ?? null}
+        onClose={() => setNutriScoreSheet(null)}
       />
     </Screen>
   );

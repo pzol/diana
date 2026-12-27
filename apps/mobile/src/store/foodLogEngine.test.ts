@@ -4,11 +4,13 @@ import * as fc from "fast-check";
 import {
   allocateMacrosFromPercents,
   computeGoalPlan,
+  DEFAULT_NUTRI_SCORE_SYSTEM,
   parseMacroFactorCsv,
   POLISH_FOOD_STAPLES,
   shiftDateKey,
   type DateKey,
   type FoodEntry,
+  type FoodItem,
   type Hour,
 } from "@diana/contracts";
 import {
@@ -56,6 +58,7 @@ import {
   restoreEntries,
   saveMeal,
   setDayFlag,
+  setNutriScoreSystem,
   stagedItemsToSavedMealItems,
   syncWeightToGoalPlan,
   unhideFrequentMeal,
@@ -912,6 +915,179 @@ describe("foodLogEngine", () => {
     assert.equal(savedNamed?.kcal, 249);
     assert.equal(savedNamed?.name, quickNamed.entry.name);
     assert.equal(savedNamed?.foodId, quickNamed.entry.foodId);
+  });
+
+  test("setNutriScoreSystem defaults to satiety, updates validly, and ignores invalid values", () => {
+    const initial = createInitialFoodLogState();
+    assert.equal(initial.nutriScoreSystem, DEFAULT_NUTRI_SCORE_SYSTEM);
+    assert.equal(initial.nutriScoreSystem, "satiety");
+
+    const unchanged = setNutriScoreSystem(initial, "satiety");
+    assert.equal(unchanged, initial);
+
+    const eu = setNutriScoreSystem(initial, "nutriscore-2023");
+    assert.equal(eu.nutriScoreSystem, "nutriscore-2023");
+
+    const off = setNutriScoreSystem(eu, "off");
+    assert.equal(off.nutriScoreSystem, "off");
+
+    const invalid = setNutriScoreSystem(off, "bogus" as unknown as FoodLogState["nutriScoreSystem"]);
+    assert.equal(invalid, off);
+  });
+
+  test("propagates optional extended nutrients across log, update, saveMeal, planMealBundle, copy, repeat day, and shared meal import", () => {
+    const richOats: FoodItem = {
+      id: "test-oats",
+      name: "Płatki owsiane",
+      source: "custom",
+      per100g: {
+        kcal: 370,
+        protein: 13,
+        fat: 7,
+        carbs: 60,
+        fiber: 10,
+        sugars: 1.2,
+        saturatedFat: 1.3,
+        salt: 0.02,
+      },
+      servings: [
+        { id: "g", label: "g", grams: 1 },
+        { id: "porcja", label: "porcja", grams: 50 },
+      ],
+      defaultServingId: "porcja",
+      defaultAmount: 1,
+    };
+
+    const minimalFood: FoodItem = {
+      id: "test-minimal",
+      name: "Plain food",
+      source: "custom",
+      per100g: { kcal: 100, protein: 10, fat: 2, carbs: 10 },
+      servings: [{ id: "g", label: "g", grams: 1 }],
+      defaultServingId: "g",
+      defaultAmount: 100,
+    };
+
+    // 1. logFoodItem computes extended nutrients when present and leaves undefined when absent
+    let state = createInitialFoodLogState();
+    const logged = logFoodItem(state, { food: richOats, date: "2026-12-20", hour: 8, servingId: "porcja", amount: 1 });
+    state = logged.state;
+    assert.equal(logged.entry.fiber, 5);
+    assert.equal(logged.entry.sugars, 0.6);
+    assert.equal(logged.entry.saturatedFat, 0.7);
+    assert.equal(logged.entry.salt, 0.01);
+
+    const loggedMinimal = logFoodItem(state, { food: minimalFood, date: "2026-12-20", hour: 8, amount: 100 });
+    state = loggedMinimal.state;
+    assert.equal(loggedMinimal.entry.fiber, undefined);
+    assert.equal(loggedMinimal.entry.sugars, undefined);
+    assert.equal(loggedMinimal.entry.saturatedFat, undefined);
+    assert.equal(loggedMinimal.entry.salt, undefined);
+
+    // 2. updateEntry scales extended nutrients via computeEntryNutrition (with food) and via ratio (without food)
+    const updatedWithFood = updateEntry(state, logged.entry.id, { food: richOats, amount: 2 });
+    const eFood = updatedWithFood.entries.find((e) => e.id === logged.entry.id)!;
+    assert.equal(eFood.fiber, 10);
+    assert.equal(eFood.sugars, 1.2);
+    assert.equal(eFood.saturatedFat, 1.3);
+    assert.equal(eFood.salt, 0.02);
+
+    const updatedByRatio = updateEntry(updatedWithFood, logged.entry.id, { amount: 1.5 });
+    const eRatio = updatedByRatio.entries.find((e) => e.id === logged.entry.id)!;
+    assert.equal(eRatio.fiber, 7.5);
+    assert.equal(eRatio.sugars, 0.9);
+    assert.equal(eRatio.saturatedFat, 1);
+    assert.equal(eRatio.salt, 0.02);
+
+    // Scaling minimal entry without extended nutrients keeps them undefined
+    const scaledMinimal = updateEntry(state, loggedMinimal.entry.id, { amount: 200 });
+    const eMin = scaledMinimal.entries.find((e) => e.id === loggedMinimal.entry.id)!;
+    assert.equal(eMin.fiber, undefined);
+    assert.equal(eMin.sugars, undefined);
+
+    // 3. saveMeal + extractFrequentMeals + planMealBundle preserve extended nutrients
+    const savedItems = stagedItemsToSavedMealItems([
+      { kind: "food", key: "k1", food: richOats, servingId: "porcja", amount: 2 },
+    ]);
+    assert.equal(savedItems[0]?.fiber, 10);
+    assert.equal(savedItems[0]?.sugars, 1.2);
+    assert.equal(savedItems[0]?.saturatedFat, 1.3);
+    assert.equal(savedItems[0]?.salt, 0.02);
+
+    const withSavedMeal = saveMeal(updatedWithFood, {
+      id: "saved-oats",
+      title: "Oats Bowl",
+      typicalHour: 8,
+      updatedAt: "2026-12-20T09:00:00.000Z",
+      items: savedItems,
+    });
+    const bundle = extractFrequentMeals(withSavedMeal, 10).find((b) => b.savedMealId === "saved-oats")!;
+    assert.ok(bundle);
+    assert.equal(bundle.items[0]?.fiber, 10);
+    assert.equal(bundle.totals.fiber, 10);
+
+    const planned = planMealBundle(withSavedMeal, { date: "2026-12-22", bundle });
+    assert.equal(planned.entries[0]?.fiber, 10);
+    assert.equal(planned.entries[0]?.sugars, 1.2);
+    assert.equal(planned.entries[0]?.saturatedFat, 1.3);
+    assert.equal(planned.entries[0]?.salt, 0.02);
+
+    // 4. copyEntries and copyDayWithIds (repeat day) preserve extended nutrients
+    const copiedEntryState = copyEntries(updatedWithFood, [logged.entry.id], "2026-12-21", 9, {
+      todayKey: "2026-12-21",
+      currentHour: 12,
+    });
+    const copiedEntry = copiedEntryState.entries.find((e) => e.date === "2026-12-21" && e.hour === 9)!;
+    assert.equal(copiedEntry.fiber, 10);
+    assert.equal(copiedEntry.sugars, 1.2);
+
+    const repeatedDay = copyDayWithIds(updatedWithFood, "2026-12-20", "2026-12-23", {
+      todayKey: "2026-12-21",
+      currentHour: 12,
+    });
+    const repeatedOats = repeatedDay.state.entries.find((e) => e.date === "2026-12-23" && e.foodId === "test-oats")!;
+    const repeatedMin = repeatedDay.state.entries.find((e) => e.date === "2026-12-23" && e.foodId === "test-minimal")!;
+    assert.equal(repeatedOats.fiber, 10);
+    assert.equal(repeatedOats.saturatedFat, 1.3);
+    assert.equal(repeatedMin.fiber, undefined);
+
+    // 5. importSharedMeal preserves extended nutrients on both logged entries and saved meal
+    const imported = importSharedMeal(createInitialFoodLogState(), {
+      meal: {
+        title: "Shared Oats",
+        typicalHour: 8,
+        items: [
+          {
+            foodId: "test-oats",
+            name: "Płatki owsiane",
+            source: "custom",
+            servingId: "porcja",
+            servingLabel: "porcja",
+            servingGrams: 50,
+            amount: 2,
+            totalGrams: 100,
+            kcal: 370,
+            protein: 13,
+            fat: 7,
+            carbs: 60,
+            fiber: 10,
+            sugars: 1.2,
+            saturatedFat: 1.3,
+            salt: 0.02,
+          },
+        ],
+      },
+      mode: "eaten",
+      date: "2026-12-24",
+      hour: 8,
+      alsoSave: true,
+    });
+    assert.equal(imported.entries[0]?.fiber, 10);
+    assert.equal(imported.entries[0]?.sugars, 1.2);
+    assert.equal(imported.entries[0]?.saturatedFat, 1.3);
+    assert.equal(imported.entries[0]?.salt, 0.02);
+    assert.equal(imported.savedMeal?.items[0]?.fiber, 10);
+    assert.equal(imported.savedMeal?.items[0]?.salt, 0.02);
   });
 
   test("property: moving entries on the same day always conserves total daily calories", () => {

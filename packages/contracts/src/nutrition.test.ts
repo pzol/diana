@@ -11,6 +11,9 @@ import {
   formatKcal,
   getMonthGrid,
   kcalFromMacros,
+  pickExtendedNutrients,
+  roundSalt,
+  scaleExtendedNutrients,
   shiftDateKey,
   sumMacros,
 } from "./nutrition";
@@ -30,6 +33,88 @@ describe("nutrition arithmetic", () => {
       { kcal: 450, protein: 35.2, fat: 15.5, carbs: 42.3 },
     ]);
     assert.deepEqual(total, { kcal: 750, protein: 60.6, fat: 25.7, carbs: 72.4 });
+  });
+
+  test("scales optional extended nutrients when defined and omits when undefined", () => {
+    const withExtended = computeEntryNutrition(
+      {
+        kcal: 360,
+        protein: 13.5,
+        fat: 6.5,
+        carbs: 60.0,
+        fiber: 10.2,
+        sugars: 1.5,
+        saturatedFat: 1.2,
+        salt: 0.04,
+      },
+      50,
+    );
+    assert.deepEqual(withExtended, {
+      kcal: 180,
+      protein: 6.8,
+      fat: 3.3,
+      carbs: 30,
+      fiber: 5.1,
+      sugars: 0.8,
+      saturatedFat: 0.6,
+      salt: 0.02,
+    });
+
+    const partial = computeEntryNutrition({ kcal: 100, protein: 10, fat: 2, carbs: 10, fiber: 3.4 }, 150);
+    assert.equal(partial.fiber, 5.1);
+    assert.equal("sugars" in partial, false);
+    assert.equal("saturatedFat" in partial, false);
+    assert.equal("salt" in partial, false);
+  });
+
+  test("roundSalt preserves 2 decimal places and guards non-finite or negative values", () => {
+    assert.equal(roundSalt(0.04), 0.04);
+    assert.equal(roundSalt(0.15), 0.15);
+    assert.equal(roundSalt(0.156), 0.16);
+    assert.equal(roundSalt(-0.5), 0);
+    assert.equal(roundSalt(Number.NaN), 0);
+    assert.equal(roundSalt(Number.POSITIVE_INFINITY), 0);
+  });
+
+  test("pickExtendedNutrients and scaleExtendedNutrients preserve absent keys and 2-decimal salt", () => {
+    const picked = pickExtendedNutrients({
+      fiber: 4.5,
+      sugars: undefined,
+      saturatedFat: -1,
+      salt: 0.15,
+    });
+    assert.deepEqual(picked, { fiber: 4.5, salt: 0.15 });
+    assert.equal("sugars" in picked, false);
+    assert.equal("saturatedFat" in picked, false);
+
+    const scaled = scaleExtendedNutrients({ fiber: 10.2, sugars: 1.5, saturatedFat: 1.2, salt: 0.15 }, 0.5);
+    assert.deepEqual(scaled, { fiber: 5.1, sugars: 0.8, saturatedFat: 0.6, salt: 0.08 });
+  });
+
+  test("sums optional extended nutrients across mixed defined/undefined items and preserves 2-decimal salt", () => {
+    const mixed = sumMacros([
+      { kcal: 200, protein: 10, fat: 5, carbs: 25, fiber: 4.2, sugars: 3.1, salt: 0.04 },
+      { kcal: 300, protein: 20, fat: 10, carbs: 30, fiber: 2.3, salt: 0.15 },
+    ]);
+    assert.deepEqual(mixed, {
+      kcal: 500,
+      protein: 30,
+      fat: 15,
+      carbs: 55,
+      fiber: 6.5,
+      sugars: 3.1,
+      salt: 0.19,
+    });
+    assert.equal("saturatedFat" in mixed, false);
+
+    const noneDefined = sumMacros([
+      { kcal: 100, protein: 5, fat: 2, carbs: 15 },
+      { kcal: 150, protein: 8, fat: 3, carbs: 20 },
+    ]);
+    assert.equal("fiber" in noneDefined, false);
+    assert.equal("sugars" in noneDefined, false);
+    assert.equal("saturatedFat" in noneDefined, false);
+    assert.equal("salt" in noneDefined, false);
   });
 
   test("derives calories from P/F/C with 4/9/4 rule", () => {

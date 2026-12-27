@@ -1,7 +1,9 @@
 import {
+  EXTENDED_NUTRIENT_KEYS,
   POLISH_FOOD_STAPLES,
   roundKcal,
   roundMacro,
+  scaleExtendedNutrients,
   scoreFoodMatch,
   type FoodEntry,
   type FoodItem,
@@ -29,11 +31,19 @@ function sanitizePer100g(entry: FoodEntry): Macros {
     if (!Number.isFinite(scaled) || scaled <= 0) return 0;
     return Math.min(max, roundFn(scaled));
   };
+  const scaledExtended = scaleExtendedNutrients(entry, factor);
+  for (const key of EXTENDED_NUTRIENT_KEYS) {
+    const val = scaledExtended[key];
+    if (val !== undefined) {
+      scaledExtended[key] = Math.min(1000, val);
+    }
+  }
   return {
     kcal: clamp(entry.kcal, 10_000, roundKcal),
     protein: clamp(entry.protein, 1000, roundMacro),
     fat: clamp(entry.fat, 1000, roundMacro),
     carbs: clamp(entry.carbs, 1000, roundMacro),
+    ...scaledExtended,
   };
 }
 

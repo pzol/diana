@@ -1,4 +1,12 @@
-import { DateKeySchema, EntryStatusSchema, FoodSourceSchema, type FoodEntry, type Hour } from "@diana/contracts";
+import {
+  DateKeySchema,
+  DEFAULT_NUTRI_SCORE_SYSTEM,
+  EntryStatusSchema,
+  FoodSourceSchema,
+  NutriScoreSystemSchema,
+  type FoodEntry,
+  type Hour,
+} from "@diana/contracts";
 import type { FoodLogState } from "./foodLogEngine";
 import type { LoadedStateResult } from "./foodLogRuntime";
 
@@ -52,7 +60,15 @@ type EntryRow = {
   protein: number;
   fat: number;
   carbs: number;
+  fiber: number | null;
+  sugars: number | null;
+  saturated_fat: number | null;
+  salt: number | null;
   logged_at: string;
+};
+
+type TableInfoRow = {
+  name: string;
 };
 
 type MetaRow = {
@@ -61,6 +77,13 @@ type MetaRow = {
 
 const META_KEY = "meta_v1";
 const MIGRATED_KEY = "migrated_from_async_v1";
+
+const EXTENDED_NUTRIENT_COLUMNS = [
+  { name: "fiber", type: "REAL" },
+  { name: "sugars", type: "REAL" },
+  { name: "saturated_fat", type: "REAL" },
+  { name: "salt", type: "REAL" },
+] as const;
 
 const SCHEMA_SQL = `
 PRAGMA journal_mode = WAL;
@@ -85,6 +108,10 @@ CREATE TABLE IF NOT EXISTS entries (
   protein REAL NOT NULL,
   fat REAL NOT NULL,
   carbs REAL NOT NULL,
+  fiber REAL,
+  sugars REAL,
+  saturated_fat REAL,
+  salt REAL,
   logged_at TEXT NOT NULL
 );
 CREATE INDEX IF NOT EXISTS idx_entries_date ON entries(date);
@@ -99,8 +126,8 @@ const UPSERT_ENTRY_SQL = `
 INSERT INTO entries (
   id, date, hour, status, meal_id, meal_label, food_id, name, brand, source,
   serving_id, serving_label, serving_grams, amount, total_grams,
-  kcal, protein, fat, carbs, logged_at
-) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+  kcal, protein, fat, carbs, fiber, sugars, saturated_fat, salt, logged_at
+) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
 ON CONFLICT(id) DO UPDATE SET
   date = excluded.date,
   hour = excluded.hour,
@@ -120,6 +147,10 @@ ON CONFLICT(id) DO UPDATE SET
   protein = excluded.protein,
   fat = excluded.fat,
   carbs = excluded.carbs,
+  fiber = excluded.fiber,
+  sugars = excluded.sugars,
+  saturated_fat = excluded.saturated_fat,
+  salt = excluded.salt,
   logged_at = excluded.logged_at
 `;
 
@@ -147,8 +178,16 @@ function entryToParams(e: FoodEntry): SqlBindValue[] {
     e.protein,
     e.fat,
     e.carbs,
+    e.fiber ?? null,
+    e.sugars ?? null,
+    e.saturatedFat ?? null,
+    e.salt ?? null,
     e.loggedAt,
   ];
+}
+
+function optionalNonNegNumber(value: number | null | undefined): number | undefined {
+  return typeof value === "number" && Number.isFinite(value) && value >= 0 ? value : undefined;
 }
 
 function rowToEntry(row: EntryRow): FoodEntry | null {
@@ -158,6 +197,11 @@ function rowToEntry(row: EntryRow): FoodEntry | null {
   if (!sourceParsed.success) return null;
   const statusParsed = row.status !== null ? EntryStatusSchema.safeParse(row.status) : null;
   const hour = Math.max(0, Math.min(23, Math.floor(row.hour))) as Hour;
+
+  const fiber = optionalNonNegNumber(row.fiber);
+  const sugars = optionalNonNegNumber(row.sugars);
+  const saturatedFat = optionalNonNegNumber(row.saturated_fat);
+  const salt = optionalNonNegNumber(row.salt);
 
   return {
     id: row.id,
@@ -179,6 +223,10 @@ function rowToEntry(row: EntryRow): FoodEntry | null {
     protein: row.protein,
     fat: row.fat,
     carbs: row.carbs,
+    ...(fiber !== undefined ? { fiber } : {}),
+    ...(sugars !== undefined ? { sugars } : {}),
+    ...(saturatedFat !== undefined ? { saturatedFat } : {}),
+    ...(salt !== undefined ? { salt } : {}),
     loggedAt: row.logged_at,
   };
 }
@@ -202,6 +250,7 @@ function hasMetaChanged(prev: FoodLogState | null, next: FoodLogState): boolean 
     prev.timelineEndHour !== next.timelineEndHour ||
     prev.showAllHours !== next.showAllHours ||
     prev.onlineFoodDbEnabled !== next.onlineFoodDbEnabled ||
+    prev.nutriScoreSystem !== next.nutriScoreSystem ||
     prev.weightEntries !== next.weightEntries ||
     prev.bodyFatEntries !== next.bodyFatEntries ||
     prev.leanBodyMassEntries !== next.leanBodyMassEntries ||
@@ -274,6 +323,13 @@ export function createSqliteFoodLogPersistence(
   async function ensureSchema(): Promise<void> {
     if (schemaReady) return;
     await adapter.exec(SCHEMA_SQL);
+    const cols = await adapter.getAll<TableInfoRow>("PRAGMA table_info(entries)");
+    const existing = new Set(cols.map((c) => c.name));
+    for (const col of EXTENDED_NUTRIENT_COLUMNS) {
+      if (!existing.has(col.name)) {
+        await adapter.exec(`ALTER TABLE entries ADD COLUMN ${col.name} ${col.type}`);
+      }
+    }
     schemaReady = true;
   }
 
@@ -376,6 +432,7 @@ export function createSqliteFoodLogPersistence(
     if (!baseState) {
       return { status: "corrupt" };
     }
+    const parsedNutriScoreSystem = NutriScoreSystemSchema.safeParse(baseState.nutriScoreSystem);
 
     const rows = await adapter.getAll<EntryRow>("SELECT * FROM entries ORDER BY rowid ASC");
     const entries: FoodEntry[] = [];
@@ -386,6 +443,7 @@ export function createSqliteFoodLogPersistence(
 
     const state: FoodLogState = {
       ...baseState,
+      nutriScoreSystem: parsedNutriScoreSystem.success ? parsedNutriScoreSystem.data : DEFAULT_NUTRI_SCORE_SYSTEM,
       entries,
     };
     lastPersistedState = state;

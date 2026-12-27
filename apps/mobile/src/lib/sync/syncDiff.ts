@@ -8,6 +8,7 @@ type SyncPreferencesPayload = {
   timelineEndHour: FoodLogState["timelineEndHour"];
   showAllHours: boolean;
   onlineFoodDbEnabled: boolean;
+  nutriScoreSystem: FoodLogState["nutriScoreSystem"];
   hiddenMealSignatures: string[];
   dayFlags: Record<DateKey, DayLogFlag>;
 };
@@ -43,6 +44,7 @@ function extractPreferences(state: FoodLogState): SyncPreferencesPayload {
     timelineEndHour: state.timelineEndHour,
     showAllHours: state.showAllHours,
     onlineFoodDbEnabled: state.onlineFoodDbEnabled,
+    nutriScoreSystem: state.nutriScoreSystem,
     hiddenMealSignatures: [...state.hiddenMealSignatures],
     dayFlags: { ...state.dayFlags },
   };

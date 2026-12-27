@@ -1,3 +1,4 @@
+import { roundMacro, roundSalt } from "./nutrition";
 import type { Macros } from "./schemas";
 
 export type OcrBoundingBox = {
@@ -38,6 +39,7 @@ type VisualRow = {
 };
 
 type NutrientKind = "energy" | "protein" | "fat" | "carbs";
+type ExtendedNutrientKind = "fiber" | "sugars" | "saturatedFat" | "salt";
 
 type ColumnContext = {
   per100Index: number;
@@ -110,6 +112,36 @@ const CARBS_PATTERNS: readonly RegExp[] = [
   /\bcarbs?\b/,
 ];
 
+const FIBER_PATTERNS: readonly RegExp[] = [
+  /\bblonnik(?:\s+pokarmowy)?\b/,
+  /\bdietary\s+fib(?:er|re)\b/,
+  /\bfib(?:er|re)\b/,
+];
+
+const SUGARS_PATTERNS: readonly RegExp[] = [
+  /\bw\s*tym\s+cukr[yw]?\b/,
+  /\bof\s+which\s+sugars?\b/,
+  /\btotal\s+sugars?\b/,
+  /\bcukr[yw]?\b/,
+  /\bsugars?\b/,
+];
+
+const SATURATED_FAT_PATTERNS: readonly RegExp[] = [
+  /\bw\s*tym\s+(?:kwasy\s+tluszczowe\s+)?nasycon[aey]\b/,
+  /\bkwasy\s+tluszczowe\s+nasycon[aey]\b/,
+  /\bof\s+which\s+saturates?\b/,
+  /\bof\s+which\s+saturated(?:\s+fat(?:ty\s+acids?)?)?\b/,
+  /\bsaturated\s+fat(?:ty\s+acids?)?\b/,
+  /\bsaturates?\b/,
+  /\bnasycon[aey]\b/,
+];
+
+const SALT_PATTERNS: readonly RegExp[] = [/\bsol\b/, /\bsalt\b/];
+
+const INGREDIENT_LIST_PATTERN = /\b(?:skladniki|ingredients|zutaten)\b/;
+const SERVING_OR_NET_WEIGHT_PATTERN =
+  /\b(?:porcj[ai]|portion|serving|masa\s+netto|net\s+weight|opakowani[eu]|pack(?:age)?)\b/;
+
 function stripDiacriticsLower(input: string): string {
   const polishMap: Readonly<Record<string, string>> = {
     "ą": "a",
@@ -170,10 +202,6 @@ function parseDecimal(raw: string): number | null {
   const normalized = raw.replace(",", ".").trim();
   const n = Number(normalized);
   return Number.isFinite(n) && n >= 0 ? n : null;
-}
-
-function roundMacroTenths(value: number): number {
-  return Math.round(value * 10) / 10;
 }
 
 function groupIntoVisualRows(lines: readonly InternalLine[]): VisualRow[] {
@@ -348,6 +376,57 @@ function classifyRow(normText: string): { kind: NutrientKind | null; isSubRow: b
   return { kind: earliest.kind, isSubRow: false, sliceBeforeSubRow };
 }
 
+function getExtendedPatterns(kind: ExtendedNutrientKind): readonly RegExp[] {
+  switch (kind) {
+    case "fiber":
+      return FIBER_PATTERNS;
+    case "sugars":
+      return SUGARS_PATTERNS;
+    case "saturatedFat":
+      return SATURATED_FAT_PATTERNS;
+    case "salt":
+      return SALT_PATTERNS;
+  }
+}
+
+function isExtendedLabelNearCellStart(cellNorm: string, matchIdx: number): boolean {
+  if (matchIdx < 0) return false;
+  const prefix = cellNorm.slice(0, matchIdx);
+  // Reject prose where the nutrient word is buried after a comma/semicolon/colon or numeric quantities.
+  if (/[,;:\d]/.test(prefix)) return false;
+  const trimmedPrefix = prefix.replace(/^[\s•\-–—*|/()]+/, "").trim();
+  return trimmedPrefix.length <= 16;
+}
+
+function classifyExtendedCell(cellNorm: string): ExtendedNutrientKind | null {
+  if (INGREDIENT_LIST_PATTERN.test(cellNorm)) return null;
+  const candidates: { kind: ExtendedNutrientKind; idx: number }[] = [];
+  const fiberIdx = findFirstMatchIndex(cellNorm, FIBER_PATTERNS);
+  const sugarsIdx = findFirstMatchIndex(cellNorm, SUGARS_PATTERNS);
+  const satIdx = findFirstMatchIndex(cellNorm, SATURATED_FAT_PATTERNS);
+  const saltIdx = findFirstMatchIndex(cellNorm, SALT_PATTERNS);
+
+  if (isExtendedLabelNearCellStart(cellNorm, fiberIdx)) candidates.push({ kind: "fiber", idx: fiberIdx });
+  if (isExtendedLabelNearCellStart(cellNorm, sugarsIdx)) candidates.push({ kind: "sugars", idx: sugarsIdx });
+  if (isExtendedLabelNearCellStart(cellNorm, satIdx)) candidates.push({ kind: "saturatedFat", idx: satIdx });
+  if (isExtendedLabelNearCellStart(cellNorm, saltIdx)) candidates.push({ kind: "salt", idx: saltIdx });
+
+  if (candidates.length === 0) return null;
+  candidates.sort((a, b) => a.idx - b.idx);
+  return candidates[0]?.kind ?? null;
+}
+
+function classifyExtendedRow(row: VisualRow): ExtendedNutrientKind | null {
+  const fullNorm = stripDiacriticsLower(fixNumericOcrConfusions(row.text));
+  if (INGREDIENT_LIST_PATTERN.test(fullNorm)) return null;
+  for (const cell of row.cells) {
+    const cellNorm = stripDiacriticsLower(fixNumericOcrConfusions(cell.text));
+    const kind = classifyExtendedCell(cellNorm);
+    if (kind) return kind;
+  }
+  return null;
+}
+
 function selectByColumn(candidates: readonly ValueCandidate[], ctx: ColumnContext): ValueCandidate | null {
   if (candidates.length === 0) return null;
   if (candidates.length === 1) return candidates[0] ?? null;
@@ -510,6 +589,55 @@ function stripLeadingNutrientLabel(normText: string, kind: NutrientKind): string
   return normText;
 }
 
+function extractGramCandidatesFromText(
+  text: string,
+  centerX: number | undefined,
+  roundFn: (value: number) => number,
+): ValueCandidate[] {
+  // Remove header references like "100 g" and percentages like "15%".
+  let cleaned = text.replace(/\b(?:w\s+)?100\s*(?:g|ml)\b/g, " ");
+  cleaned = cleaned.replace(/\d+(?:[.,]\d+)?\s*%/g, " ");
+  // Remove kJ / kcal values if accidentally merged on the same row.
+  cleaned = cleaned.replace(/\d+(?:[.,]\d+)?\s*(?:kcal|kj)\b/g, " ");
+
+  const candidates: ValueCandidate[] = [];
+  // Match explicit trace words, `<0,5 g`, or numeric gram values in left-to-right order.
+  const tokenRegex =
+    /\b(?:slady|traces?)\b|([<≤]\s*\d+(?:[.,]\d+)?)\s*g?\b|(\d+(?:[.,]\d+)?)\s*g\b|(?<![a-z0-9])(\d+(?:[.,]\d+)?)(?=$|[\s)/|,;])/gi;
+
+  for (const match of cleaned.matchAll(tokenRegex)) {
+    const full = match[0];
+    if (/^(?:slady|traces?)$/i.test(full)) {
+      candidates.push({ value: 0, unit: "g", ...(centerX !== undefined ? { centerX } : {}) });
+      continue;
+    }
+    if (match[1]) {
+      const num = parseDecimal(match[1].replace(/[<≤\s]/g, ""));
+      if (num !== null) {
+        // EU rounding: `<0,5 g` defaults to 0.
+        candidates.push({
+          value: num <= 0.5 ? 0 : roundFn(num),
+          unit: "g",
+          ...(centerX !== undefined ? { centerX } : {}),
+        });
+      }
+      continue;
+    }
+    const rawNum = match[2] ?? match[3];
+    if (rawNum) {
+      const num = parseDecimal(rawNum);
+      if (num !== null) {
+        candidates.push({
+          value: roundFn(num),
+          ...(match[2] ? { unit: "g" as const } : {}),
+          ...(centerX !== undefined ? { centerX } : {}),
+        });
+      }
+    }
+  }
+  return candidates;
+}
+
 function extractMacroFromRow(row: VisualRow, kind: NutrientKind, ctx: ColumnContext): number | null {
   const candidates: ValueCandidate[] = [];
 
@@ -529,48 +657,51 @@ function extractMacroFromRow(row: VisualRow, kind: NutrientKind, ctx: ColumnCont
     }
 
     cleaned = stripLeadingNutrientLabel(cleaned, kind);
-    // Remove header references like "100 g" and percentages like "15%".
-    cleaned = cleaned.replace(/\b(?:w\s+)?100\s*(?:g|ml)\b/g, " ");
-    cleaned = cleaned.replace(/\d+(?:[.,]\d+)?\s*%/g, " ");
-    // Remove kJ / kcal values if accidentally merged on the same row.
-    cleaned = cleaned.replace(/\d+(?:[.,]\d+)?\s*(?:kcal|kj)\b/g, " ");
+    const centerX = cell.box ? cell.box.x + cell.box.width / 2 : undefined;
+    candidates.push(...extractGramCandidatesFromText(cleaned, centerX, roundMacro));
+  }
+
+  const chosen = selectByColumn(candidates, ctx);
+  return chosen ? chosen.value : null;
+}
+
+function stripLeadingExtendedLabel(normText: string, kind: ExtendedNutrientKind): string {
+  const patterns = getExtendedPatterns(kind);
+  for (const pat of patterns) {
+    const match = pat.exec(normText);
+    if (match) {
+      return normText.slice(match.index + match[0].length);
+    }
+  }
+  return normText;
+}
+
+function extractExtendedMacroFromRow(row: VisualRow, kind: ExtendedNutrientKind, ctx: ColumnContext): number | null {
+  const candidates: ValueCandidate[] = [];
+  const patterns = getExtendedPatterns(kind);
+  const roundFn = kind === "salt" ? roundSalt : roundMacro;
+
+  // If the extended label appears in a specific cell, ignore any cells before it (e.g. merged primary+subrow).
+  let labelCellIdx = -1;
+  for (let idx = 0; idx < row.cells.length; idx += 1) {
+    const cellNorm = stripDiacriticsLower(fixNumericOcrConfusions(row.cells[idx]!.text));
+    const matchIdx = findFirstMatchIndex(cellNorm, patterns);
+    if (isExtendedLabelNearCellStart(cellNorm, matchIdx)) {
+      labelCellIdx = idx;
+      break;
+    }
+  }
+  const startCellIdx = labelCellIdx >= 0 ? labelCellIdx : 0;
+
+  for (let idx = startCellIdx; idx < row.cells.length; idx += 1) {
+    const cell = row.cells[idx]!;
+    let cleaned = stripDiacriticsLower(fixNumericOcrConfusions(cell.text));
+    if (idx === labelCellIdx) {
+      cleaned = stripLeadingExtendedLabel(cleaned, kind);
+    }
 
     const centerX = cell.box ? cell.box.x + cell.box.width / 2 : undefined;
-
-    // Match explicit trace words, `<0,5 g`, or numeric gram values in left-to-right order.
-    const tokenRegex =
-      /\b(?:slady|traces?)\b|([<≤]\s*\d+(?:[.,]\d+)?)\s*g?\b|(\d+(?:[.,]\d+)?)\s*g\b|(?<![a-z0-9])(\d+(?:[.,]\d+)?)(?=$|[\s)/|,;])/gi;
-
-    for (const match of cleaned.matchAll(tokenRegex)) {
-      const full = match[0];
-      if (/^(?:slady|traces?)$/i.test(full)) {
-        candidates.push({ value: 0, unit: "g", ...(centerX !== undefined ? { centerX } : {}) });
-        continue;
-      }
-      if (match[1]) {
-        const num = parseDecimal(match[1].replace(/[<≤\s]/g, ""));
-        if (num !== null) {
-          // EU rounding: `<0,5 g` defaults to 0.
-          candidates.push({
-            value: num <= 0.5 ? 0 : roundMacroTenths(num),
-            unit: "g",
-            ...(centerX !== undefined ? { centerX } : {}),
-          });
-        }
-        continue;
-      }
-      const rawNum = match[2] ?? match[3];
-      if (rawNum) {
-        const num = parseDecimal(rawNum);
-        if (num !== null) {
-          candidates.push({
-            value: roundMacroTenths(num),
-            ...(match[2] ? { unit: "g" as const } : {}),
-            ...(centerX !== undefined ? { centerX } : {}),
-          });
-        }
-      }
-    }
+    candidates.push(...extractGramCandidatesFromText(cleaned, centerX, roundFn));
   }
 
   const chosen = selectByColumn(candidates, ctx);
@@ -615,7 +746,34 @@ export function parseNutritionLabelText(lines: readonly (string | OcrTextLine)[]
   for (let i = 0; i < rows.length; i += 1) {
     const row = rows[i]!;
     const norm = stripDiacriticsLower(fixNumericOcrConfusions(row.text));
+    if (INGREDIENT_LIST_PATTERN.test(norm)) {
+      continue;
+    }
     const classified = classifyRow(norm);
+    const extendedKind = classifyExtendedRow(row);
+
+    if (extendedKind && per100g[extendedKind] === undefined) {
+      let extVal = extractExtendedMacroFromRow(row, extendedKind, colCtx);
+      if (extVal === null && i + 1 < rows.length) {
+        const nextRow = rows[i + 1]!;
+        const nextNorm = stripDiacriticsLower(fixNumericOcrConfusions(nextRow.text));
+        const nextClass = classifyRow(nextNorm);
+        const nextExt = classifyExtendedRow(nextRow);
+        if (
+          !INGREDIENT_LIST_PATTERN.test(nextNorm) &&
+          !SERVING_OR_NET_WEIGHT_PATTERN.test(nextNorm) &&
+          !nextClass.isSubRow &&
+          nextClass.kind === null &&
+          nextExt === null
+        ) {
+          extVal = extractExtendedMacroFromRow(nextRow, extendedKind, colCtx);
+        }
+      }
+      if (extVal !== null && extVal >= 0 && extVal <= MAX_SINGLE_MACRO_PER_100G) {
+        per100g[extendedKind] = extVal;
+      }
+    }
+
     if (classified.isSubRow || !classified.kind) {
       continue;
     }
@@ -685,7 +843,7 @@ export function parseNutritionLabelText(lines: readonly (string | OcrTextLine)[]
     delete per100g.fat;
     delete per100g.carbs;
     warnings.push(
-      `Parsed macros summed to ${roundMacroTenths(macroSum)} g per 100 g (>105 g). Cleared macros for manual review.`,
+      `Parsed macros summed to ${roundMacro(macroSum)} g per 100 g (>105 g). Cleared macros for manual review.`,
     );
   }
 

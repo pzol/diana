@@ -4,6 +4,7 @@ import { CameraView, useCameraPermissions } from "expo-camera";
 import { File } from "expo-file-system";
 import { parseNutritionLabelText, type ParsedNutritionLabel } from "@diana/contracts";
 import { track } from "@/features/analytics";
+import { formatExtendedNutrientsSummary } from "@/features/shared/mealFormHelpers";
 import { Badge, Button, Card, Icon, Sheet, Text, themedStyles, useColors, radius, space } from "@/ui";
 import { isNutritionOcrSupported, recognizeTextFromImage } from "../../../modules/diana-ocr";
 
@@ -181,6 +182,9 @@ function NutritionLabelScannerSheetContent({
     );
   };
 
+  const retryExtendedSummary =
+    scanState.kind === "retry" && scanState.parsed ? formatExtendedNutrientsSummary(scanState.parsed.per100g) : null;
+
   return (
     <Sheet
       visible={visible}
@@ -256,6 +260,11 @@ function NutritionLabelScannerSheetContent({
             <Text variant="small" color="textBody">
               {scanState.message}
             </Text>
+            {retryExtendedSummary ? (
+              <Text variant="caption" color="textMuted" tabular>
+                Detected per 100 g: {retryExtendedSummary}
+              </Text>
+            ) : null}
             <View style={st.actionsRow}>
               <Button
                 title="Retake Photo"

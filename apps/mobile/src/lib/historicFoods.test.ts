@@ -269,4 +269,41 @@ describe("historicFoods", () => {
     assert.equal(hit.food.servings[0]?.grams, 100);
     assert.deepEqual(hit.food.per100g, { kcal: 250, protein: 15, fat: 5, carbs: 30 });
   });
+
+  test("rebuilds per100g extended nutrients from logged historic entries", () => {
+    const entries: FoodEntry[] = [
+      makeEntry({
+        id: "e-ext",
+        foodId: "imp-wholegrain-oats",
+        name: "Płatki owsiane górskie",
+        servingId: "g",
+        servingLabel: "g",
+        servingGrams: 1,
+        amount: 50,
+        totalGrams: 50,
+        kcal: 185,
+        protein: 6.5,
+        fat: 3.5,
+        carbs: 30,
+        fiber: 5,
+        sugars: 0.6,
+        saturatedFat: 0.7,
+        salt: 0.01,
+        loggedAt: "2026-09-15T08:00:00.000Z",
+      }),
+    ];
+
+    const catalog = buildLoggedFoodCatalog([], entries);
+    const hit = catalog[0]!;
+    assert.equal(hit.food.per100g.fiber, 10);
+    assert.equal(hit.food.per100g.sugars, 1.2);
+    assert.equal(hit.food.per100g.saturatedFat, 1.4);
+    assert.equal(hit.food.per100g.salt, 0.02);
+
+    const relogged = computeEntryNutrition(hit.food.per100g, 50);
+    assert.equal(relogged.fiber, 5);
+    assert.equal(relogged.sugars, 0.6);
+    assert.equal(relogged.saturatedFat, 0.7);
+    assert.equal(relogged.salt, 0.01);
+  });
 });

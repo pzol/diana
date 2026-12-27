@@ -9,10 +9,13 @@ import {
   formatHour,
   formatKcal,
   kcalFromMacros,
+  pickExtendedNutrients,
   POLISH_FOOD_STAPLES,
   resolveServing,
   roundKcal,
   roundMacro,
+  roundSalt,
+  scaleExtendedNutrients,
   sumMacros,
   toAnalyticsCountBucket,
   type DateKey,
@@ -25,7 +28,12 @@ import {
   type RemoteSourceStatus,
 } from "@diana/contracts";
 import { track } from "@/features/analytics";
-import { DAYTIME_HOURS, formatServingChipLabel, sourceBadgeLabel } from "@/features/shared/mealFormHelpers";
+import {
+  DAYTIME_HOURS,
+  formatExtendedNutrientsSummary,
+  formatServingChipLabel,
+  sourceBadgeLabel,
+} from "@/features/shared/mealFormHelpers";
 import { lookupBarcodePolish, searchLocalPolishCatalog, searchRemotePolishFoods } from "@/lib/foodSearch";
 import { buildLoggedFoodCatalog, searchLoggedFoods } from "@/lib/historicFoods";
 import { closeAddFoodModal, useAddFoodModal } from "@/store/addFoodModalStore";
@@ -288,9 +296,23 @@ const useSt = themedStyles((c) => ({
   },
 }));
 
+function parseOptionalNutrient(text: string, roundFn: (value: number) => number = roundMacro): number | undefined {
+  const trimmed = text.trim();
+  if (!trimmed) return undefined;
+  const num = Number(trimmed.replace(",", "."));
+  if (!Number.isFinite(num) || num < 0) return undefined;
+  return roundFn(num);
+}
+
 function stagedItemMacros(item: StagedMealItem): Macros {
   if (item.kind === "quick") {
-    return { kcal: item.kcal, protein: item.protein, fat: item.fat, carbs: item.carbs };
+    return {
+      kcal: item.kcal,
+      protein: item.protein,
+      fat: item.fat,
+      carbs: item.carbs,
+      ...pickExtendedNutrients(item),
+    };
   }
   const serving = resolveServing(item.food, item.servingId);
   const grams = computeTotalGrams(serving.grams, item.amount);
@@ -383,6 +405,7 @@ function snapshotToStagedItem(
       protein: snap.protein,
       fat: snap.fat,
       carbs: snap.carbs,
+      ...pickExtendedNutrients(snap),
       name: snap.name,
     };
   }
@@ -407,6 +430,7 @@ function snapshotToStagedItem(
       protein: roundMacro(snap.protein * per100Factor),
       fat: roundMacro(snap.fat * per100Factor),
       carbs: roundMacro(snap.carbs * per100Factor),
+      ...scaleExtendedNutrients(snap, per100Factor),
     },
     servings:
       snap.servingId === "g"
@@ -518,12 +542,18 @@ function AddFoodSheetContent({ date, initialHour, initialOpenScanner }: AddFoodS
   const [customProtein, setCustomProtein] = useState("");
   const [customFat, setCustomFat] = useState("");
   const [customCarbs, setCustomCarbs] = useState("");
+  const [customFiber, setCustomFiber] = useState("");
+  const [customSugars, setCustomSugars] = useState("");
+  const [customSaturatedFat, setCustomSaturatedFat] = useState("");
+  const [customSalt, setCustomSalt] = useState("");
+  const [moreNutrientsOpen, setMoreNutrientsOpen] = useState(false);
   const [customServingLabel, setCustomServingLabel] = useState("porcja");
   const [customServingGrams, setCustomServingGrams] = useState("100");
   const [ocrNotice, setOcrNotice] = useState<{
     confidence: NutritionLabelConfidence;
     warning?: string;
     missingFields: string[];
+    extendedSummary: string | null;
   } | null>(null);
 
   const searchSeqRef = useRef(0);
@@ -775,11 +805,18 @@ function AddFoodSheetContent({ date, initialHour, initialOpenScanner }: AddFoodS
   };
 
   const handleLabelParsed = (parsed: ParsedNutritionLabel, barcode?: string) => {
-    const { kcal, protein, fat, carbs } = parsed.per100g;
+    const { kcal, protein, fat, carbs, fiber, sugars, saturatedFat, salt } = parsed.per100g;
     setCustomKcal(kcal !== undefined ? String(kcal) : "");
     setCustomProtein(protein !== undefined ? String(protein) : "");
     setCustomFat(fat !== undefined ? String(fat) : "");
     setCustomCarbs(carbs !== undefined ? String(carbs) : "");
+    setCustomFiber(fiber !== undefined ? String(fiber) : "");
+    setCustomSugars(sugars !== undefined ? String(sugars) : "");
+    setCustomSaturatedFat(saturatedFat !== undefined ? String(saturatedFat) : "");
+    setCustomSalt(salt !== undefined ? String(salt) : "");
+    if (fiber !== undefined || sugars !== undefined || saturatedFat !== undefined || salt !== undefined) {
+      setMoreNutrientsOpen(true);
+    }
     if (parsed.servingGrams !== undefined) {
       setCustomServingGrams(String(parsed.servingGrams));
       setCustomServingLabel(parsed.servingLabel ?? "porcja");
@@ -797,10 +834,13 @@ function AddFoodSheetContent({ date, initialHour, initialOpenScanner }: AddFoodS
     if (fat === undefined) missingFields.push("Fat");
     if (carbs === undefined) missingFields.push("Carbs");
 
+    const extendedSummary = formatExtendedNutrientsSummary(parsed.per100g);
+
     setOcrNotice({
       confidence: parsed.confidence,
       ...(parsed.atwaterWarning ? { warning: parsed.atwaterWarning } : {}),
       missingFields,
+      extendedSummary,
     });
     setLabelScannerOpen(false);
     setLabelScannerBarcode(undefined);
@@ -814,6 +854,10 @@ function AddFoodSheetContent({ date, initialHour, initialOpenScanner }: AddFoodS
     const protein = roundMacro(Number(customProtein.replace(",", ".")) || 0);
     const fat = roundMacro(Number(customFat.replace(",", ".")) || 0);
     const carbs = roundMacro(Number(customCarbs.replace(",", ".")) || 0);
+    const fiber = parseOptionalNutrient(customFiber);
+    const sugars = parseOptionalNutrient(customSugars);
+    const saturatedFat = parseOptionalNutrient(customSaturatedFat);
+    const salt = parseOptionalNutrient(customSalt, roundSalt);
     const servingGrams = Math.max(1, Number(customServingGrams.replace(",", ".")) || 100);
     const servingLabel = customServingLabel.trim() || "porcja";
     const cleanBarcode = customBarcode.replace(/\D/g, "");
@@ -829,6 +873,7 @@ function AddFoodSheetContent({ date, initialHour, initialOpenScanner }: AddFoodS
         protein,
         fat,
         carbs,
+        ...pickExtendedNutrients({ fiber, sugars, saturatedFat, salt }),
       },
       servings: [
         { id: "g", label: "g", grams: 1 },
@@ -847,6 +892,11 @@ function AddFoodSheetContent({ date, initialHour, initialOpenScanner }: AddFoodS
     setCustomProtein("");
     setCustomFat("");
     setCustomCarbs("");
+    setCustomFiber("");
+    setCustomSugars("");
+    setCustomSaturatedFat("");
+    setCustomSalt("");
+    setMoreNutrientsOpen(false);
     setOcrNotice(null);
     setMode("search");
   };
@@ -1001,6 +1051,9 @@ function AddFoodSheetContent({ date, initialHour, initialOpenScanner }: AddFoodS
   );
   const canStageQuick = (Number(quickKcal.replace(",", ".")) || macroEstimatedKcal) > 0;
   const canCreateCustom = Boolean(customName.trim() && customKcal.trim());
+  const filledExtendedCount = [customFiber, customSugars, customSaturatedFat, customSalt].filter(
+    (v) => v.trim().length > 0,
+  ).length;
   const isEnteringFood = mode === "search" && (keyboardOpen || searchFocused || trimmedQuery.length > 0);
 
   return (
@@ -1368,6 +1421,11 @@ function AddFoodSheetContent({ date, initialHour, initialOpenScanner }: AddFoodS
                     Macros pre-filled per 100 g. Add a product name and verify values before saving.
                   </Text>
                 ) : null}
+                {ocrNotice.extendedSummary ? (
+                  <Text variant="caption" color="textMuted" tabular>
+                    Also parsed per 100 g: {ocrNotice.extendedSummary}
+                  </Text>
+                ) : null}
               </Card>
             ) : null}
             <TextField
@@ -1423,6 +1481,71 @@ function AddFoodSheetContent({ date, initialHour, initialOpenScanner }: AddFoodS
                 keyboardType="decimal-pad"
                 style={{ flex: 1 }}
               />
+            </View>
+            <View style={{ gap: space.sm }}>
+              <Tappable
+                label={moreNutrientsOpen ? "Hide optional nutrients" : "Show optional nutrients"}
+                onPress={() => setMoreNutrientsOpen((v) => !v)}
+                style={{
+                  flexDirection: "row",
+                  alignItems: "center",
+                  justifyContent: "space-between",
+                  paddingHorizontal: space.md,
+                  paddingVertical: space.sm,
+                  borderRadius: radius.md,
+                  backgroundColor: c.surfaceMuted,
+                  borderWidth: 1,
+                  borderColor: c.border,
+                }}
+              >
+                <View style={{ flexDirection: "row", alignItems: "center", gap: space.xs }}>
+                  <Text variant="smallStrong" color="text">
+                    More nutrients (optional)
+                  </Text>
+                  {filledExtendedCount > 0 ? <Badge label={`${filledExtendedCount} set`} tone="primary" /> : null}
+                </View>
+                <Icon name={moreNutrientsOpen ? "minus" : "plus"} size={16} color="textMuted" />
+              </Tappable>
+              {moreNutrientsOpen ? (
+                <View style={{ gap: space.sm }}>
+                  <View style={{ flexDirection: "row", gap: space.sm }}>
+                    <TextField
+                      label="Fiber (g) /100g"
+                      value={customFiber}
+                      onChangeText={setCustomFiber}
+                      placeholder="—"
+                      keyboardType="decimal-pad"
+                      style={{ flex: 1 }}
+                    />
+                    <TextField
+                      label="Sugars (g) /100g"
+                      value={customSugars}
+                      onChangeText={setCustomSugars}
+                      placeholder="—"
+                      keyboardType="decimal-pad"
+                      style={{ flex: 1 }}
+                    />
+                  </View>
+                  <View style={{ flexDirection: "row", gap: space.sm }}>
+                    <TextField
+                      label="Sat. fat (g) /100g"
+                      value={customSaturatedFat}
+                      onChangeText={setCustomSaturatedFat}
+                      placeholder="—"
+                      keyboardType="decimal-pad"
+                      style={{ flex: 1 }}
+                    />
+                    <TextField
+                      label="Salt (g) /100g"
+                      value={customSalt}
+                      onChangeText={setCustomSalt}
+                      placeholder="—"
+                      keyboardType="decimal-pad"
+                      style={{ flex: 1 }}
+                    />
+                  </View>
+                </View>
+              ) : null}
             </View>
             <View style={{ flexDirection: "row", gap: space.sm }}>
               <TextField

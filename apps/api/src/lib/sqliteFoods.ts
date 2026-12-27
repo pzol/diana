@@ -6,6 +6,7 @@ import {
   normalizePolish,
   roundKcal,
   roundMacro,
+  roundSalt,
   type FoodItem,
   type ServingOption,
 } from "@diana/contracts";
@@ -19,6 +20,10 @@ type SqliteFoodRow = {
   protein_100g: number;
   fat_100g: number;
   carbs_100g: number;
+  fiber_100g: number | null;
+  sugars_100g: number | null;
+  saturated_fat_100g: number | null;
+  salt_100g: number | null;
   serving_grams: number | null;
   serving_label: string | null;
 };
@@ -40,7 +45,13 @@ type CachedDb = {
 
 const openDbs = new Map<string, CachedDb>();
 
-const SEARCH_SQL = `
+function buildExtendedColumnsSql(columns: ReadonlySet<string>, prefix = ""): string {
+  const cols = ["fiber_100g", "sugars_100g", "saturated_fat_100g", "salt_100g"] as const;
+  return cols.map((col) => (columns.has(col) ? `${prefix}${col}` : `NULL AS ${col}`)).join(",\n    ");
+}
+
+function buildSearchSql(columns: ReadonlySet<string>): string {
+  return `
   SELECT
     f.code,
     f.name,
@@ -50,6 +61,7 @@ const SEARCH_SQL = `
     f.protein_100g,
     f.fat_100g,
     f.carbs_100g,
+    ${buildExtendedColumnsSql(columns, "f.")},
     f.serving_grams,
     f.serving_label
   FROM foods_fts
@@ -58,8 +70,10 @@ const SEARCH_SQL = `
   ORDER BY (bm25(foods_fts, 4.0, 2.0, 1.0) - (CASE WHEN f.scans_n > 0 THEN 0.5 ELSE 0 END)) ASC, f.scans_n DESC
   LIMIT ?
 `;
+}
 
-const BARCODE_SQL = `
+function buildBarcodeSql(columns: ReadonlySet<string>): string {
+  return `
   SELECT
     code,
     name,
@@ -69,12 +83,14 @@ const BARCODE_SQL = `
     protein_100g,
     fat_100g,
     carbs_100g,
+    ${buildExtendedColumnsSql(columns)},
     serving_grams,
     serving_label
   FROM foods
   WHERE code = ?
   LIMIT 1
 `;
+}
 
 function resolveSqlitePath(explicitPath?: string): string {
   if (explicitPath) return explicitPath;
@@ -97,11 +113,13 @@ function getDb(dbPath: string): CachedDb | null {
   if (!existsSync(/* turbopackIgnore: true */ dbPath)) return null;
   try {
     const db = new DatabaseSync(dbPath, { readOnly: true });
+    const tableInfo = db.prepare("PRAGMA table_info(foods)").all() as Array<{ name: string }>;
+    const columns = new Set(tableInfo.map((col) => col.name));
     const entry: CachedDb = {
       db,
       metaStmt: db.prepare("SELECT key, value FROM meta"),
-      searchStmt: db.prepare(SEARCH_SQL),
-      barcodeStmt: db.prepare(BARCODE_SQL),
+      searchStmt: db.prepare(buildSearchSql(columns)),
+      barcodeStmt: db.prepare(buildBarcodeSql(columns)),
     };
     openDbs.set(dbPath, entry);
     return entry;
@@ -121,6 +139,10 @@ export function closeSqliteCaches(): void {
   openDbs.clear();
 }
 
+function optionalNutrient(value: number | null | undefined, roundFn: (v: number) => number): number | undefined {
+  return typeof value === "number" && Number.isFinite(value) && value >= 0 ? roundFn(value) : undefined;
+}
+
 function rowToFoodItem(row: SqliteFoodRow): FoodItem {
   const servings: ServingOption[] = [{ id: "g", label: "g", grams: 1 }];
   if (row.serving_grams && row.serving_grams >= 5 && row.serving_grams <= 1500) {
@@ -131,6 +153,11 @@ function rowToFoodItem(row: SqliteFoodRow): FoodItem {
       grams: rounded,
     });
   }
+
+  const fiber = optionalNutrient(row.fiber_100g, roundMacro);
+  const sugars = optionalNutrient(row.sugars_100g, roundMacro);
+  const saturatedFat = optionalNutrient(row.saturated_fat_100g, roundMacro);
+  const salt = optionalNutrient(row.salt_100g, roundSalt);
 
   return {
     id: `off-${row.code}`,
@@ -144,6 +171,10 @@ function rowToFoodItem(row: SqliteFoodRow): FoodItem {
       protein: roundMacro(row.protein_100g),
       fat: roundMacro(row.fat_100g),
       carbs: roundMacro(row.carbs_100g),
+      ...(fiber !== undefined ? { fiber } : {}),
+      ...(sugars !== undefined ? { sugars } : {}),
+      ...(saturatedFat !== undefined ? { saturatedFat } : {}),
+      ...(salt !== undefined ? { salt } : {}),
     },
     servings,
     defaultServingId: servings.length > 1 ? "porcja" : "g",

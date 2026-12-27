@@ -6,6 +6,7 @@ import {
   createInitialFoodLogState,
   deleteEntries,
   logFoodItem,
+  setNutriScoreSystem,
   updateEntry,
   updateTargets,
   type FoodLogState,
@@ -528,6 +529,168 @@ describe("foodLogSqliteCore", () => {
     };
     const store2 = createSqliteFoodLogPersistence(adapter, failingLegacy);
     await assert.rejects(() => store2.wipeState(), /AsyncStorage remove error/);
+    db.close();
+  });
+
+  it("round-trips extended nutrients on entries and nutriScoreSystem in kv_meta", async () => {
+    const db = new DatabaseSync(":memory:");
+    const { adapter } = createNodeSqliteAdapter(db);
+    const store = createSqliteFoodLogPersistence(adapter, makeLegacyBridge(null).bridge);
+    await store.loadState();
+
+    const richFood = {
+      id: "custom-rich",
+      name: "Owsianka",
+      source: "custom" as const,
+      per100g: {
+        kcal: 370,
+        protein: 13,
+        fat: 7,
+        carbs: 60,
+        fiber: 10.2,
+        sugars: 1.4,
+        saturatedFat: 1.3,
+        salt: 0,
+      },
+      servings: [{ id: "g", label: "g", grams: 1 }],
+      defaultServingId: "g",
+      defaultAmount: 100,
+    };
+    const plainFood = {
+      id: "custom-plain",
+      name: "Plain",
+      source: "custom" as const,
+      per100g: { kcal: 100, protein: 10, fat: 2, carbs: 10 },
+      servings: [{ id: "g", label: "g", grams: 1 }],
+      defaultServingId: "g",
+      defaultAmount: 100,
+    };
+
+    let state = createInitialFoodLogState();
+    state = logFoodItem(state, { food: richFood, date: "2026-12-27", hour: 8, id: "e-rich" }).state;
+    state = logFoodItem(state, { food: plainFood, date: "2026-12-27", hour: 9, id: "e-plain" }).state;
+    await store.persistState(state);
+
+    // Updating only nutriScoreSystem must trigger kv_meta persistence
+    state = setNutriScoreSystem(state, "nutriscore-2023");
+    await store.persistState(state);
+
+    const reloaded = await createSqliteFoodLogPersistence(adapter, makeLegacyBridge(null).bridge).loadState();
+    assert.equal(reloaded.status, "ok");
+    assert.equal(reloaded.state.nutriScoreSystem, "nutriscore-2023");
+
+    const richEntry = reloaded.state.entries.find((e) => e.id === "e-rich")!;
+    assert.equal(richEntry.fiber, 10.2);
+    assert.equal(richEntry.sugars, 1.4);
+    assert.equal(richEntry.saturatedFat, 1.3);
+    assert.equal(richEntry.salt, 0);
+
+    const plainEntry = reloaded.state.entries.find((e) => e.id === "e-plain")!;
+    assert.equal(plainEntry.fiber, undefined);
+    assert.equal(plainEntry.sugars, undefined);
+    assert.equal(plainEntry.saturatedFat, undefined);
+    assert.equal(plainEntry.salt, undefined);
+    db.close();
+  });
+
+  it("upgrades a legacy entries table lacking extended nutrient columns and defaults missing nutriScoreSystem", async () => {
+    const db = new DatabaseSync(":memory:");
+    db.exec(`
+      CREATE TABLE entries (
+        id TEXT PRIMARY KEY,
+        date TEXT NOT NULL,
+        hour INTEGER NOT NULL,
+        status TEXT,
+        meal_id TEXT,
+        meal_label TEXT,
+        food_id TEXT NOT NULL,
+        name TEXT NOT NULL,
+        brand TEXT,
+        source TEXT NOT NULL,
+        serving_id TEXT NOT NULL,
+        serving_label TEXT NOT NULL,
+        serving_grams REAL NOT NULL,
+        amount REAL NOT NULL,
+        total_grams REAL NOT NULL,
+        kcal REAL NOT NULL,
+        protein REAL NOT NULL,
+        fat REAL NOT NULL,
+        carbs REAL NOT NULL,
+        logged_at TEXT NOT NULL
+      );
+      CREATE TABLE kv_meta (
+        key TEXT PRIMARY KEY,
+        value TEXT NOT NULL
+      );
+    `);
+    db.prepare(
+      `INSERT INTO entries (
+        id, date, hour, status, meal_id, meal_label, food_id, name, brand, source,
+        serving_id, serving_label, serving_grams, amount, total_grams,
+        kcal, protein, fat, carbs, logged_at
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+    ).run(
+      "e-old",
+      "2026-12-20",
+      8,
+      "eaten",
+      null,
+      null,
+      "pl-skyr",
+      "Skyr",
+      null,
+      "polish-staples",
+      "g",
+      "g",
+      1,
+      150,
+      150,
+      96,
+      18,
+      0,
+      6,
+      "2026-12-20T08:00:00.000Z",
+    );
+    // Legacy meta_v1 without nutriScoreSystem
+    const { nutriScoreSystem: _omitted, entries: _e, ...legacyMeta } = createInitialFoodLogState();
+    void _omitted;
+    void _e;
+    db.prepare("INSERT INTO kv_meta (key, value) VALUES (?, ?)").run("meta_v1", JSON.stringify(legacyMeta));
+    db.prepare("INSERT INTO kv_meta (key, value) VALUES (?, ?)").run("migrated_from_async_v1", "1");
+
+    const { adapter } = createNodeSqliteAdapter(db);
+    const store = createSqliteFoodLogPersistence(adapter, makeLegacyBridge(null).bridge);
+
+    const loaded = await store.loadState();
+    assert.equal(loaded.status, "ok");
+    assert.equal(loaded.state.nutriScoreSystem, "satiety");
+    assert.equal(loaded.state.entries.length, 1);
+    assert.equal(loaded.state.entries[0]?.id, "e-old");
+    assert.equal(loaded.state.entries[0]?.fiber, undefined);
+
+    // Persisting a new entry with extended nutrients works seamlessly after migration
+    const nextState = logFoodItem(loaded.state, {
+      food: {
+        id: "new-food",
+        name: "Berries",
+        source: "custom",
+        per100g: { kcal: 57, protein: 0.7, fat: 0.3, carbs: 14.5, fiber: 2.4, sugars: 10, saturatedFat: 0, salt: 0 },
+        servings: [{ id: "g", label: "g", grams: 1 }],
+        defaultServingId: "g",
+        defaultAmount: 100,
+      },
+      date: "2026-12-27",
+      hour: 10,
+      id: "e-new",
+    }).state;
+    await store.persistState(nextState);
+
+    const reloaded = await createSqliteFoodLogPersistence(adapter, makeLegacyBridge(null).bridge).loadState();
+    assert.equal(reloaded.status, "ok");
+    assert.equal(reloaded.state.entries.length, 2);
+    const upgraded = reloaded.state.entries.find((e) => e.id === "e-new")!;
+    assert.equal(upgraded.fiber, 2.4);
+    assert.equal(upgraded.sugars, 10);
     db.close();
   });
 });

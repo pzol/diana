@@ -1,17 +1,22 @@
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
+import type { FoodItem, ServingOption } from "@diana/contracts";
 import type { FrequentMealBundle } from "@/store/foodLogEngine";
 import {
   areAllBundlesSelected,
+  bundleItemsToSavedMealItems,
   countActiveAdvancedFilters,
+  cycleSavedMealItemUnit,
   describeBulkRemoveAction,
   describeBulkRemoveUndoLabel,
   EMPTY_FREQUENT_MEAL_FILTERS,
   filterFrequentMeals,
+  foodToSavedMealItem,
   getSelectedBundles,
   hasAnyActiveFilter,
   parseFilterNumber,
   sortFrequentMeals,
+  stepSavedMealItem,
   toggleSelectAllBundles,
 } from "./planHelpers";
 
@@ -306,6 +311,129 @@ describe("planHelpers", () => {
       assert.equal(describeBulkRemoveUndoLabel(2, 0), "Deleted 2 saved meals");
       assert.equal(describeBulkRemoveUndoLabel(0, 3), "Hidden 3 frequent meals");
       assert.equal(describeBulkRemoveUndoLabel(2, 1), "Removed 3 meals (2 deleted, 1 hidden)");
+    });
+  });
+
+  describe("EditMealSheet item helpers (extended nutrients)", () => {
+    const richFood: FoodItem = {
+      id: "food-rye-bread",
+      name: "Chleb żytni",
+      source: "custom",
+      per100g: {
+        kcal: 220,
+        protein: 6.5,
+        fat: 1.5,
+        carbs: 44,
+        fiber: 8.4,
+        sugars: 2.6,
+        saturatedFat: 0.4,
+        salt: 1.24,
+      },
+      servings: [
+        { id: "g", label: "g", grams: 1 },
+        { id: "slice", label: "kromka", grams: 40 },
+      ],
+      defaultServingId: "slice",
+      defaultAmount: 2,
+    };
+
+    const minimalFood: FoodItem = {
+      id: "food-plain",
+      name: "Plain Food",
+      source: "custom",
+      per100g: { kcal: 100, protein: 10, fat: 2, carbs: 10 },
+      servings: [
+        { id: "g", label: "g", grams: 1 },
+        { id: "portion", label: "porcja", grams: 50 },
+      ],
+      defaultServingId: "portion",
+      defaultAmount: 1,
+    };
+
+    it("preserves extended nutrients when opening a bundle for editing", () => {
+      const [item] = bundleItemsToSavedMealItems([
+        {
+          foodId: richFood.id,
+          name: richFood.name,
+          source: "custom",
+          servingId: "slice",
+          servingLabel: "kromka",
+          servingGrams: 40,
+          amount: 2,
+          totalGrams: 80,
+          kcal: 176,
+          protein: 5.2,
+          fat: 1.2,
+          carbs: 35.2,
+          fiber: 6.7,
+          sugars: 2.1,
+          saturatedFat: 0.3,
+          salt: 0.99,
+        },
+      ]);
+      assert.ok(item);
+      assert.equal(item.fiber, 6.7);
+      assert.equal(item.sugars, 2.1);
+      assert.equal(item.saturatedFat, 0.3);
+      assert.equal(item.salt, 0.99);
+    });
+
+    it("carries extended nutrients when adding a FoodItem and omits them when absent", () => {
+      const richItem = foodToSavedMealItem(richFood);
+      assert.equal(richItem.totalGrams, 80);
+      assert.equal(richItem.fiber, 6.7);
+      assert.equal(richItem.sugars, 2.1);
+      assert.equal(richItem.saturatedFat, 0.3);
+      assert.equal(richItem.salt, 0.99);
+
+      const minimalItem = foodToSavedMealItem(minimalFood);
+      assert.equal(minimalItem.fiber, undefined);
+      assert.equal(minimalItem.sugars, undefined);
+      assert.equal(minimalItem.saturatedFat, undefined);
+      assert.equal(minimalItem.salt, undefined);
+    });
+
+    it("scales extended nutrients on stepSavedMealItem and keeps 2-decimal salt", () => {
+      const item = foodToSavedMealItem(richFood, "g", 100);
+      assert.equal(item.salt, 1.24);
+
+      const steppedUp = stepSavedMealItem(item, 1);
+      assert.equal(steppedUp.amount, 125);
+      assert.equal(steppedUp.totalGrams, 125);
+      assert.equal(steppedUp.fiber, 10.5);
+      assert.equal(steppedUp.sugars, 3.3);
+      assert.equal(steppedUp.saturatedFat, 0.5);
+      assert.equal(steppedUp.salt, 1.55);
+
+      const minimalItem = foodToSavedMealItem(minimalFood, "g", 100);
+      const steppedMinimal = stepSavedMealItem(minimalItem, 1);
+      assert.equal(steppedMinimal.fiber, undefined);
+      assert.equal(steppedMinimal.salt, undefined);
+    });
+
+    it("scales extended nutrients on cycleSavedMealItemUnit and preserves undefined when absent", () => {
+      const options: ServingOption[] = [
+        { id: "g", label: "g", grams: 1 },
+        { id: "slice", label: "kromka", grams: 40 },
+      ];
+      // Start at 100 g -> cycling to 40 g slices converts 100/40 = 2.5 slices (100 g), then test non-1 ratio with 55 g -> 1.4 slices (56 g)
+      const item55g = foodToSavedMealItem(richFood, "g", 55);
+      assert.equal(item55g.salt, 0.68);
+
+      const cycled = cycleSavedMealItemUnit(item55g, options);
+      assert.equal(cycled.servingId, "slice");
+      assert.equal(cycled.amount, 1.4);
+      assert.equal(cycled.totalGrams, 56);
+      const expectedRatio = 56 / 55;
+      assert.equal(cycled.fiber, Math.round(item55g.fiber! * expectedRatio * 10) / 10);
+      assert.equal(cycled.sugars, Math.round(item55g.sugars! * expectedRatio * 10) / 10);
+      assert.equal(cycled.saturatedFat, Math.round(item55g.saturatedFat! * expectedRatio * 10) / 10);
+      assert.equal(cycled.salt, Math.round(item55g.salt! * expectedRatio * 100) / 100);
+
+      const minimalItem = foodToSavedMealItem(minimalFood, "g", 55);
+      const cycledMinimal = cycleSavedMealItemUnit(minimalItem, options);
+      assert.equal(cycledMinimal.fiber, undefined);
+      assert.equal(cycledMinimal.salt, undefined);
     });
   });
 });
