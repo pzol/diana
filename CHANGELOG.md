@@ -2,6 +2,7 @@
 
 ## Build 55 — unpushed
 
+- Added an **Other meal** / **Pick** sheet to empty inferred Food Log meal rows so you can copy any eaten meal from the previous day (even when yesterday's schedule shifted or you want a different meal) with 1-tap copy and timed Undo.
 - Renamed **Polish Food Database** to **Food Database** in Settings and added an opt-in **Open Food Facts US (online)** toggle (default off, synced across devices) to search US supermarket products (`OFF US`) and UPC barcodes alongside the Polish catalog.
 - Added server-side collection of unrecognised barcode lookups (with automatic cleanup when a barcode is recognised or added to Diana's curated food overlay) and an **Unrecognised Barcodes** KPI card and ranked table on the internal `/diagnostics` dashboard.
 
