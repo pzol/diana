@@ -230,7 +230,7 @@ export class SyncOutboxQueue {
     await this.persistChain;
   }
 
-  async clear(): Promise<void> {
+  async clear(options?: { throwOnError?: boolean }): Promise<void> {
     this.generation += 1;
     this.items = [];
     this.indexByKey.clear();
@@ -238,7 +238,7 @@ export class SyncOutboxQueue {
     const oldIds = [...this.chunkIds];
     const maxAllocatedId = this.nextChunkId;
     this.chunkIds = [];
-    this.persistChain = this.persistChain.then(async () => {
+    const clearOp = this.persistChain.then(async () => {
       const storedIds = await this.readStoredIndexIds();
       const allIds = new Set<number>([...oldIds, ...storedIds]);
       const highestId = Math.max(maxAllocatedId, ...allIds, 0);
@@ -253,9 +253,14 @@ export class SyncOutboxQueue {
         for (let id = 1; id <= sweepUpper; id += 1) allIds.add(id);
       }
       for (const id of allIds) keys.add(chunkKey(id));
-      await Promise.all(Array.from(keys, (k) => this.storage.removeItem(k).catch(() => {})));
+      if (options?.throwOnError) {
+        await Promise.all(Array.from(keys, (k) => this.storage.removeItem(k)));
+      } else {
+        await Promise.all(Array.from(keys, (k) => this.storage.removeItem(k).catch(() => {})));
+      }
     });
-    await this.persistChain;
+    this.persistChain = clearOp.catch(() => {});
+    await clearOp;
   }
 
   async flushPersistence(): Promise<void> {

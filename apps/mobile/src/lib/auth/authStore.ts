@@ -5,6 +5,7 @@ import {
   AuthUserSchema,
   GoogleAuthExchangeResponseSchema,
   type AuthUser,
+  type DeleteAccountResponse,
   type GoogleAuthExchangeRequest,
 } from "@diana/contracts";
 import { z } from "zod";
@@ -17,11 +18,20 @@ import {
   getSyncPlatform,
   initMobileSync,
   pullSyncIfNewer,
+  resetSyncForAccountDeletion,
   triggerSyncNow,
 } from "@/lib/sync/syncClient";
-import { applyPulledSyncRecords } from "@/store/foodLogStore";
+import { applyPulledSyncRecords, resetLocalFoodLogForAccountDeletion } from "@/store/foodLogStore";
+import {
+  executeDeleteAccount,
+  extractErrorDetail,
+  runAccountDeletionWipe,
+  type AccountDeletionWipeDeps,
+} from "./deleteAccountCore";
 
 export const AUTH_SESSION_STORAGE_KEY = "diana.auth.session.v1";
+export const PENDING_ACCOUNT_WIPE_KEY = "diana.auth.pendingWipe.v1";
+export const DELETE_ATTEMPTED_KEY = "diana.auth.deleteAttempted.v1";
 
 const StoredAuthSessionSchema = z.object({
   sessionToken: z.string().min(16).max(256),
@@ -86,10 +96,46 @@ export function getGoogleAuthClientIds(): GoogleAuthClientIds {
   };
 }
 
+function makeAccountDeletionWipeDeps(): AccountDeletionWipeDeps {
+  return {
+    markPendingWipe: () => AsyncStorage.setItem(PENDING_ACCOUNT_WIPE_KEY, "1"),
+    clearAuthSession: async () => {
+      await AsyncStorage.removeItem(AUTH_SESSION_STORAGE_KEY);
+      setAuthState({
+        loading: false,
+        user: null,
+        sessionToken: null,
+        expiresAt: null,
+      });
+    },
+    resetSync: () => resetSyncForAccountDeletion(),
+    resetFoodLog: () => resetLocalFoodLogForAccountDeletion(),
+    clearDeleteAttempted: () => AsyncStorage.removeItem(DELETE_ATTEMPTED_KEY),
+    clearPendingWipe: () => AsyncStorage.removeItem(PENDING_ACCOUNT_WIPE_KEY),
+  };
+}
+
+export async function completePendingAccountWipeIfNeeded(): Promise<boolean> {
+  const pending = await AsyncStorage.getItem(PENDING_ACCOUNT_WIPE_KEY);
+  if (pending !== "1") return false;
+  await runAccountDeletionWipe(makeAccountDeletionWipeDeps());
+  return true;
+}
+
+export async function eraseLocalDeviceDataAfterAccountDeletion(): Promise<void> {
+  await runAccountDeletionWipe(makeAccountDeletionWipeDeps());
+}
+
 export function hydrateAuthSession(): Promise<void> {
   if (hydratePromise) return hydratePromise;
   hydratePromise = (async () => {
     try {
+      const wiped = await completePendingAccountWipeIfNeeded();
+      if (wiped) {
+        setAuthState({ loading: false, user: null, sessionToken: null, expiresAt: null });
+        return;
+      }
+
       const raw = await AsyncStorage.getItem(AUTH_SESSION_STORAGE_KEY);
       if (!raw) {
         setAuthState({ loading: false, user: null, sessionToken: null, expiresAt: null });
@@ -126,6 +172,7 @@ export function hydrateAuthSession(): Promise<void> {
 }
 
 export async function exchangeGoogleIdToken(idToken: string): Promise<AuthUser> {
+  await completePendingAccountWipeIfNeeded();
   await initMobileSync();
 
   const body: GoogleAuthExchangeRequest = {
@@ -142,17 +189,7 @@ export async function exchangeGoogleIdToken(idToken: string): Promise<AuthUser> 
   });
 
   if (!res.ok) {
-    let detail = "";
-    try {
-      const errJson = (await res.json()) as { error?: unknown; message?: unknown };
-      if (typeof errJson.error === "string" && errJson.error.trim()) {
-        detail = errJson.error.trim();
-      } else if (typeof errJson.message === "string" && errJson.message.trim()) {
-        detail = errJson.message.trim();
-      }
-    } catch {
-      detail = (await res.text().catch(() => "")).trim();
-    }
+    const detail = await extractErrorDetail(res);
     throw new Error(detail ? `Sign-in failed (${res.status}): ${detail}` : `Sign-in failed (HTTP ${res.status})`);
   }
 
@@ -175,6 +212,7 @@ export async function exchangeGoogleIdToken(idToken: string): Promise<AuthUser> 
   };
 
   await AsyncStorage.setItem(AUTH_SESSION_STORAGE_KEY, JSON.stringify(session));
+  await AsyncStorage.removeItem(DELETE_ATTEMPTED_KEY).catch(() => {});
   setAuthState({
     loading: false,
     user: session.user,
@@ -193,7 +231,10 @@ export async function signOutGoogleAccount(): Promise<void> {
   const token = authState.sessionToken;
 
   // Clear local session state immediately so sign-out never blocks on network availability.
-  await AsyncStorage.removeItem(AUTH_SESSION_STORAGE_KEY).catch(() => {});
+  await Promise.all([
+    AsyncStorage.removeItem(AUTH_SESSION_STORAGE_KEY).catch(() => {}),
+    AsyncStorage.removeItem(DELETE_ATTEMPTED_KEY).catch(() => {}),
+  ]);
   setAuthState({
     loading: false,
     user: null,
@@ -213,6 +254,16 @@ export async function signOutGoogleAccount(): Promise<void> {
       .catch(() => {})
       .finally(() => clearTimeout(timer));
   }
+}
+
+export async function deleteAccount(): Promise<DeleteAccountResponse> {
+  return executeDeleteAccount({
+    sessionToken: authState.sessionToken,
+    apiUrl: getSyncApiUrl(),
+    wasDeleteAttempted: async () => (await AsyncStorage.getItem(DELETE_ATTEMPTED_KEY).catch(() => null)) === "1",
+    markDeleteAttempted: () => AsyncStorage.setItem(DELETE_ATTEMPTED_KEY, "1"),
+    ...makeAccountDeletionWipeDeps(),
+  });
 }
 
 export function getAuthSessionSnapshot(): AuthSessionState {

@@ -7,7 +7,7 @@ import * as SystemUI from "expo-system-ui";
 import { GestureHandlerRootView } from "react-native-gesture-handler";
 import { AddFoodSheet } from "@/features/entry/AddFoodSheet";
 import { WhatsNewModal } from "@/features/whatsNew/WhatsNewModal";
-import { hydrateAuthSession } from "@/lib/auth/authStore";
+import { completePendingAccountWipeIfNeeded, hydrateAuthSession } from "@/lib/auth/authStore";
 import { maybeAutoSyncHealthConnectWeights } from "@/lib/healthConnectSync";
 import { preloadLocalSqliteFoods } from "@/lib/localSqliteFoods";
 import {
@@ -79,17 +79,24 @@ export default function RootLayout() {
 
   useEffect(() => {
     resetDatesToToday();
-    const authReady = hydrateAuthSession();
-    void initMobileSync();
-    void Promise.all([hydrateFoodLog(), authReady]).then(async () => {
+    void (async () => {
+      try {
+        await completePendingAccountWipeIfNeeded();
+      } catch {
+        // Leave pending wipe flag set and skip sync/backfill so deleted data is never re-uploaded.
+        return;
+      }
+      await hydrateAuthSession();
+      await initMobileSync();
+      await hydrateFoodLog();
       const forceFullPull = getFoodLogStateSnapshot().entries.length === 0;
       await pullSyncIfNewer(applyPulledSyncRecords, {
         force: true,
         ...(forceFullPull ? { forceFullPull: true } : {}),
       });
       void maybeInitialBackfill(getFoodLogStateSnapshot);
-      return maybeAutoSyncHealthConnectWeights();
-    });
+      await maybeAutoSyncHealthConnectWeights();
+    })();
     preloadLocalSqliteFoods();
     const sub = AppState.addEventListener("change", (nextState) => {
       if (nextState === "active" || nextState === "background" || nextState === "inactive") {

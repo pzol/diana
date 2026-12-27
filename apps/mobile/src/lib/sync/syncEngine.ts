@@ -168,10 +168,7 @@ export class SyncEngine {
     return `${LAST_SERVER_SEQ_KEY}.${ownerId}`;
   }
 
-  async adoptAuthenticatedOwner(ownerId: string, sessionToken: string): Promise<{ switchedOwner: boolean }> {
-    await this.init();
-    // Bump epoch and cancel/detach any in-flight push or pull from the previous owner so stale
-    // ACKs or pull cursors can never drop rewritten records or advance the canonical owner's cursor.
+  private detachInflight(): void {
     this.ownerEpoch += 1;
     this.clearAllTimers();
     if (this.inflightController) {
@@ -182,8 +179,16 @@ export class SyncEngine {
       this.inflightPromise = null;
     }
     this.pullInflightPromise = null;
+    this.pulling = false;
     this.lastPullCompletedAt = null;
     this.pullNeedsRetry = false;
+  }
+
+  async adoptAuthenticatedOwner(ownerId: string, sessionToken: string): Promise<{ switchedOwner: boolean }> {
+    await this.init();
+    // Bump epoch and cancel/detach any in-flight push or pull from the previous owner so stale
+    // ACKs or pull cursors can never drop rewritten records or advance the canonical owner's cursor.
+    this.detachInflight();
 
     const normalizedToken = sessionToken.trim();
     this.authToken = normalizedToken.length > 0 ? normalizedToken : null;
@@ -209,6 +214,38 @@ export class SyncEngine {
 
   clearAuthToken(): void {
     this.authToken = null;
+    this.emitStatus();
+  }
+
+  async resetForAccountDeletion(): Promise<void> {
+    if (!this.initialized) {
+      await this.init();
+    }
+    const previousOwnerId = this.ownerId;
+    this.ownerId = this.opts.randomUUID();
+    this.detachInflight();
+
+    this.authToken = null;
+    this.consecutiveFailures = 0;
+    this.batchLimitOverride = null;
+    this.lastError = null;
+    this.lastStatus = null;
+    this.lastSyncAt = null;
+    this.lastSyncedCount = 0;
+    this.lastPulledCount = 0;
+    this.backfilled = false;
+    this.lastServerSeq = 0;
+    this.ownerReadFailed = false;
+
+    await this.queue.clear({ throwOnError: true });
+
+    await Promise.all([
+      this.opts.storage.removeItem(this.lastServerSeqKeyFor(previousOwnerId)),
+      this.opts.storage.removeItem(LAST_SERVER_SEQ_KEY),
+      this.opts.storage.removeItem(BACKFILLED_KEY),
+      this.opts.storage.setItem(OWNER_ID_KEY, this.ownerId),
+    ]);
+
     this.emitStatus();
   }
 

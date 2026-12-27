@@ -303,4 +303,171 @@ describe("createFoodLogRuntime", () => {
     assert.equal(emptyPersisted.length, 1);
     assert.equal(emptyPersisted[0]?.showAllHours, true);
   });
+
+  it("resetStateWithoutSync resets to initial state, persists it, updates widget, and never enqueues sync diffs", async () => {
+    const populated = engineLogManualWeight(
+      {
+        ...createInitialFoodLogState(),
+        targets: { kcal: 1850, protein: 160, fat: 55, carbs: 175 },
+        showAllHours: true,
+      },
+      { id: "w-populated", weightKg: 77.5, date: "2026-12-25" },
+    ).state;
+    const h = makeHarness(() => Promise.resolve(JSON.stringify(populated)));
+
+    await h.runtime.hydrate();
+    await h.runtime.waitForPersist();
+    assert.equal(h.getState().weightEntries.length, 1);
+    assert.equal(h.getState().targets.kcal, 1850);
+
+    const writesBefore = h.writes.length;
+    const widgetSyncsBefore = h.widgetSyncs.length;
+    const diffsBefore = h.diffs.length;
+
+    await h.runtime.resetStateWithoutSync();
+
+    const initial = createInitialFoodLogState();
+    assert.equal(h.isLoading(), false);
+    assert.deepEqual(h.getState(), initial);
+    assert.equal(h.writes.length, writesBefore + 1, "reset state must be persisted");
+    assert.deepEqual(JSON.parse(h.writes.at(-1)!), initial);
+    assert.equal(h.widgetSyncs.length, widgetSyncsBefore + 1, "widget must be updated with initial state");
+    assert.deepEqual(h.widgetSyncs.at(-1), initial);
+    assert.equal(h.diffs.length, diffsBefore, "resetStateWithoutSync must not enqueue outbound sync diffs");
+  });
+
+  it("resetStateWithoutSync discards pending pre-hydration mutations and ignores late hydration results", async () => {
+    const deferredRead = createDeferred<string | null>();
+    const h = makeHarness(() => deferredRead.promise);
+
+    h.runtime.commit((prev) => engineLogManualWeight(prev, { id: "pre-w", weightKg: 80, date: "2026-12-26" }).state);
+    await h.runtime.resetStateWithoutSync();
+
+    // Late hydration resolves with stale persisted data after account deletion reset.
+    const stalePersisted = engineLogManualWeight(createInitialFoodLogState(), {
+      id: "stale-w",
+      weightKg: 85,
+      date: "2026-12-20",
+    }).state;
+    deferredRead.resolve(JSON.stringify(stalePersisted));
+    await h.runtime.hydrate();
+    await h.runtime.waitForPersist();
+
+    assert.deepEqual(h.getState(), createInitialFoodLogState());
+    assert.equal(h.diffs.length, 0);
+  });
+
+  it("resetStateWithoutSync calls wipeState when provided and propagates storage errors without reporting fake success", async () => {
+    let state = engineLogManualWeight(createInitialFoodLogState(), {
+      id: "w-keep-on-fail",
+      weightKg: 79.1,
+      date: "2026-12-26",
+    }).state;
+    const widgetSyncs: FoodLogState[] = [];
+    let wipeCalls = 0;
+    let shouldFailWipe = true;
+
+    const runtime = createFoodLogRuntime<FoodLogState, never>({
+      readRaw: async () => null,
+      writeRaw: async () => {
+        throw new Error("writeRaw must not be called when wipeState is provided");
+      },
+      parsePersistedState: () => null,
+      loadState: async () => ({ status: "ok", state }),
+      persistState: async () => {},
+      wipeState: async () => {
+        wipeCalls += 1;
+        if (shouldFailWipe) {
+          throw new Error("Simulated SQLite wipe failure");
+        }
+      },
+      createInitialState: createInitialFoodLogState,
+      applyServerSyncRecords: (prev) => ({ state: prev, appliedCount: 0 }),
+      syncWidget: (s) => widgetSyncs.push(s),
+      enqueueStateDiff: () => {},
+      getState: () => state,
+      setState: (next) => {
+        state = next;
+      },
+    });
+
+    await runtime.hydrate();
+    const widgetSyncsBefore = widgetSyncs.length;
+
+    await assert.rejects(() => runtime.resetStateWithoutSync(), /SQLite wipe failure/);
+    assert.equal(wipeCalls, 1);
+    assert.equal(state.weightEntries.length, 1, "in-memory state must not report fake reset on wipe failure");
+    assert.equal(widgetSyncs.length, widgetSyncsBefore, "widget must not be reset when wipe fails");
+
+    shouldFailWipe = false;
+    await runtime.resetStateWithoutSync();
+    assert.equal(wipeCalls, 2);
+    assert.deepEqual(state, createInitialFoodLogState());
+    assert.equal(widgetSyncs.length, widgetSyncsBefore + 1);
+  });
+
+  it("resetStateWithoutSync propagates writeRaw errors when wipeState is absent", async () => {
+    const populated = engineLogManualWeight(createInitialFoodLogState(), {
+      id: "w-raw-fail",
+      weightKg: 80.2,
+      date: "2026-12-26",
+    }).state;
+    let failWrite = false;
+    const h = makeHarness(
+      () => Promise.resolve(JSON.stringify(populated)),
+      async () => {
+        if (failWrite) throw new Error("Simulated AsyncStorage write failure");
+      },
+    );
+
+    await h.runtime.hydrate();
+    failWrite = true;
+    await assert.rejects(() => h.runtime.resetStateWithoutSync(), /AsyncStorage write failure/);
+    assert.equal(h.getState().weightEntries.length, 1);
+  });
+
+  it("ignores concurrent commits during resetStateWithoutSync so deleted data cannot be re-persisted", async () => {
+    const populated = engineLogManualWeight(createInitialFoodLogState(), {
+      id: "w-old",
+      weightKg: 82,
+      date: "2026-12-25",
+    }).state;
+    const deferredWipe = createDeferred<void>();
+    const persistedPayloads: FoodLogState[] = [];
+    let state = createInitialFoodLogState();
+
+    const runtime = createFoodLogRuntime<FoodLogState, never>({
+      readRaw: async () => JSON.stringify(populated),
+      writeRaw: async (payload) => {
+        persistedPayloads.push(JSON.parse(payload) as FoodLogState);
+      },
+      parsePersistedState: (raw) => raw as FoodLogState,
+      wipeState: async () => {
+        await deferredWipe.promise;
+        persistedPayloads.length = 0;
+      },
+      createInitialState: createInitialFoodLogState,
+      applyServerSyncRecords: (prev) => ({ state: prev, appliedCount: 0 }),
+      syncWidget: () => {},
+      enqueueStateDiff: () => {},
+      getState: () => state,
+      setState: (next) => {
+        state = next;
+      },
+    });
+
+    await runtime.hydrate();
+    assert.equal(state.weightEntries.length, 1);
+
+    const resetPromise = runtime.resetStateWithoutSync();
+    // Simulate a background Health Connect commit arriving while the disk wipe is in flight.
+    runtime.commit((prev) => engineLogManualWeight(prev, { id: "w-hc", weightKg: 81.5, date: "2026-12-26" }).state);
+
+    deferredWipe.resolve();
+    await resetPromise;
+    await runtime.waitForPersist();
+
+    assert.equal(state.weightEntries.length, 0);
+    assert.equal(persistedPayloads.length, 0, "concurrent commit must not re-persist old state after wipe");
+  });
 });

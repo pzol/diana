@@ -5,8 +5,10 @@ import {
   applySyncPush,
   closeSyncDbForTests,
   createSyncDbClient,
+  DeletedOwnerError,
   ensureSyncSchema,
   getSyncStatus,
+  hashOwnerId,
   pullSyncRecords,
   verifySyncAuth,
 } from "./syncDb";
@@ -656,14 +658,14 @@ describe("syncDb", () => {
     // Warm ensureSyncSchema cache for the proxy wrapper before counting.
     await ensureSyncSchema(spiedClient);
 
-    // 1. 100-record batch: 1 read batch (sync_meta + 1 prefetch chunk) + 1 write batch (100 upserts + sync_meta + sync_devices)
+    // 1. 100-record batch: 1 read batch (deleted_owners + sync_meta + 1 prefetch chunk) + 1 write batch (100 upserts + sync_meta + sync_devices)
     const pushRes = await applySyncPush(spiedClient, makePushRequest("owner-batch", makeRecords(100, "food")));
     expect(pushRes.applied).toBe(100);
     expect(pushRes.ignoredStale).toBe(0);
     expect(pushRes.serverSeq).toBe(100);
     expect(txExecuteCalls).toBe(0);
     expect(txBatchCalls).toBe(2);
-    expect(batchSizes).toEqual([2, 102]);
+    expect(batchSizes).toEqual([3, 102]);
 
     // 2. 250-record batch spans 2 prefetch chunks (200 + 50), still 2 round-trips.
     //    The 100 already-stored records are re-pushed with an older timestamp at positions 150-249, so they
@@ -677,9 +679,9 @@ describe("syncDb", () => {
     expect(multiRes.serverSeq).toBe(250);
     expect(txExecuteCalls).toBe(0);
     expect(txBatchCalls).toBe(2);
-    expect(batchSizes).toEqual([3, 152]);
+    expect(batchSizes).toEqual([4, 152]);
 
-    // 3. Empty batch: read batch holds only the sync_meta SELECT (prefetch skipped) + write batch (sync_devices only)
+    // 3. Empty batch: read batch holds deleted_owners + sync_meta SELECTs (prefetch skipped) + write batch (sync_devices only)
     resetCounters();
     const emptyRes = await applySyncPush(spiedClient, makePushRequest("owner-batch", []));
     expect(emptyRes.applied).toBe(0);
@@ -687,7 +689,45 @@ describe("syncDb", () => {
     expect(txExecuteCalls).toBe(0);
     expect(txBatchCalls).toBe(2);
     const [readBatchSize, writeBatchSize] = batchSizes;
-    expect(readBatchSize).toBe(1);
+    expect(readBatchSize).toBe(2);
     expect(writeBatchSize).toBe(1);
+  });
+
+  it("throws DeletedOwnerError and leaves sync_records empty when ownerId is tombstoned in deleted_owners", async () => {
+    await ensureSyncSchema(client);
+    await client.execute({
+      sql: `INSERT INTO deleted_owners (owner_id_hash, deleted_at) VALUES (?, ?)`,
+      args: [hashOwnerId("owner-tombstoned"), "2026-12-27T10:00:00.000Z"],
+    });
+
+    await expect(
+      applySyncPush(
+        client,
+        makePushRequest("owner-tombstoned", [
+          {
+            mutationId: "mut-del-1",
+            ownerId: "owner-tombstoned",
+            entityType: "food_entry",
+            recordId: "food-1",
+            op: "upsert",
+            updatedAt: "2026-12-27T10:05:00.000Z",
+            dateKey: "2026-12-27",
+            payload: { name: "Owsianka", kcal: 350 },
+          },
+        ]),
+      ),
+    ).rejects.toThrow(DeletedOwnerError);
+
+    const records = await client.execute({
+      sql: `SELECT * FROM sync_records WHERE owner_id = ?`,
+      args: ["owner-tombstoned"],
+    });
+    expect(records.rows).toHaveLength(0);
+
+    const devices = await client.execute({
+      sql: `SELECT * FROM sync_devices WHERE owner_id = ?`,
+      args: ["owner-tombstoned"],
+    });
+    expect(devices.rows).toHaveLength(0);
   });
 });
