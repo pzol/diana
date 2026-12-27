@@ -1,7 +1,7 @@
 ---
 id: 0114-mobile-individual-food-extended-nutrients
 title: Show extended nutrients (fiber, sugars, sat. fat, salt) on individual food views
-status: spec
+status: built
 created: 2026-12-27
 updated: 2026-12-27
 owner: pzol
@@ -39,7 +39,7 @@ Display the four tracked extended nutrients (`fiber`, `sugars`, `saturatedFat`, 
   │ 40 kcal                              P 0g   F 0g   C 11g │
   │ 12 g                                                     │
   │ ──────────────────────────────────────────────────────── │
-  │ Fiber 10.2g · Sugars 0g · Sat. fat 0g · Salt 0.01g       │
+  │ Fiber 11g · Sugars 0g · Sat. fat 0g · Salt 0.01g         │
   └──────────────────────────────────────────────────────────┘
   ```
 - For normal food entries, scale the entry's extended nutrients by `ratio = nextTotalGrams / entry.totalGrams` via `scaleExtendedNutrients`.
@@ -59,12 +59,11 @@ Display the four tracked extended nutrients (`fiber`, `sugars`, `saturatedFat`, 
 
 - Food: Psyllium Husk Powder (`per100g`: `kcal: 333`, `protein: 0`, `fat: 0`, `carbs: 89`, `fiber: 85`, `sugars: 0`, `saturatedFat: 0`, `salt: 0.05`).
 - Logged at `12 g` (`factor = 0.12`):
-  - `fiber = roundMacro(85 * 0.12) = 10.2g`
-  - `sugars = roundMacro(0 * 0.12) = 0g`
-  - `saturatedFat = roundMacro(0 * 0.12) = 0g`
-  - `salt = roundSalt(0.05 * 0.12) = 0.01g`
+  - Scaled values: `fiber = roundMacro(85 * 0.12) = 10.2`, `sugars = 0`, `saturatedFat = 0`, `salt = roundSalt(0.05 * 0.12) = 0.01`
+  - Formatted summary (via `formatGrams` / `ceilMacro` and `roundSalt`): `Fiber 11g · Sugars 0g · Sat. fat 0g · Salt 0.01g`
 - User changes amount to `24 g` (`ratio = 2.0`):
-  - Live preview updates to `Fiber 20.4g · Sugars 0g · Sat. fat 0g · Salt 0.02g`.
+  - Scaled values: `fiber = 20.4`, `salt = 0.02`
+  - Formatted summary: `Fiber 21g · Sugars 0g · Sat. fat 0g · Salt 0.02g`
 
 ### What it costs
 
@@ -72,12 +71,25 @@ Display the four tracked extended nutrients (`fiber`, `sugars`, `saturatedFat`, 
 
 ## Requirements
 
-_To be written in Stage 2 (`build`)._
+- Extended nutrients (`fiber`, `sugars`, `saturatedFat`, `salt`) are displayed in the consistent order `Fiber`, `Sugars`, `Sat. fat`, `Salt` using `formatGrams` for gram fields and `roundSalt` for salt.
+- Unknown (`undefined`) extended nutrients are omitted; if all four are `undefined`, no extra nutrient row is rendered.
+- `EntryEditSheet` shows live-scaled extended nutrients inside its top summary card whenever the entry (or, as a fallback for un-backfilled entries, the matching food in `customFoods`, `recents`, or `POLISH_FOOD_STAPLES`) has at least one extended nutrient, updating live as amount or serving changes; `quick-add` entries display any stored extended nutrients without ratio scaling.
+- `AddFoodSheet` shows live-scaled extended nutrients for the selected portion inside its portion-picker summary card and includes any known per-100g extended nutrients in the `Per 100g` metadata below it.
+- `BarcodeScannerSheet` shows live-scaled extended nutrients for the scanned product's selected portion below the `P / F / C` summary line when valid and present.
 
 ## Implementation plan
 
-_To be written in Stage 2 (`build`)._
+- [x] **Slice 1 — Pure extended-nutrient preview & formatting helpers + unit tests**
+  - `Files`: `apps/mobile/src/features/shared/extendedNutrientsHelpers.ts`, `apps/mobile/src/features/shared/extendedNutrientsHelpers.test.ts`, `apps/mobile/src/features/shared/mealFormHelpers.ts`
+  - `Interfaces`: `formatExtendedNutrientsSummary(nutrients)`, `resolveEntryExtendedNutrients(entry, nextTotalGrams, recents?, customFoods?)` imported directly from `@/features/shared/extendedNutrientsHelpers`.
+- [x] **Slice 2 — Display extended nutrients in `EntryEditSheet`, `AddFoodSheet`, and `BarcodeScannerSheet`**
+  - `Files`: `apps/mobile/src/features/timeline/EntryEditSheet.tsx`, `apps/mobile/src/features/entry/AddFoodSheet.tsx`, `apps/mobile/src/features/entry/BarcodeScannerSheet.tsx`
+  - `Interfaces`: `EntryEditSheet` summary card extended-nutrient divider/row, `AddFoodSheet` portion-picker extended-nutrient portion + per-100g lines, `BarcodeScannerSheet` scanned-product extended-nutrient line.
 
 ## Shipped
 
-_To be filled in Stage 4 (`built`)._
+- Added pure extended-nutrient formatting and entry preview resolution helpers (`formatExtendedNutrientsSummary`, `resolveEntryExtendedNutrients`) in `apps/mobile/src/features/shared/extendedNutrientsHelpers.ts` with 12 unit tests in `extendedNutrientsHelpers.test.ts`, including live ratio scaling, unscaled `quick-add` handling, `totalGrams <= 0` guard, and `customFoods` → `recents` → `POLISH_FOOD_STAPLES` fallback skipping stale entries without extended nutrient data.
+- Added a live-scaled extended-nutrients divider row (`Fiber`, `Sugars`, `Sat. fat`, `Salt`) to the top summary card in `apps/mobile/src/features/timeline/EntryEditSheet.tsx`, omitting unknown (`undefined`) nutrients.
+- Added live-scaled portion extended nutrients and per-100g extended nutrients to the food detail summary card in `apps/mobile/src/features/entry/AddFoodSheet.tsx`.
+- Added live-scaled extended nutrients below the macro summary line on scanned products in `apps/mobile/src/features/entry/BarcodeScannerSheet.tsx`.
+- Removed the duplicate formatter from `apps/mobile/src/features/shared/mealFormHelpers.ts` and updated `AddFoodSheet.tsx` and `NutritionLabelScannerSheet.tsx` to import directly from `extendedNutrientsHelpers.ts`.

@@ -16,6 +16,10 @@ import {
 } from "@diana/contracts";
 import { track } from "@/features/analytics";
 import {
+  formatExtendedNutrientsSummary,
+  resolveEntryExtendedNutrients,
+} from "@/features/shared/extendedNutrientsHelpers";
+import {
   buildServingOptions,
   DAYTIME_HOURS,
   formatServingChipLabel,
@@ -30,10 +34,18 @@ const useSt = themedStyles((c) => ({
     gap: space.lg,
   },
   summaryCard: {
+    gap: space.sm,
+  },
+  summaryRow: {
     flexDirection: "row",
     alignItems: "center",
     justifyContent: "space-between",
     gap: space.md,
+  },
+  extendedRow: {
+    borderTopWidth: 1,
+    borderTopColor: c.border,
+    paddingTop: space.sm,
   },
   macroBadges: {
     flexDirection: "row",
@@ -142,7 +154,6 @@ function EntryEditSheetContent({
     : roundMacro(entry.protein * ratio);
   const previewF = isQuickAdd ? roundMacro(Number(fatText.replace(",", ".")) || 0) : roundMacro(entry.fat * ratio);
   const previewC = isQuickAdd ? roundMacro(Number(carbsText.replace(",", ".")) || 0) : roundMacro(entry.carbs * ratio);
-
   const scaledFiber = !isQuickAdd && entry.fiber !== undefined ? roundMacro(entry.fiber * ratio) : entry.fiber;
   const displayedFiberText = fiberTouched ? fiberText : scaledFiber !== undefined ? String(scaledFiber) : "";
   const trimmedFiberText = fiberText.trim().replace(",", ".");
@@ -157,6 +168,11 @@ function EntryEditSheetContent({
       ? validEditedFiber
       : undefined
     : scaledFiber;
+
+  const resolvedExtended = resolveEntryExtendedNutrients(entry, nextTotalGrams, recents, customFoods);
+  const previewExtendedSummary = formatExtendedNutrientsSummary(
+    fiberTouched ? { ...resolvedExtended, fiber: previewFiber } : resolvedExtended,
+  );
 
   const isGramUnit = isGramServing(activeServing);
   const presets = isGramUnit ? [50, 100, 150, 200, 250] : [0.5, 1, 1.5, 2, 3];
@@ -215,22 +231,31 @@ function EntryEditSheetContent({
     >
       <ScrollView contentContainerStyle={st.content}>
         <Card tone="muted" style={st.summaryCard}>
-          <View style={{ gap: 4 }}>
-            <Text variant="metric" tabular>
-              {formatKcal(previewKcal)} kcal
-            </Text>
-            {!isQuickAdd ? (
-              <Text variant="small" color="textMuted" tabular>
-                {formatAmountLabel(parsedAmount, activeServing.label, nextTotalGrams)}
+          <View style={st.summaryRow}>
+            <View style={{ gap: 4 }}>
+              <Text variant="metric" tabular>
+                {formatKcal(previewKcal)} kcal
               </Text>
-            ) : null}
+              {!isQuickAdd ? (
+                <Text variant="small" color="textMuted" tabular>
+                  {formatAmountLabel(parsedAmount, activeServing.label, nextTotalGrams)}
+                </Text>
+              ) : null}
+            </View>
+            <View style={st.macroBadges}>
+              <Badge label={`P ${formatGrams(previewP)}g`} tone="protein" />
+              <Badge label={`F ${formatGrams(previewF)}g`} tone="fat" />
+              <Badge label={`C ${formatGrams(previewC)}g`} tone="carbs" />
+              {previewFiber !== undefined ? <Badge label={`Fi ${formatGrams(previewFiber)}g`} tone="fiber" /> : null}
+            </View>
           </View>
-          <View style={st.macroBadges}>
-            <Badge label={`P ${formatGrams(previewP)}g`} tone="protein" />
-            <Badge label={`F ${formatGrams(previewF)}g`} tone="fat" />
-            <Badge label={`C ${formatGrams(previewC)}g`} tone="carbs" />
-            {previewFiber !== undefined ? <Badge label={`Fi ${formatGrams(previewFiber)}g`} tone="fiber" /> : null}
-          </View>
+          {previewExtendedSummary !== null ? (
+            <View style={st.extendedRow}>
+              <Text variant="caption" color="textMuted" tabular>
+                {previewExtendedSummary}
+              </Text>
+            </View>
+          ) : null}
         </Card>
 
         {isQuickAdd ? (

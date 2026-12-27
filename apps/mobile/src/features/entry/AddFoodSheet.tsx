@@ -31,12 +31,8 @@ import {
   type RemoteSourceStatus,
 } from "@diana/contracts";
 import { track } from "@/features/analytics";
-import {
-  DAYTIME_HOURS,
-  formatExtendedNutrientsSummary,
-  formatServingChipLabel,
-  sourceBadgeLabel,
-} from "@/features/shared/mealFormHelpers";
+import { formatExtendedNutrientsSummary } from "@/features/shared/extendedNutrientsHelpers";
+import { DAYTIME_HOURS, formatServingChipLabel, sourceBadgeLabel } from "@/features/shared/mealFormHelpers";
 import {
   fetchAndCacheAiCredits,
   getCachedAiCredits,
@@ -1040,6 +1036,8 @@ function AddFoodSheetContent({ date, initialHour, initialOpenScanner }: AddFoodS
     const amount = Math.max(0.1, Number(amountText.replace(",", ".")) || food.defaultAmount);
     const totalGrams = computeTotalGrams(serving.grams, amount);
     const nutrition = computeEntryNutrition(food.per100g, totalGrams);
+    const portionExtendedSummary = formatExtendedNutrientsSummary(nutrition);
+    const per100gExtendedSummary = formatExtendedNutrientsSummary(food.per100g);
     const presets = serving.id === "g" ? [50, 100, 150, 200, 250] : [0.5, 1, 1.5, 2, 3];
 
     return (
@@ -1077,9 +1075,15 @@ function AddFoodSheetContent({ date, initialHour, initialOpenScanner }: AddFoodS
               <Badge label={`Fat ${formatGrams(nutrition.fat)}g`} tone="fat" />
               <Badge label={`Carbs ${formatGrams(nutrition.carbs)}g`} tone="carbs" />
             </View>
+            {portionExtendedSummary !== null ? (
+              <Text variant="small" color="textBody" tabular>
+                {portionExtendedSummary}
+              </Text>
+            ) : null}
             <Text variant="caption" color="textMuted" tabular>
               Per 100g: {formatKcal(food.per100g.kcal)} kcal · P {formatGrams(food.per100g.protein)}g · F{" "}
               {formatGrams(food.per100g.fat)}g · C {formatGrams(food.per100g.carbs)}g
+              {per100gExtendedSummary !== null ? ` · ${per100gExtendedSummary}` : ""}
             </Text>
           </Card>
 
