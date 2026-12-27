@@ -28,3 +28,4 @@
 0211-api-and-mobile-curated-food-sql-overlay	Curated Diana food SQL overlay on top of Open Food Facts	[api, mobile, contracts, food-database, sqlite, turso, search, polish]	0211-api-and-mobile-curated-food-sql-overlay.md
 0212-api-and-mobile-settings-ai-credits	AI Credits item and 7-day usage subscreen in Settings	[api, mobile, contracts, settings, account, ai, credits]	0212-api-and-mobile-settings-ai-credits.md
 0213-api-and-mobile-us-online-food-database	Rename Food Database menu and add opt-in Open Food Facts US online search	[api, mobile, contracts, food-database, openfoodfacts, us, search, barcode, settings, sync]	0213-api-and-mobile-us-online-food-database.md
+0214-api-diagnostics-unrecognised-barcodes	Collect and display unrecognised barcodes on the internal diagnostics dashboard	[api, contracts, diagnostics, barcode, food-database, sqlite]	0214-api-diagnostics-unrecognised-barcodes.md

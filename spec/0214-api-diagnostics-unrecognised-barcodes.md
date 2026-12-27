@@ -1,0 +1,81 @@
+---
+id: 0214-api-diagnostics-unrecognised-barcodes
+title: Collect and display unrecognised barcodes on the internal diagnostics dashboard
+status: spec
+created: 2026-12-27
+updated: 2026-12-27
+owner: pzol
+tags: [api, contracts, diagnostics, barcode, food-database, sqlite]
+---
+
+# Collect and display unrecognised barcodes on the internal diagnostics dashboard
+
+ADRs: [ADR-0001](./ADR-0001-monorepo-and-local-first-data.md), [ADR-0002](./ADR-0002-polish-food-database.md)
+Related specs: [0205-api-and-mobile-analytics-and-diagnostics.md](./0205-api-and-mobile-analytics-and-diagnostics.md), [0207-api-diagnostics-recent-active-users.md](./0207-api-diagnostics-recent-active-users.md), [0211-api-and-mobile-curated-food-sql-overlay.md](./0211-api-and-mobile-curated-food-sql-overlay.md)
+
+## Brief
+
+### Why
+
+- **Missed barcode scans are currently invisible to the operator.** When `GET /api/foods/barcode/[code]` finds no match across Diana's curated overlay, local Open Food Facts SQLite catalog, and remote Open Food Facts, it returns `{ item: null, remoteStatus: "ok" }` and discards the barcode — so the operator has no visibility into how many barcodes go unrecognised or which products are missing.
+- **Progressively expanding the curated food database requires a ranked backlog of missing barcodes.** Without counts and recency for unrecognised barcodes, the operator cannot prioritise adding the most frequently scanned missing products to `curated_foods`.
+
+### What
+
+- **Collect unrecognised barcodes server-side (`apps/api`):**
+  - Add an `unrecognised_barcodes` table in the shared diagnostics/sync SQLite/Turso database (`ensureDiagnosticsSchema`):
+    - `barcode TEXT PRIMARY KEY` (normalized digits-only code, 4–32 digits)
+    - `miss_count INTEGER NOT NULL`
+    - `first_seen_at TEXT NOT NULL` (ISO-8601 UTC)
+    - `last_seen_at TEXT NOT NULL` (ISO-8601 UTC)
+  - In `GET /api/foods/barcode/[code]` (not inside internal background helpers like nutrient backfill, so server jobs never pollute user scan counts):
+    - When `validated.item === null` and `validated.remoteStatus === "ok"` (a genuine miss — excluding `< 4`-digit codes where `remoteStatus === "skipped"` and upstream outages where `remoteStatus === "degraded"`), upsert into `unrecognised_barcodes` incrementing `miss_count` and updating `last_seen_at`.
+    - When `validated.item !== null` (the barcode is now recognised), delete any matching rows from `unrecognised_barcodes` using `getBarcodeLookupCandidates(cleanCode)` so EAN-13 / UPC-A leading-zero equivalents clear automatically.
+    - All recording/cleanup writes are best-effort and must never fail or reject a barcode lookup response.
+  - When building the diagnostics summary, exclude any barcode (including its `getBarcodeLookupCandidates` equivalents) that already exists as an active (`archived = 0`) entry in `curated_foods`, so newly added curated products disappear from the unrecognised table immediately without waiting for a rescan.
+  - Keep `unrecognised_barcodes` exempt from the 30-day diagnostics TTL prune so the backlog persists until products are added, bounded by a safety cap of 10,000 unique barcodes (evicting oldest `last_seen_at` if exceeded).
+
+- **Extend the diagnostics summary contract (`@diana/contracts`):**
+  - Add `DiagnosticsUnrecognisedBarcodeRowSchema` (`barcode`, `missCount`, `firstSeenAt`, `lastSeenAt`) and an `unrecognisedBarcodes` summary block to `DiagnosticsSummaryResponseSchema`:
+    - `uniqueCount`: total distinct unresolved unrecognised barcodes
+    - `totalMisses`: sum of `miss_count` across all unresolved barcodes
+    - `seenInWindowCount`: distinct unresolved barcodes with `last_seen_at` within the selected diagnostics window (`24h` / `30d` / `90d`)
+    - `items`: top 100 unresolved barcodes ordered by `miss_count DESC, last_seen_at DESC`
+  - Returned by `GET /api/diagnostics/summary` under the existing internal-only access guard (`isInternalOrAuthorizedRequest`, `Cache-Control: no-store`).
+
+- **Display on the internal `/diagnostics` dashboard (`apps/api`):**
+  - Add an **Unrecognised Barcodes** KPI card in the top KPI grid showing `uniqueCount` with subtitle `{totalMisses} misses · {seenInWindowCount} in {window}`.
+  - Add an **Unrecognised Barcodes** table section (showing top 100 unresolved barcodes ordered by most missed first):
+
+```text
+┌───────────────────────────┐
+│ Unrecognised Barcodes     │
+│ 42                        │
+│ 137 misses · 18 in 30d    │
+└───────────────────────────┘
+
+Unrecognised Barcodes (42 unique · 137 misses)
+Barcode          Misses   First Seen (UTC)      Last Seen (UTC)
+5900123456789        14   2026-12-10 08:14:22   2026-12-27 16:40:05
+5909876543210         9   2026-12-15 12:03:11   2026-12-26 19:21:44
+```
+
+  - Show a concise empty state (`No unrecognised barcodes recorded yet.`) when no unresolved unrecognised barcodes exist.
+
+### What it costs
+
+- **No mobile changes and no new dependencies.** Mobile already sends every locally unresolved barcode scan to `GET /api/foods/barcode/[code]`.
+- **Minimal storage and write overhead:** One small indexed table (`unrecognised_barcodes`, capped at 10,000 unique codes); writes occur only on genuine barcode misses (and cleanup deletes on hits), wrapped in best-effort error handling so barcode lookup latency and availability are unaffected.
+- **Privacy:** Barcodes are commercial product identifiers (EAN/UPC), not PII; no user, install, or session identifier is stored alongside them.
+
+## Requirements
+
+_To be filled in Stage 2 (`build`) after operator approval._
+
+## Implementation plan
+
+_To be filled in Stage 2 (`build`) after operator approval._
+
+## Shipped
+
+_To be filled in Stage 4 (`built`)._
