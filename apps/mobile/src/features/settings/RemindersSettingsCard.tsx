@@ -12,6 +12,7 @@ import {
   getNotificationPermissionStatus,
   openNotificationSystemSettings,
   requestNotificationPermission,
+  sendTestLocalReminder,
   type NotificationPermissionStatus,
 } from "@/lib/localReminders";
 import { reconcileRemindersNow } from "@/lib/reminderReconciler";
@@ -194,6 +195,8 @@ export function RemindersSettingsCard() {
     Platform.OS === "web" ? "unavailable" : "undetermined",
   );
   const [busy, setBusy] = useState(false);
+  const [testingNotification, setTestingNotification] = useState(false);
+  const [testFeedback, setTestFeedback] = useState<string | null>(null);
 
   useEffect(() => {
     let cancelled = false;
@@ -256,6 +259,27 @@ export function RemindersSettingsCard() {
     await commitPreferences((prev) => ({ ...prev, enabled: nextEnabled }));
   };
 
+  const handleSendTestNotification = async () => {
+    setTestingNotification(true);
+    setTestFeedback(null);
+    try {
+      const result = await sendTestLocalReminder();
+      const nextPerm = await getNotificationPermissionStatus();
+      setPermission(nextPerm);
+      if (result.ok) {
+        setTestFeedback("Test notification scheduled — it should arrive in ~2 seconds.");
+      } else if (result.reason === "denied") {
+        setTestFeedback("Notifications are disabled in system settings.");
+      } else if (result.reason === "unavailable") {
+        setTestFeedback("Test notifications are only available on iOS and Android devices.");
+      } else {
+        setTestFeedback("Could not schedule test notification. Please try again.");
+      }
+    } finally {
+      setTestingNotification(false);
+    }
+  };
+
   const manualHour1: Hour = preferences.mealNudge.manualHours[0] ?? 12;
   const manualHour2: Hour = preferences.mealNudge.manualHours[1] ?? 19;
   const badge = permissionBadge(permission);
@@ -288,6 +312,20 @@ export function RemindersSettingsCard() {
             icon="settings"
             onPress={() => void openNotificationSystemSettings()}
           />
+        ) : (
+          <Button
+            title="Send Test Notification"
+            variant="secondary"
+            icon="bell"
+            loading={testingNotification}
+            onPress={() => void handleSendTestNotification()}
+          />
+        )}
+
+        {testFeedback ? (
+          <Text variant="small" color="textMuted">
+            {testFeedback}
+          </Text>
         ) : null}
 
         <View style={st.divider} />

@@ -114,10 +114,20 @@ export const PlannedReminderSchema = z.object({
 });
 export type PlannedReminder = z.infer<typeof PlannedReminderSchema>;
 
+export type ReminderFoodEntry = Pick<FoodEntry, "date" | "hour" | "kcal" | "status"> &
+  Partial<Pick<FoodEntry, "name" | "mealId" | "mealLabel" | "loggedAt">>;
+
+export type LastLoggedMealSummary = {
+  title: string;
+  kcal: number;
+  date: DateKey;
+  hour: Hour;
+};
+
 export type PlanLocalRemindersInput = {
   now: Date;
   preferences: ReminderPreferences;
-  entries: ReadonlyArray<Pick<FoodEntry, "date" | "hour" | "kcal" | "status">>;
+  entries: ReadonlyArray<ReminderFoodEntry>;
   dayFlags: Readonly<Record<string, DayLogFlag | undefined>>;
   targetKcal: number;
   weightEntries: ReadonlyArray<Pick<WeightEntry, "date">>;
@@ -224,6 +234,117 @@ function normalizeManualHours(hours: readonly Hour[]): Hour[] {
     .slice(0, 2);
 }
 
+function truncateMealTitle(raw: string, maxLen = 40): string {
+  const trimmed = raw.trim().replace(/\s+/g, " ");
+  if (trimmed.length <= maxLen) return trimmed;
+  return `${trimmed.slice(0, maxLen - 1).trimEnd()}…`;
+}
+
+function summarizeMealGroup(group: ReadonlyArray<ReminderFoodEntry>): LastLoggedMealSummary | null {
+  const first = group[0];
+  if (!first) return null;
+
+  let totalKcal = 0;
+  let explicitLabel: string | undefined;
+  const itemNames: string[] = [];
+
+  for (const entry of group) {
+    totalKcal += Math.max(0, entry.kcal);
+    if (!explicitLabel && entry.mealLabel?.trim()) {
+      explicitLabel = entry.mealLabel.trim();
+    }
+    const name = entry.name?.trim();
+    if (name) {
+      itemNames.push(name);
+    }
+  }
+
+  let title: string | undefined = explicitLabel;
+  if (!title && itemNames.length > 0) {
+    const lead = itemNames[0]!;
+    title = itemNames.length > 1 ? `${lead} + ${itemNames.length - 1} more` : lead;
+  }
+  if (!title) return null;
+
+  return {
+    title: truncateMealTitle(title),
+    kcal: Math.round(totalKcal),
+    date: first.date,
+    hour: first.hour,
+  };
+}
+
+function findLatestMealInEntries(entries: ReadonlyArray<ReminderFoodEntry>): LastLoggedMealSummary | null {
+  if (entries.length === 0) return null;
+
+  const groups = new Map<
+    string,
+    {
+      date: DateKey;
+      hour: Hour;
+      latestLoggedAt: string;
+      entries: ReminderFoodEntry[];
+    }
+  >();
+
+  for (const entry of entries) {
+    const key = `${entry.date}|${String(entry.hour).padStart(2, "0")}|${entry.mealId ?? ""}`;
+    const existing = groups.get(key);
+    const loggedAt = entry.loggedAt ?? "";
+    if (existing) {
+      existing.entries.push(entry);
+      if (loggedAt > existing.latestLoggedAt) {
+        existing.latestLoggedAt = loggedAt;
+      }
+    } else {
+      groups.set(key, {
+        date: entry.date,
+        hour: entry.hour,
+        latestLoggedAt: loggedAt,
+        entries: [entry],
+      });
+    }
+  }
+
+  const ordered = [...groups.values()].sort((a, b) => {
+    if (a.date !== b.date) return a.date > b.date ? -1 : 1;
+    if (a.hour !== b.hour) return b.hour - a.hour;
+    if (a.latestLoggedAt !== b.latestLoggedAt) return a.latestLoggedAt > b.latestLoggedAt ? -1 : 1;
+    return 0;
+  });
+
+  for (const group of ordered) {
+    const summary = summarizeMealGroup(group.entries);
+    if (summary) return summary;
+  }
+  return null;
+}
+
+/**
+ * Finds the most recent eaten meal logged on or before `todayKey`, preferring meals
+ * logged within `[mealHour - 1, mealHour + 1]` and falling back to the most recent
+ * eaten meal overall when that hour window has no history yet.
+ */
+export function findLastLoggedMealForWindow(
+  entries: ReadonlyArray<ReminderFoodEntry>,
+  todayKey: DateKey,
+  mealHour: Hour,
+): LastLoggedMealSummary | null {
+  const windowMatches: ReminderFoodEntry[] = [];
+  const allPastEaten: ReminderFoodEntry[] = [];
+
+  for (const entry of entries) {
+    if (entry.status === "planned") continue;
+    if (entry.date > todayKey) continue;
+    allPastEaten.push(entry);
+    if (entry.hour >= mealHour - 1 && entry.hour <= mealHour + 1) {
+      windowMatches.push(entry);
+    }
+  }
+
+  return findLatestMealInEntries(windowMatches) ?? findLatestMealInEntries(allPastEaten);
+}
+
 export function planLocalReminders(input: PlanLocalRemindersInput): PlannedReminder[] {
   const { now, preferences, entries, dayFlags, targetKcal, weightEntries } = input;
   if (!preferences.enabled) return [];
@@ -317,11 +438,15 @@ export function planLocalReminders(input: PlanLocalRemindersInput): PlannedRemin
         if (hasEntryInWindow) continue;
 
         const label = mealWindowLabel(mealHour);
+        const lastMeal = findLastLoggedMealForWindow(entries, todayKey, mealHour);
+        const body = lastMeal
+          ? `Usual ${label} window — log "${lastMeal.title}" (${formatKcal(lastMeal.kcal)} kcal), quick-log, or repeat yesterday?`
+          : `Usual ${label} window — quick-log or repeat yesterday?`;
         maybePush(dateKey, mealHour, MEAL_NUDGE_OFFSET_MINUTES, {
           id: `${REMINDER_ID_PREFIX}meal-nudge.${dateKey}.${String(mealHour).padStart(2, "0")}`,
           kind: "meal-nudge",
           title: `Usual ${label} window`,
-          body: `Usual ${label} window — quick-log or repeat yesterday?`,
+          body,
           route: "/food-log",
         });
       }

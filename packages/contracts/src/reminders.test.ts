@@ -6,6 +6,7 @@ import {
   DEFAULT_REMINDER_PREFERENCES,
   REMINDER_ID_PREFIX,
   ReminderPreferencesSchema,
+  findLastLoggedMealForWindow,
   inferUsualMealHours,
   isMinuteInQuietHours,
   planLocalReminders,
@@ -340,6 +341,83 @@ describe("planLocalReminders", () => {
       weeklyCheckInCompletedThisWeek: true,
     });
     assert.equal(completed.length, 0);
+  });
+  it("includes the last logged meal for that window (or overall fallback) in meal nudge copy", () => {
+    const entries = [
+      {
+        date: "2026-12-25" as DateKey,
+        hour: 8 as Hour,
+        kcal: 320,
+        status: "eaten" as const,
+        mealId: "m-bfast",
+        mealLabel: "Owsianka ze skyrem",
+        name: "Płatki owsiane",
+        loggedAt: "2026-12-25T08:05:00.000Z",
+      },
+      {
+        date: "2026-12-25" as DateKey,
+        hour: 8 as Hour,
+        kcal: 200,
+        status: "eaten" as const,
+        mealId: "m-bfast",
+        mealLabel: "Owsianka ze skyrem",
+        name: "Skyr",
+        loggedAt: "2026-12-25T08:06:00.000Z",
+      },
+      {
+        date: "2026-12-26" as DateKey,
+        hour: 19 as Hour,
+        kcal: 640,
+        status: "eaten" as const,
+        name: "Kurczak z ryżem",
+        loggedAt: "2026-12-26T19:10:00.000Z",
+      },
+      {
+        date: "2026-12-27" as DateKey,
+        hour: 8 as Hour,
+        kcal: 400,
+        status: "planned" as const,
+        name: "Planned breakfast",
+        loggedAt: "2026-12-27T07:00:00.000Z",
+      },
+    ];
+
+    const breakfast = findLastLoggedMealForWindow(entries, TODAY, 8);
+    assert.deepEqual(breakfast, {
+      title: "Owsianka ze skyrem",
+      kcal: 520,
+      date: "2026-12-25",
+      hour: 8,
+    });
+
+    // Window with no prior meals falls back to the most recent eaten meal overall
+    const lunchFallback = findLastLoggedMealForWindow(entries, TODAY, 13);
+    assert.deepEqual(lunchFallback, {
+      title: "Kurczak z ryżem",
+      kcal: 640,
+      date: "2026-12-26",
+      hour: 19,
+    });
+
+    const prefs: ReminderPreferences = {
+      ...DEFAULT_REMINDER_PREFERENCES,
+      enabled: true,
+      weeklyCheckIn: { ...DEFAULT_REMINDER_PREFERENCES.weeklyCheckIn, enabled: false },
+      eveningCloseOut: { ...DEFAULT_REMINDER_PREFERENCES.eveningCloseOut, enabled: false },
+      morningWeighIn: { ...DEFAULT_REMINDER_PREFERENCES.morningWeighIn, enabled: false },
+      mealNudge: { enabled: true, mode: "manual", manualHours: [8] },
+    };
+    const planned = planLocalReminders({
+      now: new Date(2026, 11, 27, 7, 30, 0),
+      preferences: prefs,
+      entries,
+      dayFlags: {},
+      targetKcal: 2200,
+      weightEntries: [],
+      horizonDays: 1,
+    });
+    assert.equal(planned.length, 1);
+    assert.match(planned[0]!.body, /log "Owsianka ze skyrem" \(520 kcal\), quick-log, or repeat yesterday\?/);
   });
 });
 

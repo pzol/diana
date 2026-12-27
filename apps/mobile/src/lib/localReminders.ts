@@ -185,6 +185,53 @@ export function reconcileLocalReminders(planned: readonly PlannedReminder[]): Pr
   return reconcileChain;
 }
 
+export type TestReminderResult = { ok: true } | { ok: false; reason: "denied" | "unavailable" | "error" };
+
+const TEST_REMINDER_ID = "diana.test-reminder";
+
+export async function sendTestLocalReminder(): Promise<TestReminderResult> {
+  ensureNotificationHandler();
+  try {
+    let status = await getNotificationPermissionStatus();
+    if (status === "undetermined") {
+      status = await requestNotificationPermission();
+    }
+    if (status === "unavailable") {
+      return { ok: false, reason: "unavailable" };
+    }
+    if (status !== "granted") {
+      return { ok: false, reason: "denied" };
+    }
+
+    await ensureAndroidChannel();
+    await cancelScheduledNotificationAsync(TEST_REMINDER_ID).catch(() => {});
+
+    const triggerDate = new Date(Date.now() + 2000);
+    await scheduleNotificationAsync({
+      identifier: TEST_REMINDER_ID,
+      content: {
+        title: "Diana test notification",
+        body: "Local reminders are working on this device. Tap to open your Food Log.",
+        sound: "default",
+        data: {
+          dianaReminder: true,
+          kind: "test",
+          route: "/food-log",
+          triggerAtIso: triggerDate.toISOString(),
+        },
+      },
+      trigger: {
+        type: SchedulableTriggerInputTypes.DATE,
+        date: triggerDate,
+        ...(Platform.OS === "android" ? { channelId: REMINDERS_ANDROID_CHANNEL_ID } : {}),
+      },
+    });
+    return { ok: true };
+  } catch {
+    return { ok: false, reason: "error" };
+  }
+}
+
 export function subscribeReminderTap(onRoute: (route: ReminderRoute) => void): () => void {
   ensureNotificationHandler();
 

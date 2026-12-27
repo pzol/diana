@@ -17,6 +17,12 @@ export async function cancelAllManagedReminders(_options?: { throwOnError?: bool
 
 export async function reconcileLocalReminders(_planned: readonly PlannedReminder[]): Promise<void> {}
 
+export type TestReminderResult = { ok: true } | { ok: false; reason: "denied" | "unavailable" | "error" };
+
+export async function sendTestLocalReminder(): Promise<TestReminderResult> {
+  return { ok: false, reason: "unavailable" };
+}
+
 export function subscribeReminderTap(_onRoute: (route: ReminderRoute) => void): () => void {
   return () => {};
 }
