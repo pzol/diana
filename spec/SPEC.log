@@ -17,3 +17,4 @@
 0204-api-and-mobile-account-deletion	Account deletion API endpoint and in-app Delete Account flow in More	[api, mobile, contracts, auth, account, privacy, sync]	0204-api-and-mobile-account-deletion.md
 0205-api-and-mobile-analytics-and-diagnostics	Xenia-style mobile analytics & diagnostics stored on the local server API with Settings opt-out	[api, mobile, contracts, analytics, diagnostics, telemetry, privacy, settings, sqlite]	0205-api-and-mobile-analytics-and-diagnostics.md
 0206-api-and-mobile-ai-food-photo-recognition	AI food photo recognition via server Gemini gateway	[api, mobile, contracts, ai, gemini, camera, vision, food-log, credits, billing]	0206-api-and-mobile-ai-food-photo-recognition.md
+0207-api-diagnostics-recent-active-users	Show last 10 active users' emails on the internal diagnostics dashboard	[api, contracts, diagnostics, auth, privacy, sqlite]	0207-api-diagnostics-recent-active-users.md
