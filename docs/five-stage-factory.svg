@@ -1,6 +1,6 @@
-<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1280 760" width="1280" height="760" role="img" aria-labelledby="title desc">
-  <title id="title">Mandatory Five-Stage AI Delivery Factory</title>
-  <desc id="desc">Flowchart of the five-stage software delivery factory: 1. spec, 2. build, 3. review, 4. built (WRAPUP), and 5. release.</desc>
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1280 1138" width="1280" height="1138" role="img" aria-labelledby="title desc">
+  <title id="title">Mandatory Five-Stage AI Delivery Factory, OPTIMIZE, Catch-Up &amp; TOOL-OPTIMIZE</title>
+  <desc id="desc">Flowchart of the five-stage software delivery factory (spec, build, review, built/WRAPUP, release), the continuous OPTIMIZE loop, read-only catch-up recovery, and TOOL-OPTIMIZE agent latency audits.</desc>
 
   <defs>
     <pattern id="dotGrid" width="24" height="24" patternUnits="userSpaceOnUse">
@@ -11,9 +11,6 @@
       <feDropShadow dx="0" dy="4" stdDeviation="6" flood-color="#0F172A" flood-opacity="0.06" />
     </filter>
 
-    <marker id="arrowSlate" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
-      <path d="M 0 1 L 10 5 L 0 9 z" fill="#475569" />
-    </marker>
     <marker id="arrowIndigo" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
       <path d="M 0 1 L 10 5 L 0 9 z" fill="#4F46E5" />
     </marker>
@@ -25,6 +22,9 @@
     </marker>
     <marker id="arrowAmber" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
       <path d="M 0 1 L 10 5 L 0 9 z" fill="#D97706" />
+    </marker>
+    <marker id="arrowTeal" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6.5" markerHeight="6.5" orient="auto-start-reverse">
+      <path d="M 0 1 L 10 5 L 0 9 z" fill="#0D9488" />
     </marker>
 
     <style>
@@ -42,14 +42,16 @@
       .col-head { font-size: 11px; font-weight: 700; letter-spacing: 0.7px; fill: #64748B; }
       .strip { font-size: 11.5px; font-weight: 600; }
       .edge-label { font-size: 11px; font-weight: 700; }
+      .opt-step-title { font-size: 12px; font-weight: 800; fill: #0F172A; }
+      .opt-step-body { font-size: 11px; fill: #334155; }
       .footer { font-size: 11.5px; fill: #64748B; }
     </style>
   </defs>
 
   <!-- Canvas Background -->
-  <rect x="0" y="0" width="1280" height="760" rx="20" fill="#F8FAFC" />
-  <rect x="0" y="0" width="1280" height="760" rx="20" fill="url(#dotGrid)" />
-  <rect x="1" y="1" width="1278" height="758" rx="19" fill="none" stroke="#E2E8F0" stroke-width="2" />
+  <rect x="0" y="0" width="1280" height="1138" rx="20" fill="#F8FAFC" />
+  <rect x="0" y="0" width="1280" height="1138" rx="20" fill="url(#dotGrid)" />
+  <rect x="1" y="1" width="1278" height="1136" rx="19" fill="none" stroke="#E2E8F0" stroke-width="2" />
 
   <!-- Header -->
   <g transform="translate(44, 30)">
@@ -70,7 +72,7 @@
       <text x="268" y="22" class="sans pill-text" fill="#334155">human gate</text>
 
       <rect x="15" y="31" width="90" height="16" rx="8" fill="#F1F5F9" stroke="#CBD5E1" />
-      <text x="60" y="42.5" text-anchor="middle" class="mono" font-size="9.5" fill="#334155">factory-N-*</text>
+      <text x="60" y="42.5" text-anchor="middle" class="mono" font-size="9.5" fill="#334155">skill-name</text>
       <text x="114" y="42.5" class="sans pill-text" fill="#64748B">Global T3 skill available to all agents</text>
     </g>
   </g>
@@ -90,11 +92,9 @@
     <rect x="218" y="15" width="122" height="24" rx="12" fill="#FFFFFF" stroke="#C7D2FE" />
     <text x="279" y="30.5" text-anchor="middle" class="mono pill-text" fill="#4338CA">factory-1-spec</text>
 
-    <!-- Branch chip -->
     <rect x="16" y="66" width="124" height="20" rx="6" fill="#F1F5F9" />
     <text x="24" y="79.5" class="mono" font-size="10.5" fill="#475569">branch: main</text>
 
-    <!-- Bullets -->
     <g transform="translate(16, 104)">
       <circle cx="4" cy="-4" r="3" fill="#4F46E5" />
       <text x="16" y="0" class="sans bullet">Search specs &amp; ADRs (<tspan class="mono code">spec:find</tspan>)</text>
@@ -112,7 +112,6 @@
       <text x="16" y="96" class="sans bullet"><tspan class="bullet-bold">Commit spec on main</tspan> &amp; stop</text>
     </g>
 
-    <!-- Gate Footer Strip -->
     <rect x="14" y="214" width="328" height="26" rx="8" fill="#FEF3C7" stroke="#FDE68A" />
     <text x="178" y="231" text-anchor="middle" class="sans strip" fill="#92400E">Gate: Operator approves brief before Stage 2</text>
   </g>
@@ -137,11 +136,9 @@
     <rect x="212" y="15" width="128" height="24" rx="12" fill="#FFFFFF" stroke="#BAE6FD" />
     <text x="276" y="30.5" text-anchor="middle" class="mono pill-text" fill="#0369A1">factory-2-build</text>
 
-    <!-- Branch chip -->
     <rect x="16" y="66" width="218" height="20" rx="6" fill="#E0F2FE" />
     <text x="24" y="79.5" class="mono" font-size="10.5" fill="#0369A1">worktree: ../repo-NNNN (isolated)</text>
 
-    <!-- Bullets -->
     <g transform="translate(16, 104)">
       <circle cx="4" cy="-4" r="3" fill="#0284C7" />
       <text x="16" y="0" class="sans bullet">Create worktree (<tspan class="mono code">worktree:start</tspan>)</text>
@@ -159,7 +156,6 @@
       <text x="16" y="96" class="sans bullet">Run targeted tests &amp; tick plan boxes</text>
     </g>
 
-    <!-- Gate Footer Strip -->
     <rect x="14" y="214" width="328" height="26" rx="8" fill="#F0F9FF" stroke="#BAE6FD" />
     <text x="178" y="231" text-anchor="middle" class="sans strip" fill="#0369A1">Rule: Never implement a spec directly on main</text>
   </g>
@@ -184,11 +180,9 @@
     <rect x="206" y="15" width="134" height="24" rx="12" fill="#FFFFFF" stroke="#DDD6FE" />
     <text x="273" y="30.5" text-anchor="middle" class="mono pill-text" fill="#6D28D9">factory-3-review</text>
 
-    <!-- Branch chip -->
     <rect x="16" y="66" width="228" height="20" rx="6" fill="#EDE9FE" />
     <text x="24" y="79.5" class="mono" font-size="10.5" fill="#6D28D9">Claude Opus (medium) • read-only</text>
 
-    <!-- Bullets -->
     <g transform="translate(16, 104)">
       <circle cx="4" cy="-4" r="3" fill="#7C3AED" />
       <text x="16" y="0" class="sans bullet"><tspan class="bullet-bold">Regressions</tspan> — broken flows, missing tests</text>
@@ -206,12 +200,11 @@
       <text x="16" y="96" class="sans bullet"><tspan class="bullet-bold">Obsolete &amp; dead code</tspan> — unused exports</text>
     </g>
 
-    <!-- Gate Footer Strip -->
     <rect x="14" y="214" width="328" height="26" rx="8" fill="#F5F3FF" stroke="#DDD6FE" />
     <text x="178" y="231" text-anchor="middle" class="sans strip" fill="#6D28D9">Rule: Nothing merges unreviewed</text>
   </g>
 
-  <!-- ==================== CONNECTORS BETWEEN ROWS ==================== -->
+  <!-- ==================== CONNECTORS BETWEEN ROW 1 & ROW 2 ==================== -->
 
   <!-- Review Findings Loop (Stage 3 -> Fix -> Stage 2) -->
   <g>
@@ -247,27 +240,24 @@
     <rect x="422" y="15" width="126" height="24" rx="12" fill="#FFFFFF" stroke="#A7F3D0" />
     <text x="485" y="30.5" text-anchor="middle" class="mono pill-text" fill="#047857">factory-4-built</text>
 
-    <!-- Left Column -->
     <g transform="translate(18, 76)">
       <text x="0" y="0" class="sans col-head">LAND &amp; RECONCILE</text>
       <circle cx="4" cy="20" r="3" fill="#059669" />
-      <text x="16" y="24" class="sans bullet">Fill <tspan class="mono code">## Shipped</tspan> &amp; pass <tspan class="mono code">spec:gate</tspan></text>
+      <text x="16" y="24" class="sans bullet">Handle all open issues (ask if non-trivial)</text>
 
       <circle cx="4" cy="44" r="3" fill="#059669" />
-      <text x="16" y="48" class="sans bullet">Update <tspan class="mono code">CHANGELOG.md</tspan> (unpushed)</text>
+      <text x="16" y="48" class="sans bullet">Fill <tspan class="mono code">## Shipped</tspan> &amp; pass <tspan class="mono code">spec:gate</tspan></text>
 
       <circle cx="4" cy="68" r="3" fill="#059669" />
-      <text x="16" y="72" class="sans bullet"><tspan class="bullet-bold">Commit all open files</tspan> by name</text>
+      <text x="16" y="72" class="sans bullet">Update <tspan class="mono code">CHANGELOG.md</tspan> &amp; commit open files</text>
 
       <circle cx="4" cy="92" r="3" fill="#059669" />
       <text x="16" y="96" class="sans bullet"><tspan class="bullet-bold">Merge to main</tspan> &amp; resolve conflicts</text>
     </g>
 
-    <!-- Vertical divider -->
-    <line x1="286" y1="68" x2="286" y2="196" stroke="#E2E8F0" stroke-width="1" />
+    <line x1="292" y1="68" x2="292" y2="196" stroke="#E2E8F0" stroke-width="1" />
 
-    <!-- Right Column -->
-    <g transform="translate(304, 76)">
+    <g transform="translate(308, 76)">
       <text x="0" y="0" class="sans col-head">VERIFY &amp; CLEAN UP</text>
       <circle cx="4" cy="20" r="3" fill="#059669" />
       <text x="16" y="24" class="sans bullet">Run full <tspan class="mono code">typecheck</tspan> &amp; <tspan class="mono code">lint</tspan></text>
@@ -282,7 +272,6 @@
       <text x="16" y="96" class="sans bullet">Remove worktree (<tspan class="mono code">worktree:remove</tspan>)</text>
     </g>
 
-    <!-- Outcome Strip -->
     <rect x="14" y="210" width="536" height="26" rx="8" fill="#ECFDF5" stroke="#A7F3D0" />
     <text x="282" y="227" text-anchor="middle" class="sans strip" fill="#047857">Outcome: main is clean, tested &amp; ready for release (unpushed)</text>
   </g>
@@ -310,7 +299,6 @@
     <rect x="406" y="15" width="142" height="24" rx="12" fill="#FFFFFF" stroke="#FDE68A" />
     <text x="477" y="30.5" text-anchor="middle" class="mono pill-text" fill="#B45309">factory-5-release</text>
 
-    <!-- Left Column -->
     <g transform="translate(18, 76)">
       <text x="0" y="0" class="sans col-head">FINALIZE &amp; PUSH</text>
       <circle cx="4" cy="20" r="3" fill="#D97706" />
@@ -326,10 +314,8 @@
       <text x="16" y="96" class="sans bullet">Commit release &amp; <tspan class="bullet-bold">push main</tspan></text>
     </g>
 
-    <!-- Vertical divider -->
     <line x1="274" y1="68" x2="274" y2="196" stroke="#E2E8F0" stroke-width="1" />
 
-    <!-- Right Column -->
     <g transform="translate(292, 76)">
       <text x="0" y="0" class="sans col-head">SEQUENTIAL MOBILE BUILDS</text>
 
@@ -342,14 +328,159 @@
       <text x="10" y="98" class="mono" font-size="10.5" fill="#475569">npm run ios:testflight</text>
     </g>
 
-    <!-- Outcome Strip -->
     <rect x="14" y="210" width="536" height="26" rx="8" fill="#FFFBEB" stroke="#FDE68A" />
     <text x="282" y="227" text-anchor="middle" class="sans strip" fill="#92400E">Outcome: Pushed to origin • APK Taildropped to phone • TestFlight beta live</text>
   </g>
 
+  <!-- ==================== ROW 3: CONTINUOUS OPTIMIZE LOOP ==================== -->
+
+  <g transform="translate(44, 732)" filter="url(#cardShadow)">
+    <rect x="0" y="0" width="1192" height="174" rx="16" fill="#FFFFFF" stroke="#99F6E4" stroke-width="1.5" />
+    <path d="M 16 0 L 1176 0 Q 1192 0 1192 16 L 1192 48 L 0 48 L 0 16 Q 0 0 16 0 Z" fill="#F0FDFA" />
+    <line x1="0" y1="48" x2="1192" y2="48" stroke="#CCFBF1" stroke-width="1" />
+
+    <!-- Header -->
+    <rect x="16" y="10" width="28" height="28" rx="8" fill="#0D9488" />
+    <text x="30" y="29" text-anchor="middle" class="sans stage-num" font-size="16">∞</text>
+    <text x="54" y="30" class="sans stage-title">Continuous Cost &amp; Latency Loop</text>
+
+    <rect x="366" y="12" width="144" height="24" rx="12" fill="#FEF3C7" stroke="#FDE68A" />
+    <text x="438" y="27.5" text-anchor="middle" class="sans pill-text" fill="#92400E">Trigger: "OPTIMIZE"</text>
+
+    <rect x="520" y="12" width="84" height="24" rx="12" fill="#FFFFFF" stroke="#99F6E4" />
+    <text x="562" y="27.5" text-anchor="middle" class="mono pill-text" fill="#0F766E">optimize</text>
+
+    <rect x="932" y="12" width="244" height="24" rx="12" fill="#CCFBF1" stroke="#5EEAD4" />
+    <text x="1054" y="27.5" text-anchor="middle" class="sans pill-text" fill="#115E59">Stop: 2 empty rounds in a row</text>
+
+    <!-- 5 Mini-Steps -->
+    <!-- Step 1: x=16..226 (w=210) -->
+    <g transform="translate(16, 60)">
+      <rect x="0" y="0" width="212" height="78" rx="10" fill="#F8FAFC" stroke="#E2E8F0" />
+      <text x="12" y="20" class="sans opt-step-title">1. Audit &amp; Check Bills</text>
+      <text x="12" y="38" class="sans opt-step-body">DB trips, over-fetch, caches,</text>
+      <text x="12" y="53" class="sans opt-step-body">payloads, noisy logs, idle jobs.</text>
+      <text x="12" y="68" class="sans opt-step-body" fill="#0F766E" font-weight="600">Ask ASAP if bills unavailable.</text>
+    </g>
+
+    <line x1="228" y1="99" x2="249" y2="99" stroke="#0D9488" stroke-width="2" marker-end="url(#arrowTeal)" />
+
+    <!-- Step 2: x=253..465 (w=212) -->
+    <g transform="translate(253, 60)">
+      <rect x="0" y="0" width="212" height="78" rx="10" fill="#F8FAFC" stroke="#E2E8F0" />
+      <text x="12" y="20" class="sans opt-step-title">2. Red-Team Challenge</text>
+      <text x="12" y="38" class="sans opt-step-body">Separate agent tries to prove</text>
+      <text x="12" y="53" class="sans opt-step-body">every candidate idea wrong.</text>
+      <text x="12" y="68" class="sans opt-step-body" fill="#0F766E" font-weight="600">Only survivors get built.</text>
+    </g>
+
+    <line x1="465" y1="99" x2="486" y2="99" stroke="#0D9488" stroke-width="2" marker-end="url(#arrowTeal)" />
+
+    <!-- Step 3: x=490..702 (w=212) -->
+    <g transform="translate(490, 60)">
+      <rect x="0" y="0" width="212" height="78" rx="10" fill="#F8FAFC" stroke="#E2E8F0" />
+      <text x="12" y="20" class="sans opt-step-title">3. 1 Small PR Per Win</text>
+      <text x="12" y="38" class="sans opt-step-body">Own subagent per PR with</text>
+      <text x="12" y="53" class="sans opt-step-body">before &amp; after numbers.</text>
+      <text x="12" y="68" class="sans opt-step-body" fill="#0F766E" font-weight="600">Watch CI &amp; review comments.</text>
+    </g>
+
+    <line x1="702" y1="99" x2="723" y2="99" stroke="#0D9488" stroke-width="2" marker-end="url(#arrowTeal)" />
+
+    <!-- Step 4: x=727..939 (w=212) -->
+    <g transform="translate(727, 60)">
+      <rect x="0" y="0" width="212" height="78" rx="10" fill="#FFFBEB" stroke="#FDE68A" />
+      <text x="12" y="20" class="sans opt-step-title">4. Merge Policy</text>
+      <text x="12" y="38" class="sans opt-step-body">Auto-merge zero-downside wins.</text>
+      <text x="12" y="53" class="sans opt-step-body" fill="#92400E" font-weight="600">Wait for operator on: billing,</text>
+      <text x="12" y="68" class="sans opt-step-body" fill="#92400E" font-weight="600">auth, migrations &amp; data delete.</text>
+    </g>
+
+    <line x1="939" y1="99" x2="960" y2="99" stroke="#0D9488" stroke-width="2" marker-end="url(#arrowTeal)" />
+
+    <!-- Step 5: x=964..1176 (w=212) -->
+    <g transform="translate(964, 60)">
+      <rect x="0" y="0" width="212" height="78" rx="10" fill="#F0FDFA" stroke="#99F6E4" />
+      <text x="12" y="20" class="sans opt-step-title">5. Fresh-Eyes Loop</text>
+      <text x="12" y="38" class="sans opt-step-body">Ask fresh subagent: "how else</text>
+      <text x="12" y="53" class="sans opt-step-body">can we trim database trips?"</text>
+      <text x="12" y="68" class="sans opt-step-body" fill="#0F766E" font-weight="600">Feed new ideas back to Step 1.</text>
+    </g>
+
+    <!-- Loop-back dashed arrow from Step 5 to Step 1 -->
+    <path d="M 1070 138 L 1070 152 Q 1070 158 1062 158 L 130 158 Q 122 158 122 152 L 122 144"
+          fill="none" stroke="#0D9488" stroke-width="1.8" stroke-dasharray="5,4" marker-end="url(#arrowTeal)" />
+    <rect x="412" y="148" width="368" height="18" rx="9" fill="#F0FDFA" stroke="#99F6E4" />
+    <text x="596" y="160.5" text-anchor="middle" class="sans edge-label" fill="#0F766E">Repeat until 2 consecutive rounds find nothing worth shipping</text>
+  </g>
+
+  <!-- ==================== ROW 4: ON-DEMAND SKILLS (CATCH-UP + TOOL-OPTIMIZE) ==================== -->
+
+  <!-- Left Card: catch-up -->
+  <g transform="translate(44, 926)" filter="url(#cardShadow)">
+    <rect x="0" y="0" width="582" height="166" rx="16" fill="#FFFFFF" stroke="#CBD5E1" stroke-width="1.5" />
+    <path d="M 16 0 L 566 0 Q 582 0 582 16 L 582 46 L 0 46 L 0 16 Q 0 0 16 0 Z" fill="#F1F5F9" />
+    <line x1="0" y1="46" x2="582" y2="46" stroke="#E2E8F0" stroke-width="1" />
+
+    <rect x="16" y="9" width="28" height="28" rx="8" fill="#334155" />
+    <text x="30" y="28" text-anchor="middle" class="sans stage-num" font-size="14">?</text>
+    <text x="54" y="29" class="sans stage-title">Context Recovery</text>
+
+    <rect x="298" y="11" width="174" height="24" rx="12" fill="#FEF3C7" stroke="#FDE68A" />
+    <text x="385" y="26.5" text-anchor="middle" class="sans pill-text" fill="#92400E">Trigger: "catch me up"</text>
+
+    <rect x="482" y="11" width="84" height="24" rx="12" fill="#FFFFFF" stroke="#CBD5E1" />
+    <text x="524" y="26.5" text-anchor="middle" class="mono pill-text" fill="#334155">catch-up</text>
+
+    <g transform="translate(18, 68)">
+      <circle cx="4" cy="-4" r="3" fill="#334155" />
+      <text x="16" y="0" class="sans bullet"><tspan class="bullet-bold">Rebuild story</tspan> — thread history, branch commits, linked PRs &amp; specs</text>
+
+      <circle cx="4" cy="20" r="3" fill="#334155" />
+      <text x="16" y="24" class="sans bullet"><tspan class="bullet-bold">Check drift</tspan> — main commits, file overlap, conflicts &amp; newer threads</text>
+
+      <circle cx="4" cy="44" r="3" fill="#334155" />
+      <text x="16" y="48" class="sans bullet"><tspan class="bullet-bold">Verdict</tspan> — Still needed · Partly overtaken · No longer needed · Unclear</text>
+
+      <circle cx="4" cy="68" r="3" fill="#334155" />
+      <text x="16" y="72" class="sans bullet"><tspan class="bullet-bold">ELI5 + Next</tspan> — plain summary &amp; one clear action (<tspan class="mono code">read-only</tspan>)</text>
+    </g>
+  </g>
+
+  <!-- Right Card: tool-optimize -->
+  <g transform="translate(654, 926)" filter="url(#cardShadow)">
+    <rect x="0" y="0" width="582" height="166" rx="16" fill="#FFFFFF" stroke="#FECDD3" stroke-width="1.5" />
+    <path d="M 16 0 L 566 0 Q 582 0 582 16 L 582 46 L 0 46 L 0 16 Q 0 0 16 0 Z" fill="#FFF1F2" />
+    <line x1="0" y1="46" x2="582" y2="46" stroke="#FFE4E6" stroke-width="1" />
+
+    <rect x="16" y="9" width="28" height="28" rx="8" fill="#E11D48" />
+    <text x="30" y="28" text-anchor="middle" class="sans stage-num" font-size="13">⚡</text>
+    <text x="54" y="29" class="sans stage-title">Tool-Call Speedups</text>
+
+    <rect x="266" y="11" width="180" height="24" rx="12" fill="#FEF3C7" stroke="#FDE68A" />
+    <text x="356" y="26.5" text-anchor="middle" class="sans pill-text" fill="#92400E">Trigger: "TOOL-OPTIMIZE"</text>
+
+    <rect x="456" y="11" width="110" height="24" rx="12" fill="#FFFFFF" stroke="#FECDD3" />
+    <text x="511" y="26.5" text-anchor="middle" class="mono pill-text" fill="#BE123C">tool-optimize</text>
+
+    <g transform="translate(18, 68)">
+      <circle cx="4" cy="-4" r="3" fill="#E11D48" />
+      <text x="16" y="0" class="sans bullet"><tspan class="bullet-bold">Audit agent history</tspan> — quantify total time spent waiting on tool calls</text>
+
+      <circle cx="4" cy="20" r="3" fill="#E11D48" />
+      <text x="16" y="24" class="sans bullet"><tspan class="bullet-bold">Find ~10× wins</tspan> — caches, parallel/diff-scoped checks, fast local builds</text>
+
+      <circle cx="4" cy="44" r="3" fill="#E11D48" />
+      <text x="16" y="48" class="sans bullet"><tspan class="bullet-bold">Rank all wins</tspan> — by size of win &amp; risk (<tspan class="mono code">low</tspan>, <tspan class="mono code">medium</tspan>, <tspan class="mono code">high</tspan>)</text>
+
+      <circle cx="4" cy="68" r="3" fill="#E11D48" />
+      <text x="16" y="72" class="sans bullet"><tspan class="bullet-bold">Open 1 PR per win</tspan> — top of description labeled <tspan class="mono code">TOOL CALL WINS</tspan></text>
+    </g>
+  </g>
+
   <!-- Footer -->
-  <g transform="translate(44, 734)">
-    <text x="0" y="0" class="sans footer">Skills: <tspan class="mono" fill="#475569">~/.agents/skills/factory-{1-spec,2-build,3-review,4-built,5-release}</tspan></text>
-    <text x="1192" y="0" text-anchor="end" class="sans footer">Zero skipped stages • Isolated worktrees • Mandatory Opus review • Sequential native builds</text>
+  <g transform="translate(44, 1116)">
+    <text x="0" y="0" class="sans footer">Skills: <tspan class="mono" fill="#475569">~/.agents/skills/{factory-1..5, optimize, catch-up, tool-optimize}</tspan></text>
+    <text x="1192" y="0" text-anchor="end" class="sans footer">Zero skipped stages • Isolated worktrees • Mandatory Opus review • Sequential builds</text>
   </g>
 </svg>
