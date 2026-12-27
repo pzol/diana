@@ -1,5 +1,9 @@
 # Changelog
 
+## Build 42 — unpushed
+
+- Updated Dashboard **Calories & 7d EMA** to use the same `7D` / `30D` / `90D` range selector as **Macro Compliance** (with 90-day bar sizing and spaced date labels) and defaulted both Dashboard charts to `30D` / `30d`.
+
 ## Build 41 — 2026-12-27
 
 - Added in-app **Delete Account** in **More & Settings** with typed `DELETE` confirmation, crash-safe local device wipe, and `DELETE /api/auth/account` to permanently erase your bound account, sessions, MCP OAuth tokens, shared meals, and cloud-synced history (with deleted-owner tombstone protection).

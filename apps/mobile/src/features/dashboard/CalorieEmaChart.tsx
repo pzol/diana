@@ -13,7 +13,7 @@ import {
 } from "@diana/contracts";
 import { Card, Heading, Tappable, Text, themedStyles, useColors, radius, space } from "@/ui";
 
-type WindowDays = 7 | 14 | 30;
+type WindowDays = 7 | 30 | 90;
 
 const CHART_HEIGHT = 186;
 const PAD_TOP = 20;
@@ -87,6 +87,9 @@ function shortDayLabel(key: DateKey, windowDays: WindowDays): string {
   if (windowDays === 7) {
     return d.toLocaleDateString("en-GB", { weekday: "short" }).slice(0, 3);
   }
+  if (windowDays === 90) {
+    return d.toLocaleDateString("en-GB", { day: "numeric", month: "short" });
+  }
   return `${d.getDate()}`;
 }
 
@@ -108,7 +111,7 @@ export function CalorieEmaChart({
 }) {
   const st = useSt();
   const c = useColors();
-  const [windowDays, setWindowDays] = useState<WindowDays>(7);
+  const [windowDays, setWindowDays] = useState<WindowDays>(30);
   const [chartWidth, setChartWidth] = useState(320);
 
   const trend = useMemo(
@@ -133,7 +136,8 @@ export function CalorieEmaChart({
 
   const yFor = (val: number) => PAD_TOP + plotH - (Math.max(0, val) / maxVal) * plotH;
   const step = plotW / Math.max(1, trend.points.length);
-  const barWidth = Math.max(4, Math.min(26, step * 0.56));
+  const barWidth = Math.max(windowDays === 90 ? 1.5 : 4, Math.min(26, step * (windowDays === 90 ? 0.68 : 0.56)));
+  const barRadius = windowDays === 90 ? Math.min(2, barWidth / 2) : 4;
 
   let emaPath = "";
   trend.points.forEach((p, idx) => {
@@ -157,7 +161,7 @@ export function CalorieEmaChart({
         </View>
 
         <View style={st.windowRow}>
-          {([7, 14, 30] as const).map((days) => {
+          {([7, 30, 90] as const).map((days) => {
             const active = windowDays === days;
             return (
               <Tappable
@@ -249,16 +253,27 @@ export function CalorieEmaChart({
                     ? c.primary
                     : c.carbs;
 
+            const lastIdx = trend.points.length - 1;
             const showLabel =
               windowDays === 7 ||
               idx === 0 ||
-              idx === trend.points.length - 1 ||
-              idx % (windowDays === 14 ? 2 : 5) === 0;
+              idx === lastIdx ||
+              (windowDays === 30 ? idx % 5 === 0 : idx % 18 === 0 && lastIdx - idx >= 10);
+            const labelAnchor =
+              windowDays === 90 ? (idx === 0 ? "start" : idx === lastIdx ? "end" : "middle") : "middle";
 
             return (
               <G key={pt.dateKey}>
                 {pt.kcal > 0 ? (
-                  <Rect x={x} y={y} width={barWidth} height={Math.max(2, h)} rx={4} fill={fill} opacity={0.82} />
+                  <Rect
+                    x={x}
+                    y={y}
+                    width={barWidth}
+                    height={Math.max(2, h)}
+                    rx={barRadius}
+                    fill={fill}
+                    opacity={0.82}
+                  />
                 ) : (
                   <Rect x={x} y={PAD_TOP + plotH - 2} width={barWidth} height={2} rx={1} fill={c.borderStrong} />
                 )}
@@ -274,9 +289,9 @@ export function CalorieEmaChart({
                     x={cx}
                     y={CHART_HEIGHT - 6}
                     fontSize={10}
-                    fill={idx === trend.points.length - 1 ? c.primaryText : c.textMuted}
-                    fontWeight={idx === trend.points.length - 1 ? "700" : "500"}
-                    textAnchor="middle"
+                    fill={idx === lastIdx ? c.primaryText : c.textMuted}
+                    fontWeight={idx === lastIdx ? "700" : "500"}
+                    textAnchor={labelAnchor}
                   >
                     {shortDayLabel(pt.dateKey, windowDays)}
                   </SvgText>
@@ -296,7 +311,7 @@ export function CalorieEmaChart({
             />
           ) : null}
 
-          {windowDays <= 14
+          {windowDays === 7
             ? trend.points.map((pt, idx) => {
                 if (pt.emaKcal === null) return null;
                 const cx = PAD_LEFT + step * idx + step / 2;

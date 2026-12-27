@@ -356,7 +356,7 @@ export function WeeklyMacrosChart({
 }) {
   const st = useSt();
   const c = useColors();
-  const [windowDays, setWindowDays] = useState<MacroWindow>(7);
+  const [windowDays, setWindowDays] = useState<MacroWindow>(30);
   const [mode, setMode] = useState<MacroGraphMode>("rows");
   const [selection, setSelection] = useState<{ anchor: DateKey; window: MacroWindow; idx: number } | null>(null);
   const [rowChartWidth, setRowChartWidth] = useState(300);
