@@ -1,7 +1,8 @@
 ---
 id: 0107-mobile-meal-nutri-score
 title: Automatic A–E Meal Nutri-Score with selectable scoring system
-status: built
+status: release
+build: 48
 created: 2026-12-27
 updated: 2026-12-27
 owner: pzol

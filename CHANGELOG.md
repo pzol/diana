@@ -1,9 +1,11 @@
 # Changelog
 
-## Build 48 — unpushed
+## Build 48 — 2026-12-27
 
+- Added automatic **A–E Meal Nutri-Score** badges on Saved Meals in **Plan** and meal groups on the **Food Log** timeline with a tap-to-view pillar breakdown sheet, a synced scoring system selector in **More & Settings → Polish Food Database** (**Satiety / Macro-NRF** default, **Nutri-Score 2023 (EU)**, or **Off**), and automatic fiber, sugars, saturated fat, and salt population from curated Polish staples, Open Food Facts, Nutrition Label OCR, and optional custom-food fields.
 - Fixed missing inner padding in bottom sheets (**What Should I Eat?**, **Daily Burn Over Time**, **Body Fat % Over Time**, and **What's New**) so cards and controls are no longer flush against the sheet edges.
 - Fixed the startup **Add Apple Health / Health Connect Permissions** popup getting swallowed on iOS when **What's New** opens on a new build, and only mark missing permissions dismissed after you tap **Not Now** or **Add Permissions**.
+- Updated `scripts/release-ios.mjs` (`npm run ios:testflight`) to automatically wait for TestFlight processing, populate **What to Test** notes from `CHANGELOG.md`, attach the build to the external **Beta Testers** group (`https://testflight.apple.com/join/hFrezf6u`), and submit for Beta App Review when required.
 
 ## Build 47 — 2026-12-27
 
