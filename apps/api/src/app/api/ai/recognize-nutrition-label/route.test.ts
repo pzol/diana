@@ -194,13 +194,15 @@ describe("POST /api/ai/recognize-nutrition-label", () => {
     );
     expect(creditsRes.status).toBe(200);
     const creditsBody = AiCreditsBalanceResponseSchema.parse(await creditsRes.json());
-    expect(creditsBody).toEqual({
+    expect(creditsBody).toMatchObject({
       ok: true,
       balance: 0,
       totalGranted: 0,
       totalSpent: 0,
       initialFreeGrant: 0,
     });
+    expect(creditsBody.dailyUsageLast7d).toHaveLength(7);
+    expect(creditsBody.dailyUsageLast7d?.every((point) => point.creditsUsed === 0)).toBe(true);
 
     // Usage event recorded with feature = "nutrition_label"
     const { client } = getDefaultSyncDb();
