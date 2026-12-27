@@ -23,6 +23,7 @@
     "android": {
       "package": "app.diana.calories",
       "predictiveBackGestureEnabled": false,
+      "permissions": ["android.permission.SCHEDULE_EXACT_ALARM"],
       "adaptiveIcon": {
         "foregroundImage": "./assets/icon.png",
         "backgroundColor": "#0E1116"

@@ -1,7 +1,24 @@
 import type { PlannedReminder, ReminderRoute } from "@diana/contracts";
-import type { NotificationPermissionStatus } from "./localRemindersCore";
+import type {
+  ExactAlarmPermissionStatus,
+  NotificationPermissionStatus,
+  ScheduledReminderDescriptor,
+} from "./localRemindersCore";
 
-export type { NotificationPermissionStatus };
+export type { ExactAlarmPermissionStatus, NotificationPermissionStatus };
+
+export type ExactAlarmRequestResult = {
+  ok: boolean;
+  status: ExactAlarmPermissionStatus;
+};
+
+export function isAndroidExactAlarmGated(): boolean {
+  return false;
+}
+
+export function subscribeRemindersReconciled(_listener: () => void): () => void {
+  return () => {};
+}
 
 export async function getNotificationPermissionStatus(): Promise<NotificationPermissionStatus> {
   return "unavailable";
@@ -12,6 +29,18 @@ export async function requestNotificationPermission(): Promise<NotificationPermi
 }
 
 export async function openNotificationSystemSettings(): Promise<void> {}
+
+export async function getExactAlarmPermissionStatus(): Promise<ExactAlarmPermissionStatus> {
+  return "granted";
+}
+
+export async function requestExactAlarmPermission(): Promise<ExactAlarmRequestResult> {
+  return { ok: true, status: "granted" };
+}
+
+export async function getScheduledManagedReminders(): Promise<ScheduledReminderDescriptor[]> {
+  return [];
+}
 
 export async function cancelAllManagedReminders(_options?: { throwOnError?: boolean }): Promise<void> {}
 

@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { AppState, Platform, Switch, View } from "react-native";
 import {
   formatHour,
@@ -9,12 +9,23 @@ import {
   type Weekday,
 } from "@diana/contracts";
 import {
+  getExactAlarmPermissionStatus,
   getNotificationPermissionStatus,
+  getScheduledManagedReminders,
+  isAndroidExactAlarmGated,
   openNotificationSystemSettings,
+  requestExactAlarmPermission,
   requestNotificationPermission,
   sendTestLocalReminder,
+  subscribeRemindersReconciled,
+  type ExactAlarmPermissionStatus,
   type NotificationPermissionStatus,
 } from "@/lib/localReminders";
+import {
+  formatScheduledReminderTime,
+  selectUpcomingScheduledReminders,
+  type UpcomingScheduledReminders,
+} from "@/lib/localRemindersCore";
 import { reconcileRemindersNow } from "@/lib/reminderReconciler";
 import { useFoodLog } from "@/store/foodLogStore";
 import { remindersStoreActions, useRemindersStore } from "@/store/remindersStore";
@@ -116,6 +127,22 @@ const useSt = themedStyles((c) => ({
     paddingVertical: space.xs,
     backgroundColor: c.surfaceMuted,
   },
+  section: {
+    gap: space.xs,
+  },
+  upcomingList: {
+    gap: space.xs,
+  },
+  upcomingRow: {
+    flexDirection: "row",
+    alignItems: "center",
+    justifyContent: "space-between",
+    gap: space.md,
+    paddingVertical: 2,
+  },
+  upcomingTitle: {
+    flex: 1,
+  },
 }));
 
 const WEEKDAYS: readonly { value: Weekday; label: string }[] = [
@@ -194,34 +221,66 @@ export function RemindersSettingsCard() {
   const [permission, setPermission] = useState<NotificationPermissionStatus>(
     Platform.OS === "web" ? "unavailable" : "undetermined",
   );
+  const [exactAlarmPermission, setExactAlarmPermission] = useState<ExactAlarmPermissionStatus>("granted");
+  const [exactAlarmBusy, setExactAlarmBusy] = useState(false);
+  const [exactAlarmFeedback, setExactAlarmFeedback] = useState<string | null>(null);
+  const [upcoming, setUpcoming] = useState<UpcomingScheduledReminders>({ items: [], totalCount: 0 });
   const [busy, setBusy] = useState(false);
   const [testingNotification, setTestingNotification] = useState(false);
   const [testFeedback, setTestFeedback] = useState<string | null>(null);
 
+  const stateRef = useRef(state);
+  const mountedRef = useRef(true);
+
   useEffect(() => {
-    let cancelled = false;
+    stateRef.current = state;
+  }, [state]);
+
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+    };
+  }, []);
+
+  const refreshUpcoming = useCallback(async () => {
+    if (Platform.OS === "web") return;
+    const scheduled = await getScheduledManagedReminders();
+    if (!mountedRef.current) return;
+    setUpcoming(selectUpcomingScheduledReminders(scheduled, Date.now(), 5));
+  }, []);
+
+  useEffect(() => {
     const refreshStatus = async () => {
-      const next = await getNotificationPermissionStatus();
-      if (!cancelled) {
-        setPermission(next);
+      const [nextPerm, nextExactAlarm] = await Promise.all([
+        getNotificationPermissionStatus(),
+        getExactAlarmPermissionStatus(),
+      ]);
+      if (!mountedRef.current) return;
+      setPermission(nextPerm);
+      setExactAlarmPermission(nextExactAlarm);
+      if (nextExactAlarm === "granted") {
+        setExactAlarmFeedback(null);
       }
+      await refreshUpcoming();
     };
     void refreshStatus();
     if (Platform.OS === "web") {
-      return () => {
-        cancelled = true;
-      };
+      return;
     }
+    const unsubReconciled = subscribeRemindersReconciled(() => {
+      void refreshUpcoming();
+    });
     const sub = AppState.addEventListener("change", (nextState) => {
       if (nextState === "active") {
         void refreshStatus();
       }
     });
     return () => {
-      cancelled = true;
+      unsubReconciled();
       sub.remove();
     };
-  }, []);
+  }, [refreshUpcoming]);
 
   const inferredHours = useMemo(() => inferUsualMealHours(state.entries, todayDate), [state.entries, todayDate]);
 
@@ -229,9 +288,32 @@ export function RemindersSettingsCard() {
     async (updater: (prev: ReminderPreferences) => ReminderPreferences) => {
       await remindersStoreActions.updatePreferences(updater);
       await reconcileRemindersNow(state);
+      await refreshUpcoming();
     },
-    [state],
+    [refreshUpcoming, state],
   );
+
+  const handleRequestExactAlarm = async () => {
+    setExactAlarmBusy(true);
+    setExactAlarmFeedback(null);
+    try {
+      const result = await requestExactAlarmPermission();
+      if (mountedRef.current) {
+        setExactAlarmPermission(result.status);
+        if (!result.ok) {
+          setExactAlarmFeedback(
+            "Could not open Alarms & reminders settings. Update the app or enable it in Android App Info.",
+          );
+        }
+      }
+      await reconcileRemindersNow(stateRef.current);
+      await refreshUpcoming();
+    } finally {
+      if (mountedRef.current) {
+        setExactAlarmBusy(false);
+      }
+    }
+  };
 
   const handleEnablePermission = async () => {
     setBusy(true);
@@ -283,6 +365,8 @@ export function RemindersSettingsCard() {
   const manualHour1: Hour = preferences.mealNudge.manualHours[0] ?? 12;
   const manualHour2: Hour = preferences.mealNudge.manualHours[1] ?? 19;
   const badge = permissionBadge(permission);
+  const showAndroidExactTiming = isAndroidExactAlarmGated() && permission === "granted";
+  const upcomingNow = new Date();
 
   return (
     <View style={st.stack}>
@@ -326,6 +410,40 @@ export function RemindersSettingsCard() {
           <Text variant="small" color="textMuted">
             {testFeedback}
           </Text>
+        ) : null}
+
+        {showAndroidExactTiming ? (
+          <>
+            <View style={st.divider} />
+            <View style={st.section}>
+              <View style={st.rowBetween}>
+                <Text variant="bodyStrong">Exact Timing (Android)</Text>
+                <Badge
+                  label={exactAlarmPermission === "granted" ? "On" : "Delayed"}
+                  tone={exactAlarmPermission === "granted" ? "success" : "warning"}
+                />
+              </View>
+              <Text variant="small" color="textMuted">
+                {exactAlarmPermission === "granted"
+                  ? "Exact alarms are enabled for more reliable delivery when idle."
+                  : "Android may delay reminders when the phone is idle. Allow Alarms & reminders for more reliable delivery."}
+              </Text>
+            </View>
+            {exactAlarmPermission === "denied" ? (
+              <Button
+                title="Allow Exact Timing"
+                variant="secondary"
+                icon="timeline"
+                loading={exactAlarmBusy}
+                onPress={() => void handleRequestExactAlarm()}
+              />
+            ) : null}
+            {exactAlarmFeedback ? (
+              <Text variant="small" color="textMuted">
+                {exactAlarmFeedback}
+              </Text>
+            ) : null}
+          </>
         ) : null}
 
         <View style={st.divider} />
@@ -592,6 +710,40 @@ export function RemindersSettingsCard() {
           />
         ) : null}
       </Card>
+
+      {Platform.OS !== "web" ? (
+        <Card style={st.card}>
+          <View style={st.rowBetween}>
+            <Heading level={3}>Upcoming Scheduled</Heading>
+            {upcoming.totalCount > 0 ? <Badge label={`${upcoming.totalCount} queued`} tone="neutral" /> : null}
+          </View>
+          {upcoming.items.length === 0 ? (
+            <View style={st.infoBox}>
+              <Text variant="small" color="textMuted">
+                No reminders currently scheduled on this device.
+              </Text>
+            </View>
+          ) : (
+            <View style={st.upcomingList}>
+              {upcoming.items.map((item) => (
+                <View key={item.identifier} style={st.upcomingRow}>
+                  <Text variant="small" style={st.upcomingTitle} numberOfLines={1}>
+                    {item.title}
+                  </Text>
+                  <Text variant="smallStrong" color="textMuted" tabular>
+                    {formatScheduledReminderTime(item.triggerAtIso, upcomingNow)}
+                  </Text>
+                </View>
+              ))}
+              {upcoming.totalCount > upcoming.items.length ? (
+                <Text variant="caption" color="textMuted">
+                  +{upcoming.totalCount - upcoming.items.length} more queued over the next 7 days
+                </Text>
+              ) : null}
+            </View>
+          )}
+        </Card>
+      ) : null}
     </View>
   );
 }
