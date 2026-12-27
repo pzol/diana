@@ -1,5 +1,9 @@
 # Changelog
 
+## Build 41 — unpushed
+
+- Added native Sign in with Apple on iOS alongside Google Sign-In, with server-side Apple ID token verification (`POST /api/auth/apple`), multi-provider `ownerId` binding, and in-app account linking between Apple and Google in More & Settings.
+
 ## Build 40 — 2026-12-27
 
 - Adopted the mandatory five-stage delivery factory (`spec` → `build` → `review` → `built` / `WRAPUP` → `release`) in `AGENTS.md`, `README.md`, `docs/five-stage-factory.svg`, `scripts/spec-gate.mjs`, and `worktree:start` / `worktree:remove` scripts.

@@ -1,11 +1,21 @@
 import crypto from "node:crypto";
 import type { Client, InStatement } from "@libsql/client";
-import type { AuthUser, GoogleAuthExchangeResponse } from "@diana/contracts";
+import type { AuthExchangeResponse, AuthProvider, AuthUser, GoogleAuthExchangeResponse } from "@diana/contracts";
 import type { VerifiedGoogleIdentity } from "./googleAuth";
+import { timingSafeEqualString } from "./jwksAuth";
 import { ensureLocalSqlitePragmas } from "./syncDb";
 
 export const SESSION_TOKEN_PREFIX = "diana_sess_";
 const SESSION_TTL_MS = 90 * 24 * 60 * 60 * 1000;
+
+export class AuthConflictError extends Error {
+  readonly status = 409 as const;
+
+  constructor(message: string) {
+    super(message);
+    this.name = "AuthConflictError";
+  }
+}
 
 const AUTH_SCHEMA_STATEMENTS = [
   `CREATE TABLE IF NOT EXISTS owner_accounts (
@@ -17,9 +27,29 @@ const AUTH_SCHEMA_STATEMENTS = [
     created_at TEXT NOT NULL,
     updated_at TEXT NOT NULL
   )`,
+  `CREATE TABLE IF NOT EXISTS owner_identities (
+    provider TEXT NOT NULL,
+    provider_sub TEXT NOT NULL,
+    owner_id TEXT NOT NULL,
+    email TEXT,
+    name TEXT,
+    picture TEXT,
+    created_at TEXT NOT NULL,
+    updated_at TEXT NOT NULL,
+    PRIMARY KEY (provider, provider_sub)
+  )`,
+  `CREATE INDEX IF NOT EXISTS idx_owner_identities_owner_id ON owner_identities (owner_id)`,
+  `INSERT OR IGNORE INTO owner_identities (
+    provider, provider_sub, owner_id, email, name, picture, created_at, updated_at
+  )
+  SELECT 'google', google_sub, owner_id, email, name, picture, created_at, updated_at
+  FROM owner_accounts`,
+  // auth_sessions keeps the `google_sub` column name as the provider subject storage alongside `provider`
+  // so existing Google session rows remain valid without table recreation.
   `CREATE TABLE IF NOT EXISTS auth_sessions (
     token_hash TEXT PRIMARY KEY,
     owner_id TEXT NOT NULL,
+    provider TEXT NOT NULL DEFAULT 'google',
     google_sub TEXT NOT NULL,
     device_id TEXT,
     expires_at TEXT NOT NULL,
@@ -27,6 +57,8 @@ const AUTH_SCHEMA_STATEMENTS = [
     last_used_at TEXT NOT NULL
   )`,
   `CREATE INDEX IF NOT EXISTS idx_auth_sessions_owner_id ON auth_sessions (owner_id)`,
+  // Must stay last: its result tells ensureAuthSchema whether the legacy provider column migration is needed.
+  `SELECT 1 AS present FROM pragma_table_info('auth_sessions') WHERE name = 'provider'`,
 ] as const;
 
 const initializedAuthClients = new WeakMap<Client, Promise<void>>();
@@ -37,10 +69,21 @@ export async function ensureAuthSchema(client: Client): Promise<void> {
     initPromise = (async () => {
       // Shared with ensureSyncSchema: runs at most once per client and is skipped on Turso.
       await ensureLocalSqlitePragmas(client);
-      await client.batch(
+      const results = await client.batch(
         AUTH_SCHEMA_STATEMENTS.map((sql) => ({ sql, args: [] })),
         "write",
       );
+      const providerCheck = results[results.length - 1];
+      if (!providerCheck || providerCheck.rows.length === 0) {
+        try {
+          await client.execute(`ALTER TABLE auth_sessions ADD COLUMN provider TEXT NOT NULL DEFAULT 'google'`);
+        } catch (error) {
+          // A concurrent cold start may have added the column between our check and the ALTER.
+          if (!/duplicate column/i.test(String(error))) {
+            throw error;
+          }
+        }
+      }
     })();
     initializedAuthClients.set(client, initPromise);
     initPromise.catch(() => {
@@ -61,23 +104,59 @@ export function extractBearerToken(request: Request): string | null {
   return token && token.length > 0 ? token : null;
 }
 
-function timingSafeMatches(expected: string, provided: string): boolean {
-  const expectedDigest = crypto.createHash("sha256").update(expected, "utf8").digest();
-  const providedDigest = crypto.createHash("sha256").update(provided, "utf8").digest();
-  return crypto.timingSafeEqual(expectedDigest, providedDigest);
+function normalizeOptionalString(value: unknown): string | undefined {
+  if (value == null) return undefined;
+  const trimmed = String(value).trim();
+  return trimmed.length > 0 ? trimmed : undefined;
 }
 
-export interface BindGoogleAccountOptions {
+function parseProvider(value: unknown): AuthProvider {
+  return value === "apple" ? "apple" : "google";
+}
+
+function buildAuthUser(params: {
+  ownerId: string;
+  provider: AuthProvider;
+  providerSub: string;
+  email?: string;
+  name?: string;
+  picture?: string;
+  boundAt: string;
+}): AuthUser {
+  return {
+    ownerId: params.ownerId,
+    provider: params.provider,
+    providerSub: params.providerSub,
+    ...(params.provider === "google" ? { googleSub: params.providerSub } : { appleSub: params.providerSub }),
+    ...(params.email ? { email: params.email } : {}),
+    ...(params.name ? { name: params.name } : {}),
+    ...(params.picture ? { picture: params.picture } : {}),
+    boundAt: params.boundAt,
+  };
+}
+
+export interface VerifiedProviderIdentity {
+  provider: AuthProvider;
+  sub: string;
+  email?: string;
+  name?: string;
+  picture?: string;
+}
+
+export interface BindProviderAccountOptions {
   currentOwnerId?: string;
+  authenticatedOwnerId?: string;
   deviceId?: string;
   now?: Date;
 }
 
-export async function bindGoogleAccountAndCreateSession(
+export type BindGoogleAccountOptions = BindProviderAccountOptions;
+
+export async function bindProviderAccountAndCreateSession(
   client: Client,
-  identity: VerifiedGoogleIdentity,
-  opts?: BindGoogleAccountOptions,
-): Promise<GoogleAuthExchangeResponse> {
+  identity: VerifiedProviderIdentity,
+  opts?: BindProviderAccountOptions,
+): Promise<AuthExchangeResponse> {
   await ensureAuthSchema(client);
 
   const nowDate = opts?.now ?? new Date();
@@ -88,33 +167,64 @@ export async function bindGoogleAccountAndCreateSession(
 
   const tx = await client.transaction("write");
   try {
-    const candidateOwnerId = opts?.currentOwnerId?.trim();
+    const candidateOwnerId = opts?.currentOwnerId?.trim() || undefined;
+    const authenticatedOwnerId = opts?.authenticatedOwnerId?.trim() || undefined;
     const { rows } = await tx.execute({
-      sql: `SELECT owner_id, google_sub, email, name AS display_name, picture AS avatar_url, created_at
-            FROM owner_accounts WHERE google_sub = ?${candidateOwnerId ? " OR owner_id = ?" : ""}`,
-      args: candidateOwnerId ? [identity.sub, candidateOwnerId] : [identity.sub],
+      sql: `SELECT provider, provider_sub, owner_id, email, name, picture, created_at
+            FROM owner_identities
+            WHERE (provider = ? AND provider_sub = ?)${candidateOwnerId ? " OR owner_id = ?" : ""}`,
+      args: candidateOwnerId ? [identity.provider, identity.sub, candidateOwnerId] : [identity.provider, identity.sub],
     });
-    const existingRow = rows.find((row) => String(row.google_sub) === identity.sub);
-    const candidateTaken = rows.some((row) => String(row.owner_id) === candidateOwnerId);
+    const existingRow = rows.find(
+      (row) => String(row.provider) === identity.provider && String(row.provider_sub) === identity.sub,
+    );
+    const candidateTaken = Boolean(candidateOwnerId && rows.some((row) => String(row.owner_id) === candidateOwnerId));
+
+    const incomingEmail = normalizeOptionalString(identity.email);
+    const incomingName = normalizeOptionalString(identity.name);
+    const incomingPicture = normalizeOptionalString(identity.picture);
 
     let ownerId: string;
     let boundAt: string;
     let adoptedExistingOwner: boolean;
-    let accountWrite: InStatement;
+    let resolvedEmail: string | undefined;
+    let resolvedName: string | undefined;
+    let resolvedPicture: string | undefined;
+    const statements: InStatement[] = [];
 
     if (existingRow) {
-      ownerId = String(existingRow.owner_id);
+      const existingOwnerId = String(existingRow.owner_id);
+      if (authenticatedOwnerId && existingOwnerId !== authenticatedOwnerId) {
+        throw new AuthConflictError("This account is already linked to a different Diana owner");
+      }
+
+      ownerId = existingOwnerId;
       boundAt = String(existingRow.created_at);
       adoptedExistingOwner = false;
 
-      accountWrite = {
-        sql: `UPDATE owner_accounts
+      // Preserve stored profile fields when a provider (notably Apple on repeat sign-ins) omits them.
+      resolvedEmail = incomingEmail ?? normalizeOptionalString(existingRow.email);
+      resolvedName = incomingName ?? normalizeOptionalString(existingRow.name);
+      resolvedPicture = incomingPicture ?? normalizeOptionalString(existingRow.picture);
+
+      statements.push({
+        sql: `UPDATE owner_identities
               SET email = ?, name = ?, picture = ?, updated_at = ?
-              WHERE google_sub = ?`,
-        args: [identity.email, identity.name ?? null, identity.picture ?? null, nowIso, identity.sub],
-      };
+              WHERE provider = ? AND provider_sub = ?`,
+        args: [
+          resolvedEmail ?? null,
+          resolvedName ?? null,
+          resolvedPicture ?? null,
+          nowIso,
+          identity.provider,
+          identity.sub,
+        ],
+      });
     } else {
-      if (candidateOwnerId && !candidateTaken) {
+      if (authenticatedOwnerId) {
+        ownerId = authenticatedOwnerId;
+        adoptedExistingOwner = true;
+      } else if (candidateOwnerId && !candidateTaken) {
         ownerId = candidateOwnerId;
         adoptedExistingOwner = true;
       } else {
@@ -122,39 +232,50 @@ export async function bindGoogleAccountAndCreateSession(
         adoptedExistingOwner = false;
       }
       boundAt = nowIso;
+      resolvedEmail = incomingEmail;
+      resolvedName = incomingName;
+      resolvedPicture = incomingPicture;
 
-      accountWrite = {
-        sql: `INSERT INTO owner_accounts (
-                google_sub, owner_id, email, name, picture, created_at, updated_at
-              ) VALUES (?, ?, ?, ?, ?, ?, ?)`,
-        args: [identity.sub, ownerId, identity.email, identity.name ?? null, identity.picture ?? null, boundAt, nowIso],
-      };
+      statements.push({
+        sql: `INSERT INTO owner_identities (
+                provider, provider_sub, owner_id, email, name, picture, created_at, updated_at
+              ) VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
+        args: [
+          identity.provider,
+          identity.sub,
+          ownerId,
+          resolvedEmail ?? null,
+          resolvedName ?? null,
+          resolvedPicture ?? null,
+          boundAt,
+          nowIso,
+        ],
+      });
     }
 
-    await tx.batch([
-      accountWrite,
-      {
-        sql: `INSERT INTO auth_sessions (
-                token_hash, owner_id, google_sub, device_id, expires_at, created_at, last_used_at
-              ) VALUES (?, ?, ?, ?, ?, ?, ?)`,
-        args: [tokenHash, ownerId, identity.sub, opts?.deviceId ?? null, expiresAt, nowIso, nowIso],
-      },
-    ]);
+    statements.push({
+      sql: `INSERT INTO auth_sessions (
+              token_hash, owner_id, provider, google_sub, device_id, expires_at, created_at, last_used_at
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
+      args: [tokenHash, ownerId, identity.provider, identity.sub, opts?.deviceId ?? null, expiresAt, nowIso, nowIso],
+    });
 
+    await tx.batch(statements);
     await tx.commit();
 
     return {
       ok: true,
       sessionToken,
       expiresAt,
-      user: {
+      user: buildAuthUser({
         ownerId,
-        googleSub: identity.sub,
-        email: identity.email,
-        ...(identity.name ? { name: identity.name } : {}),
-        ...(identity.picture ? { picture: identity.picture } : {}),
+        provider: identity.provider,
+        providerSub: identity.sub,
+        email: resolvedEmail,
+        name: resolvedName,
+        picture: resolvedPicture,
         boundAt,
-      },
+      }),
       adoptedExistingOwner,
     };
   } catch (error) {
@@ -163,6 +284,24 @@ export async function bindGoogleAccountAndCreateSession(
   } finally {
     tx.close();
   }
+}
+
+export async function bindGoogleAccountAndCreateSession(
+  client: Client,
+  identity: VerifiedGoogleIdentity,
+  opts?: BindGoogleAccountOptions,
+): Promise<GoogleAuthExchangeResponse> {
+  return bindProviderAccountAndCreateSession(
+    client,
+    {
+      provider: "google",
+      sub: identity.sub,
+      email: identity.email,
+      name: identity.name,
+      picture: identity.picture,
+    },
+    opts,
+  );
 }
 
 /**
@@ -190,10 +329,10 @@ export async function getAuthSessionByToken(
 
   const tokenHash = hashSessionToken(rawToken);
   const result = await client.execute({
-    sql: `SELECT s.owner_id, s.google_sub, s.expires_at, s.last_used_at,
+    sql: `SELECT s.owner_id, s.provider, s.google_sub AS provider_sub, s.expires_at, s.last_used_at,
                  a.email, a.name, a.picture, a.created_at AS bound_at
           FROM auth_sessions s
-          INNER JOIN owner_accounts a ON a.google_sub = s.google_sub
+          INNER JOIN owner_identities a ON a.provider = s.provider AND a.provider_sub = s.google_sub
           WHERE s.token_hash = ?
           LIMIT 1`,
     args: [tokenHash],
@@ -219,17 +358,21 @@ export async function getAuthSessionByToken(
     });
   }
 
-  const name = row.name == null ? undefined : String(row.name);
-  const picture = row.picture == null ? undefined : String(row.picture);
+  const provider = parseProvider(row.provider);
+  const providerSub = String(row.provider_sub);
+  const email = normalizeOptionalString(row.email);
+  const name = normalizeOptionalString(row.name);
+  const picture = normalizeOptionalString(row.picture);
 
-  return {
+  return buildAuthUser({
     ownerId: String(row.owner_id),
-    googleSub: String(row.google_sub),
-    email: String(row.email),
-    ...(name ? { name } : {}),
-    ...(picture ? { picture } : {}),
+    provider,
+    providerSub,
+    email,
+    name,
+    picture,
     boundAt: String(row.bound_at),
-  };
+  });
 }
 
 export async function revokeAuthSession(client: Client, rawToken: string): Promise<boolean> {
@@ -251,7 +394,7 @@ export async function isOwnerBound(client: Client, ownerId: string): Promise<boo
   await ensureAuthSchema(client);
 
   const result = await client.execute({
-    sql: `SELECT 1 FROM owner_accounts WHERE owner_id = ? LIMIT 1`,
+    sql: `SELECT 1 FROM owner_identities WHERE owner_id = ? LIMIT 1`,
     args: [ownerId],
   });
   return result.rows.length > 0;
@@ -281,7 +424,7 @@ export async function authorizeSyncRequest(
       return { ok: true, mode: "session", ownerId: session.ownerId };
     }
 
-    if (adminToken && timingSafeMatches(adminToken, bearerToken)) {
+    if (adminToken && timingSafeEqualString(adminToken, bearerToken)) {
       return { ok: true, mode: "admin" };
     }
 
