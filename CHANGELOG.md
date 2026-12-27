@@ -1,6 +1,6 @@
 # Changelog
 
-## Build 56 — unpushed
+## Build 56 — 2026-12-27
 
 - Added Android 12+ exact-alarm support (`SCHEDULE_EXACT_ALARM` + **Exact Timing** status and settings shortcut in **Reminders & Notifications**, with automatic re-registration on permission changes) and an **Upcoming Scheduled** card showing the next queued local reminders on iOS and Android.
 

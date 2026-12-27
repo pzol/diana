@@ -1,7 +1,8 @@
 ---
 id: 0117-mobile-android-exact-reminder-delivery
 title: Exact-alarm delivery and scheduled reminder visibility on Android
-status: built
+status: release
+build: 56
 created: 2026-12-27
 updated: 2026-12-27
 owner: pzol
