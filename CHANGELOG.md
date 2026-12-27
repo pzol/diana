@@ -1,7 +1,8 @@
 # Changelog
 
-## Build 42 — unpushed
+## Build 42 — 2026-12-27
 
+- Enabled the Sign in with Apple capability on `app.diana.calories` and rebuilt the iOS TestFlight package with the updated App Store provisioning profile.
 - Updated Dashboard **Calories & 7d EMA** to use the same `7D` / `30D` / `90D` range selector as **Macro Compliance** (with 90-day bar sizing and spaced date labels) and defaulted both Dashboard charts to `30D` / `30d`.
 
 ## Build 41 — 2026-12-27
