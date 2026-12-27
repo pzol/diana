@@ -1,6 +1,7 @@
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import { Switch, View } from "react-native";
-import { formatKcal, POLISH_FOOD_STAPLES, type NutriScoreSystem } from "@diana/contracts";
+import { formatKcal, mergeCuratedWithStaples, POLISH_FOOD_STAPLES, type NutriScoreSystem } from "@diana/contracts";
+import { useCuratedFoodsOverlay } from "@/lib/curatedFoodsCache";
 import { getPolishFoodDatabaseStats, resolveApiBaseUrl, type FoodDatabaseStatus } from "@/lib/foodSearch";
 import { foodLogActions, useFoodLog } from "@/store/foodLogStore";
 import { Badge, Button, Card, Heading, Icon, Tappable, Text, radius, space, themedStyles, useColors } from "@/ui";
@@ -114,6 +115,7 @@ export function FoodDatabaseSettingsCard() {
   const st = useSt();
   const c = useColors();
   const { state } = useFoodLog();
+  const curatedOverlay = useCuratedFoodsOverlay();
   const [dbStatus, setDbStatus] = useState<FoodDatabaseStatus | null>(null);
   const [dbRefreshing, setDbRefreshing] = useState(false);
   const dbReqSeqRef = useRef(0);
@@ -153,7 +155,11 @@ export function FoodDatabaseSettingsCard() {
     };
   }, [state.onlineFoodDbEnabled]);
 
-  const totalDbCount = (dbStatus?.productCount ?? 0) + POLISH_FOOD_STAPLES.length + state.customFoods.length;
+  const mergedStaplesCount = useMemo(
+    () => mergeCuratedWithStaples(curatedOverlay.items, POLISH_FOOD_STAPLES).length,
+    [curatedOverlay.items],
+  );
+  const totalDbCount = (dbStatus?.productCount ?? 0) + mergedStaplesCount + state.customFoods.length;
   const catalogCountLabel = dbStatus
     ? dbStatus.productCount > 0
       ? `${formatKcal(dbStatus.productCount)}${dbStatus.isCountExact ? "" : "+"}`
@@ -192,7 +198,8 @@ export function FoodDatabaseSettingsCard() {
                 {dbStatus ? formatDbTimestamp(dbStatus.updatedAt ?? dbStatus.checkedAt) : "Checking…"}
               </Text>
               <Text variant="caption" color="textSubtle">
-                +{POLISH_FOOD_STAPLES.length} PL staples · {state.customFoods.length} custom
+                +{mergedStaplesCount} PL staples{curatedOverlay.count > 0 ? ` (${curatedOverlay.count} synced)` : ""} ·{" "}
+                {state.customFoods.length} custom
               </Text>
             </View>
           </View>

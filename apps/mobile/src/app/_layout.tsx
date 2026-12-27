@@ -33,6 +33,7 @@ import {
 } from "@/features/telemetry";
 import { WhatsNewModal } from "@/features/whatsNew/WhatsNewModal";
 import { completePendingAccountWipeIfNeeded, hydrateAuthSession, useAuthSession } from "@/lib/auth/authStore";
+import { hydrateCuratedFoodsCache, refreshCuratedFoodsCache } from "@/lib/curatedFoodsCache";
 import {
   formatMissingHealthPermissionsPromptBody,
   getMissingHealthPermissionLabels,
@@ -231,7 +232,8 @@ export default function RootLayout() {
       }
       await hydrateAuthSession();
       await initMobileSync();
-      await Promise.all([hydrateFoodLog(), remindersStoreActions.hydrate()]);
+      await Promise.all([hydrateFoodLog(), remindersStoreActions.hydrate(), hydrateCuratedFoodsCache()]);
+      void refreshCuratedFoodsCache({ onlineEnabled: getFoodLogStateSnapshot().onlineFoodDbEnabled });
       const forceFullPull = getFoodLogStateSnapshot().entries.length === 0;
       await pullSyncIfNewer(applyPulledSyncRecords, {
         force: true,
@@ -255,6 +257,7 @@ export default function RootLayout() {
         resetDatesToToday();
         syncFoodLogWidget();
         void pullSyncIfNewer(applyPulledSyncRecords);
+        void refreshCuratedFoodsCache({ onlineEnabled: getFoodLogStateSnapshot().onlineFoodDbEnabled });
         void maybeAutoSyncHealthConnectWeights();
       }
     });
@@ -265,6 +268,9 @@ export default function RootLayout() {
         handleSyncWebVisibilityChange(hidden);
         handleAnalyticsWebVisibilityChange(hidden);
         handleTelemetryWebVisibilityChange(hidden);
+        if (!hidden) {
+          void refreshCuratedFoodsCache({ onlineEnabled: getFoodLogStateSnapshot().onlineFoodDbEnabled });
+        }
       };
       document.addEventListener("visibilitychange", onVisibilityChange);
       removeWebVisibility = () => {

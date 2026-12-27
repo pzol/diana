@@ -4,6 +4,7 @@ import { after, before, beforeEach, mock, test } from "node:test";
 import type { FoodItem } from "@diana/contracts";
 
 type FoodSearchModule = typeof import("./foodSearch");
+type CuratedCacheModule = typeof import("./curatedFoodsCache");
 type Loader = { _load: (request: string, ...rest: unknown[]) => unknown };
 type Responder = (url: string) => { status?: number; body: unknown } | Promise<never>;
 
@@ -25,6 +26,17 @@ const nativeStubs = new Map<string, unknown>([
   ["react-native", { Platform: platform }],
   ["expo-constants", { __esModule: true, default: {} }],
   [
+    "@react-native-async-storage/async-storage",
+    {
+      __esModule: true,
+      default: {
+        getItem: async () => null,
+        setItem: async () => {},
+        removeItem: async () => {},
+      },
+    },
+  ],
+  [
     "./localSqliteFoods",
     {
       searchLocalSqliteFoods: async () => [],
@@ -43,6 +55,7 @@ const originalFetch = globalThis.fetch;
 const originalApiUrl = process.env.EXPO_PUBLIC_API_URL;
 
 let lib: FoodSearchModule;
+let curatedLib: CuratedCacheModule;
 let requests: { url: string; signal: AbortSignal | undefined }[] = [];
 let respond: Responder;
 
@@ -68,6 +81,7 @@ before(async () => {
     });
   }) as typeof fetch;
   lib = await import("./foodSearch");
+  curatedLib = await import("./curatedFoodsCache");
 });
 
 after(() => {
@@ -79,6 +93,7 @@ after(() => {
 
 beforeEach(() => {
   lib.clearFoodSearchCaches();
+  curatedLib.clearCuratedFoodsCacheForTests();
   platform.OS = "web";
   sqliteStatsCalls = 0;
   requests = [];
@@ -222,4 +237,107 @@ test("unreachable database stats are retried instead of cached", async () => {
   assert.equal((await lib.getPolishFoodDatabaseStats()).source, "staples-only");
   respond = () => ({ body: { ok: true, sqlite: { available: true, productCount: 7, importedAt: null } } });
   assert.equal((await lib.getPolishFoodDatabaseStats()).source, "bff-sqlite");
+});
+
+test("curated overlay foods rank in local search, dedupe remote hits, and override barcode lookups", async () => {
+  const curatedMandarynka: FoodItem = {
+    id: "diana-mandarynka",
+    name: "Mandarynka",
+    source: "polish-staples",
+    barcode: "5900000000001",
+    per100g: { kcal: 53, protein: 0.8, fat: 0.3, carbs: 13.3 },
+    servings: [{ id: "g", label: "g", grams: 1 }],
+    defaultServingId: "g",
+    defaultAmount: 100,
+  };
+  const curatedSkyr: FoodItem = {
+    ...SKYR,
+    id: "diana-skyr",
+    source: "polish-staples",
+    barcode: "5900000000001",
+  };
+  curatedLib.setCuratedFoodsForTests([curatedMandarynka, curatedSkyr], {
+    updatedAt: "2026-12-27T12:00:00.000Z",
+  });
+
+  const localHits = lib.searchLocalPolishCatalog("mandarynka", []);
+  assert.equal(localHits[0]?.id, "diana-mandarynka");
+
+  // Remote OFF Skyr hit shares barcode/name with curatedSkyr and is suppressed.
+  const remote = await lib.searchRemotePolishFoods("skyr");
+  assert.equal(remote.status, "ok");
+  assert.equal(remote.items.length, 0);
+
+  // Barcode lookup prefers customFoods -> curated overlay -> remote.
+  const curatedBarcodeHit = await lib.lookupBarcodePolish("5900000000001");
+  assert.equal(curatedBarcodeHit.item?.id, "diana-mandarynka");
+
+  const customOverride: FoodItem = { ...SKYR, id: "custom-override", source: "custom", barcode: "5900000000001" };
+  const customBarcodeHit = await lib.lookupBarcodePolish("5900000000001", { customFoods: [customOverride] });
+  assert.equal(customBarcodeHit.item?.id, "custom-override");
+});
+
+test("forceRefresh database stats refreshes curated overlay cache", async () => {
+  const curatedItem: FoodItem = {
+    id: "diana-pomelo",
+    name: "Pomelo",
+    source: "polish-staples",
+    per100g: { kcal: 38, protein: 0.8, fat: 0, carbs: 9.6 },
+    servings: [{ id: "g", label: "g", grams: 1 }],
+    defaultServingId: "g",
+    defaultAmount: 100,
+  };
+  respond = (url) => {
+    if (url.endsWith("/api/foods/curated")) {
+      return {
+        body: {
+          items: [curatedItem],
+          updatedAt: "2026-12-27T14:00:00.000Z",
+          count: 1,
+        },
+      };
+    }
+    return { body: { ok: true, sqlite: { available: true, productCount: 42, importedAt: null } } };
+  };
+
+  const status = await lib.getPolishFoodDatabaseStats({ forceRefresh: true, onlineEnabled: true });
+  assert.equal(status.source, "bff-sqlite");
+  assert.equal(curatedLib.getCuratedFoodsSnapshot().count, 1);
+  assert.equal(curatedLib.getCuratedFoodsSnapshot().updatedAt, "2026-12-27T14:00:00.000Z");
+  assert.ok(requests.some((r) => r.url.endsWith("/api/foods/curated")));
+});
+
+test("BFF search preserves server-curated overlay items even before local overlay syncs", async () => {
+  const serverCurated: FoodItem = {
+    id: "diana-pomelo",
+    name: "Pomelo",
+    source: "polish-staples",
+    per100g: { kcal: 38, protein: 0.8, fat: 0, carbs: 9.6 },
+    servings: [{ id: "g", label: "g", grams: 1 }],
+    defaultServingId: "g",
+    defaultAmount: 100,
+  };
+  const bundledStapleEcho: FoodItem = {
+    id: "pl-jajko-kurze",
+    name: "Jajko kurze (klasa M)",
+    source: "polish-staples",
+    per100g: { kcal: 143, protein: 12.6, fat: 9.5, carbs: 0.7 },
+    servings: [{ id: "g", label: "g", grams: 1 }],
+    defaultServingId: "g",
+    defaultAmount: 100,
+  };
+  respond = () => ({
+    body: {
+      query: "pomelo",
+      items: [serverCurated, bundledStapleEcho, SKYR],
+      sources: { localCount: 2, remoteCount: 1, remoteStatus: "ok" },
+    },
+  });
+
+  const res = await lib.searchRemotePolishFoods("pomelo");
+  assert.equal(res.status, "ok");
+  assert.deepEqual(
+    res.items.map((item) => item.id),
+    ["diana-pomelo", SKYR.id],
+  );
 });

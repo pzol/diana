@@ -1,4 +1,3 @@
-import Constants from "expo-constants";
 import { Platform } from "react-native";
 import {
   BarcodeLookupResponseSchema,
@@ -7,9 +6,11 @@ import {
   POLISH_FOOD_STAPLES,
   buildOffBroadTokenQuery,
   buildOffSearchQuery,
+  dedupeAgainstCurated,
   getOffFallbackBroadTokens,
   mapOffProductToFoodItem,
   matchesOffProductQuery,
+  mergeCuratedWithStaples,
   rankOffHitsPolishFirst,
   searchFoodsLocally,
   splitOffSearchTokens,
@@ -18,8 +19,14 @@ import {
   type RemoteSourceStatus,
 } from "@diana/contracts";
 import { startBridgedApiSpan } from "../features/telemetry/apiSpanBridge";
+import { resolveApiBaseUrl, shouldSkipLocalBff } from "./apiBaseUrl";
+import { findCuratedFoodByBarcode, getCuratedFoodsSnapshot, refreshCuratedFoodsCache } from "./curatedFoodsCache";
 import { findCustomFoodByBarcode } from "./customBarcodeMatch";
 import { getLocalSqliteFoodStats, lookupLocalSqliteBarcode, searchLocalSqliteFoods } from "./localSqliteFoods";
+
+export { resolveApiBaseUrl } from "./apiBaseUrl";
+
+const BUNDLED_STAPLE_IDS = new Set(POLISH_FOOD_STAPLES.map((f) => f.id));
 
 const OFF_PL_BASE = "https://pl.openfoodfacts.org";
 const OFF_SEARCH_BASE = "https://search.openfoodfacts.org/search";
@@ -85,25 +92,6 @@ export function clearFoodSearchCaches(): void {
   statsGeneration += 1;
 }
 
-export function resolveApiBaseUrl(): string {
-  const configured =
-    process.env.EXPO_PUBLIC_API_URL?.trim() ||
-    (Constants.expoConfig?.extra as { apiUrl?: string } | undefined)?.apiUrl?.trim() ||
-    "https://mini2.tail5a0500.ts.net:10000";
-
-  if (Platform.OS === "android" && configured.includes("localhost")) {
-    return configured.replace("localhost", "10.0.2.2");
-  }
-  return configured.replace(/\/+$/, "");
-}
-
-function shouldSkipLocalBff(apiBase: string): boolean {
-  if (Platform.OS !== "web") return false;
-  const loc = (globalThis as { location?: { protocol?: string } }).location;
-  // Static HTTPS hosts (e.g. GitHub Pages) cannot call http://localhost BFF due to mixed-content blocking.
-  return loc?.protocol === "https:" && /^http:\/\/(localhost|127\.0\.0\.1)(:|\/|$)/i.test(apiBase);
-}
-
 function offRequestHeaders(): Record<string, string> {
   // Browsers forbid overriding User-Agent and sending it triggers unnecessary CORS preflights.
   if (Platform.OS === "web") {
@@ -155,7 +143,10 @@ export async function searchRemotePolishFoods(
 
   const key = `${onlineEnabled ? 1 : 0}|${limit}|${trimmed}`;
   const cached = readCache(searchCache, key);
-  if (cached) return cached;
+  if (cached) {
+    const curated = getCuratedFoodsSnapshot().items;
+    return curated.length > 0 ? { ...cached, items: dedupeAgainstCurated(cached.items, curated) } : cached;
+  }
 
   const load = async (): Promise<RemoteSearchResult> => {
     const { partial, ...result } = await loadRemotePolishFoods(trimmed, onlineEnabled, limit, signal);
@@ -176,7 +167,10 @@ async function loadRemotePolishFoods(
   // even if online Open Food Facts lookups are disabled in Settings.
   if (Platform.OS !== "web") {
     try {
-      const localHits = await searchLocalSqliteFoods(trimmed, limit);
+      const localHits = dedupeAgainstCurated(
+        await searchLocalSqliteFoods(trimmed, limit),
+        getCuratedFoodsSnapshot().items,
+      );
       if (localHits.length > 0) {
         return { items: localHits, status: "ok" };
       }
@@ -207,7 +201,10 @@ async function loadRemotePolishFoods(
       span.end({ statusCode: statusCode ?? 200 });
       const parsed = FoodSearchResponseSchema.safeParse(raw);
       if (parsed.success) {
-        const remoteOnly = parsed.data.items.filter((i) => i.source === "openfoodfacts-pl");
+        const remoteOnly = dedupeAgainstCurated(
+          parsed.data.items.filter((i) => i.source === "openfoodfacts-pl" || !BUNDLED_STAPLE_IDS.has(i.id)),
+          getCuratedFoodsSnapshot().items,
+        );
         return { items: remoteOnly, status: parsed.data.sources.remoteStatus };
       }
     } catch (err) {
@@ -264,10 +261,10 @@ async function loadRemotePolishFoods(
     }
 
     const ranked = rankOffHitsPolishFirst(collected);
-    const items = ranked
-      .map(mapOffProductToFoodItem)
-      .filter((x): x is FoodItem => x !== null)
-      .slice(0, limit);
+    const items = dedupeAgainstCurated(
+      ranked.map(mapOffProductToFoodItem).filter((x): x is FoodItem => x !== null),
+      getCuratedFoodsSnapshot().items,
+    ).slice(0, limit);
     return { items, status: "ok", partial };
   } catch {
     return { items: [], status: signal?.aborted ? "skipped" : "degraded" };
@@ -288,7 +285,13 @@ export async function lookupBarcodePolish(
     }
   }
 
-  // Custom foods are matched above, outside the cache, so a cached miss never hides a newly created food.
+  // Curated overlay foods are matched outside the remote cache so a refreshed overlay immediately takes effect.
+  const curatedHit = findCuratedFoodByBarcode(clean);
+  if (curatedHit) {
+    return { item: curatedHit, status: "ok" };
+  }
+
+  // Custom and curated foods are matched above, outside the cache, so a cached miss never hides them.
   const cached = readCache(barcodeCache, clean);
   if (cached) return cached;
   return dedupeInFlight(barcodeInFlight, clean, async () => {
@@ -361,7 +364,8 @@ async function loadBarcodePolish(clean: string): Promise<BarcodeResult> {
 }
 
 export function searchLocalPolishCatalog(query: string, customFoods: readonly FoodItem[], limit = 30): FoodItem[] {
-  return searchFoodsLocally([...customFoods, ...POLISH_FOOD_STAPLES], query, limit);
+  const mergedCatalog = mergeCuratedWithStaples(getCuratedFoodsSnapshot().items, POLISH_FOOD_STAPLES);
+  return searchFoodsLocally([...customFoods, ...mergedCatalog], query, limit);
 }
 
 export type FoodDatabaseStatus = {
@@ -385,6 +389,13 @@ export async function getPolishFoodDatabaseStats(options?: {
     // A refresh can reload the on-device DB, so it outdates both entries and any check still in flight.
     statsCache.clear();
     statsGeneration += 1;
+    if (onlineEnabled) {
+      await refreshCuratedFoodsCache({
+        force: true,
+        onlineEnabled,
+        apiBaseUrl: resolveApiBaseUrl(),
+      });
+    }
   } else {
     const cached = statsCache.get(onlineEnabled);
     if (cached) return cached;

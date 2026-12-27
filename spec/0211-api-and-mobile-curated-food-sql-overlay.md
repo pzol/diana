@@ -1,7 +1,7 @@
 ---
 id: 0211-api-and-mobile-curated-food-sql-overlay
 title: Curated Diana food SQL overlay on top of Open Food Facts
-status: spec
+status: built
 created: 2026-12-27
 updated: 2026-12-27
 owner: pzol
@@ -74,12 +74,34 @@ apps/mobile (local-first)
 
 ## Requirements
 
-_To be written in Stage 2 (`build`)._
+1. **Persistent SQL table (`curated_foods`):** `apps/api` stores Diana-curated foods in a dedicated `curated_foods` table in the application libSQL/Turso database (`getDefaultSyncDb()`), initialized idempotently so it persists across Open Food Facts SQLite re-imports.
+2. **Schema validation & backward compatibility:** Every overlay food validates against `FoodItemSchema` (including per-100 g core macros, optional extended nutrients `fiber`, `sugars`, `saturatedFat`, `salt`, servings, and default serving) and emits `source: "polish-staples"` so existing sync records, shared meals, and older clients remain compatible.
+3. **Server search & barcode precedence:** `GET /api/foods/search`, `GET /api/foods/barcode/[code]`, and MCP `search_foods` load the active `curated_foods` overlay (with short in-process caching + timeout fallback) ahead of bundled `POLISH_FOOD_STAPLES` and Open Food Facts (SQLite + live HTTP). Overridden staple `id`s and lower-precedence OFF duplicates matching any active curated `id`, equivalent `barcode`, or normalized `name|brand` are suppressed, and merged curated + staple items are ranked identically to mobile via `searchFoodsLocally`.
+4. **Versioned overlay catalog endpoint:** `GET /api/foods/curated` returns all non-archived curated foods validated with `CuratedFoodCatalogResponseSchema`, sets a deterministic `ETag` and `Cache-Control`, and returns `304 Not Modified` when `If-None-Match` matches.
+5. **Mobile local-first overlay cache:** Mobile hydrates cached curated foods from AsyncStorage on startup, refreshes from `GET /api/foods/curated` in the background on startup, throttled foreground resume, and manual Food Database refresh (sending `If-None-Match`), and never blocks search or fails when offline.
+6. **Mobile search & barcode precedence:** Mobile searches `customFoods` → cached `curated_foods` → bundled `POLISH_FOOD_STAPLES` (deduped by `id`) before on-device `foods-pl.db` / BFF / live OFF, and checks `customFoods` → cached `curated_foods` → `foods-pl.db` / BFF / live OFF on barcode lookup.
+7. **Settings visibility:** `FoodDatabaseSettingsCard` includes the active curated overlay count (deduped against bundled staples) and triggers a forced overlay refresh when the user taps **Update Food Database**.
+8. **Operator CLI:** `npm run db:curated-foods` supports `list`, `upsert` (from `--file` or `--json`), `archive <id>`, and `delete <id>` against the configured libSQL/Turso database, validating inputs and recomputing normalized `search_text` and `updated_at`.
 
 ## Implementation plan
 
-_To be written in Stage 2 (`build`)._
+- [x] **Slice 1 — Contracts for curated overlay catalog & precedence merging**
+  - `Files`: `packages/contracts/src/schemas.ts`, `packages/contracts/src/curatedFoods.ts`, `packages/contracts/src/index.ts`, `packages/contracts/src/curatedFoods.test.ts`
+  - `Interfaces`: `CuratedFoodCatalogResponseSchema`, `CuratedFoodCatalogResponse`, `CuratedFoodUpsertInputSchema`, `CuratedFoodUpsertInput`, `mergeCuratedWithStaples(curated, staples)`, `dedupeAgainstCurated(items, curated)`
+- [x] **Slice 2 — Server SQL overlay table, API endpoints & MCP search integration**
+  - `Files`: `apps/api/src/lib/curatedFoodsDb.ts`, `apps/api/src/lib/curatedFoodsDb.test.ts`, `apps/api/src/lib/openFoodFacts.ts`, `apps/api/src/lib/openFoodFacts.test.ts`, `apps/api/src/lib/mcpServer.ts`, `apps/api/src/app/api/foods/curated/route.ts`, `apps/api/src/app/api/foods/curated/route.test.ts`
+  - `Interfaces`: `ensureCuratedFoodsSchema`, `listCuratedFoods`, `searchCuratedFoods`, `lookupCuratedFoodBarcode`, `upsertCuratedFood`, `archiveCuratedFood`, `deleteCuratedFood`, `getCuratedFoodsCatalog`, `GET /api/foods/curated`
+- [x] **Slice 3 — Mobile local-first overlay cache, search/barcode precedence & Settings UI**
+  - `Files`: `apps/mobile/src/lib/curatedFoodsCache.ts`, `apps/mobile/src/lib/curatedFoodsCache.test.ts`, `apps/mobile/src/lib/foodSearch.ts`, `apps/mobile/src/lib/foodSearch.test.ts`, `apps/mobile/src/app/_layout.tsx`, `apps/mobile/src/features/entry/AddFoodSheet.tsx`, `apps/mobile/src/features/plan/EditMealSheet.tsx`, `apps/mobile/src/features/settings/FoodDatabaseSettingsCard.tsx`
+  - `Interfaces`: `hydrateCuratedFoodsCache`, `refreshCuratedFoodsCache`, `getCuratedFoodsSnapshot`, `useCuratedFoodsOverlay`, `findCuratedFoodByBarcode`, `clearCuratedFoodsCacheForTests`
+- [x] **Slice 4 — Operator CLI for managing `curated_foods`**
+  - `Files`: `apps/api/scripts/curated-foods.ts`, `apps/api/scripts/curated-foods.test.ts`, `apps/api/package.json`, `package.json`
+  - `Interfaces`: `runCuratedFoodsCli(argv, client)`, `npm run db:curated-foods`
 
 ## Shipped
 
-_To be written in Stage 4 (`built`)._
+- Added `@diana/contracts` curated overlay schemas and helpers (`CuratedFoodUpsertInputSchema` with strict keys and nutrient bounds, `CuratedFoodCatalogResponseSchema`, `normalizeCuratedFoodItem`, `buildCuratedFoodSearchText`, `mergeCuratedWithStaples`, and `dedupeAgainstCurated` with UPC-A/EAN-13 equivalence).
+- Added the persistent `curated_foods` SQL table in `apps/api` (`curatedFoodsDb.ts`) on `getDefaultSyncDb()` with WeakMap-cached overlay loading (30 s TTL, 400 ms timeout fallback), active barcode uniqueness validation, atomic batch upserts, and deterministic weak `ETag` generation.
+- Added `GET /api/foods/curated` (`Cache-Control: public, no-cache`, `ETag`, `304 Not Modified`, CORS `If-None-Match` and `ETag` support) and wired the full active curated overlay ahead of bundled staples and Open Food Facts in `GET /api/foods/search`, `GET /api/foods/barcode/[code]`, and MCP `search_foods` (while excluding curated data from `nutrientBackfill.ts` remote OFF lookups).
+- Added the mobile local-first curated overlay cache (`curatedFoodsCache.ts`, `useCuratedFoodsOverlay()`) backed by AsyncStorage with startup, throttled foreground, and forced manual refresh (`cache: "no-store"`), wired into `foodSearch.ts`, `_layout.tsx`, `AddFoodSheet.tsx`, `EditMealSheet.tsx`, and `FoodDatabaseSettingsCard.tsx`.
+- Added the `npm run db:curated-foods` operator CLI (`apps/api/scripts/curated-foods.ts`) supporting `list`, atomic `upsert` (`--file`/`--json`), `archive`, and `delete`.
