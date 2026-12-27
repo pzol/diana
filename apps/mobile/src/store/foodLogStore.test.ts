@@ -272,3 +272,26 @@ test("usOnlineFoodDbEnabled defaults to false, hydrates defensively, and persist
   await store.hydrateFoodLog();
   assert.equal(store.getFoodLogStateSnapshot().usOnlineFoodDbEnabled, true);
 });
+
+test("fatSecretOnlineFoodDbEnabled defaults to false, hydrates defensively, and persists via updateTimelinePrefs", async () => {
+  assert.equal(store.getFoodLogStateSnapshot().fatSecretOnlineFoodDbEnabled, false);
+
+  // Legacy persisted payload omitting fatSecretOnlineFoodDbEnabled (or with non-boolean) falls back to false.
+  disk.set(STORAGE_KEY, JSON.stringify({ onlineFoodDbEnabled: true, fatSecretOnlineFoodDbEnabled: "yes" }));
+  loadFreshStore();
+  await store.hydrateFoodLog();
+  assert.equal(store.getFoodLogStateSnapshot().fatSecretOnlineFoodDbEnabled, false);
+
+  resetCalls();
+  store.foodLogActions.updateTimelinePrefs({ fatSecretOnlineFoodDbEnabled: true });
+  await settle();
+  assert.equal(store.getFoodLogStateSnapshot().fatSecretOnlineFoodDbEnabled, true);
+  assert.equal(calls.persist, 1);
+  assert.equal(calls.syncDiff, 1);
+  assert.equal(calls.widget, 0);
+
+  // Reload from persisted storage preserves true.
+  loadFreshStore();
+  await store.hydrateFoodLog();
+  assert.equal(store.getFoodLogStateSnapshot().fatSecretOnlineFoodDbEnabled, true);
+});

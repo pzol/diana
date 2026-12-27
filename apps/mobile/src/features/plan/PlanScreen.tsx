@@ -1171,6 +1171,7 @@ export function PlanScreen() {
         customFoods={state.customFoods}
         onlineFoodDbEnabled={state.onlineFoodDbEnabled}
         usOnlineFoodDbEnabled={state.usOnlineFoodDbEnabled}
+        fatSecretOnlineFoodDbEnabled={state.fatSecretOnlineFoodDbEnabled}
         showGlycemicIndex={state.showGlycemicIndex}
         onClose={() => setEditDraft(null)}
         onSave={(meal) => {

@@ -15,6 +15,7 @@ type SyncPreferencesPayload = {
   showAllHours: boolean;
   onlineFoodDbEnabled: boolean;
   usOnlineFoodDbEnabled: boolean;
+  fatSecretOnlineFoodDbEnabled: boolean;
   nutriScoreSystem: FoodLogState["nutriScoreSystem"];
   showGlycemicIndex: boolean;
   showAlcohol: boolean;
@@ -56,6 +57,7 @@ function extractPreferences(state: FoodLogState): SyncPreferencesPayload {
     showAllHours: state.showAllHours,
     onlineFoodDbEnabled: state.onlineFoodDbEnabled,
     usOnlineFoodDbEnabled: state.usOnlineFoodDbEnabled,
+    fatSecretOnlineFoodDbEnabled: state.fatSecretOnlineFoodDbEnabled,
     nutriScoreSystem: state.nutriScoreSystem,
     showGlycemicIndex: state.showGlycemicIndex,
     showAlcohol: state.showAlcohol,

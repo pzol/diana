@@ -1,7 +1,7 @@
 ---
 id: 0215-api-and-mobile-fatsecret-food-database
 title: Add opt-in FatSecret Platform API food database
-status: spec
+status: built
 created: 2026-12-27
 updated: 2026-12-27
 owner: pzol
@@ -71,8 +71,8 @@ Add a third online database switch directly below **Open Food Facts US (online)*
   - Server exchanges `FATSECRET_CLIENT_ID` + `FATSECRET_CLIENT_SECRET` via `POST https://oauth.fatsecret.com/connect/token` (`grant_type=client_credentials`, HTTP Basic auth) and caches the bearer token in memory until shortly before `expires_in` (e.g., 60 s safety margin), coalescing concurrent token refreshes.
 - **Search (`GET /api/foods/search?fs=1`):**
   - Accepts an optional `fs=1` query parameter (default off).
-  - Calls FatSecret food search (`foods.search.v3` / `foods.search` with `format=json`), caches results in memory with TTL + request coalescing, and maps responses into Diana `FoodItem` records tagged `source: "fatsecret"`.
-  - When `foods.search` (Basic tier) returns only `food_description` summary strings without full structured servings, parses per-serving/per-100g macros cleanly (or enriches with structured serving data when `foods.search.v3` servings are present).
+  - On `basic` scope, calls `foods.search` (v1) to retrieve candidate `food_id`s and hydrates top hits via cached parallel `food.get.v4` calls (falling back to parsing `Per Ng` / `Per Nml` `food_description` summaries when needed) so every result gets accurate `per100g` macros, extended nutrients (`fiber`, `sugars`, `saturatedFat`, `salt`), and household servings. When `premier` is configured in `FATSECRET_SCOPE`, uses `foods.search.v3` directly in a single call.
+  - Caches search responses and per-`food_id` detail lookups in memory with TTL + in-flight request coalescing, and maps responses into Diana `FoodItem` records tagged `source: "fatsecret"`.
 - **Barcode Lookup (`GET /api/foods/barcode/[code]?fs=1`):**
   - Accepts an optional `fs=1` query parameter (default off).
   - Only attempts FatSecret barcode lookup (`food.find_id_for_barcode` / GTIN-13 padded) when `barcode` is included in `FATSECRET_SCOPE` and Polish/US sources missed; otherwise skips cleanly so Basic-tier keys never trigger authorization errors on barcode scans.
@@ -86,7 +86,7 @@ Add a third online database switch directly below **Open Food Facts US (online)*
   - FatSecret servings report `metric_serving_amount` + `metric_serving_unit` (`g` or `ml`, treated as `1 g/ml` for liquid density fallback) alongside `calories`, `protein`, `fat`, `carbohydrate`, `fiber`, `sugar`, `saturated_fat`, and `sodium` (mg → `salt = sodium_mg * 2.5 / 1000` g).
   - Example: a FatSecret item has a serving `"1 cup"` with `metric_serving_amount: 240`, `metric_serving_unit: "g"`, `calories: 140`, `protein: 14`, `fat: 4`, `carbohydrate: 12`, `fiber: 0`, `sugar: 10`, `saturated_fat: 2.5`, `sodium: 120` (mg).
     - `per100g`: `kcal = 140 * 100 / 240 = 58.3`, `protein = 5.8`, `fat = 1.7`, `carbs = 5.0`, `sugars = 4.2`, `saturatedFat = 1.0`, `salt = (120 * 2.5 / 1000) * 100 / 240 = 0.13`.
-    - `servings`: `[{ id: "g100", label: "100 g", grams: 100 }, { id: "fs-<serving_id>", label: "1 cup (240 g)", grams: 240 }]`.
+    - `servings`: `[{ id: "g", label: "g", grams: 1 }, { id: "g100", label: "100 g", grams: 100 }, { id: "fs-<serving_id>", label: "1 cup (240 g)", grams: 240 }]`.
   - Items with no gram/ml metric serving and no parseable per-100g summary are skipped rather than inventing bogus gram weights.
 - **Ranking, merging & no direct mobile fallback:**
   - Priority order preserves ADR-0002: **Recents → Custom foods → Curated / Polish staples → Polish SQLite / OFF Poland → OFF US → FatSecret**.
@@ -103,12 +103,43 @@ Add a third online database switch directly below **Open Food Facts US (online)*
 
 ## Requirements
 
-<!-- Filled in during Stage 2 (build). -->
+1. **Contracts (`@diana/contracts`):**
+   - `FoodSourceSchema` accepts `"fatsecret"`.
+   - `computeAvailableCarbs` treats `"fatsecret"` as US-style total carbs (subtracting dietary fiber to compute available carbs, matching `"openfoodfacts-us"`).
+   - Pure FatSecret mapping helpers normalize FatSecret food objects (both structured `servings.serving` from `food.get.v4` / `foods.search.v3` and `Per Ng`/`Per Nml` `food_description` fallbacks from `foods.search`) into valid `FoodItem` records with `id: "fs-<food_id>"`, `source: "fatsecret"`, accurate `per100g` macros + extended nutrients (`fiber`, `sugars`, `saturatedFat`, `salt` from `sodium` mg × 2.5 / 1000), and gram-based `servings` (always including `g` and `100 g`), skipping items with no valid gram/ml weight.
+2. **API BFF FatSecret client & routes (`apps/api`):**
+   - Server-only env vars `FATSECRET_CLIENT_ID`, `FATSECRET_CLIENT_SECRET`, optional `FATSECRET_SCOPE` (default `"basic"`), `FATSECRET_REGION`, and `FATSECRET_LANGUAGE` drive OAuth 2.0 `client_credentials` token acquisition (`POST https://oauth.fatsecret.com/connect/token`) with in-memory TTL caching (60 s safety margin) and in-flight coalescing.
+   - `GET /api/foods/search` accepts optional `fs=1` (default off) to include FatSecret results merged and deduplicated after Polish and US hits (with reserved secondary slots when combined with PL/US). On `basic` scope, uses `foods.search` + cached parallel `food.get.v4` hydration; on `premier` scope, uses `foods.search.v3`.
+   - `GET /api/foods/barcode/[code]` accepts optional `fs=1` (default off) and only queries FatSecret barcode lookup (`food.find_id_for_barcode.v3` with GTIN-13 padding) when `barcode` is present in `FATSECRET_SCOPE` and Polish/US sources missed.
+   - Missing credentials or upstream failures never crash or break Polish/US search; `remoteStatus` accurately reports `"degraded"` when an enabled FatSecret upstream call fails or FatSecret is the only enabled online source and unconfigured/failing.
+   - Unit tests cover OAuth token caching/coalescing, `foods.search` + `food.get.v4` hydration, `foods.search.v3` when `premier` scope is set, barcode gating by `barcode` scope, error/degraded handling, and zero FatSecret calls when `fs` is omitted.
+3. **Mobile state, sync & search client (`apps/mobile`):**
+   - `FoodLogState` adds `fatSecretOnlineFoodDbEnabled: boolean` (default `false`), persisted locally (AsyncStorage + SQLite core), defensively hydrated on legacy payloads, and synced as an optional boolean preference (`syncDiff` / `syncPull`).
+   - `searchRemotePolishFoods` and `lookupBarcodePolish` accept `fatSecretEnabled?: boolean`, key caches by all three source flags (`onlineEnabled`, `usEnabled`, `fatSecretEnabled`), pass `&fs=1` to the BFF without premature on-device SQLite short-circuiting when `fatSecretEnabled` is `true`, reserve FatSecret slots when merging with native SQLite results, and never attempt direct mobile-to-FatSecret calls if the BFF is unreachable/skipped.
+   - `sourceBadgeLabel` renders `"FatSecret"` for `"fatsecret"` without breaking exhaustive switch checks.
+4. **Mobile UI (`apps/mobile`):**
+   - `FoodDatabaseSettingsCard` adds the **FatSecret (online)** `Switch` directly below **Open Food Facts US (online)**, plus lightweight FatSecret attribution when enabled.
+   - `MoreHubScreen` summarizes all active online sources cleanly (`OFF PL`, `OFF US`, `FatSecret`, or `Offline only`).
+   - `AddFoodSheet`, `EditMealSheet`, `BarcodeScannerSheet`, `PlanScreen`, and `TimelineScreen` pass `fatSecretOnlineFoodDbEnabled` through search, barcode lookup, and active-source copy.
 
 ## Implementation plan
 
-<!-- Filled in during Stage 2 (build). -->
+- [x] **Slice 1 — Contracts: `fatsecret` source, GI available-carbs rule & FatSecret food mapper**
+  - `Files`: `packages/contracts/src/schemas.ts`, `packages/contracts/src/glycemicIndex.ts`, `packages/contracts/src/glycemicIndex.test.ts`, `packages/contracts/src/glycemicIndex.property.test.ts`, `packages/contracts/src/fatSecret.ts`, `packages/contracts/src/fatSecret.test.ts`, `packages/contracts/src/index.ts`
+  - `Interfaces`: Extend `FoodSourceSchema` with `"fatsecret"`; update `computeAvailableCarbs` in `glycemicIndex.ts` for `"fatsecret"`; add `FatSecretFoodSummary`, `FatSecretServing`, `FatSecretFoodDetail`, `parseFatSecretDescription`, and `mapFatSecretFoodToFoodItem` in `fatSecret.ts`.
+- [x] **Slice 2 — API BFF: FatSecret OAuth 2.0 client, search hydration, barcode fallback & route wiring**
+  - `Files`: `apps/api/src/lib/fatSecret.ts`, `apps/api/src/lib/fatSecret.test.ts`, `apps/api/src/lib/openFoodFacts.ts`, `apps/api/src/lib/openFoodFacts.test.ts`, `apps/api/src/app/api/foods/search/route.ts`, `apps/api/src/app/api/foods/barcode/[code]/route.ts`
+  - `Interfaces`: Implement `isFatSecretConfigured`, `searchFatSecretFoods`, `lookupFatSecretBarcode`, `clearFatSecretCaches` in `fatSecret.ts`; extend `searchPolishFoods` and `lookupPolishBarcode` with `includeFatSecret?: boolean`; parse `fs=1` in both route handlers.
+- [x] **Slice 3 — Mobile state, sync, search client & source badge**
+  - `Files`: `apps/mobile/src/store/foodLogEngine.ts`, `apps/mobile/src/store/foodLogStore.ts`, `apps/mobile/src/store/foodLogSqliteCore.ts`, `apps/mobile/src/store/foodLogStore.test.ts`, `apps/mobile/src/lib/sync/syncDiff.ts`, `apps/mobile/src/lib/sync/syncPull.ts`, `apps/mobile/src/lib/sync/sync.test.ts`, `apps/mobile/src/lib/foodSearch.ts`, `apps/mobile/src/lib/foodSearch.test.ts`, `apps/mobile/src/features/shared/mealFormHelpers.ts`
+  - `Interfaces`: Add `fatSecretOnlineFoodDbEnabled: boolean` (default `false`) to `FoodLogState`, persistence, and optional sync payload; extend `searchRemotePolishFoods` and `lookupBarcodePolish` with `fatSecretEnabled?: boolean`; add `"fatsecret"` case to `sourceBadgeLabel`.
+- [x] **Slice 4 — Mobile UI: FatSecret toggle, attribution, hub subtitle & sheet wiring**
+  - `Files`: `apps/mobile/src/features/settings/FoodDatabaseSettingsCard.tsx`, `apps/mobile/src/features/settings/MoreHubScreen.tsx`, `apps/mobile/src/features/entry/AddFoodSheet.tsx`, `apps/mobile/src/features/entry/BarcodeScannerSheet.tsx`, `apps/mobile/src/features/plan/EditMealSheet.tsx`, `apps/mobile/src/features/plan/PlanScreen.tsx`, `apps/mobile/src/features/timeline/TimelineScreen.tsx`
+  - `Interfaces`: Add **FatSecret (online)** `Switch` + attribution in `FoodDatabaseSettingsCard`, update `MoreHubScreen` food DB subtitle helper, and wire `fatSecretOnlineFoodDbEnabled` through `AddFoodSheet`, `BarcodeScannerSheet`, `EditMealSheet`, `PlanScreen`, and `TimelineScreen`.
 
 ## Shipped
 
-<!-- Filled in during Stage 4 (built). -->
+- Extended `@diana/contracts` (`FoodSourceSchema`, `glycemicIndex.ts`, `offSearch.ts`, `fatSecret.ts`) with `"fatsecret"`, US-style available-carb fiber subtraction for FatSecret foods, shared `toNonNegativeNumber`, and defensive FatSecret mappers (`parseFatSecretDescription`, `mapFatSecretFoodToFoodItem`) producing `g`, `100 g`, and deduplicated household servings plus extended nutrients (`fiber`, `sugars`, `saturatedFat`, `salt`).
+- Added server-only FatSecret OAuth 2.0 `client_credentials` integration in `apps/api` (`fatSecret.ts`, shared `ttlCache.ts`) with token/search/detail TTL caching, request coalescing, per-UTC-day upstream call budgeting, `foods.search` + cached parallel `food.get.v4` hydration on `basic` scope (and `foods/search/v3` / `barcode/find-by-id/v3` when `premier`/`barcode` scopes are configured), a stricter `foods-fatsecret` rate-limit bucket (15 req/min), and opt-in `?fs=1` support in `GET /api/foods/search` and `GET /api/foods/barcode/[code]`.
+- Added persisted and backward-compatibly synced `fatSecretOnlineFoodDbEnabled` (default `false`) in `apps/mobile` (`foodLogEngine`, `foodLogStore`, `foodLogSqliteCore`, `syncDiff`, `syncPull`), wired BFF-only `&fs=1` search/barcode lookup and non-short-circuiting native SQLite merging with unique-item slot reservation in `foodSearch.ts`, and added the `FatSecret` badge in `sourceBadgeLabel`.
+- Added the **FatSecret (online)** toggle and attribution in `FoodDatabaseSettingsCard`, updated `MoreHubScreen` active-source summary, and wired `fatSecretOnlineFoodDbEnabled` and conditional FatSecret attribution through `AddFoodSheet`, `EditMealSheet`, `BarcodeScannerSheet`, `PlanScreen`, and `TimelineScreen` while preserving pre-0215 copy when FatSecret is off.

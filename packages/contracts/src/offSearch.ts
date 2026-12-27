@@ -332,10 +332,10 @@ export function getBarcodeLookupCandidates(code: string): string[] {
   return candidates;
 }
 
-function toNonNegativeNumber(value: unknown): number | null {
+export function toNonNegativeNumber(value: unknown): number | null {
   if (typeof value === "number" && Number.isFinite(value) && value >= 0) return value;
   if (typeof value === "string" && value.trim().length > 0) {
-    const parsed = Number(value.replace(",", "."));
+    const parsed = Number(value.trim().replace(",", "."));
     if (Number.isFinite(parsed) && parsed >= 0) return parsed;
   }
   return null;

@@ -800,4 +800,329 @@ describe("Open Food Facts Poland adapter", () => {
       expect(requestedUrls).toHaveLength(3);
     });
   });
+
+  describe("FatSecret opt-in (includeFatSecret)", () => {
+    const fsEnv = {
+      FATSECRET_CLIENT_ID: "fs-id",
+      FATSECRET_CLIENT_SECRET: "fs-secret",
+      FATSECRET_SCOPE: "basic premier",
+    };
+
+    const fsBarcodeEnv = {
+      FATSECRET_CLIENT_ID: "fs-id",
+      FATSECRET_CLIENT_SECRET: "fs-secret",
+      FATSECRET_SCOPE: "basic barcode",
+    };
+
+    it("makes zero FatSecret requests when includeFatSecret is false or omitted", async () => {
+      const requestedUrls: string[] = [];
+      const stubFetch: typeof fetch = async (input) => {
+        const url = String(input);
+        requestedUrls.push(url);
+        return new Response(
+          JSON.stringify({
+            hits: [
+              {
+                code: "5900512320105",
+                product_name_pl: "Skyr naturalny",
+                brands: "Piątnica",
+                countries: "en:poland",
+                nutriments: { "energy-kcal_100g": 64, "proteins_100g": 12, "fat_100g": 0, "carbohydrates_100g": 4.1 },
+              },
+            ],
+          }),
+          { status: 200, headers: { "Content-Type": "application/json" } },
+        );
+      };
+
+      const res = await searchPolishFoods("skyr", {
+        fetchImpl: stubFetch,
+        now: 1000,
+        skipCurated: true,
+        fatSecretEnv: fsEnv,
+      });
+      expect(res.sources.remoteStatus).toBe("ok");
+      expect(requestedUrls.some((u) => u.includes("fatsecret.com"))).toBe(false);
+    });
+
+    it("merges FatSecret hits after PL and US hits with reserved secondary slots", async () => {
+      const stubFetch: typeof fetch = async (input) => {
+        const url = String(input);
+        if (url === "https://oauth.fatsecret.com/connect/token") {
+          return new Response(JSON.stringify({ access_token: "fs-tok", expires_in: 3600 }), {
+            status: 200,
+            headers: { "Content-Type": "application/json" },
+          });
+        }
+        if (url.startsWith("https://platform.fatsecret.com/rest/foods/search/v3")) {
+          return new Response(
+            JSON.stringify({
+              foods_search: {
+                results: {
+                  food: [
+                    {
+                      food_id: "701",
+                      food_name: "FatSecret Chicken 1",
+                      servings: {
+                        serving: {
+                          serving_id: "7011",
+                          serving_description: "100 g",
+                          metric_serving_amount: "100",
+                          metric_serving_unit: "g",
+                          calories: "165",
+                          protein: "31",
+                          fat: "3.6",
+                          carbohydrate: "0",
+                        },
+                      },
+                    },
+                    {
+                      food_id: "702",
+                      food_name: "FatSecret Chicken 2",
+                      servings: {
+                        serving: {
+                          serving_id: "7021",
+                          serving_description: "100 g",
+                          metric_serving_amount: "100",
+                          metric_serving_unit: "g",
+                          calories: "180",
+                          protein: "28",
+                          fat: "6",
+                          carbohydrate: "1",
+                        },
+                      },
+                    },
+                  ],
+                },
+              },
+            }),
+            { status: 200, headers: { "Content-Type": "application/json" } },
+          );
+        }
+
+        const q = new URL(url).searchParams.get("q") ?? "";
+        if (q.includes('countries:"en:united-states"')) {
+          return new Response(
+            JSON.stringify({
+              hits: [
+                {
+                  code: "0894700010099",
+                  product_name: "US Chicken Breast",
+                  brands: "Tyson",
+                  countries: ["en:united-states"],
+                  nutriments: {
+                    "energy-kcal_100g": 120,
+                    "proteins_100g": 23,
+                    "fat_100g": 2.5,
+                    "carbohydrates_100g": 0,
+                  },
+                },
+              ],
+            }),
+            { status: 200, headers: { "Content-Type": "application/json" } },
+          );
+        }
+
+        const plHits = Array.from({ length: 6 }, (_, i) => ({
+          code: `590051210000${i}`,
+          product_name_pl: `Kurczak polski ${i}`,
+          brands: `Marka ${i}`,
+          countries: ["en:poland"],
+          nutriments: { "energy-kcal_100g": 110, "proteins_100g": 22, "fat_100g": 2, "carbohydrates_100g": 0 },
+        }));
+        return new Response(JSON.stringify({ hits: plHits }), {
+          status: 200,
+          headers: { "Content-Type": "application/json" },
+        });
+      };
+
+      const res = await searchPolishFoods("xyzchicken", {
+        fetchImpl: stubFetch,
+        now: 1000,
+        limit: 6,
+        skipCurated: true,
+        includePl: true,
+        includeUs: true,
+        includeFatSecret: true,
+        fatSecretEnv: fsEnv,
+      });
+
+      expect(res.sources.remoteStatus).toBe("ok");
+      expect(res.items).toHaveLength(6);
+      const sources = res.items.map((item) => item.source);
+      const firstUsIdx = sources.indexOf("openfoodfacts-us");
+      const firstFsIdx = sources.indexOf("fatsecret");
+      expect(firstUsIdx).toBeGreaterThan(0);
+      expect(firstFsIdx).toBeGreaterThan(firstUsIdx);
+      expect(sources.filter((s) => s === "fatsecret")).toHaveLength(2);
+    });
+
+    it("handles unconfigured and failing FatSecret status accurately", async () => {
+      const okPlFetch: typeof fetch = async (input) => {
+        const url = String(input);
+        if (url.includes("fatsecret.com")) {
+          return new Response("down", { status: 503 });
+        }
+        return new Response(
+          JSON.stringify({
+            hits: [
+              {
+                code: "5900512320105",
+                product_name_pl: "Skyr naturalny",
+                brands: "Piątnica",
+                countries: ["en:poland"],
+                nutriments: { "energy-kcal_100g": 64, "proteins_100g": 12, "fat_100g": 0, "carbohydrates_100g": 4.1 },
+              },
+            ],
+          }),
+          { status: 200, headers: { "Content-Type": "application/json" } },
+        );
+      };
+
+      // Unconfigured FatSecret alongside healthy PL -> remains "ok"
+      const plWithUnconfiguredFs = await searchPolishFoods("skyr", {
+        fetchImpl: okPlFetch,
+        now: 1000,
+        skipCurated: true,
+        includePl: true,
+        includeFatSecret: true,
+        fatSecretEnv: {},
+      });
+      expect(plWithUnconfiguredFs.sources.remoteStatus).toBe("ok");
+      expect(plWithUnconfiguredFs.items.some((i) => i.id === "off-5900512320105")).toBe(true);
+
+      // Unconfigured FatSecret as the ONLY enabled online source -> "degraded"
+      const fsOnlyUnconfigured = await searchPolishFoods("skyr", {
+        fetchImpl: okPlFetch,
+        now: 2000,
+        skipCurated: true,
+        includePl: false,
+        includeUs: false,
+        includeFatSecret: true,
+        fatSecretEnv: {},
+      });
+      expect(fsOnlyUnconfigured.sources.remoteStatus).toBe("degraded");
+
+      // Configured FatSecret upstream failure alongside PL -> "degraded"
+      const plWithFailingFs = await searchPolishFoods("skyr", {
+        fetchImpl: okPlFetch,
+        now: 3000,
+        skipCurated: true,
+        includePl: true,
+        includeFatSecret: true,
+        fatSecretEnv: fsEnv,
+      });
+      expect(plWithFailingFs.sources.remoteStatus).toBe("degraded");
+      expect(plWithFailingFs.items.some((i) => i.id === "off-5900512320105")).toBe(true);
+    });
+
+    it("falls back to FatSecret barcode when barcode scope is enabled, and does not downgrade PL ok when skipped", async () => {
+      const requestedUrls: string[] = [];
+      const stubFetch: typeof fetch = async (input) => {
+        const url = String(input);
+        requestedUrls.push(url);
+        if (url.startsWith("https://pl.openfoodfacts.org/")) {
+          return new Response(JSON.stringify({ status: 0 }), {
+            status: 404,
+            headers: { "Content-Type": "application/json" },
+          });
+        }
+        if (url === "https://oauth.fatsecret.com/connect/token") {
+          return new Response(JSON.stringify({ access_token: "fs-bc-tok", expires_in: 3600 }), {
+            status: 200,
+            headers: { "Content-Type": "application/json" },
+          });
+        }
+        if (url.startsWith("https://platform.fatsecret.com/rest/food/barcode/find-by-id/v3")) {
+          return new Response(
+            JSON.stringify({
+              food: {
+                food_id: "8800",
+                food_name: "FatSecret Granola",
+                brand_name: "Nature Valley",
+                servings: {
+                  serving: {
+                    serving_id: "88001",
+                    serving_description: "1 bar",
+                    metric_serving_amount: "42",
+                    metric_serving_unit: "g",
+                    calories: "190",
+                    protein: "3",
+                    fat: "7",
+                    carbohydrate: "29",
+                  },
+                },
+              },
+            }),
+            { status: 200, headers: { "Content-Type": "application/json" } },
+          );
+        }
+        return new Response("unexpected", { status: 500 });
+      };
+
+      // Basic tier (no barcode scope): PL misses cleanly (ok), FatSecret skips -> overall stays "ok"
+      const skippedRes = await lookupPolishBarcode("5900123456789", {
+        fetchImpl: stubFetch,
+        now: 1000,
+        skipCurated: true,
+        includePl: true,
+        includeFatSecret: true,
+        fatSecretEnv: fsEnv,
+      });
+      expect(skippedRes.item).toBeNull();
+      expect(skippedRes.remoteStatus).toBe("ok");
+      expect(requestedUrls.some((u) => u.includes("fatsecret.com"))).toBe(false);
+
+      // With barcode scope enabled: falls back to FatSecret v3 directly and returns mapped item
+      const hitRes = await lookupPolishBarcode("5900123456789", {
+        fetchImpl: stubFetch,
+        now: 2000,
+        skipCurated: true,
+        includePl: true,
+        includeFatSecret: true,
+        fatSecretEnv: fsBarcodeEnv,
+      });
+      expect(hitRes.remoteStatus).toBe("ok");
+      expect(hitRes.item?.id).toBe("fs-8800");
+      expect(hitRes.item?.source).toBe("fatsecret");
+      expect(hitRes.item?.barcode).toBe("5900123456789");
+      expect(requestedUrls.some((u) => u.includes("/rest/food/v4"))).toBe(false);
+    });
+
+    it("preserves PL results when FatSecret returns malformed JSON or exceeds overall deadline", async () => {
+      const stubFetch: typeof fetch = async (input) => {
+        const url = String(input);
+        if (url === "https://oauth.fatsecret.com/connect/token") {
+          await new Promise((resolve) => setTimeout(resolve, 40));
+          return new Response("null", { status: 200, headers: { "Content-Type": "application/json" } });
+        }
+        return new Response(
+          JSON.stringify({
+            hits: [
+              {
+                code: "5900512320105",
+                product_name_pl: "Skyr naturalny",
+                brands: "Piątnica",
+                countries: ["en:poland"],
+                nutriments: { "energy-kcal_100g": 64, "proteins_100g": 12, "fat_100g": 0, "carbohydrates_100g": 4.1 },
+              },
+            ],
+          }),
+          { status: 200, headers: { "Content-Type": "application/json" } },
+        );
+      };
+
+      const res = await searchPolishFoods("skyr", {
+        fetchImpl: stubFetch,
+        timeoutMs: 20,
+        now: 1000,
+        skipCurated: true,
+        includePl: true,
+        includeFatSecret: true,
+        fatSecretEnv: fsEnv,
+      });
+      expect(res.sources.remoteStatus).toBe("degraded");
+      expect(res.items.some((i) => i.id === "off-5900512320105")).toBe(true);
+    });
+  });
 });

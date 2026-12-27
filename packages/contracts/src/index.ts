@@ -11,6 +11,7 @@ export * from "./polishText";
 export * from "./polishFoods";
 export * from "./curatedFoods";
 export * from "./offSearch";
+export * from "./fatSecret";
 export * from "./goalPlanner";
 export * from "./activity";
 export * from "./macroFactorCsv";

@@ -21,8 +21,16 @@ export async function GET(request: Request) {
   const limit = Number.isFinite(rawLimit) ? rawLimit : 25;
   const includePl = searchParams.get("pl") !== "0";
   const includeUs = searchParams.get("us") === "1";
+  const includeFatSecret = searchParams.get("fs") === "1";
 
-  const result = await searchPolishFoods(query, { limit, includePl, includeUs });
+  if (includeFatSecret) {
+    const fsRl = checkRateLimit(request, "foods-fatsecret");
+    if (!fsRl.allowed) {
+      return rateLimitedResponse(fsRl.retryAfterSec, request);
+    }
+  }
+
+  const result = await searchPolishFoods(query, { limit, includePl, includeUs, includeFatSecret });
   const validated = FoodSearchResponseSchema.parse(result);
   const response = jsonWithCors(validated, 200, request);
   response.headers.set("Cache-Control", validated.sources.remoteStatus === "ok" ? OK_CACHE_CONTROL : "no-store");

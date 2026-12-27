@@ -744,3 +744,302 @@ test("R2 (native + BFF): server Polish hits do not consume US reserved slots whe
     ["off-bff-us-0", "off-bff-us-1"],
   );
 });
+
+test("fatSecretEnabled keys search cache separately, passes &fs=1 to BFF, and preserves fatsecret items", async () => {
+  const fsItem: FoodItem = {
+    id: "fs-12345",
+    name: "Big Mac",
+    brand: "McDonald's",
+    source: "fatsecret",
+    per100g: { kcal: 257, protein: 12, fat: 14, carbs: 21 },
+    servings: [{ id: "g", label: "g", grams: 1 }],
+    defaultServingId: "g",
+    defaultAmount: 100,
+  };
+  respond = (url) => ({
+    body: {
+      query: "skyr",
+      items: url.includes("&fs=1") ? [SKYR, fsItem] : [SKYR],
+      sources: { localCount: 0, remoteCount: url.includes("&fs=1") ? 2 : 1, remoteStatus: "ok" },
+    },
+  });
+
+  const withoutFs = await lib.searchRemotePolishFoods("skyr", { enabled: true, fatSecretEnabled: false });
+  assert.deepEqual(
+    withoutFs.items.map((i) => i.id),
+    [SKYR.id],
+  );
+  assert.equal(requests[0]?.url.includes("&fs=1"), false);
+
+  const withFs = await lib.searchRemotePolishFoods("skyr", { enabled: true, fatSecretEnabled: true });
+  assert.equal(requests.length, 2);
+  assert.equal(requests[1]?.url.includes("&fs=1"), true);
+  assert.deepEqual(
+    withFs.items.map((i) => i.id),
+    [SKYR.id, fsItem.id],
+  );
+});
+
+test("fatSecretEnabled on native does not short-circuit on SQLite hits and reserves slots for FatSecret (and US when both on)", async () => {
+  platform.OS = "android";
+  const makeFood = (
+    id: string,
+    barcode: string | undefined,
+    source: "openfoodfacts-pl" | "openfoodfacts-us" | "fatsecret",
+  ): FoodItem => ({
+    id,
+    name: `Food ${id}`,
+    ...(barcode ? { barcode } : {}),
+    source,
+    per100g: { kcal: 60, protein: 10, fat: 0, carbs: 4 },
+    servings: [{ id: "g", label: "g", grams: 1 }],
+    defaultServingId: "g",
+    defaultAmount: 100,
+  });
+
+  sqliteSearchHits = Array.from({ length: 6 }, (_, i) =>
+    makeFood(`off-local-${i}`, `590000000100${i}`, "openfoodfacts-pl"),
+  );
+
+  respond = () => ({
+    body: {
+      query: "skyr",
+      items: [
+        makeFood("off-bff-us-0", "0894700010001", "openfoodfacts-us"),
+        makeFood("off-bff-us-1", "0894700010002", "openfoodfacts-us"),
+        makeFood("fs-1", undefined, "fatsecret"),
+        makeFood("fs-2", undefined, "fatsecret"),
+      ],
+      sources: { localCount: 0, remoteCount: 4, remoteStatus: "ok" },
+    },
+  });
+
+  // FatSecret only (usEnabled: false): limit = 6 -> reserve 2 slots for FatSecret after 4 local PL hits.
+  const fsOnly = await lib.searchRemotePolishFoods("skyr", {
+    enabled: true,
+    usEnabled: false,
+    fatSecretEnabled: true,
+    limit: 6,
+  });
+  assert.equal(fsOnly.status, "ok");
+  assert.equal(fsOnly.items.length, 6);
+  assert.equal(fsOnly.items.filter((i) => i.source === "openfoodfacts-pl").length, 4);
+  assert.deepEqual(
+    fsOnly.items.filter((i) => i.source === "fatsecret").map((i) => i.id),
+    ["fs-1", "fs-2"],
+  );
+
+  // Both US and FatSecret enabled: limit = 6 -> 4 PL + 1 US + 1 FatSecret, ordered PL -> US -> FatSecret.
+  const both = await lib.searchRemotePolishFoods("skyr", {
+    enabled: true,
+    usEnabled: true,
+    fatSecretEnabled: true,
+    limit: 6,
+  });
+  assert.equal(both.status, "ok");
+  assert.deepEqual(
+    both.items.map((i) => i.source),
+    ["openfoodfacts-pl", "openfoodfacts-pl", "openfoodfacts-pl", "openfoodfacts-pl", "openfoodfacts-us", "fatsecret"],
+  );
+});
+
+test("FatSecret is strictly BFF-only: sends pl=0&fs=1 when PL/US are off and returns degraded without direct FatSecret calls if BFF fails", async () => {
+  const fsItem: FoodItem = {
+    id: "fs-99",
+    name: "Chipotle Bowl",
+    source: "fatsecret",
+    per100g: { kcal: 150, protein: 10, fat: 5, carbs: 16 },
+    servings: [{ id: "g", label: "g", grams: 1 }],
+    defaultServingId: "g",
+    defaultAmount: 100,
+  };
+  respond = () => ({
+    body: {
+      query: "chipotle",
+      items: [fsItem],
+      sources: { localCount: 0, remoteCount: 1, remoteStatus: "ok" },
+    },
+  });
+
+  const okRes = await lib.searchRemotePolishFoods("chipotle", {
+    enabled: false,
+    usEnabled: false,
+    fatSecretEnabled: true,
+    limit: 15,
+  });
+  assert.equal(okRes.status, "ok");
+  assert.equal(requests.length, 1);
+  assert.equal(requests[0]?.url, "http://bff.test/api/foods/search?q=chipotle&limit=15&pl=0&fs=1");
+  assert.deepEqual(
+    okRes.items.map((i) => i.id),
+    ["fs-99"],
+  );
+
+  // When BFF fails, returns degraded with zero direct FatSecret or OFF network calls.
+  requests = [];
+  lib.clearFoodSearchCaches();
+  respond = () => ({ status: 503, body: {} });
+
+  const degradedSearch = await lib.searchRemotePolishFoods("chipotle", {
+    enabled: false,
+    usEnabled: false,
+    fatSecretEnabled: true,
+    limit: 15,
+  });
+  assert.equal(degradedSearch.status, "degraded");
+  assert.deepEqual(degradedSearch.items, []);
+  assert.equal(requests.length, 1);
+  assert.ok(requests[0]?.url.startsWith("http://bff.test/api/foods/search"));
+  assert.equal(
+    requests.some((r) => r.url.includes("fatsecret") || r.url.includes("openfoodfacts")),
+    false,
+  );
+});
+
+test("lookupBarcodePolish keys cache by fatSecretEnabled, passes fs=1 to BFF, and stays BFF-only for FatSecret", async () => {
+  const code = "0041303001234";
+  const fsBarcodeItem: FoodItem = {
+    id: "fs-777",
+    name: "FatSecret Barcode Food",
+    barcode: code,
+    source: "fatsecret",
+    per100g: { kcal: 120, protein: 8, fat: 4, carbs: 12 },
+    servings: [{ id: "g", label: "g", grams: 1 }],
+    defaultServingId: "g",
+    defaultAmount: 100,
+  };
+
+  respond = (url) => ({
+    body: {
+      barcode: code,
+      item: url.includes("fs=1") ? fsBarcodeItem : null,
+      remoteStatus: "ok",
+    },
+  });
+
+  const withoutFs = await lib.lookupBarcodePolish(code, { fatSecretEnabled: false });
+  assert.equal(withoutFs.status, "ok");
+  assert.equal(withoutFs.item, null);
+
+  // Enabling fatSecretEnabled must not reuse the cached miss and must pass ?fs=1.
+  const withFs = await lib.lookupBarcodePolish(code, { fatSecretEnabled: true });
+  assert.equal(withFs.status, "ok");
+  assert.equal(withFs.item?.id, "fs-777");
+  assert.equal(requests[1]?.url, `http://bff.test/api/foods/barcode/${code}?fs=1`);
+
+  // With PL and US off + FatSecret on, failing BFF returns degraded with zero direct OFF/FatSecret calls.
+  requests = [];
+  lib.clearFoodSearchCaches();
+  respond = () => ({ status: 503, body: {} });
+  const fsOnlyFailed = await lib.lookupBarcodePolish(code, {
+    onlineEnabled: false,
+    usEnabled: false,
+    fatSecretEnabled: true,
+  });
+  assert.equal(fsOnlyFailed.status, "degraded");
+  assert.equal(fsOnlyFailed.item, null);
+  assert.equal(requests.length, 1);
+  assert.equal(requests[0]?.url, `http://bff.test/api/foods/barcode/${code}?pl=0&fs=1`);
+});
+
+test("L2: duplicate BFF FatSecret/US hits do not shrink merged native SQLite results below limit", async () => {
+  platform.OS = "android";
+  const makeFood = (
+    id: string,
+    barcode: string | undefined,
+    source: "openfoodfacts-pl" | "openfoodfacts-us" | "fatsecret",
+  ): FoodItem => ({
+    id,
+    name: `Food ${id}`,
+    ...(barcode ? { barcode } : {}),
+    source,
+    per100g: { kcal: 60, protein: 10, fat: 0, carbs: 4 },
+    servings: [{ id: "g", label: "g", grams: 1 }],
+    defaultServingId: "g",
+    defaultAmount: 100,
+  });
+
+  sqliteSearchHits = Array.from({ length: 6 }, (_, i) =>
+    makeFood(`off-local-${i}`, `590000000100${i}`, "openfoodfacts-pl"),
+  );
+
+  // FatSecret returns items that duplicate local SQLite hits by ID and barcode; US has 2 unique items.
+  respond = () => ({
+    body: {
+      query: "skyr",
+      items: [
+        makeFood("off-bff-us-0", "0894700010001", "openfoodfacts-us"),
+        makeFood("off-bff-us-1", "0894700010002", "openfoodfacts-us"),
+        makeFood("off-local-0", "5900000001000", "fatsecret"),
+        makeFood("fs-dup-barcode", "5900000001001", "fatsecret"),
+      ],
+      sources: { localCount: 0, remoteCount: 4, remoteStatus: "ok" },
+    },
+  });
+
+  const res = await lib.searchRemotePolishFoods("skyr", {
+    enabled: true,
+    usEnabled: true,
+    fatSecretEnabled: true,
+    limit: 6,
+  });
+  assert.equal(res.status, "ok");
+  assert.equal(res.items.length, 6);
+  assert.equal(res.items.filter((i) => i.source === "openfoodfacts-pl").length, 4);
+  assert.deepEqual(
+    res.items.filter((i) => i.source === "openfoodfacts-us").map((i) => i.id),
+    ["off-bff-us-0", "off-bff-us-1"],
+  );
+  assert.equal(res.items.filter((i) => i.source === "fatsecret").length, 0);
+});
+
+test("L6: native SQLite hits are returned with degraded status when FatSecret is enabled and BFF is unreachable", async () => {
+  platform.OS = "android";
+  sqliteSearchHits = [
+    {
+      ...SKYR,
+      barcode: "5900000000001",
+    },
+  ];
+  respond = () => ({ status: 503, body: {} });
+
+  // PL online enabled + FatSecret enabled, BFF fails -> SQLite hits returned cleanly, status degraded, no direct FatSecret/OFF calls.
+  const withPl = await lib.searchRemotePolishFoods("skyr", {
+    enabled: true,
+    usEnabled: false,
+    fatSecretEnabled: true,
+    limit: 15,
+  });
+  assert.equal(withPl.status, "degraded");
+  assert.deepEqual(
+    withPl.items.map((i) => i.id),
+    [SKYR.id],
+  );
+  assert.equal(requests.length, 1);
+  assert.ok(requests[0]?.url.startsWith("http://bff.test/api/foods/search"));
+  assert.equal(
+    requests.some((r) => r.url.includes("fatsecret") || r.url.includes("openfoodfacts")),
+    false,
+  );
+
+  // PL/US online disabled + FatSecret enabled, BFF fails -> SQLite hits still returned cleanly with degraded status.
+  requests = [];
+  lib.clearFoodSearchCaches();
+  const fsOnly = await lib.searchRemotePolishFoods("skyr", {
+    enabled: false,
+    usEnabled: false,
+    fatSecretEnabled: true,
+    limit: 15,
+  });
+  assert.equal(fsOnly.status, "degraded");
+  assert.deepEqual(
+    fsOnly.items.map((i) => i.id),
+    [SKYR.id],
+  );
+  assert.equal(requests.length, 1);
+  assert.ok(requests[0]?.url.startsWith("http://bff.test/api/foods/search"));
+  assert.equal(
+    requests.some((r) => r.url.includes("fatsecret") || r.url.includes("openfoodfacts")),
+    false,
+  );
+});

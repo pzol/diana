@@ -28,11 +28,34 @@ export function sourceBadgeLabel(
       return { label: "OFF PL", tone: "carbs" };
     case "openfoodfacts-us":
       return { label: "OFF US", tone: "carbs" };
+    case "fatsecret":
+      return { label: "FatSecret", tone: "carbs" };
     case "custom":
       return { label: "Custom", tone: "warning" };
     case "quick-add":
       return { label: "Quick", tone: "neutral" };
   }
+}
+
+export function formatOnlineFoodSources(options: {
+  onlineFoodDbEnabled: boolean;
+  usOnlineFoodDbEnabled: boolean;
+  fatSecretOnlineFoodDbEnabled: boolean;
+}): string | null {
+  const { onlineFoodDbEnabled, usOnlineFoodDbEnabled, fatSecretOnlineFoodDbEnabled } = options;
+  if (onlineFoodDbEnabled && usOnlineFoodDbEnabled && fatSecretOnlineFoodDbEnabled) {
+    return "OFF PL, US & FatSecret";
+  }
+  if (onlineFoodDbEnabled && usOnlineFoodDbEnabled) {
+    return "OFF PL & US";
+  }
+  const active: string[] = [];
+  if (onlineFoodDbEnabled) active.push("OFF PL");
+  if (usOnlineFoodDbEnabled) active.push("OFF US");
+  if (fatSecretOnlineFoodDbEnabled) active.push("FatSecret");
+  if (active.length === 0) return null;
+  if (active.length === 1) return active[0]!;
+  return `${active[0]!} & ${active[1]!}`;
 }
 
 export function isGramServing(opt: Pick<ServingOption, "id" | "grams">): boolean {

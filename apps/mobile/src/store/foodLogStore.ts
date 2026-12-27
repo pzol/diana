@@ -170,6 +170,10 @@ function parsePersistedStateDefensively(rawJson: unknown): FoodLogState | null {
       typeof obj.onlineFoodDbEnabled === "boolean" ? obj.onlineFoodDbEnabled : base.onlineFoodDbEnabled,
     usOnlineFoodDbEnabled:
       typeof obj.usOnlineFoodDbEnabled === "boolean" ? obj.usOnlineFoodDbEnabled : base.usOnlineFoodDbEnabled,
+    fatSecretOnlineFoodDbEnabled:
+      typeof obj.fatSecretOnlineFoodDbEnabled === "boolean"
+        ? obj.fatSecretOnlineFoodDbEnabled
+        : base.fatSecretOnlineFoodDbEnabled,
     nutriScoreSystem: parsedNutriScoreSystem.success ? parsedNutriScoreSystem.data : base.nutriScoreSystem,
     showGlycemicIndex: typeof obj.showGlycemicIndex === "boolean" ? obj.showGlycemicIndex : base.showGlycemicIndex,
     showAlcohol: typeof obj.showAlcohol === "boolean" ? obj.showAlcohol : base.showAlcohol,

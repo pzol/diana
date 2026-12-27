@@ -10,6 +10,7 @@ export const FoodSourceSchema = z.enum([
   "polish-staples",
   "openfoodfacts-pl",
   "openfoodfacts-us",
+  "fatsecret",
   "custom",
   "quick-add",
 ]);
