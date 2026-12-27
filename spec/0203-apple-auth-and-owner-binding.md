@@ -1,7 +1,8 @@
 ---
 id: 0203-apple-auth-and-owner-binding
 title: Sign in with Apple authentication and ownerId binding alongside Google Sign-In
-status: built
+status: release
+build: 41
 created: 2026-12-27
 updated: 2026-12-27
 owner: pzol

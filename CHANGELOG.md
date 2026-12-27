@@ -1,6 +1,6 @@
 # Changelog
 
-## Build 41 — unpushed
+## Build 41 — 2026-12-27
 
 - Updated Dashboard **Macro Compliance** (`7d`, `30d`, `90d`) to calculate per-macro and overall compliance percentages from cumulative grams eaten across logged days rather than counting how many individual days hit the target band, with row pill colors aligned to each macro's target band.
 - Added native Sign in with Apple on iOS alongside Google Sign-In, with server-side Apple ID token verification (`POST /api/auth/apple`), multi-provider `ownerId` binding, and in-app account linking between Apple and Google in More & Settings.

@@ -1,7 +1,8 @@
 ---
 id: 0104-mobile-macro-compliance-gram-percentage
 title: Calculate Macro Compliance percentages in grams across the window
-status: built
+status: release
+build: 41
 created: 2026-12-27
 updated: 2026-12-27
 owner: pzol
