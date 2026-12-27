@@ -18,6 +18,7 @@
 0116-mobile-pick-prev-day-meal-on-inferred-row	Select any previous-day meal from empty inferred meal rows	[mobile, food-log, timeline, copy, reminders, ux]	0116-mobile-pick-prev-day-meal-on-inferred-row.md
 0117-mobile-android-exact-reminder-delivery	Exact-alarm delivery and scheduled reminder visibility on Android	[mobile, notifications, reminders, android, settings]	0117-mobile-android-exact-reminder-delivery.md
 0118-mobile-alcohol-tracking	First-class alcohol tracking across AI photo capture, food log, dashboard, databases, CSV, and MCP	[mobile, api, contracts, alcohol, food-log, dashboard, settings, ai, food-database, csv, sync, mcp]	0118-mobile-alcohol-tracking.md
+0119-mobile-glycemic-index	Glycemic Index (GI) and Glycemic Load (GL) on foods, meals, and daily summary	[mobile, api, contracts, glycemic-index, nutrition, food-log, plan, settings, sync, ai]	0119-mobile-glycemic-index.md
 0201-api-and-mobile-record-sync	Idempotent record-level sync backend (Turso / SQLite) and Xenia-style mobile sync queue	[api, mobile, contracts, sync, turso, sqlite, tailscale]	0201-api-and-mobile-record-sync.md
 0202-google-auth-and-owner-binding	Google Sign-In authentication and binding ownerId to Google accounts	[api, mobile, contracts, auth, google, sync]	0202-google-auth-and-owner-binding.md
 0203-apple-auth-and-owner-binding	Sign in with Apple authentication and ownerId binding alongside Google Sign-In	[api, mobile, contracts, auth, apple, ios, sync]	0203-apple-auth-and-owner-binding.md
