@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { Alert, AppState, Platform } from "react-native";
 import AsyncStorage from "@react-native-async-storage/async-storage";
 import { DarkTheme, DefaultTheme, Stack, ThemeProvider as NavigationTheme, usePathname, type Theme } from "expo-router";
@@ -148,7 +148,7 @@ function RouteTelemetryTracker() {
   return null;
 }
 
-function AppStack() {
+function AppStack({ onWhatsNewSettled }: { onWhatsNewSettled: () => void }) {
   const palette = useColors();
   const scheme = useScheme();
   const navTheme = useMemo(() => navigationTheme(scheme, palette), [scheme, palette]);
@@ -177,7 +177,7 @@ function AppStack() {
         </Stack>
       </NavigationTheme>
       <AddFoodSheet />
-      <WhatsNewModal />
+      <WhatsNewModal onSettled={onWhatsNewSettled} />
     </>
   );
 }
@@ -187,6 +187,11 @@ export default function RootLayout() {
   const { loading: appearanceLoading } = useAppearance();
   const authSession = useAuthSession();
   const healthPermPromptCheckedRef = useRef(false);
+  const [startupSyncDone, setStartupSyncDone] = useState(false);
+  const [whatsNewSettled, setWhatsNewSettled] = useState(false);
+  const handleWhatsNewSettled = useCallback(() => {
+    setWhatsNewSettled(true);
+  }, []);
 
   useEffect(() => {
     setAnalyticsLoggedIn(Boolean(authSession.user));
@@ -219,49 +224,7 @@ export default function RootLayout() {
       });
       void maybeInitialBackfill(getFoodLogStateSnapshot);
       await maybeAutoSyncHealthConnectWeights();
-      if (
-        !healthPermPromptCheckedRef.current &&
-        (Platform.OS === "android" || Platform.OS === "ios") &&
-        getFoodLogStateSnapshot().healthConnectEnabled
-      ) {
-        healthPermPromptCheckedRef.current = true;
-        try {
-          const status = await getHealthConnectStatus();
-          const isIos = Platform.OS === "ios";
-          const missing = getMissingHealthPermissionLabels(status, isIos);
-          if (missing.length > 0) {
-            const dismissed = parseDismissedPermissionLabels(
-              await AsyncStorage.getItem(HEALTH_PERMISSIONS_PROMPT_DISMISSED_KEY),
-            );
-            const unprompted = getUnpromptedMissingPermissions(missing, dismissed);
-            if (unprompted.length > 0) {
-              const nextDismissed = mergeDismissedPermissionLabels(dismissed, unprompted);
-              await AsyncStorage.setItem(HEALTH_PERMISSIONS_PROMPT_DISMISSED_KEY, JSON.stringify(nextDismissed)).catch(
-                () => {},
-              );
-              const platformLabel = isIos ? "Apple Health" : "Health Connect";
-              Alert.alert(
-                `Add ${platformLabel} Permissions`,
-                formatMissingHealthPermissionsPromptBody(unprompted, platformLabel),
-                [
-                  {
-                    text: "Not Now",
-                    style: "cancel",
-                  },
-                  {
-                    text: "Add Permissions",
-                    onPress: () => {
-                      void requestAndSyncHealthConnect(DEFAULT_HEALTH_CONNECT_SYNC_DAYS).catch(() => {});
-                    },
-                  },
-                ],
-              );
-            }
-          }
-        } catch {
-          // Non-fatal: skip startup permission prompt if status or storage check fails.
-        }
-      }
+      setStartupSyncDone(true);
     })();
     preloadLocalSqliteFoods();
     const sub = AppState.addEventListener("change", (nextState) => {
@@ -299,6 +262,58 @@ export default function RootLayout() {
     };
   }, []);
 
+  useEffect(() => {
+    if (!startupSyncDone || !whatsNewSettled || healthPermPromptCheckedRef.current) return;
+    if (Platform.OS !== "android" && Platform.OS !== "ios") return;
+    healthPermPromptCheckedRef.current = true;
+
+    void (async () => {
+      try {
+        const status = await getHealthConnectStatus();
+        const isConnected = getFoodLogStateSnapshot().healthConnectEnabled || status.permissions.read;
+        if (!isConnected) return;
+        const isIos = Platform.OS === "ios";
+        const missing = getMissingHealthPermissionLabels(status, isIos);
+        if (missing.length === 0) return;
+
+        const dismissed = parseDismissedPermissionLabels(
+          await AsyncStorage.getItem(HEALTH_PERMISSIONS_PROMPT_DISMISSED_KEY),
+        );
+        const unprompted = getUnpromptedMissingPermissions(missing, dismissed);
+        if (unprompted.length === 0) return;
+
+        const markDismissed = () => {
+          const nextDismissed = mergeDismissedPermissionLabels(dismissed, unprompted);
+          void AsyncStorage.setItem(HEALTH_PERMISSIONS_PROMPT_DISMISSED_KEY, JSON.stringify(nextDismissed)).catch(
+            () => {},
+          );
+        };
+
+        const platformLabel = isIos ? "Apple Health" : "Health Connect";
+        Alert.alert(
+          `Add ${platformLabel} Permissions`,
+          formatMissingHealthPermissionsPromptBody(unprompted, platformLabel),
+          [
+            {
+              text: "Not Now",
+              style: "cancel",
+              onPress: markDismissed,
+            },
+            {
+              text: "Add Permissions",
+              onPress: () => {
+                markDismissed();
+                void requestAndSyncHealthConnect(DEFAULT_HEALTH_CONNECT_SYNC_DAYS).catch(() => {});
+              },
+            },
+          ],
+        );
+      } catch {
+        // Non-fatal: skip startup permission prompt if status or storage check fails.
+      }
+    })();
+  }, [startupSyncDone, whatsNewSettled]);
+
   const ready = fontsReady && !appearanceLoading;
 
   useEffect(() => {
@@ -313,7 +328,7 @@ export default function RootLayout() {
     <GestureHandlerRootView style={{ flex: 1 }}>
       <ThemeProvider>
         <AppErrorBoundary>
-          <AppStack />
+          <AppStack onWhatsNewSettled={handleWhatsNewSettled} />
         </AppErrorBoundary>
       </ThemeProvider>
     </GestureHandlerRootView>

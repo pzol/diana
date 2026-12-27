@@ -1,5 +1,9 @@
 # Changelog
 
+## Build 48 — unpushed
+
+- Fixed the startup **Add Apple Health / Health Connect Permissions** popup getting swallowed on iOS when **What's New** opens on a new build, and only mark missing permissions dismissed after you tap **Not Now** or **Add Permissions**.
+
 ## Build 47 — 2026-12-27
 
 - Fixed iOS TestFlight releases dropping `com.apple.developer.healthkit`, Sign in with Apple, and App Groups entitlements during archive/export, and added an automated entitlement check to `scripts/release-ios.mjs` before TestFlight upload.

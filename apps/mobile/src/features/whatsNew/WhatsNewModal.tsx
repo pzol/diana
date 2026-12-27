@@ -1,5 +1,5 @@
-import { useCallback, useEffect, useState } from "react";
-import { ScrollView, View } from "react-native";
+import { useCallback, useEffect, useRef, useState } from "react";
+import { Platform, ScrollView, View } from "react-native";
 import AsyncStorage from "@react-native-async-storage/async-storage";
 import Constants from "expo-constants";
 import {
@@ -51,15 +51,35 @@ const useSt = themedStyles((c) => ({
   },
 }));
 
-export function WhatsNewModal() {
+export function WhatsNewModal({ onSettled }: { onSettled?: () => void } = {}) {
   const st = useSt();
   const addFoodModal = useAddFoodModal();
   const [payload] = useState<WhatsNewPayload | null>(() => readWhatsNewFromConfig());
   const [visible, setVisible] = useState(false);
+  const settledRef = useRef(false);
+  const onSettledRef = useRef(onSettled);
+  useEffect(() => {
+    onSettledRef.current = onSettled;
+  }, [onSettled]);
   const appVersion = Constants.expoConfig?.version ?? "1.0.0";
 
+  const notifySettled = useCallback((delayMs = 0) => {
+    if (settledRef.current) return;
+    settledRef.current = true;
+    if (delayMs > 0) {
+      setTimeout(() => {
+        onSettledRef.current?.();
+      }, delayMs);
+    } else {
+      onSettledRef.current?.();
+    }
+  }, []);
+
   useEffect(() => {
-    if (!payload) return;
+    if (!payload) {
+      notifySettled();
+      return;
+    }
     let cancelled = false;
     AsyncStorage.getItem(WHATS_NEW_STORAGE_KEY)
       .then((raw) => {
@@ -67,21 +87,27 @@ export function WhatsNewModal() {
         const lastSeen = parseStoredBuildNumber(raw);
         if (shouldShowWhatsNew(payload.build, lastSeen, payload.items)) {
           setVisible(true);
+        } else {
+          notifySettled();
         }
       })
       .catch(() => {
         // Ignore storage read failures so startup is never blocked.
+        if (!cancelled) notifySettled();
       });
     return () => {
       cancelled = true;
     };
-  }, [payload]);
+  }, [notifySettled, payload]);
 
   const handleDismiss = useCallback(() => {
     setVisible(false);
-    if (!payload) return;
-    AsyncStorage.setItem(WHATS_NEW_STORAGE_KEY, String(payload.build)).catch(() => {});
-  }, [payload]);
+    if (payload) {
+      AsyncStorage.setItem(WHATS_NEW_STORAGE_KEY, String(payload.build)).catch(() => {});
+    }
+    // Let iOS finish dismissing the native Modal before any startup Alert presents.
+    notifySettled(Platform.OS === "ios" ? 350 : 0);
+  }, [notifySettled, payload]);
 
   if (!payload || !visible || addFoodModal.visible) return null;
 
