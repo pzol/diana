@@ -165,6 +165,7 @@ export function diffFoodLogState(
   );
   diffCollection(prev.savedMeals, next.savedMeals, "saved_meal", ownerId, nowIso, makeMutationId, records);
   diffCollection(prev.customFoods, next.customFoods, "custom_food", ownerId, nowIso, makeMutationId, records);
+  diffCollection(prev.recipes, next.recipes, "recipe", ownerId, nowIso, makeMutationId, records);
 
   if (!deepEqual(prev.targets, next.targets)) {
     records.push({
@@ -302,6 +303,18 @@ export function snapshotAllSyncRecords(
     });
   }
 
+  for (const item of state.recipes) {
+    records.push({
+      mutationId: makeMutationId(),
+      ownerId,
+      entityType: "recipe",
+      recordId: item.id,
+      op: "upsert",
+      updatedAt: nowIso,
+      payload: toPayload(item),
+    });
+  }
+
   records.push({
     mutationId: makeMutationId(),
     ownerId,
@@ -345,6 +358,7 @@ export function hasSyncableUserData(state: FoodLogState): boolean {
     state.leanBodyMassEntries.length > 0 ||
     state.savedMeals.length > 0 ||
     state.customFoods.length > 0 ||
+    state.recipes.length > 0 ||
     state.goalPlan !== undefined
   );
 }

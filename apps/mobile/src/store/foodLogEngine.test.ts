@@ -3,17 +3,22 @@ import { describe, test } from "node:test";
 import * as fc from "fast-check";
 import {
   allocateMacrosFromPercents,
+  BAKERS_RECIPE_TEMPLATES,
   computeGoalPlan,
+  computeRecipeNutrition,
   DEFAULT_NUTRI_SCORE_SYSTEM,
   DEFAULT_SHOW_GLYCEMIC_INDEX,
   DEFAULT_STANDARD_DRINK_GRAMS,
   parseMacroFactorCsv,
   POLISH_FOOD_STAPLES,
   shiftDateKey,
+  sumMacros,
+  type BakersRecipe,
   type DateKey,
   type FoodEntry,
   type FoodItem,
   type Hour,
+  type StandardRecipe,
 } from "@diana/contracts";
 import {
   applyGoalPlan,
@@ -32,6 +37,7 @@ import {
   dayPlannedCaloriesMap,
   dayPlannedMacros,
   deleteEntries,
+  deleteRecipe,
   deleteSavedMeal,
   dismissWeeklyReview,
   eatenMacros,
@@ -50,6 +56,7 @@ import {
   logFoodItem,
   logMealBatch,
   logQuickAdd,
+  logRecipe,
   monthSummary,
   moveEntries,
   moveHour,
@@ -61,6 +68,8 @@ import {
   plannedMacros,
   restoreEntries,
   saveMeal,
+  saveRecipe,
+  saveRecipes,
   setDayFlag,
   setNutriScoreSystem,
   setShowGlycemicIndex,
@@ -1704,6 +1713,346 @@ describe("foodLogEngine", () => {
     const afterLate = getInferredMealCopySuggestions(withLateToday, today, today);
     assert.equal(afterLate.has(23), false);
     assert.equal(afterLate.has(0), true);
+  });
+
+  describe("recipes (CRUD and logRecipe)", () => {
+    function sampleStandardRecipe(overrides?: Partial<StandardRecipe>): StandardRecipe {
+      return {
+        kind: "standard",
+        id: "rec-oats",
+        name: "Protein Oatmeal",
+        servingsCount: 2,
+        servingLabel: "bowl",
+        cookedWeightGrams: 500,
+        ingredients: [
+          {
+            id: "ing-oats",
+            foodId: "food-oats",
+            name: "Oats",
+            source: "polish-staples",
+            per100g: { kcal: 380, protein: 13, fat: 7, carbs: 66, fiber: 10, sugars: 1, saturatedFat: 1.2, salt: 0.02 },
+            grams: 100,
+          },
+          {
+            id: "ing-whey",
+            foodId: "food-whey",
+            name: "Whey Protein",
+            source: "custom",
+            per100g: { kcal: 400, protein: 80, fat: 6, carbs: 6, fiber: 0, sugars: 4, saturatedFat: 3, salt: 0.5 },
+            grams: 60,
+          },
+          {
+            id: "ing-water",
+            foodId: "food-water",
+            name: "Water",
+            source: "custom",
+            per100g: { kcal: 0, protein: 0, fat: 0, carbs: 0 },
+            grams: 340,
+          },
+        ],
+        updatedAt: "2026-12-27T10:00:00.000Z",
+        ...overrides,
+      };
+    }
+
+    function sampleBakersRecipe(): BakersRecipe {
+      const template = BAKERS_RECIPE_TEMPLATES.find((t) => t.id === "template-neapolitan-poolish")!;
+      return {
+        ...template,
+        id: "rec-pizza-poolish",
+        name: "My Poolish Pizza",
+        updatedAt: "2026-12-27T11:00:00.000Z",
+      };
+    }
+
+    test("saveRecipe, saveRecipes, and deleteRecipe manage recipes sorted by updatedAt desc", () => {
+      let state = createInitialFoodLogState();
+      const older = sampleStandardRecipe({ id: "r-1", name: "Older", updatedAt: "2026-12-25T10:00:00.000Z" });
+      const newer = sampleBakersRecipe();
+
+      state = saveRecipe(state, older);
+      state = saveRecipe(state, newer);
+      assert.deepEqual(
+        state.recipes.map((r) => r.id),
+        ["rec-pizza-poolish", "r-1"],
+      );
+
+      // Upsert existing recipe with newer timestamp moves it to front
+      const updatedOlder = { ...older, name: "Updated Older", updatedAt: "2026-12-27T12:00:00.000Z" };
+      state = saveRecipe(state, updatedOlder);
+      assert.equal(state.recipes.length, 2);
+      assert.equal(state.recipes[0]?.id, "r-1");
+      assert.equal(state.recipes[0]?.name, "Updated Older");
+
+      // Batch upsert via saveRecipes
+      const batchNew = sampleStandardRecipe({ id: "r-3", name: "Batch New", updatedAt: "2026-12-27T15:00:00.000Z" });
+      const batchUpdate = { ...newer, name: "Batch Updated Pizza", updatedAt: "2026-12-27T14:00:00.000Z" };
+      state = saveRecipes(state, [batchUpdate, batchNew]);
+      assert.deepEqual(
+        state.recipes.map((r) => r.id),
+        ["r-3", "rec-pizza-poolish", "r-1"],
+      );
+      assert.equal(state.recipes[1]?.name, "Batch Updated Pizza");
+
+      // Empty saveRecipes is a reference no-op
+      assert.equal(saveRecipes(state, []), state);
+
+      // deleteRecipe removes by id and is no-op for missing id
+      assert.equal(deleteRecipe(state, "does-not-exist"), state);
+      state = deleteRecipe(state, "r-1");
+      assert.deepEqual(
+        state.recipes.map((r) => r.id),
+        ["r-3", "rec-pizza-poolish"],
+      );
+    });
+
+    test("logRecipe logs Standard recipe in single-entry mode by serving and by grams without mutating on later edit", () => {
+      const recipe = sampleStandardRecipe();
+      let state = saveRecipe(createInitialFoodLogState(), recipe);
+      const nutrition = computeRecipeNutrition(recipe);
+
+      // Log 1 bowl (1 serving = half the batch)
+      const res1 = logRecipe(state, {
+        recipe,
+        date: "2026-12-27",
+        hour: 8,
+        unit: "serving",
+        amount: 1,
+        mode: "single",
+        now: "2026-12-27T08:00:00.000Z",
+      });
+      state = res1.state;
+      assert.equal(res1.entries.length, 1);
+      const entry1 = res1.entries[0]!;
+      assert.equal(entry1.foodId, `recipe:${recipe.id}`);
+      assert.equal(entry1.source, "custom");
+      assert.equal(entry1.servingLabel, "bowl");
+      assert.equal(entry1.totalGrams, 250);
+      assert.equal(entry1.kcal, nutrition.perServingMacros.kcal);
+      assert.equal(entry1.protein, nutrition.perServingMacros.protein);
+      assert.equal(entry1.fiber, nutrition.perServingMacros.fiber);
+      assert.equal(entry1.salt, nutrition.perServingMacros.salt);
+
+      // Log 100 g finished weight (= 20% of 500 g batch)
+      const res2 = logRecipe(state, {
+        recipe,
+        date: "2026-12-27",
+        hour: 12,
+        unit: "grams",
+        amount: 100,
+        status: "planned",
+        now: "2026-12-27T12:00:00.000Z",
+      });
+      state = res2.state;
+      const entry2 = res2.entries[0]!;
+      assert.equal(entry2.servingLabel, "g");
+      assert.equal(entry2.totalGrams, 100);
+      assert.equal(entry2.status, "planned");
+      assert.equal(entry2.kcal, Math.round(nutrition.batchMacros.kcal * 0.2));
+
+      // Editing the recipe later does NOT mutate historical entries
+      const editedRecipe: StandardRecipe = {
+        ...recipe,
+        name: "Renamed Double Oats",
+        ingredients: recipe.ingredients.map((i) => ({ ...i, grams: i.grams * 2 })),
+        updatedAt: "2026-12-27T16:00:00.000Z",
+      };
+      state = saveRecipe(state, editedRecipe);
+      const historical = state.entries.find((e) => e.id === entry1.id)!;
+      assert.equal(historical.name, "Protein Oatmeal");
+      assert.equal(historical.kcal, entry1.kcal);
+      assert.equal(historical.totalGrams, 250);
+    });
+
+    test("logRecipe logs Standard recipe in explode mode, skipping pure water and grouping under one mealId", () => {
+      const recipe = sampleStandardRecipe();
+      const res = logRecipe(createInitialFoodLogState(), {
+        recipe,
+        date: "2026-12-27",
+        hour: 9,
+        unit: "serving",
+        amount: 1,
+        mode: "explode",
+        now: "2026-12-27T09:00:00.000Z",
+      });
+
+      // Oats + Whey logged; pure water skipped
+      assert.equal(res.entries.length, 2);
+      const mealId = res.entries[0]!.mealId;
+      assert.ok(mealId);
+      for (const e of res.entries) {
+        assert.equal(e.mealId, mealId);
+        assert.equal(e.mealLabel, recipe.name);
+      }
+      const oats = res.entries.find((e) => e.foodId === "food-oats")!;
+      const whey = res.entries.find((e) => e.foodId === "food-whey")!;
+      assert.equal(oats.totalGrams, 50);
+      assert.equal(whey.totalGrams, 30);
+
+      const expected = computeRecipeNutrition(recipe).perServingMacros;
+      const totals = sumMacros(res.entries);
+      assert.equal(totals.kcal, expected.kcal);
+      assert.equal(totals.protein, expected.protein);
+    });
+
+    test("logRecipe logs Baker's recipe in single-entry mode (unit, slice, grams, full vs dough)", () => {
+      const pizza = sampleBakersRecipe();
+      const fullNutrition = computeRecipeNutrition(pizza, { bakersScope: "full" });
+      const doughNutrition = computeRecipeNutrition(pizza, { bakersScope: "dough" });
+
+      // 1 full pizza
+      const fullRes = logRecipe(createInitialFoodLogState(), {
+        recipe: pizza,
+        date: "2026-12-27",
+        hour: 19,
+        unit: "serving",
+        amount: 1,
+        mode: "single",
+        bakersScope: "full",
+      });
+      assert.equal(fullRes.entries.length, 1);
+      assert.equal(fullRes.entries[0]!.servingLabel, "pizza");
+      assert.equal(fullRes.entries[0]!.foodId, `recipe:${pizza.id}`);
+      assert.equal(fullRes.entries[0]!.kcal, fullNutrition.perServingMacros.kcal);
+
+      // 2 slices (2/8 = 0.25 of 1 pizza)
+      const sliceRes = logRecipe(createInitialFoodLogState(), {
+        recipe: pizza,
+        date: "2026-12-27",
+        hour: 19,
+        unit: "slice",
+        amount: 2,
+        mode: "single",
+        bakersScope: "full",
+      });
+      assert.equal(sliceRes.entries.length, 1);
+      assert.equal(sliceRes.entries[0]!.servingLabel, "slice (1/8)");
+      assert.ok(Math.abs(sliceRes.entries[0]!.kcal - Math.round(fullNutrition.perServingMacros.kcal * 0.25)) <= 1);
+
+      // 1 dough-only ball
+      const doughRes = logRecipe(createInitialFoodLogState(), {
+        recipe: pizza,
+        date: "2026-12-27",
+        hour: 19,
+        unit: "serving",
+        amount: 1,
+        mode: "single",
+        bakersScope: "dough",
+      });
+      assert.equal(doughRes.entries[0]!.foodId, `recipe:${pizza.id}:dough`);
+      assert.equal(doughRes.state.recents[0]?.food.id, `recipe:${pizza.id}:dough`);
+      assert.equal(doughRes.entries[0]!.kcal, doughNutrition.perServingMacros.kcal);
+      assert.ok(doughRes.entries[0]!.kcal < fullRes.entries[0]!.kcal);
+    });
+
+    test("logRecipe explodes Baker's recipe without double-counting preferment flour and respects bakersScope", () => {
+      const pizza = sampleBakersRecipe();
+      const fullNutrition = computeRecipeNutrition(pizza, { bakersScope: "full" });
+      const doughNutrition = computeRecipeNutrition(pizza, { bakersScope: "dough" });
+
+      // Explode 1 full pizza (poolish 30% preferment + 3 toppings)
+      const fullExploded = logRecipe(createInitialFoodLogState(), {
+        recipe: pizza,
+        date: "2026-12-27",
+        hour: 20,
+        unit: "serving",
+        amount: 1,
+        mode: "explode",
+        bakersScope: "full",
+      });
+      // Expect flour (1 entry, NOT 2!), salt, dry yeast, + 3 toppings = 6 entries (no water)
+      assert.equal(fullExploded.entries.length, 6);
+      const flourEntries = fullExploded.entries.filter((e) => e.foodId === "pl-maka-pszenna-00");
+      assert.equal(flourEntries.length, 1);
+
+      const mealId = fullExploded.entries[0]!.mealId;
+      assert.ok(mealId);
+      assert.ok(fullExploded.entries.every((e) => e.mealId === mealId && e.mealLabel === pizza.name));
+
+      const fullTotals = sumMacros(fullExploded.entries);
+      assert.ok(
+        Math.abs(fullTotals.kcal - fullNutrition.perServingMacros.kcal) <= 2,
+        `expected exploded kcal (${fullTotals.kcal}) to match single-entry (${fullNutrition.perServingMacros.kcal})`,
+      );
+
+      // Explode 1 dough-only ball -> omits toppings
+      const doughExploded = logRecipe(createInitialFoodLogState(), {
+        recipe: pizza,
+        date: "2026-12-27",
+        hour: 20,
+        unit: "serving",
+        amount: 1,
+        mode: "explode",
+        bakersScope: "dough",
+      });
+      // Flour + salt + dry yeast = 3 entries
+      assert.equal(doughExploded.entries.length, 3);
+      const doughTotals = sumMacros(doughExploded.entries);
+      assert.ok(
+        Math.abs(doughTotals.kcal - doughNutrition.perServingMacros.kcal) <= 2,
+        `expected exploded dough kcal (${doughTotals.kcal}) to match dough-only (${doughNutrition.perServingMacros.kcal})`,
+      );
+    });
+
+    test("logRecipe propagates alcohol and glycemicIndex in both single and explode modes", () => {
+      const wineBolognese: StandardRecipe = {
+        kind: "standard",
+        id: "rec-wine-bolognese",
+        name: "Bolognese with Wine",
+        servingsCount: 2,
+        servingLabel: "portion",
+        cookedWeightGrams: 500,
+        ingredients: [
+          {
+            id: "ing-passata",
+            foodId: "pl-passata-pomidorowa",
+            name: "Passata",
+            source: "polish-staples",
+            per100g: { kcal: 24, protein: 1.2, fat: 0.2, carbs: 4.2 },
+            glycemicIndex: 38,
+            grams: 300,
+          },
+          {
+            id: "ing-wine",
+            foodId: "pl-wino-czerwone",
+            name: "Red Wine",
+            source: "polish-staples",
+            per100g: { kcal: 85, protein: 0.1, fat: 0, carbs: 2.6, alcohol: 10.3 },
+            glycemicIndex: 15,
+            grams: 200,
+          },
+        ],
+        updatedAt: "2026-12-27T12:00:00.000Z",
+      };
+
+      const singleRes = logRecipe(createInitialFoodLogState(), {
+        recipe: wineBolognese,
+        date: "2026-12-27",
+        hour: 19,
+        unit: "serving",
+        amount: 1,
+        mode: "single",
+      });
+      assert.equal(singleRes.entries.length, 1);
+      assert.equal(singleRes.entries[0]?.alcohol, 10.3);
+      assert.equal(singleRes.entries[0]?.glycemicIndex, 31);
+
+      const explodeRes = logRecipe(createInitialFoodLogState(), {
+        recipe: wineBolognese,
+        date: "2026-12-27",
+        hour: 19,
+        unit: "serving",
+        amount: 1,
+        mode: "explode",
+      });
+      assert.equal(explodeRes.entries.length, 2);
+      const wineEntry = explodeRes.entries.find((e) => e.foodId === "pl-wino-czerwone");
+      const passataEntry = explodeRes.entries.find((e) => e.foodId === "pl-passata-pomidorowa");
+      assert.equal(wineEntry?.alcohol, 10.3);
+      assert.equal(wineEntry?.glycemicIndex, 15);
+      assert.equal(passataEntry?.alcohol, undefined);
+      assert.equal(passataEntry?.glycemicIndex, 38);
+    });
   });
 
   test("setShowGlycemicIndex defaults to true, toggles cleanly, and ignores no-ops", () => {

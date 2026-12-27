@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
 import {
+  BAKERS_RECIPE_TEMPLATES,
   SyncPushRequestSchema,
   SyncRecordEnvelopeSchema,
   type BodyFatEntry,
@@ -8,7 +9,9 @@ import {
   type FoodItem,
   type GoalPlan,
   type LeanBodyMassEntry,
+  type Recipe,
   type SavedMeal,
+  type StandardRecipe,
   type SyncPushRequest,
   type SyncRecordEnvelope,
   type WeightEntry,
@@ -23,6 +26,7 @@ import {
   MAX_BATCH_BYTES,
   OWNER_ID_KEY,
   PULL_COOLDOWN_MS,
+  SYNC_CAPS_KEY,
   SyncEngine,
   utf8ByteLength,
 } from "./syncEngine";
@@ -1472,6 +1476,7 @@ describe("SyncEngine self-push fast-forward and pull cooldown", () => {
     const storage = createMemoryStorage();
     storage.data.set(OWNER_ID_KEY, OWNER);
     storage.data.set(SEQ_KEY, String(startSeq));
+    storage.data.set(`${SYNC_CAPS_KEY}.${OWNER}`, JSON.stringify(["recipe"]));
     const server = { seq: push.serverSeq, pullCode: 200, invalidPull: false };
     const clock = { ms: Date.parse("2026-12-26T08:00:00.000Z") };
     const calls = { status: 0, pullSince: [] as string[] };
@@ -1627,6 +1632,7 @@ describe("SyncEngine self-push fast-forward and pull cooldown", () => {
     const storage = createMemoryStorage();
     storage.data.set(OWNER_ID_KEY, OWNER);
     storage.data.set(SEQ_KEY, "10");
+    storage.data.set(`${SYNC_CAPS_KEY}.${OWNER}`, JSON.stringify(["recipe"]));
     const pullSince: string[] = [];
     const timestamp = "2026-12-26T08:00:00.000Z";
     let now = Date.parse(timestamp);
@@ -1935,5 +1941,284 @@ describe("SyncEngine.resetForAccountDeletion", () => {
     const pulled = applyServerSyncRecords(createInitialFoodLogState(), [serverRec]);
     assert.equal(pulled.appliedCount, 1);
     assert.deepEqual(pulled.state.targets.dayBudgetSchedule, next.targets.dayBudgetSchedule);
+  });
+
+  it("diffs, snapshots, and pulls recipes (Standard and Baker's) with delete tombstones and pendingKeys guard", () => {
+    const stdRecipe: StandardRecipe = {
+      kind: "standard",
+      id: "rec-sync-std",
+      name: "Oatmeal",
+      servingsCount: 2,
+      servingLabel: "bowl",
+      ingredients: [
+        {
+          id: "ing-oats",
+          foodId: "food-oats",
+          name: "Oats",
+          source: "custom",
+          per100g: { kcal: 380, protein: 13, fat: 7, carbs: 66 },
+          grams: 100,
+        },
+      ],
+      updatedAt: "2026-12-27T10:00:00.000Z",
+    };
+    const bakersRecipe: Recipe = {
+      ...BAKERS_RECIPE_TEMPLATES[0]!,
+      id: "rec-sync-bakers",
+      updatedAt: "2026-12-27T11:00:00.000Z",
+    };
+
+    const empty = createInitialFoodLogState();
+    assert.equal(hasSyncableUserData(empty), false);
+
+    const withRecipes: FoodLogState = { ...empty, recipes: [stdRecipe, bakersRecipe] };
+    assert.equal(hasSyncableUserData(withRecipes), true);
+
+    // Diff insert
+    const insertDiff = diffFoodLogState(
+      empty,
+      withRecipes,
+      "owner-1",
+      "2026-12-27T12:00:00.000Z",
+      makeCounterId("rec"),
+    );
+    const recipeUpserts = insertDiff.filter((r) => r.entityType === "recipe");
+    assert.equal(recipeUpserts.length, 2);
+    for (const rec of recipeUpserts) {
+      assert.equal(SyncRecordEnvelopeSchema.safeParse(rec).success, true);
+    }
+
+    // Snapshot includes recipes
+    const snapshot = snapshotAllSyncRecords(withRecipes, "owner-1", "2026-12-27T12:00:00.000Z", makeCounterId("snap"));
+    assert.equal(snapshot.filter((r) => r.entityType === "recipe").length, 2);
+
+    // Pull upserts onto empty state (plus an invalid payload that should be ignored)
+    const serverUpserts: SyncServerRecord[] = [
+      ...recipeUpserts.map((r, i) => ({
+        ownerId: "owner-1",
+        entityType: r.entityType,
+        recordId: r.recordId,
+        op: r.op,
+        dateKey: null,
+        payload: r.payload ?? null,
+        clientUpdatedAt: r.updatedAt,
+        serverSeq: i + 1,
+        deviceId: "dev-2",
+        updatedAt: r.updatedAt,
+      })),
+      {
+        ownerId: "owner-1",
+        entityType: "recipe",
+        recordId: "rec-invalid",
+        op: "upsert",
+        dateKey: null,
+        payload: { kind: "unknown-kind", id: "rec-invalid" },
+        clientUpdatedAt: "2026-12-27T12:00:00.000Z",
+        serverSeq: 3,
+        deviceId: "dev-2",
+        updatedAt: "2026-12-27T12:00:00.000Z",
+      },
+    ];
+
+    const pulled = applyServerSyncRecords(empty, serverUpserts);
+    assert.equal(pulled.appliedCount, 2);
+    assert.deepEqual(pulled.state.recipes, [stdRecipe, bakersRecipe]);
+
+    // Diff delete
+    const withoutStd: FoodLogState = { ...withRecipes, recipes: [bakersRecipe] };
+    const deleteDiff = diffFoodLogState(
+      withRecipes,
+      withoutStd,
+      "owner-1",
+      "2026-12-27T12:05:00.000Z",
+      makeCounterId("del"),
+    );
+    assert.equal(deleteDiff.length, 1);
+    assert.equal(deleteDiff[0]?.entityType, "recipe");
+    assert.equal(deleteDiff[0]?.op, "delete");
+    assert.equal(deleteDiff[0]?.recordId, "rec-sync-std");
+
+    const deleteServerRec: SyncServerRecord = {
+      ownerId: "owner-1",
+      entityType: "recipe",
+      recordId: "rec-sync-std",
+      op: "delete",
+      dateKey: null,
+      payload: null,
+      clientUpdatedAt: "2026-12-27T12:05:00.000Z",
+      serverSeq: 4,
+      deviceId: "dev-2",
+      updatedAt: "2026-12-27T12:05:00.000Z",
+    };
+
+    // Pending key blocks delete
+    const blocked = applyServerSyncRecords(pulled.state, [deleteServerRec], new Set(["recipe:rec-sync-std"]));
+    assert.equal(blocked.appliedCount, 0);
+    assert.equal(blocked.state.recipes.length, 2);
+
+    // Without pending key, delete tombstone removes recipe
+    const afterDelete = applyServerSyncRecords(pulled.state, [deleteServerRec]);
+    assert.equal(afterDelete.appliedCount, 1);
+    assert.deepEqual(afterDelete.state.recipes, [bakersRecipe]);
+  });
+
+  it("sends syncCaps=recipe on pull and ignores unknown future entityType records without failing", async (t) => {
+    const storage = createMemoryStorage();
+    const seenUrls: string[] = [];
+    const appliedRecords: SyncServerRecord[] = [];
+    const engine = new SyncEngine({
+      storage,
+      serverUrl: () => "http://sync.test",
+      platform: "ios",
+      randomUUID: makeCounterId("caps-uuid"),
+      fetchFn: async (url) => {
+        seenUrls.push(String(url));
+        const parsed = new URL(String(url));
+        return Response.json({
+          ownerId: parsed.searchParams.get("ownerId") ?? "",
+          serverSeq: 2,
+          hasMore: false,
+          records: [
+            {
+              ownerId: parsed.searchParams.get("ownerId") ?? "",
+              entityType: "future_entity_v99",
+              recordId: "future-1",
+              op: "upsert",
+              dateKey: null,
+              payload: { hello: "world" },
+              clientUpdatedAt: "2026-12-27T12:00:00.000Z",
+              serverSeq: 1,
+              deviceId: "dev-future",
+              updatedAt: "2026-12-27T12:00:00.000Z",
+            },
+            {
+              ownerId: parsed.searchParams.get("ownerId") ?? "",
+              entityType: "food_entry",
+              recordId: "known-1",
+              op: "upsert",
+              dateKey: "2026-12-27",
+              payload: sampleFoodEntry("known-1", 320),
+              clientUpdatedAt: "2026-12-27T12:01:00.000Z",
+              serverSeq: 2,
+              deviceId: "dev-2",
+              updatedAt: "2026-12-27T12:01:00.000Z",
+            },
+          ],
+        });
+      },
+    });
+    t.after(() => engine.dispose());
+
+    await engine.init();
+    const res = await engine.pullIfNewer((records) => {
+      appliedRecords.push(...records);
+      return records.length;
+    });
+
+    assert.equal(seenUrls.length, 1);
+    const pullUrl = new URL(seenUrls[0]!);
+    assert.equal(pullUrl.searchParams.get("syncCaps"), "recipe");
+    assert.equal(res.pulled, 1);
+    assert.equal(res.serverSeq, 2);
+    assert.equal(appliedRecords.length, 1);
+    assert.equal(appliedRecords[0]?.entityType, "food_entry");
+    assert.equal(appliedRecords[0]?.recordId, "known-1");
+    assert.deepEqual(JSON.parse(storage.data.get(`${SYNC_CAPS_KEY}.${engine.getOwnerId()}`) ?? "[]"), ["recipe"]);
+  });
+
+  it("catches up pre-upgrade recipes when upgraded device has lastServerSeq > 0 without stored recipe cap", async (t) => {
+    const storage = createMemoryStorage();
+    const ownerId = "owner-upgraded";
+    storage.data.set(OWNER_ID_KEY, ownerId);
+    storage.data.set(`${LAST_SERVER_SEQ_KEY}.${ownerId}`, "2");
+
+    const preUpgradeRecipe: StandardRecipe = {
+      kind: "standard",
+      id: "rec-pre-upgrade",
+      name: "Pre-Upgrade Chili",
+      servingsCount: 4,
+      servingLabel: "bowl",
+      ingredients: [
+        {
+          id: "ing-1",
+          foodId: "food-beef",
+          name: "Beef",
+          source: "custom",
+          per100g: { kcal: 150, protein: 22, fat: 7, carbs: 0 },
+          grams: 500,
+        },
+      ],
+      updatedAt: "2026-12-27T09:00:00.000Z",
+    };
+
+    const seenUrls: string[] = [];
+    const appliedRecords: SyncServerRecord[] = [];
+    const engine = new SyncEngine({
+      storage,
+      serverUrl: () => "http://sync.test",
+      platform: "ios",
+      randomUUID: makeCounterId("upgrade-uuid"),
+      fetchFn: async (url) => {
+        seenUrls.push(String(url));
+        const parsed = new URL(String(url));
+        if (parsed.searchParams.get("entityType") === "recipe") {
+          assert.equal(parsed.searchParams.get("sinceSeq"), "0");
+          return Response.json({
+            ownerId,
+            serverSeq: 1,
+            hasMore: false,
+            records: [
+              {
+                ownerId,
+                entityType: "recipe",
+                recordId: preUpgradeRecipe.id,
+                op: "upsert",
+                dateKey: null,
+                payload: preUpgradeRecipe,
+                clientUpdatedAt: preUpgradeRecipe.updatedAt,
+                serverSeq: 1,
+                deviceId: "dev-other",
+                updatedAt: preUpgradeRecipe.updatedAt,
+              },
+            ],
+          });
+        }
+        assert.equal(parsed.searchParams.get("sinceSeq"), "2");
+        assert.equal(parsed.searchParams.get("syncCaps"), "recipe");
+        return Response.json({
+          ownerId,
+          serverSeq: 2,
+          hasMore: false,
+          records: [],
+        });
+      },
+    });
+    t.after(() => engine.dispose());
+
+    await engine.init();
+    const res = await engine.pullIfNewer((records) => {
+      appliedRecords.push(...records);
+      return records.length;
+    });
+
+    assert.equal(seenUrls.length, 2);
+    assert.equal(new URL(seenUrls[0]!).searchParams.get("entityType"), "recipe");
+    assert.equal(new URL(seenUrls[0]!).searchParams.get("sinceSeq"), "0");
+    assert.equal(new URL(seenUrls[1]!).searchParams.get("entityType"), null);
+    assert.equal(new URL(seenUrls[1]!).searchParams.get("sinceSeq"), "2");
+    assert.equal(res.pulled, 1);
+    assert.equal(res.serverSeq, 2);
+    assert.equal(appliedRecords.length, 1);
+    assert.equal(appliedRecords[0]?.entityType, "recipe");
+    assert.equal(appliedRecords[0]?.recordId, preUpgradeRecipe.id);
+    assert.deepEqual(JSON.parse(storage.data.get(`${SYNC_CAPS_KEY}.${ownerId}`) ?? "[]"), ["recipe"]);
+
+    // Subsequent forced pull must NOT re-fetch entityType=recipe since the cap is now recorded.
+    seenUrls.length = 0;
+    const res2 = await engine.pullIfNewer(() => 0, { force: true });
+    assert.equal(res2.pulled, 0);
+    assert.equal(seenUrls.length, 1);
+    assert.equal(new URL(seenUrls[0]!).searchParams.get("entityType"), null);
+    assert.equal(new URL(seenUrls[0]!).searchParams.get("sinceSeq"), "2");
   });
 });

@@ -5,6 +5,7 @@ import { useSafeAreaInsets } from "react-native-safe-area-context";
 import {
   AI_DEFAULT_INITIAL_FREE_CREDITS,
   computeEntryNutrition,
+  computeRecipeNutrition,
   computeTotalGrams,
   formatAmountLabel,
   formatGrams,
@@ -12,6 +13,7 @@ import {
   formatKcal,
   kcalFromMacros,
   mergeCuratedWithStaples,
+  normalizePolish,
   pickExtendedNutrients,
   POLISH_FOOD_STAPLES,
   resolveServing,
@@ -28,6 +30,7 @@ import {
   type Macros,
   type NutritionLabelConfidence,
   type ParsedNutritionLabel,
+  type Recipe,
   type RemoteSourceStatus,
 } from "@diana/contracts";
 import { track } from "@/features/analytics";
@@ -73,6 +76,7 @@ import {
   radius,
   space,
 } from "@/ui";
+import { LogRecipeSheet } from "@/features/recipes/LogRecipeSheet";
 import { AiFoodPhotoSheet } from "./AiFoodPhotoSheet";
 import { BarcodeScannerSheet } from "./BarcodeScannerSheet";
 import { NutritionLabelScannerSheet } from "./NutritionLabelScannerSheet";
@@ -497,8 +501,16 @@ export function AddFoodSheet() {
 
 function AddFoodSheetContent({ date, initialHour, initialOpenScanner }: AddFoodSheetContentProps) {
   const { state: logState } = useFoodLog();
-  const { entries, recents, customFoods, onlineFoodDbEnabled, usOnlineFoodDbEnabled, showGlycemicIndex, showAlcohol } =
-    logState;
+  const {
+    entries,
+    recents,
+    customFoods,
+    recipes,
+    onlineFoodDbEnabled,
+    usOnlineFoodDbEnabled,
+    showGlycemicIndex,
+    showAlcohol,
+  } = logState;
   const curatedOverlay = useCuratedFoodsOverlay();
   const mergedPolishCatalog = useMemo(
     () => mergeCuratedWithStaples(curatedOverlay.items, POLISH_FOOD_STAPLES),
@@ -512,6 +524,8 @@ function AddFoodSheetContent({ date, initialHour, initialOpenScanner }: AddFoodS
   const resultsScrollRef = useRef<ComponentRef<typeof ScrollView>>(null);
 
   const [mode, setMode] = useState<EntryMode>("search");
+  const [recipesOnly, setRecipesOnly] = useState(false);
+  const [loggingRecipe, setLoggingRecipe] = useState<Recipe | null>(null);
   const [targetHour, setTargetHour] = useState<Hour>(initialHour);
   const [query, setQuery] = useState("");
   const [plate, setPlate] = useState<StagedMealItem[]>([]);
@@ -690,6 +704,13 @@ function AddFoodSheetContent({ date, initialHour, initialOpenScanner }: AddFoodS
     () => buildLoggedFoodCatalog(recents, entries, customFoods),
     [recents, entries, customFoods],
   );
+
+  const matchingRecipes = useMemo(() => {
+    if (recipes.length === 0) return [];
+    if (!trimmedQuery) return recipes;
+    const normQuery = normalizePolish(trimmedQuery);
+    return recipes.filter((r) => normalizePolish(r.name).includes(normQuery));
+  }, [recipes, trimmedQuery]);
 
   const matchingRecents = useMemo(
     () => searchLoggedFoods(loggedFoodCatalog, trimmedQuery, { emptyLimit: 15, searchLimit: 25 }),
@@ -1004,6 +1025,23 @@ function AddFoodSheetContent({ date, initialHour, initialOpenScanner }: AddFoodS
     );
   }
 
+  if (loggingRecipe) {
+    return (
+      <LogRecipeSheet
+        visible
+        recipe={loggingRecipe}
+        defaultDate={date}
+        defaultHour={targetHour}
+        onClose={() => setLoggingRecipe(null)}
+        onLogged={() => {
+          if (plate.length === 0) {
+            closeAddFoodModal();
+          }
+        }}
+      />
+    );
+  }
+
   if (aiPhotoOpen) {
     return (
       <AiFoodPhotoSheet
@@ -1218,6 +1256,60 @@ function AddFoodSheetContent({ date, initialHour, initialOpenScanner }: AddFoodS
     ...(showAlcohol ? [customAlcohol] : []),
   ].filter((v) => v.trim().length > 0).length;
   const isEnteringFood = mode === "search" && (keyboardOpen || searchFocused || trimmedQuery.length > 0);
+  const showRecipesAboveRecents = recipesOnly || trimmedQuery.length > 0;
+  const recipesSection =
+    matchingRecipes.length > 0 ? (
+      <>
+        <View style={st.sectionHeader}>
+          <Text variant="smallStrong" color="primary">
+            {trimmedQuery ? `RECIPES (${matchingRecipes.length})` : `MY RECIPES (${matchingRecipes.length})`}
+          </Text>
+          <Badge label="Recipe" tone="primary" />
+        </View>
+        {(recipesOnly || trimmedQuery ? matchingRecipes : matchingRecipes.slice(0, 4)).map((recipe) => {
+          const nut = computeRecipeNutrition(recipe);
+          return (
+            <View key={`recipe-${recipe.id}`} style={st.foodRow}>
+              <Tappable
+                label={`Log recipe ${recipe.name}, ${nut.perServingMacros.kcal} calories per ${nut.servingLabel}`}
+                onPress={() => setLoggingRecipe(recipe)}
+                style={st.foodMain}
+              >
+                <View style={st.foodTitleRow}>
+                  <Text variant="bodyStrong" numberOfLines={1} style={{ flexShrink: 1 }}>
+                    {recipe.name}
+                  </Text>
+                  <Badge label="Recipe" tone="primary" />
+                  {recipe.kind === "bakers" ? <Badge label="Baker's" tone="warning" /> : null}
+                </View>
+                <Text variant="small" color="textMuted" numberOfLines={1} tabular>
+                  1 {nut.servingLabel} ({formatGrams(nut.gramsPerServing)} g) · {formatKcal(nut.perServingMacros.kcal)}{" "}
+                  kcal
+                </Text>
+                <Text variant="caption" color="textSubtle" tabular>
+                  P {formatGrams(nut.perServingMacros.protein)}g · F {formatGrams(nut.perServingMacros.fat)}g · C{" "}
+                  {formatGrams(nut.perServingMacros.carbs)}g
+                </Text>
+              </Tappable>
+              <Tappable
+                label={`Open log sheet for ${recipe.name}`}
+                onPress={() => setLoggingRecipe(recipe)}
+                style={st.quickAddBtn}
+              >
+                <Icon name="plus" size={18} color="primary" />
+              </Tappable>
+            </View>
+          );
+        })}
+      </>
+    ) : recipesOnly ? (
+      <Card tone="muted" style={{ gap: 4 }}>
+        <Text variant="smallStrong">No matching recipes</Text>
+        <Text variant="small" color="textMuted">
+          No saved recipes matched &ldquo;{trimmedQuery}&rdquo;.
+        </Text>
+      </Card>
+    ) : null;
 
   return (
     <Sheet
@@ -1275,221 +1367,256 @@ function AddFoodSheetContent({ date, initialHour, initialOpenScanner }: AddFoodS
           contentContainerStyle={st.scrollContent}
           keyboardShouldPersistTaps="handled"
         >
-          {Platform.OS !== "web" && !trimmedQuery ? (
-            <Tappable label="Snap Food Photo with AI" onPress={() => setAiPhotoOpen(true)} style={st.aiPhotoBanner}>
-              <Icon name="sparkle" size={22} color="primary" />
-              <View style={{ flex: 1, gap: 2 }}>
-                <Text variant="bodyStrong" color="primary">
-                  Snap Food Photo
+          {recipes.length > 0 ? (
+            <View style={st.chipRow}>
+              <Tappable
+                label="Show all foods and recipes"
+                selected={!recipesOnly}
+                onPress={() => setRecipesOnly(false)}
+                style={[st.presetChip, !recipesOnly ? st.presetChipActive : null]}
+              >
+                <Text variant="smallStrong" color={!recipesOnly ? "primary" : "textBody"}>
+                  All
                 </Text>
-                <Text variant="caption" color="textMuted" numberOfLines={1}>
-                  {authSession.sessionToken
-                    ? "Estimate calories & macros from a plate photo"
-                    : `Sign in for ${AI_DEFAULT_INITIAL_FREE_CREDITS} free AI credits`}
+              </Tappable>
+              <Tappable
+                label={`Filter to recipes (${recipes.length})`}
+                selected={recipesOnly}
+                onPress={() => setRecipesOnly((v) => !v)}
+                style={[st.presetChip, recipesOnly ? st.presetChipActive : null]}
+              >
+                <Text variant="smallStrong" color={recipesOnly ? "primary" : "textBody"} tabular>
+                  Recipes ({recipes.length})
                 </Text>
-              </View>
-              <Badge
-                label={
-                  authSession.sessionToken
-                    ? aiCredits !== null
-                      ? `${aiCredits} credits`
-                      : "AI"
-                    : `${AI_DEFAULT_INITIAL_FREE_CREDITS} free`
-                }
-                tone={aiCredits === 0 ? "warning" : "primary"}
-              />
-            </Tappable>
+              </Tappable>
+            </View>
           ) : null}
 
-          {looksLikeBarcode ? (
-            <Card tone="brand" style={{ gap: space.sm }}>
-              <Text variant="smallStrong" color="primary">
-                EAN Barcode detected ({trimmedQuery})
-              </Text>
-              <Button
-                title="Lookup in Food Database"
-                icon="barcode"
-                size="sm"
-                loading={barcodeLoading}
-                onPress={() => void handleBarcodeLookup()}
-              />
-              {barcodeError ? (
-                <Text variant="small" color="danger">
-                  {barcodeError}
-                </Text>
-              ) : null}
-            </Card>
-          ) : null}
+          {showRecipesAboveRecents ? recipesSection : null}
 
-          {!trimmedQuery && similarTimeBundles.length > 0 ? (
+          {!recipesOnly ? (
             <>
-              <View style={st.sectionHeader}>
-                <Text variant="smallStrong" color="primary">
-                  MEALS AROUND {formatHour(targetHour)} (±2h)
-                </Text>
-                <Badge label="1-tap bundle" tone="primary" />
-              </View>
-              {similarTimeBundles.map((bundle) => {
-                const ingredients = bundle.items.map((item) => item.name).join(" · ");
-                return (
-                  <View key={bundle.id} style={st.bundleCard}>
-                    <View style={st.foodMain}>
-                      <View style={st.foodTitleRow}>
-                        <Text variant="bodyStrong">
-                          {bundle.title} · {formatHour(bundle.typicalHour)}
-                        </Text>
-                        <Badge label={`${bundle.timesLogged}×`} tone="success" />
-                      </View>
-                      <Text variant="small" color="textMuted" numberOfLines={2}>
-                        {ingredients}
-                      </Text>
-                      <Text variant="caption" color="textSubtle" tabular>
-                        {formatKcal(bundle.totals.kcal)} kcal · P {formatGrams(bundle.totals.protein)}g · F{" "}
-                        {formatGrams(bundle.totals.fat)}g · C {formatGrams(bundle.totals.carbs)}g
-                      </Text>
-                    </View>
-                    <Tappable
-                      label={`Add ${bundle.title} bundle to meal plate`}
-                      onPress={() => stageMealBundle(bundle)}
-                      style={st.bundleStageBtn}
-                    >
-                      <Icon name="plus" size={16} color="primary" />
-                      <Text variant="smallStrong" color="primary">
-                        Meal
-                      </Text>
-                    </Tappable>
+              {Platform.OS !== "web" && !trimmedQuery ? (
+                <Tappable label="Snap Food Photo with AI" onPress={() => setAiPhotoOpen(true)} style={st.aiPhotoBanner}>
+                  <Icon name="sparkle" size={22} color="primary" />
+                  <View style={{ flex: 1, gap: 2 }}>
+                    <Text variant="bodyStrong" color="primary">
+                      Snap Food Photo
+                    </Text>
+                    <Text variant="caption" color="textMuted" numberOfLines={1}>
+                      {authSession.sessionToken
+                        ? "Estimate calories & macros from a plate photo"
+                        : `Sign in for ${AI_DEFAULT_INITIAL_FREE_CREDITS} free AI credits`}
+                    </Text>
                   </View>
-                );
-              })}
-            </>
-          ) : null}
-
-          {matchingRecents.length > 0 ? (
-            <>
-              <View style={st.sectionHeader}>
-                <Text variant="smallStrong" color="primary">
-                  {trimmedQuery
-                    ? `RECENT & HISTORY (${matchingRecents.length})`
-                    : `RECENTLY ENTERED (${matchingRecents.length})`}
-                </Text>
-                <Text variant="caption" color="textMuted">
-                  Tap + to add to meal
-                </Text>
-              </View>
-              {matchingRecents.map((recent) => {
-                const badgePrefix = recent.origin === "history" ? "History" : "Recent";
-                return (
-                  <FoodListRow
-                    key={`recent-${recent.food.id}`}
-                    food={recent.food}
-                    servingId={recent.lastServingId}
-                    amount={recent.lastAmount}
-                    recentBadge={recent.useCount > 1 ? `${badgePrefix} · ${recent.useCount}×` : badgePrefix}
-                    stagedCount={stagedCountsByFoodId.get(recent.food.id) ?? 0}
-                    onSelect={() =>
-                      setSelectedFood({
-                        food: recent.food,
-                        servingId: recent.lastServingId,
-                        amountText: String(recent.lastAmount),
-                        source: "recents",
-                      })
-                    }
-                    onQuickStage={() => stageFoodItem(recent.food, recent.lastServingId, recent.lastAmount, "recents")}
-                  />
-                );
-              })}
-            </>
-          ) : !trimmedQuery ? (
-            <Card tone="muted" style={{ gap: 4 }}>
-              <Text variant="smallStrong">Recently entered foods appear here first</Text>
-              <Text variant="small" color="textMuted">
-                Tap + on multiple foods below to build a meal, then tap Log Meal at the bottom.
-              </Text>
-            </Card>
-          ) : null}
-
-          {localCatalogHits.length > 0 ? (
-            <>
-              <View style={st.sectionHeader}>
-                <Text variant="smallStrong" color="textMuted">
-                  {trimmedQuery ? `POLISH DATABASE MATCHES (${localCatalogHits.length})` : "POPULAR POLISH STAPLES"}
-                </Text>
-                <Badge label="PL Staples" tone="primary" />
-              </View>
-              {localCatalogHits.map((food) => (
-                <FoodListRow
-                  key={food.id}
-                  food={food}
-                  stagedCount={stagedCountsByFoodId.get(food.id) ?? 0}
-                  onSelect={() =>
-                    setSelectedFood({
-                      food,
-                      servingId: food.defaultServingId,
-                      amountText: String(food.defaultAmount),
-                      source: "search",
-                    })
-                  }
-                  onQuickStage={() => stageFoodItem(food, undefined, undefined, "search")}
-                />
-              ))}
-            </>
-          ) : null}
-
-          {trimmedQuery.length >= 2 && canQueryCatalog ? (
-            <>
-              <View style={st.sectionHeader}>
-                <Text variant="smallStrong" color="textMuted">
-                  {onlineFoodDbEnabled && usOnlineFoodDbEnabled
-                    ? "OPEN FOOD FACTS (PL & US)"
-                    : onlineFoodDbEnabled
-                      ? "OPEN FOOD FACTS (PL)"
-                      : usOnlineFoodDbEnabled
-                        ? "OPEN FOOD FACTS (US)"
-                        : "LOCAL FOOD DATABASE"}
-                </Text>
-                {remoteLoading ? (
-                  <ActivityIndicator size="small" color={c.primary} />
-                ) : (
                   <Badge
                     label={
-                      onlineFoodDbEnabled && usOnlineFoodDbEnabled
-                        ? "SQLite / OFF PL & US"
-                        : onlineFoodDbEnabled
-                          ? "SQLite / OFF PL"
-                          : usOnlineFoodDbEnabled
-                            ? "SQLite / OFF US"
-                            : "SQLite DB"
+                      authSession.sessionToken
+                        ? aiCredits !== null
+                          ? `${aiCredits} credits`
+                          : "AI"
+                        : `${AI_DEFAULT_INITIAL_FREE_CREDITS} free`
                     }
-                    tone="carbs"
+                    tone={aiCredits === 0 ? "warning" : "primary"}
                   />
-                )}
-              </View>
-              {remoteStatus === "degraded" && !remoteLoading ? (
-                <Text variant="small" color="textMuted">
-                  Some online results couldn&apos;t be loaded — showing available results.
-                </Text>
+                </Tappable>
               ) : null}
-              {!remoteLoading && remoteStatus === "ok" && remoteItems.length === 0 ? (
-                <Text variant="small" color="textMuted">
-                  No additional branded products found for &ldquo;{trimmedQuery}&rdquo;.
-                </Text>
+
+              {looksLikeBarcode ? (
+                <Card tone="brand" style={{ gap: space.sm }}>
+                  <Text variant="smallStrong" color="primary">
+                    EAN Barcode detected ({trimmedQuery})
+                  </Text>
+                  <Button
+                    title="Lookup in Food Database"
+                    icon="barcode"
+                    size="sm"
+                    loading={barcodeLoading}
+                    onPress={() => void handleBarcodeLookup()}
+                  />
+                  {barcodeError ? (
+                    <Text variant="small" color="danger">
+                      {barcodeError}
+                    </Text>
+                  ) : null}
+                </Card>
               ) : null}
-              {remoteItems.map((food) => (
-                <FoodListRow
-                  key={food.id}
-                  food={food}
-                  stagedCount={stagedCountsByFoodId.get(food.id) ?? 0}
-                  onSelect={() =>
-                    setSelectedFood({
-                      food,
-                      servingId: food.defaultServingId,
-                      amountText: String(food.defaultAmount),
-                      source: "search",
-                    })
-                  }
-                  onQuickStage={() => stageFoodItem(food, undefined, undefined, "search")}
-                />
-              ))}
+
+              {!trimmedQuery && similarTimeBundles.length > 0 ? (
+                <>
+                  <View style={st.sectionHeader}>
+                    <Text variant="smallStrong" color="primary">
+                      MEALS AROUND {formatHour(targetHour)} (±2h)
+                    </Text>
+                    <Badge label="1-tap bundle" tone="primary" />
+                  </View>
+                  {similarTimeBundles.map((bundle) => {
+                    const ingredients = bundle.items.map((item) => item.name).join(" · ");
+                    return (
+                      <View key={bundle.id} style={st.bundleCard}>
+                        <View style={st.foodMain}>
+                          <View style={st.foodTitleRow}>
+                            <Text variant="bodyStrong">
+                              {bundle.title} · {formatHour(bundle.typicalHour)}
+                            </Text>
+                            <Badge label={`${bundle.timesLogged}×`} tone="success" />
+                          </View>
+                          <Text variant="small" color="textMuted" numberOfLines={2}>
+                            {ingredients}
+                          </Text>
+                          <Text variant="caption" color="textSubtle" tabular>
+                            {formatKcal(bundle.totals.kcal)} kcal · P {formatGrams(bundle.totals.protein)}g · F{" "}
+                            {formatGrams(bundle.totals.fat)}g · C {formatGrams(bundle.totals.carbs)}g
+                          </Text>
+                        </View>
+                        <Tappable
+                          label={`Add ${bundle.title} bundle to meal plate`}
+                          onPress={() => stageMealBundle(bundle)}
+                          style={st.bundleStageBtn}
+                        >
+                          <Icon name="plus" size={16} color="primary" />
+                          <Text variant="smallStrong" color="primary">
+                            Meal
+                          </Text>
+                        </Tappable>
+                      </View>
+                    );
+                  })}
+                </>
+              ) : null}
+
+              {matchingRecents.length > 0 ? (
+                <>
+                  <View style={st.sectionHeader}>
+                    <Text variant="smallStrong" color="primary">
+                      {trimmedQuery
+                        ? `RECENT & HISTORY (${matchingRecents.length})`
+                        : `RECENTLY ENTERED (${matchingRecents.length})`}
+                    </Text>
+                    <Text variant="caption" color="textMuted">
+                      Tap + to add to meal
+                    </Text>
+                  </View>
+                  {matchingRecents.map((recent) => {
+                    const badgePrefix = recent.origin === "history" ? "History" : "Recent";
+                    return (
+                      <FoodListRow
+                        key={`recent-${recent.food.id}`}
+                        food={recent.food}
+                        servingId={recent.lastServingId}
+                        amount={recent.lastAmount}
+                        recentBadge={recent.useCount > 1 ? `${badgePrefix} · ${recent.useCount}×` : badgePrefix}
+                        stagedCount={stagedCountsByFoodId.get(recent.food.id) ?? 0}
+                        onSelect={() =>
+                          setSelectedFood({
+                            food: recent.food,
+                            servingId: recent.lastServingId,
+                            amountText: String(recent.lastAmount),
+                            source: "recents",
+                          })
+                        }
+                        onQuickStage={() =>
+                          stageFoodItem(recent.food, recent.lastServingId, recent.lastAmount, "recents")
+                        }
+                      />
+                    );
+                  })}
+                </>
+              ) : !trimmedQuery ? (
+                <Card tone="muted" style={{ gap: 4 }}>
+                  <Text variant="smallStrong">Recently entered foods appear here first</Text>
+                  <Text variant="small" color="textMuted">
+                    Tap + on multiple foods below to build a meal, then tap Log Meal at the bottom.
+                  </Text>
+                </Card>
+              ) : null}
+
+              {!showRecipesAboveRecents ? recipesSection : null}
+
+              {localCatalogHits.length > 0 ? (
+                <>
+                  <View style={st.sectionHeader}>
+                    <Text variant="smallStrong" color="textMuted">
+                      {trimmedQuery ? `POLISH DATABASE MATCHES (${localCatalogHits.length})` : "POPULAR POLISH STAPLES"}
+                    </Text>
+                    <Badge label="PL Staples" tone="primary" />
+                  </View>
+                  {localCatalogHits.map((food) => (
+                    <FoodListRow
+                      key={food.id}
+                      food={food}
+                      stagedCount={stagedCountsByFoodId.get(food.id) ?? 0}
+                      onSelect={() =>
+                        setSelectedFood({
+                          food,
+                          servingId: food.defaultServingId,
+                          amountText: String(food.defaultAmount),
+                          source: "search",
+                        })
+                      }
+                      onQuickStage={() => stageFoodItem(food, undefined, undefined, "search")}
+                    />
+                  ))}
+                </>
+              ) : null}
+
+              {trimmedQuery.length >= 2 && canQueryCatalog ? (
+                <>
+                  <View style={st.sectionHeader}>
+                    <Text variant="smallStrong" color="textMuted">
+                      {onlineFoodDbEnabled && usOnlineFoodDbEnabled
+                        ? "OPEN FOOD FACTS (PL & US)"
+                        : onlineFoodDbEnabled
+                          ? "OPEN FOOD FACTS (PL)"
+                          : usOnlineFoodDbEnabled
+                            ? "OPEN FOOD FACTS (US)"
+                            : "LOCAL FOOD DATABASE"}
+                    </Text>
+                    {remoteLoading ? (
+                      <ActivityIndicator size="small" color={c.primary} />
+                    ) : (
+                      <Badge
+                        label={
+                          onlineFoodDbEnabled && usOnlineFoodDbEnabled
+                            ? "SQLite / OFF PL & US"
+                            : onlineFoodDbEnabled
+                              ? "SQLite / OFF PL"
+                              : usOnlineFoodDbEnabled
+                                ? "SQLite / OFF US"
+                                : "SQLite DB"
+                        }
+                        tone="carbs"
+                      />
+                    )}
+                  </View>
+                  {remoteStatus === "degraded" && !remoteLoading ? (
+                    <Text variant="small" color="textMuted">
+                      Some online results couldn&apos;t be loaded — showing available results.
+                    </Text>
+                  ) : null}
+                  {!remoteLoading && remoteStatus === "ok" && remoteItems.length === 0 ? (
+                    <Text variant="small" color="textMuted">
+                      No additional branded products found for &ldquo;{trimmedQuery}&rdquo;.
+                    </Text>
+                  ) : null}
+                  {remoteItems.map((food) => (
+                    <FoodListRow
+                      key={food.id}
+                      food={food}
+                      stagedCount={stagedCountsByFoodId.get(food.id) ?? 0}
+                      onSelect={() =>
+                        setSelectedFood({
+                          food,
+                          servingId: food.defaultServingId,
+                          amountText: String(food.defaultAmount),
+                          source: "search",
+                        })
+                      }
+                      onQuickStage={() => stageFoodItem(food, undefined, undefined, "search")}
+                    />
+                  ))}
+                </>
+              ) : null}
             </>
           ) : null}
         </ScrollView>

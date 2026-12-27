@@ -1,4 +1,4 @@
-import { DateKeySchema, SyncEntityTypeSchema, SyncPullResponseSchema } from "@diana/contracts";
+import { DateKeySchema, SyncEntityTypeSchema, SyncPullResponseSchema, type SyncEntityType } from "@diana/contracts";
 import { authorizeSyncRequest } from "@/lib/authDb";
 import { jsonWithCors, optionsCors } from "@/lib/cors";
 import { withOtelRoute } from "@/lib/otel";
@@ -80,12 +80,23 @@ export async function GET(request: Request) {
         limit = Math.floor(parsedLimit);
       }
 
+      const rawSyncCaps = searchParams.get("syncCaps");
+      const syncCaps = new Set(
+        (rawSyncCaps ?? "")
+          .split(",")
+          .map((cap) => cap.trim().toLowerCase())
+          .filter(Boolean),
+      );
+      const excludeEntityTypes: SyncEntityType[] | undefined =
+        entityType !== "recipe" && !syncCaps.has("recipe") ? ["recipe"] : undefined;
+
       addAttrs({ "sync.owner_id": ownerId, "sync.since_seq": sinceSeq ?? 0 });
 
       const result = await pullSyncRecords(client, {
         ownerId,
         sinceSeq,
         entityType,
+        excludeEntityTypes,
         dateFrom,
         dateTo,
         limit,
