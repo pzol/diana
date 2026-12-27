@@ -1,18 +1,11 @@
 import { useMemo, useState } from "react";
-import { ScrollView, View } from "react-native";
+import { Alert, ScrollView, View } from "react-native";
 import { router } from "expo-router";
-import {
-  formatGrams,
-  formatHour,
-  formatKcal,
-  parseDateKey,
-  shiftDateKey,
-  type DateKey,
-  type SavedMeal,
-} from "@diana/contracts";
+import { formatGrams, formatHour, formatKcal, shiftDateKey, type DateKey, type SavedMeal } from "@diana/contracts";
 import { useTimedUndo } from "@/features/shared/useTimedUndo";
 import { SwipeToDeleteRow } from "@/features/timeline/SwipeToDeleteRow";
-import { dayMacros, dayPlannedMacros, extractFrequentMeals, type FrequentMealBundle } from "@/store/foodLogEngine";
+import { shareMealBundle } from "@/lib/mealShare";
+import { extractFrequentMeals, type FrequentMealBundle } from "@/store/foodLogEngine";
 import { foodLogActions, useFoodLog } from "@/store/foodLogStore";
 import {
   Badge,
@@ -24,11 +17,36 @@ import {
   Screen,
   Tappable,
   Text,
+  TextField,
   themedStyles,
+  layout,
   radius,
   space,
 } from "@/ui";
 import { EditMealSheet, type EditMealDraft } from "./EditMealSheet";
+import {
+  areAllBundlesSelected,
+  countActiveAdvancedFilters,
+  describeBulkRemoveAction,
+  describeBulkRemoveUndoLabel,
+  filterFrequentMeals,
+  getSelectedBundles,
+  hasAnyActiveFilter,
+  parseFilterNumber,
+  sortFrequentMeals,
+  toggleSelectAllBundles,
+  type FrequentMealFilters,
+  type FrequentMealSortMode,
+  type TimeOfDayFilter,
+} from "./planHelpers";
+
+const TIME_OF_DAY_OPTIONS: readonly { value: TimeOfDayFilter; label: string }[] = [
+  { value: "all", label: "Any time" },
+  { value: "morning", label: "Morning" },
+  { value: "midday", label: "Midday" },
+  { value: "afternoon", label: "Afternoon" },
+  { value: "evening", label: "Evening" },
+];
 
 const useSt = themedStyles((c) => ({
   header: {
@@ -40,18 +58,16 @@ const useSt = themedStyles((c) => ({
     paddingBottom: space.xs,
     gap: space.sm,
   },
+  headerActions: {
+    flexDirection: "row",
+    alignItems: "center",
+    gap: space.xs,
+  },
   content: {
     paddingHorizontal: space.lg,
     paddingTop: space.xs,
     paddingBottom: 96,
     gap: space.md,
-  },
-  quickCard: {
-    gap: space.md,
-  },
-  quickBtnRow: {
-    flexDirection: "row",
-    gap: space.sm,
   },
   banner: {
     flexDirection: "row",
@@ -65,38 +81,79 @@ const useSt = themedStyles((c) => ({
     borderWidth: 1,
     borderColor: c.success,
   },
-  weekStrip: {
-    flexDirection: "row",
-    gap: space.xs,
-  },
-  weekCell: {
-    flex: 1,
-    alignItems: "center",
-    paddingVertical: 6,
-    paddingHorizontal: 2,
-    borderRadius: radius.md,
-    borderWidth: 1,
-    borderColor: c.border,
-    backgroundColor: c.surface,
-    gap: 2,
-  },
-  weekCellPlanned: {
-    borderStyle: "dashed",
-    borderColor: c.warning,
-    backgroundColor: c.warningBg,
-  },
-  weekCellEaten: {
-    borderColor: c.primaryTint,
-    backgroundColor: c.primarySoft,
-  },
   sectionHeader: {
     flexDirection: "row",
     alignItems: "center",
     justifyContent: "space-between",
+    gap: space.sm,
     marginTop: space.xs,
+  },
+  searchRow: {
+    flexDirection: "row",
+    alignItems: "center",
+    gap: space.xs,
+  },
+  filterCard: {
+    gap: space.sm,
+  },
+  filterSection: {
+    gap: space.xs,
+  },
+  chipWrap: {
+    flexDirection: "row",
+    flexWrap: "wrap",
+    gap: space.xs,
+  },
+  chip: {
+    paddingHorizontal: space.sm,
+    paddingVertical: 7,
+    borderRadius: radius.pill,
+    borderWidth: 1,
+    borderColor: c.border,
+    backgroundColor: c.surfaceMuted,
+  },
+  chipActive: {
+    borderColor: c.primary,
+    backgroundColor: c.primarySoft,
+  },
+  filterInputRow: {
+    flexDirection: "row",
+    gap: space.xs,
+  },
+  filterInputCol: {
+    flex: 1,
+    minWidth: 0,
+  },
+  filterFooter: {
+    flexDirection: "row",
+    justifyContent: "flex-end",
+  },
+  segmented: {
+    flexDirection: "row",
+    backgroundColor: c.surfaceMuted,
+    borderRadius: radius.md,
+    padding: 3,
+    gap: 4,
+  },
+  segmentBtn: {
+    flex: 1,
+    minHeight: 36,
+    borderRadius: radius.sm,
+    flexDirection: "row",
+    alignItems: "center",
+    justifyContent: "center",
+    gap: 6,
+    paddingHorizontal: space.sm,
+  },
+  segmentBtnActive: {
+    backgroundColor: c.surface,
   },
   mealCard: {
     gap: space.sm,
+  },
+  mealCardSelected: {
+    borderColor: c.primary,
+    backgroundColor: c.primarySoft,
   },
   mealTop: {
     flexDirection: "row",
@@ -135,6 +192,41 @@ const useSt = themedStyles((c) => ({
     justifyContent: "center",
     gap: 4,
   },
+  selectionBar: {
+    position: "absolute",
+    left: space.lg,
+    right: space.lg,
+    bottom: space.md,
+    backgroundColor: c.surfaceElevated,
+    borderWidth: 1,
+    borderColor: c.primary,
+    borderRadius: radius.lg,
+    padding: space.sm,
+    flexDirection: "row",
+    flexWrap: "wrap",
+    alignItems: "center",
+    justifyContent: "space-between",
+    gap: space.xs,
+  },
+  selectionLeft: {
+    flexDirection: "row",
+    alignItems: "center",
+    gap: space.sm,
+    flexShrink: 1,
+  },
+  selectAllBtn: {
+    minWidth: layout.touch,
+    paddingHorizontal: space.sm,
+  },
+  selectionCount: {
+    flexShrink: 1,
+  },
+  selectionActions: {
+    flexDirection: "row",
+    alignItems: "center",
+    gap: space.xs,
+    marginLeft: "auto",
+  },
   undoBar: {
     position: "absolute",
     left: space.lg,
@@ -153,8 +245,11 @@ const useSt = themedStyles((c) => ({
   },
 }));
 
-type UndoMealAction =
-  { kind: "saved"; meal: SavedMeal; label: string } | { kind: "hidden"; signature: string; label: string };
+type UndoMealAction = {
+  savedMeals: SavedMeal[];
+  hiddenSignatures: string[];
+  label: string;
+};
 
 export function PlanScreen() {
   const st = useSt();
@@ -166,34 +261,123 @@ export function PlanScreen() {
     [todayKey],
   );
 
+  const [sortMode, setSortMode] = useState<FrequentMealSortMode>("hour-frequency");
+  const [filtersOpen, setFiltersOpen] = useState(false);
+  const [queryText, setQueryText] = useState("");
+  const [timeOfDay, setTimeOfDay] = useState<TimeOfDayFilter>("all");
+  const [minKcalText, setMinKcalText] = useState("");
+  const [maxKcalText, setMaxKcalText] = useState("");
+  const [minProteinText, setMinProteinText] = useState("");
+  const [maxFatText, setMaxFatText] = useState("");
+  const [maxCarbsText, setMaxCarbsText] = useState("");
+
+  const filters = useMemo<FrequentMealFilters>(
+    () => ({
+      query: queryText,
+      timeOfDay,
+      minKcal: parseFilterNumber(minKcalText),
+      maxKcal: parseFilterNumber(maxKcalText),
+      minProtein: parseFilterNumber(minProteinText),
+      maxFat: parseFilterNumber(maxFatText),
+      maxCarbs: parseFilterNumber(maxCarbsText),
+    }),
+    [queryText, timeOfDay, minKcalText, maxKcalText, minProteinText, maxFatText, maxCarbsText],
+  );
+  const activeAdvancedCount = useMemo(() => countActiveAdvancedFilters(filters), [filters]);
+  const filtersActive = useMemo(() => hasAnyActiveFilter(filters), [filters]);
+
   const frequentMeals = useMemo(() => extractFrequentMeals(state, 15), [state]);
+  const visibleMeals = useMemo(
+    () => sortFrequentMeals(filterFrequentMeals(frequentMeals, filters), sortMode),
+    [frequentMeals, filters, sortMode],
+  );
+
+  const [selectionMode, setSelectionMode] = useState(false);
+  const [selectedIds, setSelectedIds] = useState<Set<string>>(() => new Set());
+  const [sharingBundleId, setSharingBundleId] = useState<string | null>(null);
   const [notice, setNotice] = useState<{ text: string; openDate: DateKey } | null>(null);
   const [editDraft, setEditDraft] = useState<EditMealDraft | null>(null);
   const { undoItem: undoAction, scheduleUndo, clearUndo } = useTimedUndo<UndoMealAction>();
 
-  const handleRemoveOrHideBundle = (bundle: FrequentMealBundle) => {
-    if (bundle.saved && bundle.savedMealId) {
-      const existing = state.savedMeals.find((m) => m.id === bundle.savedMealId);
-      foodLogActions.deleteSavedMeal(bundle.savedMealId);
-      if (existing) {
-        scheduleUndo({ kind: "saved", meal: existing, label: `Deleted "${bundle.title}"` });
-      }
-    } else {
-      foodLogActions.hideFrequentMeal(bundle.signature);
-      scheduleUndo({ kind: "hidden", signature: bundle.signature, label: `Hidden "${bundle.title}"` });
-    }
+  const selectedBundles = useMemo(() => getSelectedBundles(visibleMeals, selectedIds), [visibleMeals, selectedIds]);
+  const allSelected = useMemo(() => areAllBundlesSelected(visibleMeals, selectedIds), [visibleMeals, selectedIds]);
+  const bulkAction = useMemo(() => describeBulkRemoveAction(selectedBundles), [selectedBundles]);
+
+  const clearAllFilters = () => {
+    setQueryText("");
+    setTimeOfDay("all");
+    setMinKcalText("");
+    setMaxKcalText("");
+    setMinProteinText("");
+    setMaxFatText("");
+    setMaxCarbsText("");
   };
 
-  const handlePlanRoutine = (label: string, dates: readonly DateKey[], openDate: DateKey) => {
-    const count = foodLogActions.planRoutineForDates({ dates, bundles: frequentMeals });
+  const exitSelection = () => {
+    setSelectionMode(false);
+    setSelectedIds(new Set());
+  };
+
+  const toggleSelectId = (id: string) => {
+    setSelectedIds((prev) => {
+      const next = new Set(prev);
+      if (next.has(id)) next.delete(id);
+      else next.add(id);
+      return next;
+    });
+  };
+
+  const toggleSelectAll = () => {
+    setSelectedIds((prev) => toggleSelectAllBundles(visibleMeals, prev));
+  };
+
+  const removeBundlesWithUndo = (bundles: readonly FrequentMealBundle[]) => {
+    if (bundles.length === 0) return;
+    const savedMeals: SavedMeal[] = [];
+    const savedMealIds: string[] = [];
+    const hiddenSignatures: string[] = [];
+
+    for (const bundle of bundles) {
+      if (bundle.saved && bundle.savedMealId) {
+        savedMealIds.push(bundle.savedMealId);
+        const existing = state.savedMeals.find((m) => m.id === bundle.savedMealId);
+        if (existing) savedMeals.push(existing);
+      } else {
+        hiddenSignatures.push(bundle.signature);
+      }
+    }
+
+    foodLogActions.removeFrequentMeals({ savedMealIds, hiddenSignatures });
+    scheduleUndo({
+      savedMeals,
+      hiddenSignatures,
+      label: describeBulkRemoveUndoLabel(
+        savedMealIds.length,
+        hiddenSignatures.length,
+        bundles.length === 1 ? bundles[0]?.title : undefined,
+      ),
+    });
+  };
+
+  const handlePlanSelectedWeek = () => {
+    if (selectedBundles.length === 0) return;
+    const count = foodLogActions.planMealBundlesForDates({
+      dates: weekDates,
+      bundles: selectedBundles,
+      skipOccupiedHour: true,
+    });
     if (count === 0) {
-      setNotice({ text: `${label} already has meals in those hours.`, openDate });
+      setNotice({
+        text: "Selected meal slots are already filled across the week.",
+        openDate: tomorrowKey,
+      });
     } else {
       setNotice({
-        text: `Planned ${count} ${count === 1 ? "meal" : "meals"} for ${label}. Tap ✓ in Food Log once eaten.`,
-        openDate,
+        text: `Planned ${count} ${count === 1 ? "meal" : "meals"} across the week.`,
+        openDate: tomorrowKey,
       });
     }
+    exitSelection();
   };
 
   const handlePlanSingle = (
@@ -225,6 +409,18 @@ export function PlanScreen() {
     router.navigate("/food-log");
   };
 
+  const handleShareBundle = async (bundle: FrequentMealBundle) => {
+    if (sharingBundleId) return;
+    setSharingBundleId(bundle.id);
+    try {
+      await shareMealBundle(bundle);
+    } catch (err) {
+      Alert.alert("Could not share meal", err instanceof Error ? err.message : "Please check your connection.");
+    } finally {
+      setSharingBundleId(null);
+    }
+  };
+
   return (
     <Screen>
       <View style={st.header}>
@@ -234,108 +430,195 @@ export function PlanScreen() {
             Plan frequent meals ahead, then 1-tap ✓ to confirm eaten
           </Text>
         </View>
-        <View style={{ flexDirection: "row", alignItems: "center", gap: space.xs }}>
-          <Button
-            title="New Meal"
-            icon="plus"
-            variant="secondary"
-            size="sm"
-            onPress={() => setEditDraft({ kind: "new" })}
-          />
-          <IconButton
-            icon="calendar"
-            label="Open full calorie calendar"
-            variant="surface"
-            onPress={() => router.push("/calendar")}
-          />
+        <View style={st.headerActions}>
+          {visibleMeals.length > 0 || selectionMode ? (
+            <Button
+              title={selectionMode ? "Done" : "Select"}
+              variant={selectionMode ? "primary" : "outline"}
+              size="sm"
+              onPress={() => {
+                if (selectionMode) exitSelection();
+                else setSelectionMode(true);
+              }}
+            />
+          ) : null}
+          {!selectionMode ? (
+            <Button
+              title="New Meal"
+              icon="plus"
+              variant="secondary"
+              size="sm"
+              onPress={() => setEditDraft({ kind: "new" })}
+            />
+          ) : null}
         </View>
       </View>
 
-      <ScrollView contentContainerStyle={st.content}>
-        <Card style={st.quickCard}>
-          <View>
-            <Heading level={3}>Quick Plan Routine</Heading>
-            <Text variant="caption" color="textMuted">
-              Auto-fills empty meal slots with your top frequent Breakfast, Lunch & Dinner
-            </Text>
-          </View>
-
-          <View style={st.quickBtnRow}>
-            <Button
-              title="Plan Today"
-              variant="secondary"
-              size="sm"
-              style={{ flex: 1 }}
-              disabled={frequentMeals.length === 0}
-              onPress={() => handlePlanRoutine("Today", [todayKey], todayKey)}
-            />
-            <Button
-              title="Plan Tomorrow"
-              variant="primary"
-              size="sm"
-              style={{ flex: 1 }}
-              disabled={frequentMeals.length === 0}
-              onPress={() => handlePlanRoutine("Tomorrow", [tomorrowKey], tomorrowKey)}
-            />
-          </View>
-
-          <Button
-            title="Plan Whole Week (Next 7 Days)"
-            icon="plan"
-            variant="outline"
-            fullWidth
-            disabled={frequentMeals.length === 0}
-            onPress={() => handlePlanRoutine("the whole week", weekDates, tomorrowKey)}
-          />
-
-          <View style={st.weekStrip}>
-            {weekDates.map((dateKey, idx) => {
-              const eaten = dayMacros(state, dateKey).kcal;
-              const planned = dayPlannedMacros(state, dateKey).kcal;
-              const d = parseDateKey(dateKey);
-              const label = idx === 0 ? "Tod" : d.toLocaleDateString("en-GB", { weekday: "short" }).slice(0, 3);
-              return (
-                <Tappable
-                  key={dateKey}
-                  label={`Open ${dateKey} in food log`}
-                  onPress={() => openDayInLog(dateKey)}
-                  style={[st.weekCell, planned > 0 ? st.weekCellPlanned : eaten > 0 ? st.weekCellEaten : null]}
-                >
-                  <Text variant="caption" color="textMuted">
-                    {label}
-                  </Text>
-                  <Text variant="smallStrong" tabular>
-                    {d.getDate()}
-                  </Text>
-                  <Text
-                    variant="caption"
-                    color={planned > 0 ? "warning" : eaten > 0 ? "primary" : "textSubtle"}
-                    numberOfLines={1}
-                    tabular
-                  >
-                    {planned > 0 ? `+${formatKcal(planned)}` : eaten > 0 ? formatKcal(eaten) : "—"}
-                  </Text>
-                </Tappable>
-              );
-            })}
-          </View>
-        </Card>
-
+      <ScrollView contentContainerStyle={st.content} keyboardShouldPersistTaps="handled">
         {notice ? (
           <View style={st.banner}>
             <Text variant="smallStrong" color="success" style={{ flex: 1 }}>
               {notice.text}
             </Text>
-            <Button title="Open Log" variant="secondary" size="sm" onPress={() => openDayInLog(notice.openDate)} />
+            <Button
+              title={notice.openDate === todayKey ? "View Today" : "View Tomorrow"}
+              variant="secondary"
+              size="sm"
+              onPress={() => openDayInLog(notice.openDate)}
+            />
           </View>
         ) : null}
 
         <View style={st.sectionHeader}>
-          <Heading level={3}>Frequent Meals ({frequentMeals.length})</Heading>
+          <Heading level={3}>
+            Frequent Meals ({filtersActive ? `${visibleMeals.length} of ${frequentMeals.length}` : frequentMeals.length}
+            )
+          </Heading>
           <Text variant="caption" color="textMuted">
-            Swipe left to delete / hide
+            {selectionMode ? "Tap meals to select" : "Swipe left to delete / hide"}
           </Text>
         </View>
+
+        {frequentMeals.length > 0 ? (
+          <>
+            <View style={st.searchRow}>
+              <TextField
+                value={queryText}
+                onChangeText={setQueryText}
+                placeholder="Filter by name or ingredient..."
+                leadingIcon="search"
+                returnKeyType="search"
+                clearable
+                style={{ flex: 1 }}
+              />
+              <Button
+                title={activeAdvancedCount > 0 ? `Filters (${activeAdvancedCount})` : "Filters"}
+                icon="settings"
+                variant={filtersOpen || activeAdvancedCount > 0 ? "secondary" : "outline"}
+                size="sm"
+                onPress={() => setFiltersOpen((prev) => !prev)}
+                style={{ minHeight: layout.touch }}
+              />
+            </View>
+
+            {filtersOpen ? (
+              <Card style={st.filterCard}>
+                <View style={st.filterSection}>
+                  <Text variant="smallStrong" color="textMuted">
+                    Time of day
+                  </Text>
+                  <View style={st.chipWrap}>
+                    {TIME_OF_DAY_OPTIONS.map((opt) => {
+                      const active = timeOfDay === opt.value;
+                      return (
+                        <Tappable
+                          key={opt.value}
+                          label={`Filter by ${opt.label}`}
+                          selected={active}
+                          onPress={() => setTimeOfDay(opt.value)}
+                          style={[st.chip, active ? st.chipActive : null]}
+                        >
+                          <Text variant="caption" color={active ? "primary" : "text"}>
+                            {opt.label}
+                          </Text>
+                        </Tappable>
+                      );
+                    })}
+                  </View>
+                </View>
+
+                <View style={st.filterSection}>
+                  <Text variant="smallStrong" color="textMuted">
+                    Calories (kcal)
+                  </Text>
+                  <View style={st.filterInputRow}>
+                    <TextField
+                      value={minKcalText}
+                      onChangeText={setMinKcalText}
+                      placeholder="Min"
+                      keyboardType="numeric"
+                      clearable
+                      style={st.filterInputCol}
+                    />
+                    <TextField
+                      value={maxKcalText}
+                      onChangeText={setMaxKcalText}
+                      placeholder="Max"
+                      keyboardType="numeric"
+                      clearable
+                      style={st.filterInputCol}
+                    />
+                  </View>
+                </View>
+
+                <View style={st.filterSection}>
+                  <Text variant="smallStrong" color="textMuted">
+                    Macros (g)
+                  </Text>
+                  <View style={st.filterInputRow}>
+                    <TextField
+                      value={minProteinText}
+                      onChangeText={setMinProteinText}
+                      placeholder="P ≥"
+                      keyboardType="numeric"
+                      clearable
+                      style={st.filterInputCol}
+                    />
+                    <TextField
+                      value={maxFatText}
+                      onChangeText={setMaxFatText}
+                      placeholder="F ≤"
+                      keyboardType="numeric"
+                      clearable
+                      style={st.filterInputCol}
+                    />
+                    <TextField
+                      value={maxCarbsText}
+                      onChangeText={setMaxCarbsText}
+                      placeholder="C ≤"
+                      keyboardType="numeric"
+                      clearable
+                      style={st.filterInputCol}
+                    />
+                  </View>
+                </View>
+
+                {filtersActive ? (
+                  <View style={st.filterFooter}>
+                    <Button title="Clear Filters" variant="ghost" size="sm" onPress={clearAllFilters} />
+                  </View>
+                ) : null}
+              </Card>
+            ) : null}
+
+            {visibleMeals.length > 1 ? (
+              <View style={st.segmented}>
+                <Tappable
+                  label="Sort by hour, then frequency"
+                  selected={sortMode === "hour-frequency"}
+                  onPress={() => setSortMode("hour-frequency")}
+                  style={[st.segmentBtn, sortMode === "hour-frequency" ? st.segmentBtnActive : null]}
+                >
+                  <Icon name="timeline" size={15} color={sortMode === "hour-frequency" ? "primary" : "textMuted"} />
+                  <Text variant="smallStrong" color={sortMode === "hour-frequency" ? "primary" : "textMuted"}>
+                    Hour & Freq
+                  </Text>
+                </Tappable>
+                <Tappable
+                  label="Sort by frequency"
+                  selected={sortMode === "frequency"}
+                  onPress={() => setSortMode("frequency")}
+                  style={[st.segmentBtn, sortMode === "frequency" ? st.segmentBtnActive : null]}
+                >
+                  <Icon name="history" size={15} color={sortMode === "frequency" ? "primary" : "textMuted"} />
+                  <Text variant="smallStrong" color={sortMode === "frequency" ? "primary" : "textMuted"}>
+                    Frequency
+                  </Text>
+                </Tappable>
+              </View>
+            ) : null}
+          </>
+        ) : null}
 
         {frequentMeals.length === 0 ? (
           <Card tone="muted" style={{ gap: space.xs }}>
@@ -344,62 +627,86 @@ export function PlanScreen() {
               Log meals on the Food Log tab (or load sample days in More) to unlock 1-tap meal planning here.
             </Text>
           </Card>
+        ) : visibleMeals.length === 0 ? (
+          <Card tone="muted" style={{ gap: space.sm }}>
+            <Text variant="bodyStrong">No meals match your filters</Text>
+            <Text variant="small" color="textMuted">
+              Try broadening your name, time of day, calorie, or macro filters.
+            </Text>
+            <View style={{ alignItems: "flex-start" }}>
+              <Button title="Clear Filters" variant="secondary" size="sm" onPress={clearAllFilters} />
+            </View>
+          </Card>
         ) : (
-          frequentMeals.map((bundle) => {
+          visibleMeals.map((bundle) => {
             const ingredients = bundle.items.map((item) => item.name).join(" · ");
-            return (
-              <SwipeToDeleteRow
-                key={bundle.id}
-                itemLabel={bundle.title}
-                actionLabel={bundle.saved ? "Delete" : "Hide"}
-                actionIcon={bundle.saved ? "trash" : "eyeOff"}
-                tone={bundle.saved ? "danger" : "warning"}
-                cornerRadius={radius.lg}
-                onDelete={() => handleRemoveOrHideBundle(bundle)}
-              >
-                <Card style={st.mealCard}>
-                  <View style={st.mealTop}>
-                    <View style={{ flex: 1, gap: 4 }}>
-                      <View style={st.mealTitleRow}>
-                        <Heading level={3}>
-                          {bundle.title} · {formatHour(bundle.typicalHour)}
-                        </Heading>
-                        {bundle.saved ? <Badge label="Saved" tone="success" /> : null}
-                        {bundle.timesLogged > 0 ? (
-                          <Badge
-                            label={`${bundle.timesLogged}× used`}
-                            tone={bundle.timesLogged >= 3 ? "primary" : "neutral"}
-                          />
-                        ) : null}
-                      </View>
-                      <Text variant="small" color="textMuted">
-                        {ingredients}
-                      </Text>
-                    </View>
-                    <View style={{ alignItems: "flex-end", gap: 4 }}>
-                      <Text variant="h3" color="primary" tabular>
-                        {formatKcal(bundle.totals.kcal)} kcal
-                      </Text>
-                      <Button
-                        title={bundle.saved ? "Edit" : "Save / Edit"}
-                        icon="pencil"
-                        variant="outline"
-                        size="sm"
-                        onPress={() => setEditDraft({ kind: "bundle", bundle })}
-                      />
-                    </View>
-                  </View>
+            const isChecked = selectionMode && selectedIds.has(bundle.id);
 
-                  <View style={st.macroRow}>
-                    <Badge label={`P ${formatGrams(bundle.totals.protein)}g`} tone="protein" />
-                    <Badge label={`F ${formatGrams(bundle.totals.fat)}g`} tone="fat" />
-                    <Badge label={`C ${formatGrams(bundle.totals.carbs)}g`} tone="carbs" />
-                    <Badge
-                      label={`${bundle.items.length} ${bundle.items.length === 1 ? "item" : "items"}`}
-                      tone="neutral"
+            const cardContent = (
+              <Card style={[st.mealCard, isChecked ? st.mealCardSelected : null]}>
+                <View style={st.mealTop}>
+                  {selectionMode ? (
+                    <Icon
+                      name={isChecked ? "checkCircle" : "circleOutline"}
+                      size={22}
+                      color={isChecked ? "primary" : "textSubtle"}
+                      style={{ marginTop: 2 }}
                     />
+                  ) : null}
+                  <View style={{ flex: 1, gap: 4 }}>
+                    <View style={st.mealTitleRow}>
+                      <Heading level={3}>
+                        {bundle.title} · {formatHour(bundle.typicalHour)}
+                      </Heading>
+                      {bundle.saved ? <Badge label="Saved" tone="success" /> : null}
+                      {bundle.timesLogged > 0 ? (
+                        <Badge
+                          label={`${bundle.timesLogged}× used`}
+                          tone={bundle.timesLogged >= 3 ? "primary" : "neutral"}
+                        />
+                      ) : null}
+                    </View>
+                    <Text variant="small" color="textMuted">
+                      {ingredients}
+                    </Text>
                   </View>
+                  <View style={{ alignItems: "flex-end", gap: 4 }}>
+                    <Text variant="h3" color="primary" tabular>
+                      {formatKcal(bundle.totals.kcal)} kcal
+                    </Text>
+                    {!selectionMode ? (
+                      <View style={{ flexDirection: "row", alignItems: "center", gap: space.xs }}>
+                        <IconButton
+                          icon="share"
+                          label={`Share ${bundle.title}`}
+                          variant="surface"
+                          size={18}
+                          disabled={sharingBundleId !== null}
+                          onPress={() => void handleShareBundle(bundle)}
+                        />
+                        <Button
+                          title={bundle.saved ? "Edit" : "Save / Edit"}
+                          icon="pencil"
+                          variant="outline"
+                          size="sm"
+                          onPress={() => setEditDraft({ kind: "bundle", bundle })}
+                        />
+                      </View>
+                    ) : null}
+                  </View>
+                </View>
 
+                <View style={st.macroRow}>
+                  <Badge label={`P ${formatGrams(bundle.totals.protein)}g`} tone="protein" />
+                  <Badge label={`F ${formatGrams(bundle.totals.fat)}g`} tone="fat" />
+                  <Badge label={`C ${formatGrams(bundle.totals.carbs)}g`} tone="carbs" />
+                  <Badge
+                    label={`${bundle.items.length} ${bundle.items.length === 1 ? "item" : "items"}`}
+                    tone="neutral"
+                  />
+                </View>
+
+                {!selectionMode ? (
                   <View style={st.perMealActions}>
                     <Tappable
                       label={`Plan ${bundle.title} for today`}
@@ -432,14 +739,77 @@ export function PlanScreen() {
                       </Text>
                     </Tappable>
                   </View>
-                </Card>
+                ) : null}
+              </Card>
+            );
+
+            return (
+              <SwipeToDeleteRow
+                key={bundle.id}
+                itemLabel={bundle.title}
+                actionLabel={bundle.saved ? "Delete" : "Hide"}
+                actionIcon={bundle.saved ? "trash" : "eyeOff"}
+                tone={bundle.saved ? "danger" : "warning"}
+                cornerRadius={radius.lg}
+                disabled={selectionMode}
+                onDelete={() => removeBundlesWithUndo([bundle])}
+              >
+                {selectionMode ? (
+                  <Tappable
+                    label={`${isChecked ? "Deselect" : "Select"} ${bundle.title}`}
+                    selected={isChecked}
+                    onPress={() => toggleSelectId(bundle.id)}
+                  >
+                    {cardContent}
+                  </Tappable>
+                ) : (
+                  cardContent
+                )}
               </SwipeToDeleteRow>
             );
           })
         )}
       </ScrollView>
 
-      {undoAction ? (
+      {selectionMode ? (
+        <View style={st.selectionBar}>
+          <View style={st.selectionLeft}>
+            <Button
+              title={allSelected ? "None" : "All"}
+              accessibilityLabel={allSelected ? "Select none" : "Select all"}
+              size="sm"
+              variant="outline"
+              disabled={visibleMeals.length === 0}
+              onPress={toggleSelectAll}
+              style={st.selectAllBtn}
+            />
+            <Text variant="smallStrong" color="primary" numberOfLines={1} style={st.selectionCount} tabular>
+              {selectedBundles.length} selected
+            </Text>
+          </View>
+          <View style={st.selectionActions}>
+            <Button
+              title="Whole Week"
+              icon="plan"
+              size="sm"
+              variant="secondary"
+              disabled={selectedBundles.length === 0}
+              onPress={handlePlanSelectedWeek}
+            />
+            <Button
+              title={bulkAction.label}
+              icon={bulkAction.icon}
+              size="sm"
+              variant="danger"
+              disabled={selectedBundles.length === 0}
+              onPress={() => {
+                removeBundlesWithUndo(selectedBundles);
+                exitSelection();
+              }}
+            />
+          </View>
+        </View>
+      ) : undoAction ? (
         <View style={st.undoBar}>
           <Text variant="smallStrong" numberOfLines={1} style={{ flex: 1 }}>
             {undoAction.label}
@@ -449,11 +819,10 @@ export function PlanScreen() {
             variant="secondary"
             size="sm"
             onPress={() => {
-              if (undoAction.kind === "saved") {
-                foodLogActions.saveMeal(undoAction.meal);
-              } else {
-                foodLogActions.unhideFrequentMeal(undoAction.signature);
-              }
+              foodLogActions.restoreFrequentMeals({
+                savedMeals: undoAction.savedMeals,
+                hiddenSignatures: undoAction.hiddenSignatures,
+              });
               clearUndo();
             }}
           />
@@ -462,6 +831,7 @@ export function PlanScreen() {
 
       <EditMealSheet
         draft={editDraft}
+        entries={state.entries}
         recents={state.recents}
         customFoods={state.customFoods}
         onlineFoodDbEnabled={state.onlineFoodDbEnabled}

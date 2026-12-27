@@ -17,7 +17,6 @@ import { foodLogActions, useFoodLog } from "@/store/foodLogStore";
 import { Badge, Button, Card, Heading, IconButton, Screen, Tappable, Text, themedStyles, radius, space } from "@/ui";
 import { CalorieEmaChart } from "./CalorieEmaChart";
 import { DynamicTdeeCard } from "./DynamicTdeeCard";
-import { MacroComplianceCard } from "./MacroComplianceCard";
 import { WeeklyMacrosChart } from "./WeeklyMacrosChart";
 import { WeightTrendCard } from "./WeightTrendCard";
 
@@ -281,14 +280,6 @@ export function DashboardScreen() {
         />
 
         <WeeklyMacrosChart
-          entries={state.entries}
-          targets={state.targets}
-          endDateKey={todayKey}
-          dayFlags={state.dayFlags}
-          onSelectDate={openFoodLogFor}
-        />
-
-        <MacroComplianceCard
           entries={state.entries}
           targets={state.targets}
           endDateKey={todayKey}

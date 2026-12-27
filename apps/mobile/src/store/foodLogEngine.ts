@@ -26,6 +26,7 @@ import {
   type RecentFood,
   type SavedMeal,
   type SavedMealItem,
+  type SharedMealPayload,
   type ServingOption,
   type WeightEntry,
 } from "@diana/contracts";
@@ -663,6 +664,112 @@ export function unhideFrequentMeal(state: FoodLogState, signature: string): Food
   };
 }
 
+export function removeFrequentMeals(
+  state: FoodLogState,
+  input: { savedMealIds?: readonly string[]; hiddenSignatures?: readonly string[] },
+): FoodLogState {
+  let next = state;
+  for (const mealId of input.savedMealIds ?? []) {
+    next = deleteSavedMeal(next, mealId);
+  }
+  for (const signature of input.hiddenSignatures ?? []) {
+    next = hideFrequentMeal(next, signature);
+  }
+  return next;
+}
+
+export function restoreFrequentMeals(
+  state: FoodLogState,
+  input: { savedMeals?: readonly SavedMeal[]; hiddenSignatures?: readonly string[] },
+): FoodLogState {
+  let next = state;
+  for (const meal of input.savedMeals ?? []) {
+    next = saveMeal(next, meal);
+  }
+  for (const signature of input.hiddenSignatures ?? []) {
+    next = unhideFrequentMeal(next, signature);
+  }
+  return next;
+}
+
+export function importSharedMeal(
+  state: FoodLogState,
+  input: {
+    meal: SharedMealPayload;
+    mode: "eaten" | "planned" | "save-only";
+    date?: DateKey;
+    hour?: Hour;
+    alsoSave?: boolean;
+    nowIso?: string;
+  },
+): { state: FoodLogState; entries: FoodEntry[]; savedMeal?: SavedMeal } {
+  const nowIso = input.nowIso ?? new Date().toISOString();
+  const baseMs = Date.parse(nowIso);
+  const hour = input.hour ?? input.meal.typicalHour;
+  let next = state;
+  let entries: FoodEntry[] = [];
+  let savedMeal: SavedMeal | undefined;
+
+  if (input.mode !== "save-only") {
+    const date = input.date ?? toDateKey(new Date(Number.isFinite(baseMs) ? baseMs : Date.now()));
+    const mealId = generateId("shared");
+    entries = input.meal.items.map((item, idx) => ({
+      id: generateId("entry"),
+      date,
+      hour,
+      status: input.mode === "planned" ? "planned" : "eaten",
+      mealId,
+      mealLabel: input.meal.title,
+      foodId: item.foodId,
+      name: item.name,
+      ...(item.brand ? { brand: item.brand } : {}),
+      source: item.source,
+      servingId: item.servingId,
+      servingLabel: item.servingLabel,
+      servingGrams: item.servingGrams,
+      amount: item.amount,
+      totalGrams: item.totalGrams,
+      kcal: item.kcal,
+      protein: item.protein,
+      fat: item.fat,
+      carbs: item.carbs,
+      loggedAt: new Date((Number.isFinite(baseMs) ? baseMs : Date.now()) + idx).toISOString(),
+    }));
+    next = {
+      ...next,
+      entries: [...next.entries, ...entries],
+    };
+  }
+
+  if (input.mode === "save-only" || input.alsoSave) {
+    savedMeal = {
+      id: generateId("meal"),
+      title: input.meal.title,
+      typicalHour: hour,
+      items: input.meal.items.map((item) => ({
+        id: generateId("item"),
+        foodId: item.foodId,
+        name: item.name,
+        ...(item.brand ? { brand: item.brand } : {}),
+        source: item.source,
+        servingId: item.servingId,
+        servingLabel: item.servingLabel,
+        servingGrams: item.servingGrams,
+        amount: item.amount,
+        totalGrams: item.totalGrams,
+        kcal: item.kcal,
+        protein: item.protein,
+        fat: item.fat,
+        carbs: item.carbs,
+      })),
+      updatedAt: nowIso,
+    };
+    next = saveMeal(next, savedMeal);
+  }
+
+  return { state: next, entries, ...(savedMeal ? { savedMeal } : {}) };
+}
+
 export function stagedItemsToSavedMealItems(items: readonly StagedMealItem[]): SavedMealItem[] {
   return items.map((item) => {
     if (item.kind === "quick") {
@@ -1121,6 +1228,31 @@ export function planMealBundleForDates(
     const res = planMealBundle(next, { date, bundle: input.bundle, hour });
     next = res.state;
     mealsPlanned += 1;
+  }
+
+  return { state: next, mealsPlanned };
+}
+
+export function planMealBundlesForDates(
+  state: FoodLogState,
+  input: {
+    dates: readonly DateKey[];
+    bundles: readonly FrequentMealBundle[];
+    skipOccupiedHour?: boolean;
+  },
+): { state: FoodLogState; mealsPlanned: number } {
+  const skipOccupied = input.skipOccupiedHour ?? true;
+  let next = state;
+  let mealsPlanned = 0;
+
+  for (const bundle of input.bundles) {
+    const res = planMealBundleForDates(next, {
+      dates: input.dates,
+      bundle,
+      skipOccupiedHour: skipOccupied,
+    });
+    next = res.state;
+    mealsPlanned += res.mealsPlanned;
   }
 
   return { state: next, mealsPlanned };

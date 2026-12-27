@@ -11,8 +11,8 @@ import {
   resolveServing,
   roundKcal,
   roundMacro,
-  scoreFoodMatch,
   sumMacros,
+  type FoodEntry,
   type FoodItem,
   type Hour,
   type RecentFood,
@@ -26,6 +26,7 @@ import {
   useAutoCenterHourStrip,
 } from "@/features/shared/mealFormHelpers";
 import { lookupBarcodePolish, searchLocalPolishCatalog, searchRemotePolishFoods } from "@/lib/foodSearch";
+import { buildLoggedFoodCatalog, searchLoggedFoods, type LoggedFoodOrigin } from "@/lib/historicFoods";
 import { BarcodeScannerSheet } from "@/features/entry/BarcodeScannerSheet";
 import { generateId, type FrequentMealBundle } from "@/store/foodLogEngine";
 import {
@@ -99,6 +100,7 @@ export type EditMealDraft = { kind: "new" } | { kind: "bundle"; bundle: Frequent
 
 type EditMealSheetProps = {
   draft: EditMealDraft | null;
+  entries: readonly FoodEntry[];
   recents: readonly RecentFood[];
   customFoods: readonly FoodItem[];
   onlineFoodDbEnabled: boolean;
@@ -113,9 +115,9 @@ export function EditMealSheet(props: EditMealSheetProps) {
   return <EditMealSheetContent key={key} {...props} draft={props.draft} />;
 }
 
-function foodToSavedMealItem(food: FoodItem): SavedMealItem {
-  const serving = resolveServing(food, food.defaultServingId);
-  const amount = food.defaultAmount;
+function foodToSavedMealItem(food: FoodItem, servingId?: string, amountOverride?: number): SavedMealItem {
+  const serving = resolveServing(food, servingId ?? food.defaultServingId);
+  const amount = Math.max(0.1, amountOverride ?? food.defaultAmount);
   const totalGrams = computeTotalGrams(serving.grams, amount);
   const macros = computeEntryNutrition(food.per100g, totalGrams);
   return {
@@ -138,6 +140,7 @@ function foodToSavedMealItem(food: FoodItem): SavedMealItem {
 
 function EditMealSheetContent({
   draft,
+  entries,
   recents,
   customFoods,
   onlineFoodDbEnabled,
@@ -210,43 +213,54 @@ function EditMealSheetContent({
 
   const totals = useMemo(() => sumMacros(items), [items]);
 
+  const loggedFoodCatalog = useMemo(
+    () => buildLoggedFoodCatalog(recents, entries, customFoods),
+    [recents, entries, customFoods],
+  );
+
   const localHits = useMemo(() => {
+    type LocalHit = { food: FoodItem; origin: LoggedFoodOrigin | "catalog"; servingId: string; amount: number };
     if (!trimmedQuery) {
       const seen = new Set<string>();
-      const out: { food: FoodItem; isRecent: boolean }[] = [];
-      for (const r of recents) {
+      const out: LocalHit[] = [];
+      for (const r of loggedFoodCatalog) {
         if (seen.has(r.food.id)) continue;
         seen.add(r.food.id);
-        out.push({ food: r.food, isRecent: true });
+        out.push({ food: r.food, origin: r.origin, servingId: r.lastServingId, amount: r.lastAmount });
         if (out.length >= 5) break;
       }
       for (const f of [...customFoods, ...POLISH_FOOD_STAPLES]) {
         if (seen.has(f.id)) continue;
         seen.add(f.id);
-        out.push({ food: f, isRecent: false });
+        out.push({ food: f, origin: "catalog", servingId: f.defaultServingId, amount: f.defaultAmount });
         if (out.length >= 10) break;
       }
       return out;
     }
 
-    const recentMatches = recents
-      .map((r) => ({ food: r.food, score: scoreFoodMatch(r.food, trimmedQuery) }))
-      .filter((x) => x.score > 0)
-      .sort((a, b) => b.score - a.score)
-      .map((x) => ({ food: x.food, isRecent: true }));
+    const loggedMatches: LocalHit[] = searchLoggedFoods(loggedFoodCatalog, trimmedQuery, { searchLimit: 12 }).map(
+      (r) => ({ food: r.food, origin: r.origin, servingId: r.lastServingId, amount: r.lastAmount }),
+    );
 
-    const seen = new Set(recentMatches.map((m) => m.food.id));
-    const catalogMatches = searchLocalPolishCatalog(trimmedQuery, customFoods, 10)
+    const seen = new Set(loggedMatches.map((m) => m.food.id));
+    const catalogMatches: LocalHit[] = searchLocalPolishCatalog(trimmedQuery, customFoods, 10)
       .filter((f) => !seen.has(f.id))
-      .map((food) => ({ food, isRecent: false }));
+      .map((food) => ({ food, origin: "catalog", servingId: food.defaultServingId, amount: food.defaultAmount }));
 
-    return [...recentMatches, ...catalogMatches].slice(0, 12);
-  }, [trimmedQuery, recents, customFoods]);
+    return [...loggedMatches, ...catalogMatches].slice(0, 12);
+  }, [trimmedQuery, loggedFoodCatalog, customFoods]);
 
   const autocompleteHits = useMemo(() => {
     const remoteHits = shouldFetchRemote && remoteState.forQuery === trimmedQuery ? remoteState.items : [];
     const seenIds = new Set(localHits.map((h) => h.food.id));
-    const remoteDeduped = remoteHits.filter((f) => !seenIds.has(f.id)).map((food) => ({ food, isRecent: false }));
+    const remoteDeduped = remoteHits
+      .filter((f) => !seenIds.has(f.id))
+      .map((food) => ({
+        food,
+        origin: "catalog" as const,
+        servingId: food.defaultServingId,
+        amount: food.defaultAmount,
+      }));
     return [...localHits, ...remoteDeduped];
   }, [localHits, shouldFetchRemote, remoteState, trimmedQuery]);
 
@@ -324,8 +338,8 @@ function EditMealSheetContent({
     setItems((prev) => prev.filter((item) => item.id !== itemId));
   };
 
-  const addFood = (food: FoodItem) => {
-    setItems((prev) => [...prev, foodToSavedMealItem(food)]);
+  const addFood = (food: FoodItem, servingId?: string, amount?: number) => {
+    setItems((prev) => [...prev, foodToSavedMealItem(food, servingId, amount)]);
     setSearchQuery("");
   };
 
@@ -351,7 +365,7 @@ function EditMealSheetContent({
         visible
         customFoods={customFoods}
         onClose={() => setScannerOpen(false)}
-        onFoodFound={(food) => addFood(food)}
+        onFoodFound={(food, servingId, amount) => addFood(food, servingId, amount)}
       />
     );
   }
@@ -557,11 +571,16 @@ function EditMealSheetContent({
               No matching Polish products for &ldquo;{trimmedQuery}&rdquo;.
             </Text>
           ) : (
-            autocompleteHits.map(({ food, isRecent }) => {
-              const serving = resolveServing(food, food.defaultServingId);
-              const grams = computeTotalGrams(serving.grams, food.defaultAmount);
+            autocompleteHits.map(({ food, origin, servingId, amount }) => {
+              const serving = resolveServing(food, servingId);
+              const grams = computeTotalGrams(serving.grams, amount);
               const kcal = computeEntryNutrition(food.per100g, grams).kcal;
-              const badge = isRecent ? { label: "Recent", tone: "success" as const } : sourceBadgeLabel(food.source);
+              const badge =
+                origin === "recent"
+                  ? { label: "Recent", tone: "success" as const }
+                  : origin === "history"
+                    ? { label: "History", tone: "success" as const }
+                    : sourceBadgeLabel(food.source);
               return (
                 <View key={food.id} style={st.searchHitRow}>
                   <View style={{ flex: 1, gap: 2 }}>
@@ -573,10 +592,14 @@ function EditMealSheetContent({
                     </View>
                     <Text variant="caption" color="textMuted" numberOfLines={1} tabular>
                       {food.brand ? `${food.brand} · ` : ""}
-                      {formatAmountLabel(food.defaultAmount, serving.label, grams)} · {formatKcal(kcal)} kcal
+                      {formatAmountLabel(amount, serving.label, grams)} · {formatKcal(kcal)} kcal
                     </Text>
                   </View>
-                  <Tappable label={`Add ${food.name} to meal`} onPress={() => addFood(food)} style={st.addMiniBtn}>
+                  <Tappable
+                    label={`Add ${food.name} to meal`}
+                    onPress={() => addFood(food, servingId, amount)}
+                    style={st.addMiniBtn}
+                  >
                     <Icon name="plus" size={18} color="primary" />
                   </Tappable>
                 </View>

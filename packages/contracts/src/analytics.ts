@@ -135,15 +135,25 @@ export type MacroComplianceSummary = {
   carbs: MacroMetricCompliance;
 };
 
-function evaluateMetricDay(
+export const MACRO_COMPLIANCE_BOUNDS: Readonly<
+  Record<"kcal" | "protein" | "fat" | "carbs", { minRatio: number; maxRatio: number | null }>
+> = {
+  kcal: { minRatio: 0.9, maxRatio: 1.1 },
+  protein: { minRatio: 0.9, maxRatio: null },
+  fat: { minRatio: 0.75, maxRatio: 1.15 },
+  carbs: { minRatio: 0.85, maxRatio: 1.15 },
+};
+
+export function evaluateMacroComplianceStatus(
+  metric: "kcal" | "protein" | "fat" | "carbs",
   actual: number,
   target: number,
   hasEntries: boolean,
-  bounds: { minRatio: number; maxRatio: number | null },
 ): ComplianceStatus {
   if (!hasEntries) return "empty";
   const eps = 1e-9;
   if (target <= 0) return actual > eps ? "over" : "hit";
+  const bounds = MACRO_COMPLIANCE_BOUNDS[metric];
   const ratio = actual / target;
   if (ratio + eps < bounds.minRatio) return "under";
   if (bounds.maxRatio !== null && ratio - eps > bounds.maxRatio) return "over";
@@ -151,7 +161,7 @@ function evaluateMetricDay(
 }
 
 /**
- * Computes 7-day or 30-day macro & calorie compliance against daily targets.
+ * Computes 7-day, 30-day, or 90-day macro & calorie compliance against daily targets.
  * Only eaten entries count; unlogged days are excluded from compliance percentages
  * while still shown in the per-day status strip.
  *
@@ -165,7 +175,7 @@ export function computeMacroCompliance(
   entries: readonly FoodEntry[],
   targets: DailyTargets,
   endDateKey: DateKey,
-  windowDays: 7 | 30 = 7,
+  windowDays: 7 | 30 | 90 = 7,
   dayFlags?: Readonly<Record<string, DayLogFlag>>,
 ): MacroComplianceSummary {
   const grouped = groupEatenEntriesByDate(entries);
@@ -202,10 +212,10 @@ export function computeMacroCompliance(
       sumC += macros.carbs;
     }
 
-    const kStatus = evaluateMetricDay(macros.kcal, targets.kcal, hasLogged, { minRatio: 0.9, maxRatio: 1.1 });
-    const pStatus = evaluateMetricDay(macros.protein, targets.protein, hasLogged, { minRatio: 0.9, maxRatio: null });
-    const fStatus = evaluateMetricDay(macros.fat, targets.fat, hasLogged, { minRatio: 0.75, maxRatio: 1.15 });
-    const cStatus = evaluateMetricDay(macros.carbs, targets.carbs, hasLogged, { minRatio: 0.85, maxRatio: 1.15 });
+    const kStatus = evaluateMacroComplianceStatus("kcal", macros.kcal, targets.kcal, hasLogged);
+    const pStatus = evaluateMacroComplianceStatus("protein", macros.protein, targets.protein, hasLogged);
+    const fStatus = evaluateMacroComplianceStatus("fat", macros.fat, targets.fat, hasLogged);
+    const cStatus = evaluateMacroComplianceStatus("carbs", macros.carbs, targets.carbs, hasLogged);
 
     if (kStatus === "hit") hitK += 1;
     if (pStatus === "hit") hitP += 1;

@@ -17,8 +17,8 @@ export const LAST_SERVER_SEQ_KEY = "diana.sync.lastServerSeq";
 
 export const IDLE_DEBOUNCE_MS = 5_000;
 export const MAX_WAIT_MS = 60_000;
-export const MAX_BATCH_RECORDS = 50;
-export const MAX_BATCH_BYTES = 128 * 1024;
+export const MAX_BATCH_RECORDS = 500;
+export const MAX_BATCH_BYTES = 1024 * 1024;
 export const KEEPALIVE_MAX_BATCH_BYTES = 60 * 1024;
 export const REQUEST_TIMEOUT_MS = 20_000;
 export const BACKOFF_STEPS_MS = [5_000, 15_000, 45_000, 120_000, 300_000] as const;
@@ -316,25 +316,26 @@ export class SyncEngine {
     }
     this.idleTimer = setTimeout(() => {
       this.clearFlushTimers();
-      void this.flush();
+      void this.flush({ drainAll: true });
     }, this.idleDebounceMs);
 
     if (this.maxWaitTimer === null) {
       this.maxWaitTimer = setTimeout(() => {
         this.clearFlushTimers();
-        void this.flush();
+        void this.flush({ drainAll: true });
       }, this.maxWaitMs);
     }
   }
 
-  private scheduleBackoff(): void {
+  private scheduleBackoff(minDelayMs = 0): void {
     this.clearAllTimers();
     this.consecutiveFailures += 1;
     const stepIndex = Math.min(this.consecutiveFailures - 1, this.backoffStepsMs.length - 1);
-    const delayMs = this.backoffStepsMs[stepIndex] ?? BACKOFF_STEPS_MS[BACKOFF_STEPS_MS.length - 1];
+    const baseDelayMs = this.backoffStepsMs[stepIndex] ?? BACKOFF_STEPS_MS[BACKOFF_STEPS_MS.length - 1] ?? 60_000;
+    const delayMs = Math.max(baseDelayMs, minDelayMs);
     this.backoffTimer = setTimeout(() => {
       this.backoffTimer = null;
-      void this.flush();
+      void this.flush({ drainAll: true });
     }, delayMs);
   }
 
@@ -427,6 +428,7 @@ export class SyncEngine {
     const run = (async () => {
       let shouldScheduleNext = false;
       let shouldBackoff = false;
+      let retryAfterMs = 0;
       let totalAcked = 0;
 
       while (this.queue.size > 0) {
@@ -516,6 +518,13 @@ export class SyncEngine {
           } else {
             // 401, 403, 404, 408, 429, 5xx: keep all unsent records and back off!
             this.lastError = `HTTP ${res.status}`;
+            if (res.status === 429) {
+              const retryHeader = res.headers?.get?.("retry-after");
+              const parsedSec = retryHeader ? Number.parseInt(retryHeader, 10) : NaN;
+              if (Number.isFinite(parsedSec) && parsedSec > 0) {
+                retryAfterMs = Math.min(parsedSec * 1000, 120_000);
+              }
+            }
             shouldBackoff = true;
           }
         } catch (err) {
@@ -548,7 +557,7 @@ export class SyncEngine {
       }
 
       if (shouldBackoff && this.queue.size > 0 && !opts.keepalive) {
-        this.scheduleBackoff();
+        this.scheduleBackoff(retryAfterMs);
       } else if (shouldScheduleNext && this.queue.size > 0 && (!opts.keepalive || !this.webHidden)) {
         this.scheduleFlush();
       }
@@ -564,7 +573,9 @@ export class SyncEngine {
    */
   async pullIfNewer(
     applyRecords: (records: readonly SyncServerRecord[], pendingKeys: ReadonlySet<string>) => number,
+    options?: { forceFullPull?: boolean },
   ): Promise<{ pulled: number; serverSeq: number }> {
+    const forceFullPull = options?.forceFullPull === true;
     await this.init();
     if (this.ownerReadFailed) {
       return { pulled: 0, serverSeq: this.lastServerSeq };
@@ -599,18 +610,18 @@ export class SyncEngine {
           return { pulled: 0, serverSeq: this.lastServerSeq };
         }
         this.lastError = null;
-        if (parsedStatus.data.serverSeq <= this.lastServerSeq) {
+        if (!forceFullPull && parsedStatus.data.serverSeq <= this.lastServerSeq) {
           this.lastPulledCount = 0;
           this.lastSyncAt = new Date(this.now()).toISOString();
           return { pulled: 0, serverSeq: this.lastServerSeq };
         }
 
-        let cursor = this.lastServerSeq;
+        let cursor = forceFullPull ? 0 : this.lastServerSeq;
         let hasMore = true;
         const collected: SyncServerRecord[] = [];
         let pages = 0;
 
-        while (hasMore && pages < 50) {
+        while (hasMore && pages < 200) {
           if (pullEpoch !== this.ownerEpoch) return { pulled: 0, serverSeq: this.lastServerSeq };
           pages += 1;
           const pullController = new AbortController();

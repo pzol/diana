@@ -1,12 +1,12 @@
-import { useMemo, useState } from "react";
+import { useEffect, useMemo, useState } from "react";
 import { Platform, View } from "react-native";
 import Svg, { Circle, Line, Path, Text as SvgText } from "react-native-svg";
 import { daysBetweenDateKeys, type BodyFatEntry, type LeanBodyMassEntry, type WeightEntry } from "@diana/contracts";
 import { computeBodyFatTrend } from "@/lib/bodyCompositionSync";
 import { computeWeightTrend } from "@/lib/weightSync";
-import { Badge, Button, Card, Heading, Tappable, Text, themedStyles, useColors, radius, space } from "@/ui";
+import { Badge, Card, Heading, Tappable, Text, themedStyles, useColors, radius, space } from "@/ui";
 import { BodyFatTrendSheet } from "./BodyFatTrendSheet";
-import { formatShortDate, formatSignedKg } from "./formatters";
+import { formatRelativeTime, formatShortDate, formatSignedKg } from "./formatters";
 
 const CHART_HEIGHT = 128;
 const PAD_TOP = 14;
@@ -49,10 +49,9 @@ const useSt = themedStyles((c) => ({
     justifyContent: "space-between",
     gap: 4,
   },
-  badgeRow: {
-    flexDirection: "row",
-    flexWrap: "wrap",
-    gap: space.xs,
+  syncMeta: {
+    alignItems: "flex-end",
+    gap: 2,
   },
   chartWrap: {
     marginTop: space.xs,
@@ -99,8 +98,17 @@ export function WeightTrendCard({
   const c = useColors();
   const [chartWidth, setChartWidth] = useState(0);
   const [bodyFatSheetOpen, setBodyFatSheetOpen] = useState(false);
+  const [nowMs, setNowMs] = useState(() => Date.now());
   const trend = useMemo(() => computeWeightTrend(weightEntries), [weightEntries]);
   const bfTrend = useMemo(() => computeBodyFatTrend(bodyFatEntries), [bodyFatEntries]);
+
+  useEffect(() => {
+    if (!lastSyncedAt) return;
+    const id = setInterval(() => {
+      setNowMs(Date.now());
+    }, 60_000);
+    return () => clearInterval(id);
+  }, [lastSyncedAt]);
 
   const chartPoints = trend.points.slice(-30);
 
@@ -123,6 +131,8 @@ export function WeightTrendCard({
           : `${bfSafeDelta < 0 ? "↓" : "↑"} ${bfSafeDelta > 0 ? "+" : ""}${bfSafeDelta.toFixed(1)}% (7d)`;
   const bfTrendColor =
     bfSafeDelta === null || bfSafeDelta === 0 ? "textSubtle" : bfSafeDelta < 0 ? "primary" : "warning";
+
+  const relativeSyncTime = formatRelativeTime(lastSyncedAt, nowMs);
 
   const isIos = Platform.OS === "ios";
   const syncBadgeLabel = healthConnectEnabled
@@ -198,9 +208,17 @@ export function WeightTrendCard({
             {trend.latestTrendKg.toFixed(1)} kg trend
           </Heading>
         </View>
-        <View style={st.badgeRow}>
+        <View style={st.syncMeta}>
           <Badge label={syncBadgeLabel} tone={healthConnectEnabled ? "success" : "neutral"} />
-          <Button title="Sync" variant="secondary" size="sm" onPress={onPressManage} />
+          {relativeSyncTime ? (
+            <Text variant="caption" color="textSubtle" tabular>
+              {healthConnectEnabled ? relativeSyncTime : `Synced ${relativeSyncTime}`}
+            </Text>
+          ) : healthConnectEnabled ? (
+            <Text variant="caption" color="textSubtle">
+              Not synced yet
+            </Text>
+          ) : null}
         </View>
       </View>
 

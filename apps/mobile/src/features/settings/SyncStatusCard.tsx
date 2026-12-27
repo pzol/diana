@@ -10,7 +10,13 @@ import {
   useAuthSession,
   type GoogleAuthClientIds,
 } from "@/lib/auth/authStore";
-import { enqueueFullBackfill, pullSyncIfNewer, triggerSyncNow, useSyncStatus } from "@/lib/sync/syncClient";
+import {
+  enqueueFullBackfill,
+  pullAllFromServer,
+  pullSyncIfNewer,
+  triggerSyncNow,
+  useSyncStatus,
+} from "@/lib/sync/syncClient";
 import { applyPulledSyncRecords, getFoodLogStateSnapshot } from "@/store/foodLogStore";
 import { Badge, Button, Card, Heading, Text, themedStyles, radius, space, type BadgeTone } from "@/ui";
 
@@ -217,7 +223,7 @@ export function SyncStatusCard() {
   const clientIds = getGoogleAuthClientIds();
   const canSignInWithGoogle = hasConfiguredClientId(clientIds);
 
-  const [busyAction, setBusyAction] = useState<"sync" | "backfill" | "signout" | null>(null);
+  const [busyAction, setBusyAction] = useState<"sync" | "restore" | "backfill" | "signout" | null>(null);
   const [authNotice, setAuthNotice] = useState<string | null>(null);
   const [authError, setAuthError] = useState<string | null>(null);
   const mountedRef = useRef(true);
@@ -230,7 +236,13 @@ export function SyncStatusCard() {
   }, []);
 
   const badge: { label: string; tone: BadgeTone } = (() => {
-    if (status.flushing || status.pulling || busyAction === "sync" || busyAction === "backfill") {
+    if (
+      status.flushing ||
+      status.pulling ||
+      busyAction === "sync" ||
+      busyAction === "restore" ||
+      busyAction === "backfill"
+    ) {
       return { label: "Syncing…", tone: "primary" };
     }
     if (status.lastError) {
@@ -248,6 +260,16 @@ export function SyncStatusCard() {
     try {
       await Promise.resolve(triggerSyncNow());
       await Promise.resolve(pullSyncIfNewer(applyPulledSyncRecords));
+    } finally {
+      if (mountedRef.current) setBusyAction(null);
+    }
+  };
+
+  const handleRestoreFromServer = async () => {
+    if (busyAction !== null || status.flushing || status.pulling) return;
+    setBusyAction("restore");
+    try {
+      await Promise.resolve(pullAllFromServer(applyPulledSyncRecords));
     } finally {
       if (mountedRef.current) setBusyAction(null);
     }
@@ -440,7 +462,17 @@ export function SyncStatusCard() {
           onPress={() => void handleSyncNow()}
         />
         <Button
-          title="Full Backfill"
+          title="Restore"
+          icon="download"
+          variant="secondary"
+          size="sm"
+          loading={busyAction === "restore"}
+          disabled={isBusy}
+          style={{ flex: 1 }}
+          onPress={() => void handleRestoreFromServer()}
+        />
+        <Button
+          title="Backfill"
           icon="upload"
           variant="outline"
           size="sm"

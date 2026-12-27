@@ -2,6 +2,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { AppState, Platform, Switch, View } from "react-native";
 import type { WeightEntry } from "@diana/contracts";
 import { formatSignedKg } from "@/features/dashboard/formatters";
+import { getAutoSyncControlState, shouldDisableAutoSyncForStatus } from "@/lib/healthConnectState";
 import {
   getHealthConnectStatus,
   logManualWeightAndSync,
@@ -11,7 +12,7 @@ import {
   type HealthConnectStatusSnapshot,
 } from "@/lib/healthConnectSync";
 import { computeWeightTrend, DEFAULT_HEALTH_CONNECT_SYNC_DAYS } from "@/lib/weightSync";
-import { foodLogActions } from "@/store/foodLogStore";
+import { foodLogActions, getFoodLogStateSnapshot } from "@/store/foodLogStore";
 import { Badge, Button, Card, Heading, Text, TextField, themedStyles, useColors, radius, space } from "@/ui";
 
 const useSt = themedStyles((c) => ({
@@ -98,6 +99,9 @@ export function HealthConnectCard({
     const snap = await getHealthConnectStatus();
     if (!mountedRef.current || statusSeqRef.current !== seq) return snap;
     setStatus(snap);
+    if (shouldDisableAutoSyncForStatus(snap, getFoodLogStateSnapshot().healthConnectEnabled)) {
+      foodLogActions.setHealthConnectEnabled(false);
+    }
     return snap;
   }, []);
 
@@ -195,17 +199,21 @@ export function HealthConnectCard({
     }
   };
 
+  const autoSyncControl = getAutoSyncControlState({ status, healthConnectEnabled, busy });
+
   const handleToggleAutoSync = (nextValue: boolean) => {
+    if (!autoSyncControl.connected) {
+      if (healthConnectEnabled) {
+        foodLogActions.setHealthConnectEnabled(false);
+      }
+      return;
+    }
     if (!nextValue) {
       foodLogActions.setHealthConnectEnabled(false);
       return;
     }
-    if (status?.permissions.read) {
-      foodLogActions.setHealthConnectEnabled(true);
-      void handleSyncNow();
-    } else {
-      void handleConnect();
-    }
+    foodLogActions.setHealthConnectEnabled(true);
+    void handleSyncNow();
   };
 
   const handleOpenSettings = () => {
@@ -258,8 +266,6 @@ export function HealthConnectCard({
       `Updated Goal Plan current weight to ${clampedGoalWeight.toFixed(1)} kg and recalculated daily calorie & macro targets.`,
     );
   };
-
-  const effectiveAutoSync = Boolean(healthConnectEnabled && status?.permissions.read);
 
   const statusBadge = (() => {
     if (!isNativeHealthSupported) return { label: "Mobile only", tone: "neutral" as const };
@@ -322,15 +328,19 @@ export function HealthConnectCard({
             <>
               <View style={st.rowBetween}>
                 <View style={{ flex: 1 }}>
-                  <Text variant="bodyStrong">Auto-sync on app open</Text>
+                  <Text variant="bodyStrong" color={autoSyncControl.connected ? "text" : "textMuted"}>
+                    Auto-sync on app open
+                  </Text>
                   <Text variant="small" color="textMuted">
-                    Last synced: {formatSyncedAt(lastSyncedAt)}
+                    {autoSyncControl.connected
+                      ? `Last synced: ${formatSyncedAt(lastSyncedAt)}`
+                      : `Connect ${platformLabel} first to enable auto-sync`}
                   </Text>
                 </View>
                 <Switch
-                  value={effectiveAutoSync}
+                  value={autoSyncControl.value}
                   onValueChange={handleToggleAutoSync}
-                  disabled={busy}
+                  disabled={autoSyncControl.disabled}
                   trackColor={{ false: c.borderStrong, true: c.primary }}
                 />
               </View>

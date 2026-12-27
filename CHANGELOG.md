@@ -1,8 +1,21 @@
 # Changelog
 
-## Build 35 — unpushed
+## Build 39 — 2026-12-26
 
+- Disabled the **Auto-sync on app open** toggle (and automatically turned off persisted auto-sync) whenever Health Connect on Android or Apple Health on iOS is not connected.
+- Added gramage and serving-unit controls (unit chips, `−`/`+` steppers, numeric input, and quick presets with live calorie/macro updates) directly inside the **Scan Barcode** result card before tapping **Add & Scan Next** or **Add & Done**.
+- Unified the Dashboard **Last 7d Macros** and **Macro Compliance** cards into a single **Macro Compliance** panel with **7d / 30d / 90d** views (daily bars on 7d, slim bars with a 7-day EMA line on 30d, and weekly average bars on 90d), semantic compliance colors, an overall P/F/C on-target pill (dropping the duplicate Calories compliance row since Calories has its own chart above), and a single date strip.
+- Simplified the Dashboard **Calories You Actually Burn** (Dynamic TDEE) card into a plain-English 3-step equation (`Burned − Avg Ate = Deficit/Surplus`) with an actionable pace takeaway, and aligned the **More** sheet's recent estimates into a 4-column table (`Date`, `Burned`, `Avg Ate`, `Balance`).
+- Replaced the **Sync** button on the Dashboard **Weight & Trend** card with the relative time of the last Health Connect / Apple Health sync.
+- Added tamper-proof meal sharing (`diana://share/<shareId>`) from both **Plan** and **Food Log**: generates an immutable server-backed 128-bit share link, and opening the link lets the recipient pick the day, hour, **Plan for Later** / **Log as Eaten**, and optionally save to **My Meals**.
+- Removed the top **Quick Plan Routine** panel and redundant calendar shortcut from the Plan screen, added **Hour & Freq** (default) / **Frequency** sorting, live search & filters (name/ingredient, time of day, calories, macros), a **Select** mode with **All / None**, bulk **Whole Week** planning, and bulk **Delete / Hide** (with 1-tap Undo), and clarified the planned-meal banner button to **View Today** / **View Tomorrow**.
+
+## Build 38 — 2026-12-26
 - Added an **All / None** toggle button to the Food Log selection bar to quickly select or clear all entries on the current day.
+- Sped up bulk sync & backfill ~10×: raised sync batch limit to 500 records / 1 MB (`@diana/contracts`, mobile, and API), drained queued batches back-to-back without the 5 s inter-batch pause, respected `Retry-After` on HTTP 429, and raised the API `/api/sync/*` rate limit to 600 req/min so large backfills never trip 429.
+- Added **Restore** (full pull from server) to Server Sync, automatic full server restore if local entries are empty on launch, O(N) sync merge for large histories, and graceful recovery if Android's legacy AsyncStorage row exceeds CursorWindow limits during SQLite migration.
+
+- Migrated native iOS & Android food log persistence from a single `AsyncStorage` JSON blob to `expo-sqlite` (`diana-foodlog.sqlite`, WAL mode) with incremental row-level writes and automatic one-time migration from existing `AsyncStorage` data, removing Android's 6 MB storage ceiling and eliminating multi-megabyte rewrites on every food log edit.
 - Food search in **Add Food to Meal** and **Edit Saved Meal** now searches historic foods from your full food log (including imported history and older items past the 100-item recents list), preserving their last used portion and serving options.
 - Added an interactive progress overlay (spinner, progress bar, processed entry count, and sheet dismissal lock) when confirming a CSV import in More & Settings, backed by chunked async row processing so large MacroFactor imports stay responsive.
 - Consolidated shared Open Food Facts food mapping, barcode lookup, calendar-date/7-day reference helpers, mobile meal-form/undo/formatter utilities, and native iOS/Android widget plumbing, eliminating duplicated logic and dead code across mobile, API, contracts, and widgets.

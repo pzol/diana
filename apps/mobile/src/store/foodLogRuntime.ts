@@ -1,7 +1,11 @@
+export type LoadedStateResult<S> = { status: "ok"; state: S } | { status: "empty" } | { status: "corrupt" };
+
 export type FoodLogRuntimeDeps<S, R> = {
   readRaw: () => Promise<string | null>;
   writeRaw: (payload: string) => Promise<void>;
   parsePersistedState: (rawJson: unknown) => S | null;
+  loadState?: () => Promise<LoadedStateResult<S>>;
+  persistState?: (nextState: S) => Promise<void>;
   createInitialState: () => S;
   applyServerSyncRecords: (
     state: S,
@@ -34,6 +38,15 @@ export function createFoodLogRuntime<S, R>(deps: FoodLogRuntimeDeps<S, R>) {
   let persistChain: Promise<void> = Promise.resolve();
 
   function persist(nextState: S) {
+    if (deps.persistState) {
+      const write = deps.persistState;
+      persistChain = persistChain
+        .then(() => write(nextState))
+        .catch(() => {
+          // Non-fatal storage error.
+        });
+      return;
+    }
     const payload = JSON.stringify(nextState);
     persistChain = persistChain
       .then(() => deps.writeRaw(payload))
@@ -89,6 +102,36 @@ export function createFoodLogRuntime<S, R>(deps: FoodLogRuntimeDeps<S, R>) {
     if (hydratePromise) return hydratePromise;
     hydratePromise = (async () => {
       try {
+        if (deps.loadState) {
+          const loaded = await deps.loadState();
+          if (loaded.status === "ok") {
+            const replayed = replayPendingPreHydrationMutations(loaded.state);
+            hydrated = true;
+            deps.setState(replayed.nextState, { loading: false });
+            if (replayed.hadMutations) {
+              persist(replayed.nextState);
+            }
+            deps.syncWidget(replayed.nextState);
+            for (const diff of replayed.commitDiffs) {
+              deps.enqueueStateDiff(diff.prev, diff.next);
+            }
+            return;
+          }
+          if (loaded.status === "corrupt") {
+            finalizeFallbackHydration();
+            return;
+          }
+          const initial = deps.createInitialState();
+          const replayed = replayPendingPreHydrationMutations(initial);
+          hydrated = true;
+          deps.setState(replayed.nextState, { loading: false });
+          persist(replayed.nextState);
+          deps.syncWidget(replayed.nextState);
+          for (const diff of replayed.commitDiffs) {
+            deps.enqueueStateDiff(diff.prev, diff.next);
+          }
+          return;
+        }
         const raw = await deps.readRaw();
         if (raw) {
           let parsedJson: unknown;

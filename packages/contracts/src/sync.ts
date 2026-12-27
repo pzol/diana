@@ -2,8 +2,8 @@ import { z } from "zod";
 import { DateKeySchema } from "./schemas";
 
 export const SYNC_SCHEMA_VERSION = 1;
-export const SYNC_MAX_BATCH_RECORDS = 100;
-export const SYNC_MAX_BATCH_BYTES = 128 * 1024;
+export const SYNC_MAX_BATCH_RECORDS = 500;
+export const SYNC_MAX_BATCH_BYTES = 1024 * 1024;
 
 export const SyncEntityTypeSchema = z.enum([
   "food_entry",

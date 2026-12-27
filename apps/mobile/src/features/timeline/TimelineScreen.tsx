@@ -1,5 +1,5 @@
 import { useMemo, useRef, useState, type ComponentRef } from "react";
-import { ScrollView, View, type NativeScrollEvent, type NativeSyntheticEvent } from "react-native";
+import { Alert, ScrollView, View, type NativeScrollEvent, type NativeSyntheticEvent } from "react-native";
 import { router } from "expo-router";
 import {
   clampHour,
@@ -17,6 +17,7 @@ import {
 } from "@diana/contracts";
 import { EditMealSheet, type EditMealDraft } from "@/features/plan/EditMealSheet";
 import { useTimedUndo } from "@/features/shared/useTimedUndo";
+import { shareMealBundle } from "@/lib/mealShare";
 import { openAddFoodModal } from "@/store/addFoodModalStore";
 import {
   buildMealBundleFromEntries,
@@ -28,6 +29,7 @@ import {
   entriesForDate,
   extractFrequentMeals,
   getRepeatDayOptions,
+  type FrequentMealBundle,
   type RepeatDayOption,
 } from "@/store/foodLogEngine";
 import { foodLogActions, getFoodLogStateSnapshot, useFoodLog } from "@/store/foodLogStore";
@@ -325,6 +327,7 @@ export function TimelineScreen() {
 
   const [editingEntry, setEditingEntry] = useState<FoodEntry | null>(null);
   const [mealDraft, setMealDraft] = useState<EditMealDraft | null>(null);
+  const [sharingHour, setSharingHour] = useState<Hour | null>(null);
   const [selectionMode, setSelectionMode] = useState(false);
   const [selectedIds, setSelectedIds] = useState<Set<string>>(() => new Set());
   const [prevSelectedDate, setPrevSelectedDate] = useState(selectedDate);
@@ -412,6 +415,18 @@ export function TimelineScreen() {
 
   const toggleDayFlag = (flag: DayLogFlag) => {
     foodLogActions.setDayFlag(selectedDate, activeDayFlag === flag ? null : flag);
+  };
+
+  const handleShareHourBundle = async (bundle: FrequentMealBundle, hour: Hour) => {
+    if (sharingHour !== null) return;
+    setSharingHour(hour);
+    try {
+      await shareMealBundle(bundle);
+    } catch (err) {
+      Alert.alert("Could not share meal", err instanceof Error ? err.message : "Please check your connection.");
+    } finally {
+      setSharingHour(null);
+    }
   };
 
   const toggleSelectId = (id: string) => {
@@ -654,21 +669,31 @@ export function TimelineScreen() {
                                 state.savedMeals,
                               );
                               return (
-                                <Tappable
-                                  label={
-                                    hourBundle.saved
-                                      ? `Edit saved meal for ${formatHour(hour)}`
-                                      : `Save ${formatHour(hour)} as meal`
-                                  }
-                                  onPress={() => setMealDraft({ kind: "bundle", bundle: hourBundle })}
-                                  style={st.miniIconBtn}
-                                >
-                                  <Icon
-                                    name={hourBundle.saved ? "bookmarkCheck" : "bookmark"}
-                                    size={16}
-                                    color={hourBundle.saved ? "primary" : "textMuted"}
-                                  />
-                                </Tappable>
+                                <>
+                                  <Tappable
+                                    label={`Share ${hourBundle.title} from ${formatHour(hour)}`}
+                                    disabled={sharingHour !== null}
+                                    onPress={() => void handleShareHourBundle(hourBundle, hour)}
+                                    style={st.miniIconBtn}
+                                  >
+                                    <Icon name="share" size={16} color="textMuted" />
+                                  </Tappable>
+                                  <Tappable
+                                    label={
+                                      hourBundle.saved
+                                        ? `Edit saved meal for ${formatHour(hour)}`
+                                        : `Save ${formatHour(hour)} as meal`
+                                    }
+                                    onPress={() => setMealDraft({ kind: "bundle", bundle: hourBundle })}
+                                    style={st.miniIconBtn}
+                                  >
+                                    <Icon
+                                      name={hourBundle.saved ? "bookmarkCheck" : "bookmark"}
+                                      size={16}
+                                      color={hourBundle.saved ? "primary" : "textMuted"}
+                                    />
+                                  </Tappable>
+                                </>
                               );
                             })()}
                             <Tappable
@@ -970,6 +995,7 @@ export function TimelineScreen() {
 
       <EditMealSheet
         draft={mealDraft}
+        entries={state.entries}
         recents={state.recents}
         customFoods={state.customFoods}
         onlineFoodDbEnabled={state.onlineFoodDbEnabled}

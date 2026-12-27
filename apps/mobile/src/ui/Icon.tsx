@@ -40,6 +40,7 @@ const ICONS = {
   download: "download-outline",
   upload: "upload-outline",
   refresh: "refresh",
+  share: "share-variant-outline",
   sparkle: "creation-outline",
 } as const satisfies Record<string, Glyph>;
 

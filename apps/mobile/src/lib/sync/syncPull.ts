@@ -29,17 +29,10 @@ const PreferencesPayloadSchema = z.object({
   dayFlags: DayLogFlagsMapSchema.optional(),
 });
 
-function upsertById<T extends { id: string }>(list: readonly T[], item: T): T[] {
-  const idx = list.findIndex((x) => x.id === item.id);
-  if (idx === -1) return [...list, item];
-  const next = [...list];
-  next[idx] = item;
-  return next;
-}
-
-function deleteById<T extends { id: string }>(list: readonly T[], id: string): T[] {
-  const next = list.filter((x) => x.id !== id);
-  return next.length === list.length ? [...list] : next;
+function toIdMap<T extends { id: string }>(list: readonly T[]): Map<string, T> {
+  const map = new Map<string, T>();
+  for (const item of list) map.set(item.id, item);
+  return map;
 }
 
 /**
@@ -58,12 +51,12 @@ export function applyServerSyncRecords(
     return { state: prev, appliedCount: 0 };
   }
 
-  let entries: FoodEntry[] = prev.entries;
-  let weightEntries: WeightEntry[] = prev.weightEntries;
-  let bodyFatEntries: BodyFatEntry[] = prev.bodyFatEntries;
-  let leanBodyMassEntries: LeanBodyMassEntry[] = prev.leanBodyMassEntries;
-  let savedMeals: SavedMeal[] = prev.savedMeals;
-  let customFoods: FoodItem[] = prev.customFoods;
+  let entriesMap: Map<string, FoodEntry> | null = null;
+  let weightMap: Map<string, WeightEntry> | null = null;
+  let bodyFatMap: Map<string, BodyFatEntry> | null = null;
+  let leanMassMap: Map<string, LeanBodyMassEntry> | null = null;
+  let savedMealsMap: Map<string, SavedMeal> | null = null;
+  let customFoodsMap: Map<string, FoodItem> | null = null;
   let targets = prev.targets;
   let goalPlan = prev.goalPlan;
   let timelineStartHour = prev.timelineStartHour;
@@ -82,12 +75,14 @@ export function applyServerSyncRecords(
     switch (rec.entityType) {
       case "food_entry": {
         if (rec.op === "delete") {
-          entries = deleteById(entries, rec.recordId);
+          entriesMap ??= toIdMap(prev.entries);
+          entriesMap.delete(rec.recordId);
           appliedCount += 1;
         } else if (rec.payload) {
           const parsed = FoodEntrySchema.safeParse(rec.payload);
           if (parsed.success) {
-            entries = upsertById(entries, parsed.data);
+            entriesMap ??= toIdMap(prev.entries);
+            entriesMap.set(parsed.data.id, parsed.data);
             appliedCount += 1;
           }
         }
@@ -95,12 +90,14 @@ export function applyServerSyncRecords(
       }
       case "weight_entry": {
         if (rec.op === "delete") {
-          weightEntries = deleteById(weightEntries, rec.recordId);
+          weightMap ??= toIdMap(prev.weightEntries);
+          weightMap.delete(rec.recordId);
           appliedCount += 1;
         } else if (rec.payload) {
           const parsed = WeightEntrySchema.safeParse(rec.payload);
           if (parsed.success) {
-            weightEntries = upsertById(weightEntries, parsed.data);
+            weightMap ??= toIdMap(prev.weightEntries);
+            weightMap.set(parsed.data.id, parsed.data);
             appliedCount += 1;
           }
         }
@@ -108,12 +105,14 @@ export function applyServerSyncRecords(
       }
       case "body_fat_entry": {
         if (rec.op === "delete") {
-          bodyFatEntries = deleteById(bodyFatEntries, rec.recordId);
+          bodyFatMap ??= toIdMap(prev.bodyFatEntries);
+          bodyFatMap.delete(rec.recordId);
           appliedCount += 1;
         } else if (rec.payload) {
           const parsed = BodyFatEntrySchema.safeParse(rec.payload);
           if (parsed.success) {
-            bodyFatEntries = upsertById(bodyFatEntries, parsed.data);
+            bodyFatMap ??= toIdMap(prev.bodyFatEntries);
+            bodyFatMap.set(parsed.data.id, parsed.data);
             appliedCount += 1;
           }
         }
@@ -121,12 +120,14 @@ export function applyServerSyncRecords(
       }
       case "lean_body_mass_entry": {
         if (rec.op === "delete") {
-          leanBodyMassEntries = deleteById(leanBodyMassEntries, rec.recordId);
+          leanMassMap ??= toIdMap(prev.leanBodyMassEntries);
+          leanMassMap.delete(rec.recordId);
           appliedCount += 1;
         } else if (rec.payload) {
           const parsed = LeanBodyMassEntrySchema.safeParse(rec.payload);
           if (parsed.success) {
-            leanBodyMassEntries = upsertById(leanBodyMassEntries, parsed.data);
+            leanMassMap ??= toIdMap(prev.leanBodyMassEntries);
+            leanMassMap.set(parsed.data.id, parsed.data);
             appliedCount += 1;
           }
         }
@@ -134,12 +135,14 @@ export function applyServerSyncRecords(
       }
       case "saved_meal": {
         if (rec.op === "delete") {
-          savedMeals = deleteById(savedMeals, rec.recordId);
+          savedMealsMap ??= toIdMap(prev.savedMeals);
+          savedMealsMap.delete(rec.recordId);
           appliedCount += 1;
         } else if (rec.payload) {
           const parsed = SavedMealSchema.safeParse(rec.payload);
           if (parsed.success) {
-            savedMeals = upsertById(savedMeals, parsed.data);
+            savedMealsMap ??= toIdMap(prev.savedMeals);
+            savedMealsMap.set(parsed.data.id, parsed.data);
             appliedCount += 1;
           }
         }
@@ -147,12 +150,14 @@ export function applyServerSyncRecords(
       }
       case "custom_food": {
         if (rec.op === "delete") {
-          customFoods = deleteById(customFoods, rec.recordId);
+          customFoodsMap ??= toIdMap(prev.customFoods);
+          customFoodsMap.delete(rec.recordId);
           appliedCount += 1;
         } else if (rec.payload) {
           const parsed = FoodItemSchema.safeParse(rec.payload);
           if (parsed.success) {
-            customFoods = upsertById(customFoods, parsed.data);
+            customFoodsMap ??= toIdMap(prev.customFoods);
+            customFoodsMap.set(parsed.data.id, parsed.data);
             appliedCount += 1;
           }
         }
@@ -217,12 +222,18 @@ export function applyServerSyncRecords(
 
   const nextState: FoodLogState = {
     ...prev,
-    entries,
-    weightEntries: [...weightEntries].sort((a, b) => a.date.localeCompare(b.date)),
-    bodyFatEntries: [...bodyFatEntries].sort((a, b) => a.date.localeCompare(b.date)),
-    leanBodyMassEntries: [...leanBodyMassEntries].sort((a, b) => a.date.localeCompare(b.date)),
-    savedMeals,
-    customFoods,
+    entries: entriesMap ? [...entriesMap.values()] : prev.entries,
+    weightEntries: weightMap
+      ? [...weightMap.values()].sort((a, b) => a.date.localeCompare(b.date))
+      : prev.weightEntries,
+    bodyFatEntries: bodyFatMap
+      ? [...bodyFatMap.values()].sort((a, b) => a.date.localeCompare(b.date))
+      : prev.bodyFatEntries,
+    leanBodyMassEntries: leanMassMap
+      ? [...leanMassMap.values()].sort((a, b) => a.date.localeCompare(b.date))
+      : prev.leanBodyMassEntries,
+    savedMeals: savedMealsMap ? [...savedMealsMap.values()] : prev.savedMeals,
+    customFoods: customFoodsMap ? [...customFoodsMap.values()] : prev.customFoods,
     targets,
     timelineStartHour,
     timelineEndHour,

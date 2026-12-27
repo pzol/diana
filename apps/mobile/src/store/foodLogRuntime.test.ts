@@ -213,4 +213,94 @@ describe("createFoodLogRuntime", () => {
 
     assert.deepEqual(observedOrder.slice(-2), [2100, 2400]);
   });
+
+  it("supports structured loadState and persistState drivers for ok, empty, and corrupt paths", async () => {
+    let state = createInitialFoodLogState();
+    const persistedStates: FoodLogState[] = [];
+    const baseLoaded = { ...createInitialFoodLogState(), targets: { kcal: 1950, protein: 165, fat: 60, carbs: 185 } };
+
+    const runtime = createFoodLogRuntime<FoodLogState, never>({
+      readRaw: async () => null,
+      writeRaw: async () => {
+        throw new Error("writeRaw must not be called when persistState is provided");
+      },
+      parsePersistedState: () => null,
+      loadState: async () => ({ status: "ok", state: baseLoaded }),
+      persistState: async (next) => {
+        persistedStates.push(next);
+      },
+      createInitialState: createInitialFoodLogState,
+      applyServerSyncRecords: (prev) => ({ state: prev, appliedCount: 0 }),
+      syncWidget: () => {},
+      enqueueStateDiff: () => {},
+      getState: () => state,
+      setState: (next) => {
+        state = next;
+      },
+    });
+
+    runtime.commit((prev) => ({ ...prev, showAllHours: true }));
+    await runtime.hydrate();
+    await runtime.waitForPersist();
+
+    assert.equal(state.targets.kcal, 1950);
+    assert.equal(state.showAllHours, true);
+    assert.equal(persistedStates.length, 1);
+    assert.equal(persistedStates[0]?.targets.kcal, 1950);
+    assert.equal(persistedStates[0]?.showAllHours, true);
+
+    // Corrupt loadState must NOT overwrite storage via persistState
+    let corruptWrites = 0;
+    let corruptState = createInitialFoodLogState();
+    const corruptRuntime = createFoodLogRuntime<FoodLogState, never>({
+      readRaw: async () => null,
+      writeRaw: async () => {},
+      parsePersistedState: () => null,
+      loadState: async () => ({ status: "corrupt" }),
+      persistState: async () => {
+        corruptWrites += 1;
+      },
+      createInitialState: createInitialFoodLogState,
+      applyServerSyncRecords: (prev) => ({ state: prev, appliedCount: 0 }),
+      syncWidget: () => {},
+      enqueueStateDiff: () => {},
+      getState: () => corruptState,
+      setState: (next) => {
+        corruptState = next;
+      },
+    });
+
+    corruptRuntime.commit((prev) => ({ ...prev, showAllHours: true }));
+    await corruptRuntime.hydrate();
+    await corruptRuntime.waitForPersist();
+    assert.equal(corruptWrites, 0);
+    assert.equal(corruptState.showAllHours, true);
+
+    // Empty loadState persists initial state + replayed pre-hydration commits
+    const emptyPersisted: FoodLogState[] = [];
+    let emptyState = createInitialFoodLogState();
+    const emptyRuntime = createFoodLogRuntime<FoodLogState, never>({
+      readRaw: async () => null,
+      writeRaw: async () => {},
+      parsePersistedState: () => null,
+      loadState: async () => ({ status: "empty" }),
+      persistState: async (next) => {
+        emptyPersisted.push(next);
+      },
+      createInitialState: createInitialFoodLogState,
+      applyServerSyncRecords: (prev) => ({ state: prev, appliedCount: 0 }),
+      syncWidget: () => {},
+      enqueueStateDiff: () => {},
+      getState: () => emptyState,
+      setState: (next) => {
+        emptyState = next;
+      },
+    });
+
+    emptyRuntime.commit((prev) => ({ ...prev, showAllHours: true }));
+    await emptyRuntime.hydrate();
+    await emptyRuntime.waitForPersist();
+    assert.equal(emptyPersisted.length, 1);
+    assert.equal(emptyPersisted[0]?.showAllHours, true);
+  });
 });

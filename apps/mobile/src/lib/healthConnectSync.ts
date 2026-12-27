@@ -37,6 +37,7 @@ export type HealthConnectStatusSnapshot = {
   moduleAvailable: boolean;
   sdkStatus: HealthConnectSdkStatus;
   permissions: HealthConnectPermissions;
+  checkFailed?: boolean;
 };
 
 export type HealthConnectSyncResult =
@@ -109,6 +110,7 @@ export async function getHealthConnectStatus(): Promise<HealthConnectStatusSnaps
       moduleAvailable,
       sdkStatus,
       permissions: { ...EMPTY_PERMISSIONS },
+      checkFailed: true,
     };
   }
 }
@@ -286,7 +288,10 @@ export async function maybeAutoSyncHealthConnectWeights(): Promise<void> {
   if (now - lastAutoSyncAttemptMs < AUTO_SYNC_MIN_INTERVAL_MS) return;
   lastAutoSyncAttemptMs = now;
 
-  await syncHealthConnectWeights({ days: DEFAULT_HEALTH_CONNECT_SYNC_DAYS, silentIfUnchanged: true });
+  const result = await syncHealthConnectWeights({ days: DEFAULT_HEALTH_CONNECT_SYNC_DAYS, silentIfUnchanged: true });
+  if (result.status === "no-permission") {
+    foodLogActions.setHealthConnectEnabled(false);
+  }
 }
 
 export async function logManualWeightAndSync(

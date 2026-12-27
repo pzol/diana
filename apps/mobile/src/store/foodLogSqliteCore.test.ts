@@ -1,0 +1,443 @@
+import assert from "node:assert/strict";
+import { createRequire } from "node:module";
+import { describe, it } from "node:test";
+import { POLISH_FOOD_STAPLES, type FoodEntry } from "@diana/contracts";
+import {
+  createInitialFoodLogState,
+  deleteEntries,
+  logFoodItem,
+  updateEntry,
+  updateTargets,
+  type FoodLogState,
+} from "./foodLogEngine";
+import {
+  computeEntryDiff,
+  createSqliteFoodLogPersistence,
+  type LegacyAsyncStorageBridge,
+  type SqlBindValue,
+  type SqliteAdapter,
+} from "./foodLogSqliteCore";
+
+type NodeSqliteStatement = {
+  run: (...params: (string | number | null)[]) => unknown;
+  get: (...params: (string | number | null)[]) => unknown;
+  all: (...params: (string | number | null)[]) => unknown[];
+};
+
+type NodeSqliteDatabase = {
+  exec: (sql: string) => void;
+  prepare: (sql: string) => NodeSqliteStatement;
+  close: () => void;
+};
+
+const requireFromHere = createRequire(import.meta.url);
+const { DatabaseSync } = requireFromHere("node:sqlite") as {
+  DatabaseSync: new (location: string) => NodeSqliteDatabase;
+};
+
+function createNodeSqliteAdapter(db: NodeSqliteDatabase): {
+  adapter: SqliteAdapter;
+  stats: { runs: number; prepares: number };
+} {
+  const stats = { runs: 0, prepares: 0 };
+  const adapter: SqliteAdapter = {
+    async exec(sql) {
+      db.exec(sql);
+    },
+    async run(sql, params = []) {
+      stats.runs += 1;
+      db.prepare(sql).run(...(params as (string | number | null)[]));
+    },
+    async getFirst<T>(sql: string, params: readonly SqlBindValue[] = []) {
+      const row = db.prepare(sql).get(...(params as (string | number | null)[])) as T | undefined;
+      return row ?? null;
+    },
+    async getAll<T>(sql: string, params: readonly SqlBindValue[] = []) {
+      return db.prepare(sql).all(...(params as (string | number | null)[])) as T[];
+    },
+    async prepare(sql) {
+      stats.prepares += 1;
+      const stmt = db.prepare(sql);
+      return {
+        async run(params) {
+          stats.runs += 1;
+          stmt.run(...(params as (string | number | null)[]));
+        },
+        async finalize() {
+          // node:sqlite StatementSync has no finalize method.
+        },
+      };
+    },
+    async withTransaction(fn) {
+      db.exec("BEGIN");
+      try {
+        await fn();
+        db.exec("COMMIT");
+      } catch (err) {
+        db.exec("ROLLBACK");
+        throw err;
+      }
+    },
+  };
+  return { adapter, stats };
+}
+
+function makeLegacyBridge(initialRaw: string | null): {
+  bridge: LegacyAsyncStorageBridge;
+  getRaw: () => string | null;
+} {
+  let raw = initialRaw;
+  return {
+    getRaw: () => raw,
+    bridge: {
+      readLegacyRaw: async () => raw,
+      removeLegacyRaw: async () => {
+        raw = null;
+      },
+      parseLegacyState: (parsed) => {
+        if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) return null;
+        return { ...createInitialFoodLogState(), ...(parsed as Partial<FoodLogState>) };
+      },
+    },
+  };
+}
+
+describe("foodLogSqliteCore", () => {
+  it("migrates legacy AsyncStorage state once into SQLite and cleans up legacy key", async () => {
+    const db = new DatabaseSync(":memory:");
+    const { adapter } = createNodeSqliteAdapter(db);
+
+    const food = POLISH_FOOD_STAPLES[0]!;
+    let legacyState = createInitialFoodLogState();
+    legacyState = logFoodItem(legacyState, {
+      food,
+      date: "2026-12-25",
+      hour: 8,
+      id: "entry-legacy-1",
+      nowIso: "2026-12-25T08:00:00.000Z",
+    }).state;
+    legacyState = {
+      ...legacyState,
+      entries: legacyState.entries.map((e) => ({
+        ...e,
+        status: "planned",
+        mealId: "meal-1",
+        mealLabel: "Breakfast",
+        brand: "Mlekovita",
+      })),
+    };
+    legacyState = updateTargets(legacyState, { kcal: 2100, protein: 175, fat: 65, carbs: 205 });
+
+    const legacy = makeLegacyBridge(JSON.stringify(legacyState));
+    const store = createSqliteFoodLogPersistence(adapter, legacy.bridge);
+
+    const loaded = await store.loadState();
+    assert.equal(loaded.status, "ok");
+    assert.equal(loaded.state.entries.length, 1);
+    assert.deepEqual(loaded.state.entries[0], legacyState.entries[0]);
+    assert.deepEqual(loaded.state.targets, { kcal: 2100, protein: 175, fat: 65, carbs: 205 });
+    // Legacy key removed after successful atomic migration
+    assert.equal(legacy.getRaw(), null);
+
+    // Reloading in a fresh persistence instance reads directly from SQLite
+    const store2 = createSqliteFoodLogPersistence(adapter, makeLegacyBridge(null).bridge);
+    const reloaded = await store2.loadState();
+    assert.equal(reloaded.status, "ok");
+    assert.equal(reloaded.state.entries.length, 1);
+    assert.deepEqual(reloaded.state.entries[0], legacyState.entries[0]);
+    assert.deepEqual(reloaded.state.targets, { kcal: 2100, protein: 175, fat: 65, carbs: 205 });
+    db.close();
+  });
+
+  it("returns corrupt and preserves legacy AsyncStorage when legacy JSON is malformed", async () => {
+    const db = new DatabaseSync(":memory:");
+    const { adapter } = createNodeSqliteAdapter(db);
+    const legacy = makeLegacyBridge("{not-valid-json");
+    const store = createSqliteFoodLogPersistence(adapter, legacy.bridge);
+
+    const loaded = await store.loadState();
+    assert.equal(loaded.status, "corrupt");
+    assert.equal(legacy.getRaw(), "{not-valid-json");
+    db.close();
+  });
+
+  it("persists incremental entry inserts, updates, deletes, and metadata-only edits without rewriting all rows", async () => {
+    const db = new DatabaseSync(":memory:");
+    const { adapter, stats } = createNodeSqliteAdapter(db);
+    const store = createSqliteFoodLogPersistence(adapter, makeLegacyBridge(null).bridge);
+
+    const empty = await store.loadState();
+    assert.equal(empty.status, "empty");
+
+    const foodA = POLISH_FOOD_STAPLES[0]!;
+    const foodB = POLISH_FOOD_STAPLES[1]!;
+
+    let state = createInitialFoodLogState();
+    const log1 = logFoodItem(state, { food: foodA, date: "2026-12-26", hour: 8, id: "e-1" });
+    state = log1.state;
+    const log2 = logFoodItem(state, { food: foodB, date: "2026-12-26", hour: 12, id: "e-2" });
+    state = log2.state;
+    await store.persistState(state);
+
+    // Log 1 more item -> should only upsert 1 entry row (plus meta + migrated)
+    stats.runs = 0;
+    const log3 = logFoodItem(state, { food: foodA, date: "2026-12-26", hour: 18, id: "e-3" });
+    state = log3.state;
+    await store.persistState(state);
+    assert.equal(stats.runs, 3); // 1 upsert entry + 1 meta + 1 migrated flag
+
+    // Edit 1 entry -> only updates that entry (meta unchanged!)
+    stats.runs = 0;
+    state = updateEntry(state, "e-2", { amount: 2 });
+    await store.persistState(state);
+    assert.equal(stats.runs, 2); // 1 upsert entry + 1 migrated flag (meta unchanged)
+
+    // Update targets only -> 0 entry writes!
+    stats.runs = 0;
+    state = updateTargets(state, { kcal: 1900, protein: 160, fat: 60, carbs: 180 });
+    await store.persistState(state);
+    assert.equal(stats.runs, 2); // 1 meta + 1 migrated flag
+
+    // Delete 1 entry -> 1 delete statement
+    stats.runs = 0;
+    state = deleteEntries(state, ["e-1"]);
+    await store.persistState(state);
+    assert.equal(stats.runs, 2); // 1 delete + 1 migrated flag
+
+    // Verify disk contents in fresh instance
+    const store2 = createSqliteFoodLogPersistence(adapter, makeLegacyBridge(null).bridge);
+    const reloaded = await store2.loadState();
+    assert.equal(reloaded.status, "ok");
+    assert.deepEqual(
+      reloaded.state.entries.map((e) => e.id),
+      ["e-2", "e-3"],
+    );
+    assert.equal(reloaded.state.entries[0]?.amount, 2);
+    assert.equal(reloaded.state.targets.kcal, 1900);
+    db.close();
+  });
+
+  it("retries missed mutations if a previous SQLite transaction fails", async () => {
+    const db = new DatabaseSync(":memory:");
+    const { adapter } = createNodeSqliteAdapter(db);
+    let failNextTx = false;
+    const flakyAdapter: SqliteAdapter = {
+      ...adapter,
+      async withTransaction(fn) {
+        if (failNextTx) {
+          failNextTx = false;
+          throw new Error("Simulated transient SQLITE_BUSY");
+        }
+        return adapter.withTransaction(fn);
+      },
+    };
+
+    const store = createSqliteFoodLogPersistence(flakyAdapter, makeLegacyBridge(null).bridge);
+    await store.loadState();
+
+    const food = POLISH_FOOD_STAPLES[0]!;
+    let state = createInitialFoodLogState();
+    state = logFoodItem(state, { food, date: "2026-12-26", hour: 8, id: "e-ok" }).state;
+    await store.persistState(state);
+
+    // Next write fails
+    failNextTx = true;
+    state = logFoodItem(state, { food, date: "2026-12-26", hour: 9, id: "e-missed" }).state;
+    await assert.rejects(() => store.persistState(state), /SQLITE_BUSY/);
+
+    // Subsequent write succeeds and must include BOTH e-missed and e-after
+    state = logFoodItem(state, { food, date: "2026-12-26", hour: 10, id: "e-after" }).state;
+    await store.persistState(state);
+
+    const reloaded = await createSqliteFoodLogPersistence(adapter, makeLegacyBridge(null).bridge).loadState();
+    assert.equal(reloaded.status, "ok");
+    assert.deepEqual(
+      reloaded.state.entries.map((e) => e.id),
+      ["e-ok", "e-missed", "e-after"],
+    );
+    db.close();
+  });
+
+  it("computeEntryDiff short-circuits on identical references and handles full clear", () => {
+    const entry: FoodEntry = {
+      id: "e-1",
+      date: "2026-12-26",
+      hour: 8,
+      foodId: "pl-1",
+      name: "Skyr",
+      source: "polish-staples",
+      servingId: "g",
+      servingLabel: "g",
+      servingGrams: 1,
+      amount: 150,
+      totalGrams: 150,
+      kcal: 96,
+      protein: 18,
+      fat: 0,
+      carbs: 6,
+      loggedAt: "2026-12-26T08:00:00.000Z",
+    };
+    const arr = [entry];
+    assert.deepEqual(computeEntryDiff(arr, arr), { fullReplace: false, upserts: [], deleteIds: [] });
+    assert.deepEqual(computeEntryDiff(arr, []), { fullReplace: true, upserts: [], deleteIds: [] });
+  });
+
+  it("recovers gracefully when migration write fails and retries migration + cleanup on next persist", async () => {
+    const db = new DatabaseSync(":memory:");
+    const { adapter } = createNodeSqliteAdapter(db);
+    let failFirstTx = true;
+    const flakyAdapter: SqliteAdapter = {
+      ...adapter,
+      async withTransaction(fn) {
+        if (failFirstTx) {
+          failFirstTx = false;
+          throw new Error("Simulated SQLITE_BUSY during migration");
+        }
+        return adapter.withTransaction(fn);
+      },
+    };
+
+    const food = POLISH_FOOD_STAPLES[0]!;
+    const legacyState = logFoodItem(createInitialFoodLogState(), {
+      food,
+      date: "2026-12-25",
+      hour: 8,
+      id: "e-legacy",
+    }).state;
+    const legacy = makeLegacyBridge(JSON.stringify(legacyState));
+    const store = createSqliteFoodLogPersistence(flakyAdapter, legacy.bridge);
+
+    // Migration write fails, but user still gets their recovered state and legacy key is preserved
+    const loaded = await store.loadState();
+    assert.equal(loaded.status, "ok");
+    assert.equal(loaded.state.entries.length, 1);
+    assert.equal(loaded.state.entries[0]?.id, "e-legacy");
+    assert.notEqual(legacy.getRaw(), null, "legacy key must stay intact until SQLite migration commits");
+
+    // Next persist succeeds: writes full state, sets migrated flag, and cleans up legacy key
+    const updated = logFoodItem(loaded.state, { food, date: "2026-12-26", hour: 9, id: "e-new" }).state;
+    await store.persistState(updated);
+    assert.equal(legacy.getRaw(), null, "legacy key should be removed once SQLite write commits");
+
+    const reloaded = await createSqliteFoodLogPersistence(adapter, makeLegacyBridge(null).bridge).loadState();
+    assert.equal(reloaded.status, "ok");
+    assert.deepEqual(
+      reloaded.state.entries.map((e) => e.id),
+      ["e-legacy", "e-new"],
+    );
+    db.close();
+  });
+
+  it("refuses to persist or mark migrated when initial load failed before completing", async () => {
+    const db = new DatabaseSync(":memory:");
+    const { adapter } = createNodeSqliteAdapter(db);
+    let failExec = true;
+    const flakyAdapter: SqliteAdapter = {
+      ...adapter,
+      async exec(sql) {
+        if (failExec) {
+          failExec = false;
+          throw new Error("Simulated open failure");
+        }
+        return adapter.exec(sql);
+      },
+    };
+
+    const food = POLISH_FOOD_STAPLES[0]!;
+    const legacyState = logFoodItem(createInitialFoodLogState(), {
+      food,
+      date: "2026-12-25",
+      hour: 8,
+      id: "e-safe",
+    }).state;
+    const legacy = makeLegacyBridge(JSON.stringify(legacyState));
+    const store = createSqliteFoodLogPersistence(flakyAdapter, legacy.bridge);
+
+    await assert.rejects(() => store.loadState(), /open failure/);
+    // Subsequent persist on fallback state must NOT write or mark migrated
+    await assert.rejects(() => store.persistState(createInitialFoodLogState()), /before initial load completed/);
+    assert.notEqual(legacy.getRaw(), null);
+
+    // Next launch succeeds and migrates the untouched legacy data
+    const store2 = createSqliteFoodLogPersistence(adapter, legacy.bridge);
+    const reloaded = await store2.loadState();
+    assert.equal(reloaded.status, "ok");
+    assert.equal(reloaded.state.entries[0]?.id, "e-safe");
+    db.close();
+  });
+
+  it("does not strand legacy data when readLegacyRaw fails with a transient error", async () => {
+    const db = new DatabaseSync(":memory:");
+    const { adapter } = createNodeSqliteAdapter(db);
+    const food = POLISH_FOOD_STAPLES[0]!;
+    const legacyState = logFoodItem(createInitialFoodLogState(), {
+      food,
+      date: "2026-12-25",
+      hour: 8,
+      id: "e-transient",
+    }).state;
+    const legacy = makeLegacyBridge(JSON.stringify(legacyState));
+    let failRead = true;
+    const flakyLegacy: LegacyAsyncStorageBridge = {
+      ...legacy.bridge,
+      async readLegacyRaw() {
+        if (failRead) {
+          failRead = false;
+          throw new Error("Simulated AsyncStorage I/O error");
+        }
+        return legacy.bridge.readLegacyRaw();
+      },
+    };
+
+    const store = createSqliteFoodLogPersistence(adapter, flakyLegacy);
+    await assert.rejects(() => store.loadState(), /AsyncStorage I\/O error/);
+    await assert.rejects(() => store.persistState(createInitialFoodLogState()), /before initial load completed/);
+    assert.notEqual(legacy.getRaw(), null);
+
+    // Next launch succeeds and migrates the untouched legacy data
+    const store2 = createSqliteFoodLogPersistence(adapter, flakyLegacy);
+    const reloaded = await store2.loadState();
+    assert.equal(reloaded.status, "ok");
+    assert.equal(reloaded.state.entries[0]?.id, "e-transient");
+    db.close();
+  });
+
+  it("recovers cleanly on Android CursorWindow overflow without setting migrated flag on empty state", async () => {
+    const db = new DatabaseSync(":memory:");
+    const { adapter } = createNodeSqliteAdapter(db);
+    const overflowLegacy: LegacyAsyncStorageBridge = {
+      ...makeLegacyBridge(null).bridge,
+      async readLegacyRaw() {
+        throw new Error("Row too big to fit into CursorWindow requiredPos=0, totalRows=1");
+      },
+    };
+
+    const store = createSqliteFoodLogPersistence(adapter, overflowLegacy);
+    const loaded = await store.loadState();
+    assert.equal(loaded.status, "empty");
+
+    // Persisting an empty initial state must not set MIGRATED_KEY
+    await store.persistState(createInitialFoodLogState());
+    const migratedBefore = await adapter.getFirst<{ value: string }>(
+      "SELECT value FROM kv_meta WHERE key = ?",
+      ["migrated_v1"],
+    );
+    assert.equal(migratedBefore, null);
+
+    // Once real entries are synced/logged, MIGRATED_KEY is set and entries persist
+    const food = POLISH_FOOD_STAPLES[0]!;
+    const synced = logFoodItem(createInitialFoodLogState(), {
+      food,
+      date: "2026-12-26",
+      hour: 12,
+      id: "e-restored",
+    }).state;
+    await store.persistState(synced);
+    const migratedAfter = await adapter.getFirst<{ value: string }>(
+      "SELECT value FROM kv_meta WHERE key = ?",
+      ["migrated_v1"],
+    );
+    assert.equal(migratedAfter?.value, "1");
+    db.close();
+  });
+});

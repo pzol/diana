@@ -1,4 +1,14 @@
+import {
+  evaluateMacroComplianceStatus,
+  type ComplianceStatus,
+  type DailyTargets,
+  type DailyTrendPoint,
+  type DateKey,
+} from "@diana/contracts";
+
 export type MacroKind = "protein" | "fat" | "carbs";
+export type MacroWindow = 7 | 30 | 90;
+export type ComplianceTone = "success" | "warning" | "danger" | "neutral";
 
 export type EnergySplit = {
   proteinKcal: number;
@@ -8,6 +18,19 @@ export type EnergySplit = {
   proteinPct: number;
   fatPct: number;
   carbsPct: number;
+};
+
+export type WeeklyMacroBucket = {
+  startDateKey: DateKey;
+  endDateKey: DateKey;
+  lastLoggedDateKey: DateKey | null;
+  totalDays: number;
+  loggedDays: number;
+  avgKcal: number;
+  avgProtein: number;
+  avgFat: number;
+  avgCarbs: number;
+  status: Record<MacroKind, ComplianceStatus>;
 };
 
 /**
@@ -38,7 +61,7 @@ export function computeEnergySplit(protein: number, fat: number, carbs: number):
   const raw = [(proteinKcal / totalKcal) * 100, (fatKcal / totalKcal) * 100, (carbsKcal / totalKcal) * 100] as const;
 
   const floors = raw.map((v) => Math.floor(v));
-  let remainder = 100 - (floors[0]! + floors[1]! + floors[2]!);
+  const remainder = 100 - (floors[0]! + floors[1]! + floors[2]!);
   const order = [0, 1, 2].sort((a, b) => raw[b]! - floors[b]! - (raw[a]! - floors[a]!));
   for (let i = 0; i < remainder; i += 1) {
     const idx = order[i % 3]!;
@@ -73,6 +96,42 @@ export function computeTargetBand(kind: MacroKind, target: number, maxY: number)
 }
 
 /**
+ * Evaluates a single macro value against its target using the same compliance bands
+ * as `computeMacroCompliance` (P >= 90%, F 75%–115%, C 85%–115%).
+ */
+export function evaluateMacroStatus(
+  kind: MacroKind,
+  actual: number,
+  target: number,
+  hasData: boolean,
+): ComplianceStatus {
+  return evaluateMacroComplianceStatus(kind, actual, target, hasData);
+}
+
+/**
+ * Semantic tone for compliance percentage pills.
+ */
+export function complianceTone(pct: number, denom: number): ComplianceTone {
+  if (denom <= 0) return "neutral";
+  if (pct >= 75) return "success";
+  if (pct >= 50) return "warning";
+  return "danger";
+}
+
+/**
+ * Overall P / F / C compliance percentage matching the 3 macro rows displayed in the card.
+ */
+export function computePfcOverallCompliancePct(
+  proteinHits: number,
+  fatHits: number,
+  carbsHits: number,
+  denom: number,
+): number {
+  if (denom <= 0) return 0;
+  return Math.round(((proteinHits + fatHits + carbsHits) / (3 * denom)) * 100);
+}
+
+/**
  * Computes an independent Y-axis upper bound and midpoint for a single macro row
  * so each macro's daily variation and target band read clearly.
  */
@@ -93,4 +152,102 @@ export function computeMacroRowScale(
     maxY,
     midY: Math.round(maxY / 2),
   };
+}
+
+/**
+ * Computes a smoothed EMA overlay for a daily macro series (e.g. 7-day EMA on 30d bars).
+ * Unlogged days carry forward the previous EMA rather than pulling the line to zero.
+ */
+export function computeMacroEmaSeries(
+  values: readonly number[],
+  loggedMask: readonly boolean[],
+  span = 7,
+): (number | null)[] {
+  const alpha = 2 / (Math.max(2, span) + 1);
+  let running: number | null = null;
+  return values.map((val, idx) => {
+    if (loggedMask[idx]) {
+      running = running === null ? val : alpha * val + (1 - alpha) * running;
+    }
+    return running;
+  });
+}
+
+/**
+ * Groups an ordered daily series (e.g. 90 days) into 7-day buckets anchored to the end date,
+ * so the rightmost bucket always covers the most recent 7 days.
+ */
+export function buildWeeklyMacroBuckets(
+  points: readonly DailyTrendPoint[],
+  loggedMask: readonly boolean[],
+  targets: DailyTargets,
+): WeeklyMacroBucket[] {
+  if (points.length === 0) return [];
+  const buckets: WeeklyMacroBucket[] = [];
+  const firstChunkSize = points.length % 7 === 0 ? 7 : points.length % 7;
+
+  let cursor = 0;
+  while (cursor < points.length) {
+    const size = cursor === 0 ? firstChunkSize : 7;
+    const end = Math.min(points.length, cursor + size);
+    const first = points[cursor]!;
+    const last = points[end - 1]!;
+
+    let loggedDays = 0;
+    let lastLoggedDateKey: DateKey | null = null;
+    let sumK = 0;
+    let sumP = 0;
+    let sumF = 0;
+    let sumC = 0;
+
+    for (let i = cursor; i < end; i += 1) {
+      const pt = points[i]!;
+      if (loggedMask[i]) {
+        loggedDays += 1;
+        lastLoggedDateKey = pt.dateKey;
+        sumK += pt.kcal;
+        sumP += pt.protein;
+        sumF += pt.fat;
+        sumC += pt.carbs;
+      }
+    }
+
+    const rawAvgKcal = loggedDays > 0 ? sumK / loggedDays : 0;
+    const rawAvgProtein = loggedDays > 0 ? sumP / loggedDays : 0;
+    const rawAvgFat = loggedDays > 0 ? sumF / loggedDays : 0;
+    const rawAvgCarbs = loggedDays > 0 ? sumC / loggedDays : 0;
+    const hasData = loggedDays > 0;
+
+    buckets.push({
+      startDateKey: first.dateKey,
+      endDateKey: last.dateKey,
+      lastLoggedDateKey,
+      totalDays: end - cursor,
+      loggedDays,
+      avgKcal: Math.round(rawAvgKcal),
+      avgProtein: Math.round(rawAvgProtein),
+      avgFat: Math.round(rawAvgFat),
+      avgCarbs: Math.round(rawAvgCarbs),
+      status: {
+        protein: evaluateMacroStatus("protein", rawAvgProtein, targets.protein, hasData),
+        fat: evaluateMacroStatus("fat", rawAvgFat, targets.fat, hasData),
+        carbs: evaluateMacroStatus("carbs", rawAvgCarbs, targets.carbs, hasData),
+      },
+    });
+
+    cursor = end;
+  }
+
+  return buckets;
+}
+
+/**
+ * Picks the most recent logged index so the inspector defaults to real data
+ * rather than an unlogged today; falls back to the last index if nothing is logged.
+ */
+export function defaultSelectedIndex(loggedMask: readonly boolean[]): number {
+  for (let i = loggedMask.length - 1; i >= 0; i -= 1) {
+    if (loggedMask[i]) return i;
+  }
+  return Math.max(0, loggedMask.length - 1);
 }

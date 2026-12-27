@@ -1,0 +1,311 @@
+import assert from "node:assert/strict";
+import { describe, it } from "node:test";
+import type { FrequentMealBundle } from "@/store/foodLogEngine";
+import {
+  areAllBundlesSelected,
+  countActiveAdvancedFilters,
+  describeBulkRemoveAction,
+  describeBulkRemoveUndoLabel,
+  EMPTY_FREQUENT_MEAL_FILTERS,
+  filterFrequentMeals,
+  getSelectedBundles,
+  hasAnyActiveFilter,
+  parseFilterNumber,
+  sortFrequentMeals,
+  toggleSelectAllBundles,
+} from "./planHelpers";
+
+function makeBundle(overrides: Partial<FrequentMealBundle> & { id: string }): FrequentMealBundle {
+  return {
+    signature: `sig-${overrides.id}`,
+    saved: false,
+    title: `Meal ${overrides.id}`,
+    typicalHour: 12,
+    timesLogged: 2,
+    lastLoggedDate: "2026-12-20",
+    totals: { kcal: 400, protein: 30, fat: 10, carbs: 40 },
+    items: [],
+    ...overrides,
+  };
+}
+
+describe("planHelpers", () => {
+  describe("filterFrequentMeals", () => {
+    const breakfast = makeBundle({
+      id: "bfast",
+      title: "PZO PSY Breakfast",
+      typicalHour: 8,
+      totals: { kcal: 483, protein: 68, fat: 2, carbs: 55 },
+      items: [
+        {
+          foodId: "f1",
+          name: "Skyr",
+          source: "polish-staples",
+          servingId: "s1",
+          amount: 1,
+          servingLabel: "150g",
+          servingGrams: 150,
+          totalGrams: 150,
+          kcal: 100,
+          protein: 18,
+          fat: 0,
+          carbs: 6,
+        },
+        {
+          foodId: "f2",
+          name: "Jagody leśne",
+          source: "polish-staples",
+          servingId: "s1",
+          amount: 1,
+          servingLabel: "100g",
+          servingGrams: 100,
+          totalGrams: 100,
+          kcal: 50,
+          protein: 1,
+          fat: 0,
+          carbs: 12,
+        },
+      ],
+    });
+    const lunch = makeBundle({
+      id: "lunch",
+      title: "Chicken Bowl",
+      typicalHour: 13,
+      totals: { kcal: 620, protein: 52, fat: 18, carbs: 60 },
+      items: [
+        {
+          foodId: "f3",
+          name: "Kurczak grillowany",
+          source: "polish-staples",
+          servingId: "s1",
+          amount: 1,
+          servingLabel: "200g",
+          servingGrams: 200,
+          totalGrams: 200,
+          kcal: 300,
+          protein: 45,
+          fat: 5,
+          carbs: 0,
+        },
+      ],
+    });
+    const snack = makeBundle({
+      id: "snack",
+      title: "Afternoon Shake",
+      typicalHour: 16,
+      totals: { kcal: 220, protein: 30, fat: 3, carbs: 15 },
+    });
+    const dinner = makeBundle({
+      id: "dinner",
+      title: "Łosoś z ryżem",
+      typicalHour: 19,
+      totals: { kcal: 740, protein: 42, fat: 32, carbs: 70 },
+    });
+    const all = [breakfast, lunch, snack, dinner];
+
+    it("filters by name and ingredient as you type with Polish diacritic folding", () => {
+      assert.deepEqual(
+        filterFrequentMeals(all, { ...EMPTY_FREQUENT_MEAL_FILTERS, query: "losos" }).map((b) => b.id),
+        ["dinner"],
+      );
+      assert.deepEqual(
+        filterFrequentMeals(all, { ...EMPTY_FREQUENT_MEAL_FILTERS, query: "jagody lesne" }).map((b) => b.id),
+        ["bfast"],
+      );
+      assert.deepEqual(
+        filterFrequentMeals(all, { ...EMPTY_FREQUENT_MEAL_FILTERS, query: "skyr pzo" }).map((b) => b.id),
+        ["bfast"],
+      );
+    });
+
+    it("filters by time of day", () => {
+      assert.deepEqual(
+        filterFrequentMeals(all, { ...EMPTY_FREQUENT_MEAL_FILTERS, timeOfDay: "morning" }).map((b) => b.id),
+        ["bfast"],
+      );
+      assert.deepEqual(
+        filterFrequentMeals(all, { ...EMPTY_FREQUENT_MEAL_FILTERS, timeOfDay: "midday" }).map((b) => b.id),
+        ["lunch"],
+      );
+      assert.deepEqual(
+        filterFrequentMeals(all, { ...EMPTY_FREQUENT_MEAL_FILTERS, timeOfDay: "afternoon" }).map((b) => b.id),
+        ["snack"],
+      );
+      assert.deepEqual(
+        filterFrequentMeals(all, { ...EMPTY_FREQUENT_MEAL_FILTERS, timeOfDay: "evening" }).map((b) => b.id),
+        ["dinner"],
+      );
+    });
+
+    it("filters by calorie range and macro bounds combined", () => {
+      assert.deepEqual(
+        filterFrequentMeals(all, { ...EMPTY_FREQUENT_MEAL_FILTERS, minKcal: 400, maxKcal: 650 }).map((b) => b.id),
+        ["bfast", "lunch"],
+      );
+      assert.deepEqual(
+        filterFrequentMeals(all, { ...EMPTY_FREQUENT_MEAL_FILTERS, minProtein: 50, maxFat: 10 }).map((b) => b.id),
+        ["bfast"],
+      );
+      assert.deepEqual(
+        filterFrequentMeals(all, { ...EMPTY_FREQUENT_MEAL_FILTERS, maxCarbs: 20 }).map((b) => b.id),
+        ["snack"],
+      );
+    });
+
+    it("parses filter numbers and counts active filters accurately", () => {
+      assert.equal(parseFilterNumber(""), null);
+      assert.equal(parseFilterNumber("  "), null);
+      assert.equal(parseFilterNumber("-5"), null);
+      assert.equal(parseFilterNumber("abc"), null);
+      assert.equal(parseFilterNumber("450"), 450);
+      assert.equal(parseFilterNumber("32,5"), 32.5);
+
+      assert.equal(countActiveAdvancedFilters(EMPTY_FREQUENT_MEAL_FILTERS), 0);
+      assert.equal(hasAnyActiveFilter(EMPTY_FREQUENT_MEAL_FILTERS), false);
+      assert.equal(hasAnyActiveFilter({ ...EMPTY_FREQUENT_MEAL_FILTERS, query: "skyr" }), true);
+      assert.equal(
+        countActiveAdvancedFilters({
+          ...EMPTY_FREQUENT_MEAL_FILTERS,
+          timeOfDay: "morning",
+          minKcal: 300,
+          minProtein: 40,
+        }),
+        3,
+      );
+    });
+  });
+
+  describe("sortFrequentMeals", () => {
+    const dinner5 = makeBundle({
+      id: "dinner5",
+      title: "Dinner",
+      typicalHour: 18,
+      timesLogged: 5,
+      saved: true,
+      savedMealId: "dinner5",
+    });
+    const breakfast4 = makeBundle({
+      id: "bfast4",
+      title: "Breakfast",
+      typicalHour: 8,
+      timesLogged: 4,
+      saved: true,
+      savedMealId: "bfast4",
+    });
+    const breakfast7 = makeBundle({ id: "bfast7", title: "Oats", typicalHour: 8, timesLogged: 7 });
+    const lunch3 = makeBundle({ id: "lunch3", title: "Lunch", typicalHour: 13, timesLogged: 3 });
+
+    it("defaults to hour ascending, then frequency descending", () => {
+      const input = [dinner5, breakfast4, lunch3, breakfast7];
+      const sorted = sortFrequentMeals(input);
+      assert.deepEqual(
+        sorted.map((b) => b.id),
+        ["bfast7", "bfast4", "lunch3", "dinner5"],
+      );
+      // Does not mutate input
+      assert.deepEqual(
+        input.map((b) => b.id),
+        ["dinner5", "bfast4", "lunch3", "bfast7"],
+      );
+    });
+
+    it("sorts by frequency descending, then hour ascending when mode is frequency", () => {
+      const lunch4 = makeBundle({ id: "lunch4", title: "Lunch 4x", typicalHour: 13, timesLogged: 4 });
+      const sorted = sortFrequentMeals([dinner5, lunch4, breakfast4, breakfast7], "frequency");
+      assert.deepEqual(
+        sorted.map((b) => b.id),
+        ["bfast7", "dinner5", "bfast4", "lunch4"],
+      );
+    });
+
+    it("breaks equal hour and frequency ties by saved, recency, then title", () => {
+      const autoRecent = makeBundle({
+        id: "auto",
+        title: "A Meal",
+        typicalHour: 9,
+        timesLogged: 3,
+        lastLoggedDate: "2026-12-25",
+      });
+      const savedOlder = makeBundle({
+        id: "saved",
+        title: "Z Meal",
+        typicalHour: 9,
+        timesLogged: 3,
+        saved: true,
+        savedMealId: "saved",
+        lastLoggedDate: "2026-12-10",
+      });
+      const autoOlder = makeBundle({
+        id: "autoOld",
+        title: "B Meal",
+        typicalHour: 9,
+        timesLogged: 3,
+        lastLoggedDate: "2026-12-15",
+      });
+      const sorted = sortFrequentMeals([autoOlder, autoRecent, savedOlder], "hour-frequency");
+      assert.deepEqual(
+        sorted.map((b) => b.id),
+        ["saved", "auto", "autoOld"],
+      );
+    });
+  });
+
+  describe("selection helpers", () => {
+    const a = makeBundle({ id: "a", saved: true, savedMealId: "a" });
+    const b = makeBundle({ id: "b", saved: false });
+    const all = [a, b];
+
+    it("filters selected bundles to visible list", () => {
+      const res = getSelectedBundles(all, new Set(["a", "stale-id"]));
+      assert.deepEqual(
+        res.map((x) => x.id),
+        ["a"],
+      );
+    });
+
+    it("detects when all bundles are selected and toggles all/none", () => {
+      assert.equal(areAllBundlesSelected([], new Set()), false);
+      assert.equal(areAllBundlesSelected(all, new Set(["a"])), false);
+      assert.equal(areAllBundlesSelected(all, new Set(["a", "b"])), true);
+
+      const selectedAll = toggleSelectAllBundles(all, new Set(["a"]));
+      assert.deepEqual([...selectedAll], ["a", "b"]);
+
+      const cleared = toggleSelectAllBundles(all, selectedAll);
+      assert.equal(cleared.size, 0);
+    });
+
+    it("describes bulk remove actions and undo labels accurately", () => {
+      assert.deepEqual(describeBulkRemoveAction([a]), {
+        label: "Delete",
+        icon: "trash",
+        savedCount: 1,
+        hiddenCount: 0,
+      });
+      assert.deepEqual(describeBulkRemoveAction([b]), {
+        label: "Hide",
+        icon: "eyeOff",
+        savedCount: 0,
+        hiddenCount: 1,
+      });
+      assert.deepEqual(describeBulkRemoveAction([a, b]), {
+        label: "Delete / Hide",
+        icon: "trash",
+        savedCount: 1,
+        hiddenCount: 1,
+      });
+      assert.deepEqual(describeBulkRemoveAction([]), {
+        label: "Delete / Hide",
+        icon: "trash",
+        savedCount: 0,
+        hiddenCount: 0,
+      });
+
+      assert.equal(describeBulkRemoveUndoLabel(1, 0, "Breakfast"), 'Deleted "Breakfast"');
+      assert.equal(describeBulkRemoveUndoLabel(0, 1, "Lunch"), 'Hidden "Lunch"');
+      assert.equal(describeBulkRemoveUndoLabel(2, 0), "Deleted 2 saved meals");
+      assert.equal(describeBulkRemoveUndoLabel(0, 3), "Hidden 3 frequent meals");
+      assert.equal(describeBulkRemoveUndoLabel(2, 1), "Removed 3 meals (2 deleted, 1 hidden)");
+    });
+  });
+});

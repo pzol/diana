@@ -24,6 +24,9 @@ import {
   extractSimilarTimeMealBundles,
   getRepeatDayOptions,
   hideFrequentMeal,
+  importSharedMeal,
+  removeFrequentMeals,
+  restoreFrequentMeals,
   importMacroFactorRows,
   logFoodItem,
   logMealBatch,
@@ -33,6 +36,7 @@ import {
   moveHour,
   planMealBundle,
   planMealBundleForDates,
+  planMealBundlesForDates,
   planRoutineForDates,
   prepareMacroFactorImportAsync,
   restoreEntries,
@@ -354,6 +358,98 @@ describe("foodLogEngine", () => {
     const restoredState = unhideFrequentMeal(hiddenState, target.signature);
     const afterRestore = extractFrequentMeals(restoredState, 10);
     assert.ok(afterRestore.some((b) => b.signature === target.signature));
+  });
+
+  test("bulk removes and restores mixed saved and auto-frequent meals atomically", () => {
+    const seeded = seedSamplePolishDays(createInitialFoodLogState(), "2026-12-20");
+    const bundles = extractFrequentMeals(seeded, 10);
+    const auto1 = bundles[0]!;
+    const auto2 = bundles[1]!;
+    assert.ok(auto1 && auto2);
+
+    const savedMeal = {
+      id: "saved-bulk-1",
+      title: "Bulk Saved Meal",
+      typicalHour: auto1.typicalHour,
+      sourceSignature: auto1.signature,
+      updatedAt: "2026-12-20T09:00:00.000Z",
+      items: auto1.items.map((i, idx) => ({ id: `i-${idx}`, ...i })),
+    };
+    const withSaved = saveMeal(seeded, savedMeal);
+
+    const removed = removeFrequentMeals(withSaved, {
+      savedMealIds: [savedMeal.id],
+      hiddenSignatures: [auto2.signature],
+    });
+    assert.equal(removed.savedMeals.length, 0);
+    const afterRemove = extractFrequentMeals(removed, 10);
+    assert.ok(!afterRemove.some((b) => b.signature === auto1.signature));
+    assert.ok(!afterRemove.some((b) => b.signature === auto2.signature));
+
+    const restored = restoreFrequentMeals(removed, {
+      savedMeals: [savedMeal],
+      hiddenSignatures: [auto2.signature],
+    });
+    assert.equal(restored.savedMeals.length, 1);
+    const afterRestore = extractFrequentMeals(restored, 10);
+    assert.ok(afterRestore.some((b) => b.savedMealId === savedMeal.id));
+    assert.ok(afterRestore.some((b) => b.signature === auto2.signature));
+  });
+
+  test("plans multiple selected bundles across a week without overwriting occupied hours", () => {
+    const seeded = seedSamplePolishDays(createInitialFoodLogState(), "2026-12-20");
+    const bundles = extractFrequentMeals(seeded, 10).slice(0, 2);
+    assert.equal(bundles.length, 2);
+    const dates = ["2026-12-21", "2026-12-22", "2026-12-23"] as const;
+
+    const first = planMealBundlesForDates(seeded, { dates, bundles, skipOccupiedHour: true });
+    assert.equal(first.mealsPlanned, 6);
+
+    const second = planMealBundlesForDates(first.state, { dates, bundles, skipOccupiedHour: true });
+    assert.equal(second.mealsPlanned, 0);
+  });
+
+  test("imports a shared meal as eaten, planned, or saved-only at the chosen day and hour", () => {
+    const base = createInitialFoodLogState();
+    const meal = {
+      title: "Shared Skyr Bowl",
+      typicalHour: 8 as const,
+      items: [
+        {
+          foodId: "pl-skyr",
+          name: "Skyr",
+          source: "polish-staples" as const,
+          servingId: "g150",
+          servingLabel: "150 g",
+          servingGrams: 150,
+          amount: 1,
+          totalGrams: 150,
+          kcal: 95,
+          protein: 18,
+          fat: 0,
+          carbs: 6,
+        },
+      ],
+    };
+
+    const logged = importSharedMeal(base, {
+      meal,
+      mode: "planned",
+      date: "2026-12-27",
+      hour: 10,
+      alsoSave: true,
+    });
+    assert.equal(logged.entries.length, 1);
+    assert.equal(logged.entries[0]?.status, "planned");
+    assert.equal(logged.entries[0]?.date, "2026-12-27");
+    assert.equal(logged.entries[0]?.hour, 10);
+    assert.equal(logged.state.savedMeals.length, 1);
+    assert.equal(logged.state.savedMeals[0]?.typicalHour, 10);
+
+    const savedOnly = importSharedMeal(base, { meal, mode: "save-only", hour: 9 });
+    assert.equal(savedOnly.entries.length, 0);
+    assert.equal(savedOnly.state.savedMeals.length, 1);
+    assert.equal(savedOnly.state.savedMeals[0]?.typicalHour, 9);
   });
 
   test("keeps goalPlan.plannedTargets synced as single source of truth when daily targets change", () => {

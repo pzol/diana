@@ -13,7 +13,6 @@ import {
   resolveServing,
   roundKcal,
   roundMacro,
-  scoreFoodMatch,
   sumMacros,
   type DateKey,
   type FoodItem,
@@ -25,6 +24,7 @@ import {
 } from "@diana/contracts";
 import { DAYTIME_HOURS, formatServingChipLabel, sourceBadgeLabel } from "@/features/shared/mealFormHelpers";
 import { lookupBarcodePolish, searchLocalPolishCatalog, searchRemotePolishFoods } from "@/lib/foodSearch";
+import { buildLoggedFoodCatalog, searchLoggedFoods } from "@/lib/historicFoods";
 import { closeAddFoodModal, useAddFoodModal } from "@/store/addFoodModalStore";
 import {
   defaultMealTitleForHour,
@@ -445,7 +445,7 @@ export function AddFoodSheet() {
 
 function AddFoodSheetContent({ date, initialHour, initialOpenScanner }: AddFoodSheetContentProps) {
   const { state: logState } = useFoodLog();
-  const { recents, customFoods, onlineFoodDbEnabled } = logState;
+  const { entries, recents, customFoods, onlineFoodDbEnabled } = logState;
   const st = useSt();
   const c = useColors();
   const insets = useSafeAreaInsets();
@@ -571,14 +571,15 @@ function AddFoodSheetContent({ date, initialHour, initialOpenScanner }: AddFoodS
   const remoteStatus: RemoteSourceStatus =
     shouldFetchRemote && remoteState.forQuery === trimmedQuery ? remoteState.status : "skipped";
 
-  const matchingRecents = useMemo(() => {
-    if (!trimmedQuery) return recents.slice(0, 15);
-    return recents
-      .map((r) => ({ r, score: scoreFoodMatch(r.food, trimmedQuery) }))
-      .filter((x) => x.score > 0)
-      .sort((a, b) => b.score - a.score || b.r.lastUsedAt.localeCompare(a.r.lastUsedAt))
-      .map((x) => x.r);
-  }, [recents, trimmedQuery]);
+  const loggedFoodCatalog = useMemo(
+    () => buildLoggedFoodCatalog(recents, entries, customFoods),
+    [recents, entries, customFoods],
+  );
+
+  const matchingRecents = useMemo(
+    () => searchLoggedFoods(loggedFoodCatalog, trimmedQuery, { emptyLimit: 15, searchLimit: 25 }),
+    [loggedFoodCatalog, trimmedQuery],
+  );
 
   const localCatalogHits = useMemo(() => {
     const recentIds = new Set(matchingRecents.map((r) => r.food.id));
@@ -609,9 +610,9 @@ function AddFoodSheetContent({ date, initialHour, initialOpenScanner }: AddFoodS
     const map = new Map<string, FoodItem>();
     for (const f of POLISH_FOOD_STAPLES) map.set(f.id, f);
     for (const f of customFoods) map.set(f.id, f);
-    for (const r of recents) map.set(r.food.id, r.food);
+    for (const r of loggedFoodCatalog) map.set(r.food.id, r.food);
     return map;
-  }, [customFoods, recents]);
+  }, [customFoods, loggedFoodCatalog]);
 
   const stageMealBundle = (bundle: FrequentMealBundle) => {
     const nextItems = bundle.items.map((snap) => snapshotToStagedItem(snap, knownFoodsById));
@@ -804,7 +805,7 @@ function AddFoodSheetContent({ date, initialHour, initialOpenScanner }: AddFoodS
         visible
         customFoods={customFoods}
         onClose={() => setScannerOpen(false)}
-        onFoodFound={(food) => stageFoodItem(food)}
+        onFoodFound={(food, servingId, amount) => stageFoodItem(food, servingId, amount)}
         onScanNutritionLabel={(code) => {
           setScannerOpen(false);
           setLabelScannerBarcode(code);
@@ -1071,30 +1072,35 @@ function AddFoodSheetContent({ date, initialHour, initialOpenScanner }: AddFoodS
             <>
               <View style={st.sectionHeader}>
                 <Text variant="smallStrong" color="primary">
-                  RECENTLY ENTERED ({matchingRecents.length})
+                  {trimmedQuery
+                    ? `RECENT & HISTORY (${matchingRecents.length})`
+                    : `RECENTLY ENTERED (${matchingRecents.length})`}
                 </Text>
                 <Text variant="caption" color="textMuted">
                   Tap + to add to meal
                 </Text>
               </View>
-              {matchingRecents.map((recent) => (
-                <FoodListRow
-                  key={`recent-${recent.food.id}`}
-                  food={recent.food}
-                  servingId={recent.lastServingId}
-                  amount={recent.lastAmount}
-                  recentBadge={recent.useCount > 1 ? `Recent · ${recent.useCount}×` : "Recent"}
-                  stagedCount={stagedCountsByFoodId.get(recent.food.id) ?? 0}
-                  onSelect={() =>
-                    setSelectedFood({
-                      food: recent.food,
-                      servingId: recent.lastServingId,
-                      amountText: String(recent.lastAmount),
-                    })
-                  }
-                  onQuickStage={() => stageFoodItem(recent.food, recent.lastServingId, recent.lastAmount)}
-                />
-              ))}
+              {matchingRecents.map((recent) => {
+                const badgePrefix = recent.origin === "history" ? "History" : "Recent";
+                return (
+                  <FoodListRow
+                    key={`recent-${recent.food.id}`}
+                    food={recent.food}
+                    servingId={recent.lastServingId}
+                    amount={recent.lastAmount}
+                    recentBadge={recent.useCount > 1 ? `${badgePrefix} · ${recent.useCount}×` : badgePrefix}
+                    stagedCount={stagedCountsByFoodId.get(recent.food.id) ?? 0}
+                    onSelect={() =>
+                      setSelectedFood({
+                        food: recent.food,
+                        servingId: recent.lastServingId,
+                        amountText: String(recent.lastAmount),
+                      })
+                    }
+                    onQuickStage={() => stageFoodItem(recent.food, recent.lastServingId, recent.lastAmount)}
+                  />
+                );
+              })}
             </>
           ) : !trimmedQuery ? (
             <Card tone="muted" style={{ gap: 4 }}>

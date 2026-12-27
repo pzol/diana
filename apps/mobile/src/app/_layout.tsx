@@ -64,6 +64,7 @@ function AppStack() {
           <Stack.Screen name="(tabs)" />
           <Stack.Screen name="calendar" />
           <Stack.Screen name="add-food" options={{ animation: "none" }} />
+          <Stack.Screen name="share/[shareId]" />
         </Stack>
       </NavigationTheme>
       <AddFoodSheet />
@@ -81,7 +82,8 @@ export default function RootLayout() {
     const authReady = hydrateAuthSession();
     void initMobileSync();
     void Promise.all([hydrateFoodLog(), authReady]).then(async () => {
-      await pullSyncIfNewer(applyPulledSyncRecords);
+      const forceFullPull = getFoodLogStateSnapshot().entries.length === 0;
+      await pullSyncIfNewer(applyPulledSyncRecords, forceFullPull ? { forceFullPull: true } : undefined);
       void maybeInitialBackfill(getFoodLogStateSnapshot);
       return maybeAutoSyncHealthConnectWeights();
     });

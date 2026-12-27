@@ -1,15 +1,7 @@
 import { useEffect, useRef, useState, type ComponentRef } from "react";
-import { ActivityIndicator, Platform, View } from "react-native";
+import { ActivityIndicator, Platform, ScrollView, View } from "react-native";
 import { CameraView, useCameraPermissions, type BarcodeScanningResult } from "expo-camera";
-import {
-  computeEntryNutrition,
-  computeTotalGrams,
-  formatAmountLabel,
-  formatGrams,
-  formatKcal,
-  resolveServing,
-  type FoodItem,
-} from "@diana/contracts";
+import { formatAmountLabel, formatGrams, formatKcal, type FoodItem } from "@diana/contracts";
 import { lookupBarcodePolish } from "@/lib/foodSearch";
 import {
   Badge,
@@ -26,10 +18,21 @@ import {
   space,
 } from "@/ui";
 import { isNutritionOcrSupported } from "../../../modules/diana-ocr";
+import {
+  buildScannerServingOptions,
+  computeScannerPortionSummary,
+  createInitialScannerPortion,
+  ensureGramServing,
+  formatScannerServingChipLabel,
+  getScannerPortionPresets,
+  isScannerGramServing,
+  stepScannerAmount,
+  switchScannerServing,
+} from "./barcodePortionHelpers";
 
 const useSt = themedStyles((c) => ({
   body: {
-    flex: 1,
+    flexGrow: 1,
     padding: space.lg,
     gap: space.md,
   },
@@ -45,6 +48,12 @@ const useSt = themedStyles((c) => ({
     position: "relative",
     alignItems: "center",
     justifyContent: "center",
+  },
+  cameraBoxCompact: {
+    flex: 0,
+    height: 140,
+    minHeight: 140,
+    maxHeight: 140,
   },
   cameraFill: {
     position: "absolute",
@@ -76,6 +85,41 @@ const useSt = themedStyles((c) => ({
   },
   resultCard: {
     gap: space.sm,
+  },
+  portionSection: {
+    gap: space.xs,
+  },
+  chipRow: {
+    flexDirection: "row",
+    flexWrap: "wrap",
+    gap: space.xs,
+  },
+  chip: {
+    paddingHorizontal: space.sm,
+    paddingVertical: 6,
+    borderRadius: radius.pill,
+    borderWidth: 1,
+    borderColor: c.borderStrong,
+    backgroundColor: c.surface,
+  },
+  chipActive: {
+    borderColor: c.primary,
+    backgroundColor: c.primarySoft,
+  },
+  amountRow: {
+    flexDirection: "row",
+    alignItems: "center",
+    gap: space.xs,
+  },
+  stepBtn: {
+    width: 44,
+    height: 44,
+    borderRadius: radius.md,
+    borderWidth: 1,
+    borderColor: c.borderStrong,
+    backgroundColor: c.surface,
+    alignItems: "center",
+    justifyContent: "center",
   },
   manualRow: {
     flexDirection: "row",
@@ -115,7 +159,15 @@ type WebBarcodeWindow = {
  * Web camera scanner using getUserMedia + browser BarcodeDetector when available,
  * with clean fallback messaging if unsupported or camera permission is denied.
  */
-function WebCameraScanner({ scanning, onScanned }: { scanning: boolean; onScanned: (code: string) => void }) {
+function WebCameraScanner({
+  scanning,
+  compact,
+  onScanned,
+}: {
+  scanning: boolean;
+  compact?: boolean;
+  onScanned: (code: string) => void;
+}) {
   const st = useSt();
   const [status, setStatus] = useState<"starting" | "scanning" | "unsupported" | "error">("starting");
   const [errorText, setErrorText] = useState<string | null>(null);
@@ -224,17 +276,19 @@ function WebCameraScanner({ scanning, onScanned }: { scanning: boolean; onScanne
   }, []);
 
   return (
-    <View style={st.cameraBox}>
+    <View style={[st.cameraBox, compact && status === "scanning" ? st.cameraBoxCompact : null]}>
       <View ref={videoContainerRef} style={st.cameraFill} />
       {status === "scanning" ? (
-        <>
-          <View style={st.reticle} />
-          <View style={st.reticleHint}>
-            <Text variant="caption" style={{ color: "#FFFFFF" }}>
-              Point camera at product barcode (EAN)
-            </Text>
-          </View>
-        </>
+        !compact ? (
+          <>
+            <View style={st.reticle} />
+            <View style={st.reticleHint}>
+              <Text variant="caption" style={{ color: "#FFFFFF" }}>
+                Point camera at product barcode (EAN)
+              </Text>
+            </View>
+          </>
+        ) : null
       ) : status === "starting" ? (
         <View style={st.permissionBox}>
           <ActivityIndicator />
@@ -262,7 +316,7 @@ type BarcodeScannerSheetProps = {
   visible: boolean;
   customFoods?: readonly FoodItem[];
   onClose: () => void;
-  onFoodFound: (food: FoodItem) => void;
+  onFoodFound: (food: FoodItem, servingId?: string, amount?: number) => void;
   onScanNutritionLabel?: (barcode?: string) => void;
 };
 
@@ -287,7 +341,7 @@ function BarcodeScannerSheetContent({
   const [lookupState, setLookupState] = useState<
     | { kind: "idle" }
     | { kind: "loading"; code: string }
-    | { kind: "found"; code: string; food: FoodItem }
+    | { kind: "found"; code: string; food: FoodItem; servingId: string; amountText: string }
     | { kind: "not-found"; code: string; message: string }
   >({ kind: "idle" });
 
@@ -319,7 +373,15 @@ function BarcodeScannerSheetContent({
     const res = await lookupBarcodePolish(clean, { customFoods });
     if (lookupSeqRef.current !== seq) return;
     if (res.item) {
-      setLookupState({ kind: "found", code: clean, food: res.item });
+      const normalizedFood = ensureGramServing(res.item);
+      const initialPortion = createInitialScannerPortion(normalizedFood);
+      setLookupState({
+        kind: "found",
+        code: clean,
+        food: normalizedFood,
+        servingId: initialPortion.servingId,
+        amountText: initialPortion.amountText,
+      });
     } else {
       setLookupState({
         kind: "not-found",
@@ -345,6 +407,7 @@ function BarcodeScannerSheetContent({
   };
 
   const scannerActive = visible && lookupState.kind === "idle";
+  const isCompactCamera = lookupState.kind === "found";
 
   return (
     <Sheet
@@ -364,7 +427,7 @@ function BarcodeScannerSheetContent({
         ) : undefined
       }
     >
-      <View style={st.body}>
+      <ScrollView contentContainerStyle={st.body} keyboardShouldPersistTaps="handled">
         {canScanLabel ? (
           <View style={st.modeToggle}>
             <View style={[st.modeBtn, st.modeBtnActive]}>
@@ -395,7 +458,11 @@ function BarcodeScannerSheetContent({
         ) : null}
 
         {Platform.OS === "web" ? (
-          <WebCameraScanner scanning={scannerActive} onScanned={(code) => void performLookup(code)} />
+          <WebCameraScanner
+            scanning={scannerActive}
+            compact={isCompactCamera}
+            onScanned={(code) => void performLookup(code)}
+          />
         ) : !permission ? (
           <View style={st.cameraBox}>
             <ActivityIndicator color={c.primary} />
@@ -414,7 +481,7 @@ function BarcodeScannerSheetContent({
             </View>
           </View>
         ) : (
-          <View style={st.cameraBox}>
+          <View style={[st.cameraBox, isCompactCamera ? st.cameraBoxCompact : null]}>
             <CameraView
               style={st.cameraFill}
               facing="back"
@@ -424,12 +491,16 @@ function BarcodeScannerSheetContent({
               }}
               onBarcodeScanned={scannerActive ? handleNativeScanned : undefined}
             />
-            <View style={st.reticle} />
-            <View style={st.reticleHint}>
-              <Text variant="caption" style={{ color: "#FFFFFF" }}>
-                Align EAN barcode inside frame
-              </Text>
-            </View>
+            {!isCompactCamera ? (
+              <>
+                <View style={st.reticle} />
+                <View style={st.reticleHint}>
+                  <Text variant="caption" style={{ color: "#FFFFFF" }}>
+                    Align EAN barcode inside frame
+                  </Text>
+                </View>
+              </>
+            ) : null}
           </View>
         )}
 
@@ -442,10 +513,18 @@ function BarcodeScannerSheetContent({
           </Card>
         ) : lookupState.kind === "found" ? (
           (() => {
-            const food = lookupState.food;
-            const serving = resolveServing(food, food.defaultServingId);
-            const grams = computeTotalGrams(serving.grams, food.defaultAmount);
-            const macros = computeEntryNutrition(food.per100g, grams);
+            const { food, servingId, amountText } = lookupState;
+            const servingOptions = buildScannerServingOptions(food);
+            const summary = computeScannerPortionSummary(food, servingOptions, { servingId, amountText });
+            const isGram = isScannerGramServing(summary.serving);
+            const presets = getScannerPortionPresets(summary.serving);
+
+            const updatePortion = (nextServingId: string, nextAmountText: string) => {
+              setLookupState((prev) =>
+                prev.kind === "found" ? { ...prev, servingId: nextServingId, amountText: nextAmountText } : prev,
+              );
+            };
+
             return (
               <Card tone="brand" style={st.resultCard}>
                 <View style={{ flexDirection: "row", justifyContent: "space-between", alignItems: "flex-start" }}>
@@ -456,20 +535,108 @@ function BarcodeScannerSheetContent({
                       EAN {lookupState.code}
                     </Text>
                   </View>
-                  <Badge label={`${formatKcal(macros.kcal)} kcal`} tone="success" />
+                  <Badge
+                    label={summary.isValid ? `${formatKcal(summary.macros.kcal)} kcal` : "— kcal"}
+                    tone="success"
+                  />
                 </View>
                 <Text variant="caption" color="textMuted" tabular>
-                  {formatAmountLabel(food.defaultAmount, serving.label, grams)} · P {formatGrams(macros.protein)}g · F{" "}
-                  {formatGrams(macros.fat)}g · C {formatGrams(macros.carbs)}g
+                  {summary.isValid
+                    ? `${formatAmountLabel(summary.amount, summary.serving.label, summary.totalGrams)} · P ${formatGrams(summary.macros.protein)}g · F ${formatGrams(summary.macros.fat)}g · C ${formatGrams(summary.macros.carbs)}g`
+                    : `Enter a valid amount (${summary.serving.label})`}
                 </Text>
+
+                <View style={st.portionSection}>
+                  {servingOptions.length > 1 ? (
+                    <View style={st.chipRow}>
+                      {servingOptions.map((opt) => {
+                        const active = opt.id === summary.serving.id;
+                        const chipLabel = formatScannerServingChipLabel(opt);
+                        return (
+                          <Tappable
+                            key={opt.id}
+                            label={`Switch unit to ${chipLabel}`}
+                            selected={active}
+                            onPress={() => {
+                              const next = switchScannerServing(
+                                servingOptions,
+                                summary.serving,
+                                summary.amount,
+                                opt.id,
+                              );
+                              updatePortion(next.servingId, next.amountText);
+                            }}
+                            style={[st.chip, active ? st.chipActive : null]}
+                          >
+                            <Text variant="caption" color={active ? "primary" : "textBody"} tabular>
+                              {chipLabel}
+                            </Text>
+                          </Tappable>
+                        );
+                      })}
+                    </View>
+                  ) : null}
+
+                  <View style={st.amountRow}>
+                    <Tappable
+                      label={`Decrease ${summary.serving.label}`}
+                      onPress={() =>
+                        updatePortion(summary.serving.id, stepScannerAmount(summary.serving, summary.amount, -1))
+                      }
+                      style={st.stepBtn}
+                    >
+                      <Icon name="minus" size={18} color="textBody" />
+                    </Tappable>
+                    <TextField
+                      accessibilityLabel={`Amount in ${summary.serving.label}`}
+                      value={amountText}
+                      onChangeText={(next) => updatePortion(summary.serving.id, next)}
+                      placeholder={isGram ? "100" : "1"}
+                      keyboardType="decimal-pad"
+                      suffix={summary.serving.label}
+                      style={{ flex: 1 }}
+                    />
+                    <Tappable
+                      label={`Increase ${summary.serving.label}`}
+                      onPress={() =>
+                        updatePortion(summary.serving.id, stepScannerAmount(summary.serving, summary.amount, 1))
+                      }
+                      style={st.stepBtn}
+                    >
+                      <Icon name="plus" size={18} color="textBody" />
+                    </Tappable>
+                  </View>
+
+                  <View style={st.chipRow}>
+                    {presets.map((val) => {
+                      const active = summary.isValid && Math.abs(summary.amount - val) < 0.01;
+                      const label = isGram ? `${val} g` : `${val}×`;
+                      return (
+                        <Tappable
+                          key={val}
+                          label={`Set portion to ${label}`}
+                          selected={active}
+                          onPress={() => updatePortion(summary.serving.id, String(val))}
+                          style={[st.chip, active ? st.chipActive : null]}
+                        >
+                          <Text variant="caption" color={active ? "primary" : "textBody"} tabular>
+                            {label}
+                          </Text>
+                        </Tappable>
+                      );
+                    })}
+                  </View>
+                </View>
+
                 <View style={{ flexDirection: "row", gap: space.sm }}>
                   <Button
                     title="Add & Scan Next"
                     icon="plus"
                     variant="secondary"
                     style={{ flex: 1 }}
+                    disabled={!summary.isValid}
                     onPress={() => {
-                      onFoodFound(food);
+                      onFoodFound(food, summary.serving.id, summary.amount);
                       resetScan();
                     }}
                   />
@@ -477,8 +644,9 @@ function BarcodeScannerSheetContent({
                     title="Add & Done"
                     icon="check"
                     style={{ flex: 1 }}
+                    disabled={!summary.isValid}
                     onPress={() => {
-                      onFoodFound(food);
+                      onFoodFound(food, summary.serving.id, summary.amount);
                       onClose();
                     }}
                   />
@@ -536,7 +704,7 @@ function BarcodeScannerSheetContent({
             }}
           />
         </View>
-      </View>
+      </ScrollView>
     </Sheet>
   );
 }

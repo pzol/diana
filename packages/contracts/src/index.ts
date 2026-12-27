@@ -10,3 +10,4 @@ export * from "./goalPlanner";
 export * from "./macroFactorCsv";
 export * from "./tdee";
 export * from "./nutritionLabelOcr";
+export * from "./share";

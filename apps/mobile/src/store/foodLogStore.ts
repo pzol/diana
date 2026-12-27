@@ -25,6 +25,7 @@ import {
   type LeanBodyMassEntry,
   type ParsedMacroFactorRow,
   type SavedMeal,
+  type SharedMealPayload,
   type SyncServerRecord,
   type WeightEntry,
 } from "@diana/contracts";
@@ -36,6 +37,7 @@ import { computeWidgetSnapshot, serializeWidgetSnapshot } from "@/lib/widgetSnap
 import { endLiveActivity, startLiveActivity, syncWidgetSnapshot, updateLiveActivity } from "../../modules/diana-widget";
 import { resolveActivationDates } from "./activeDate";
 import { createFoodLogRuntime } from "./foodLogRuntime";
+import { createNativeFoodLogPersistence } from "./foodLogSqlite";
 import {
   applyGoalPlan as engineApplyGoalPlan,
   applyPreparedMacroFactorImport as engineApplyPreparedMacroFactorImport,
@@ -49,7 +51,10 @@ import {
   deleteSavedMeal as engineDeleteSavedMeal,
   hideFrequentMeal as engineHideFrequentMeal,
   importMacroFactorRows as engineImportMacroFactorRows,
+  importSharedMeal as engineImportSharedMeal,
   prepareMacroFactorImportAsync as enginePrepareMacroFactorImportAsync,
+  removeFrequentMeals as engineRemoveFrequentMeals,
+  restoreFrequentMeals as engineRestoreFrequentMeals,
   unhideFrequentMeal as engineUnhideFrequentMeal,
   logFoodItem as engineLogFoodItem,
   logManualWeight as engineLogManualWeight,
@@ -60,6 +65,7 @@ import {
   moveHour as engineMoveHour,
   planMealBundle as enginePlanMealBundle,
   planMealBundleForDates as enginePlanMealBundleForDates,
+  planMealBundlesForDates as enginePlanMealBundlesForDates,
   planRoutineForDates as enginePlanRoutineForDates,
   restoreEntries as engineRestoreEntries,
   saveCustomFood as engineSaveCustomFood,
@@ -203,7 +209,19 @@ export function syncFoodLogWidget(): void {
   syncWidget(snapshot.state);
 }
 
+const nativePersistence = createNativeFoodLogPersistence({
+  readLegacyRaw: () => AsyncStorage.getItem(STORAGE_KEY),
+  removeLegacyRaw: () => AsyncStorage.removeItem(STORAGE_KEY),
+  parseLegacyState: parsePersistedStateDefensively,
+});
+
 const runtime = createFoodLogRuntime<FoodLogState, SyncServerRecord>({
+  ...(nativePersistence
+    ? {
+        loadState: nativePersistence.loadState,
+        persistState: nativePersistence.persistState,
+      }
+    : {}),
   readRaw: () => AsyncStorage.getItem(STORAGE_KEY),
   writeRaw: (payload) => AsyncStorage.setItem(STORAGE_KEY, payload),
   parsePersistedState: parsePersistedStateDefensively,
@@ -293,6 +311,19 @@ export const foodLogActions = {
     });
     return planned;
   },
+  planMealBundlesForDates(input: {
+    dates: readonly DateKey[];
+    bundles: readonly FrequentMealBundle[];
+    skipOccupiedHour?: boolean;
+  }): number {
+    let planned = 0;
+    commit((prev) => {
+      const res = enginePlanMealBundlesForDates(prev, input);
+      planned = res.mealsPlanned;
+      return res.state;
+    });
+    return planned;
+  },
   planRoutineForDates(input: { dates: readonly DateKey[]; bundles?: readonly FrequentMealBundle[] }): number {
     let planned = 0;
     commit((prev) => {
@@ -359,6 +390,27 @@ export const foodLogActions = {
   },
   unhideFrequentMeal(signature: string) {
     commit((prev) => engineUnhideFrequentMeal(prev, signature));
+  },
+  removeFrequentMeals(input: { savedMealIds?: readonly string[]; hiddenSignatures?: readonly string[] }) {
+    commit((prev) => engineRemoveFrequentMeals(prev, input));
+  },
+  restoreFrequentMeals(input: { savedMeals?: readonly SavedMeal[]; hiddenSignatures?: readonly string[] }) {
+    commit((prev) => engineRestoreFrequentMeals(prev, input));
+  },
+  importSharedMeal(input: {
+    meal: SharedMealPayload;
+    mode: "eaten" | "planned" | "save-only";
+    date?: DateKey;
+    hour?: Hour;
+    alsoSave?: boolean;
+  }): { entryCount: number; saved: boolean } {
+    let summary = { entryCount: 0, saved: false };
+    commit((prev) => {
+      const res = engineImportSharedMeal(prev, input);
+      summary = { entryCount: res.entries.length, saved: Boolean(res.savedMeal) };
+      return res.state;
+    });
+    return summary;
   },
   updateTargets(targets: DailyTargets) {
     commit((prev) => engineUpdateTargets(prev, targets));

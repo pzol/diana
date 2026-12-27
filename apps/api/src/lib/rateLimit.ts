@@ -6,13 +6,14 @@ export interface RateLimitRule {
   windowMs: number;
 }
 
-export type RateLimitBucket = "auth" | "sync" | "foods" | "mcp";
+export type RateLimitBucket = "auth" | "sync" | "foods" | "mcp" | "share";
 
 export const RATE_LIMIT_RULES: Record<RateLimitBucket, RateLimitRule> = {
   auth: { maxRequests: 20, windowMs: 60_000 },
-  sync: { maxRequests: 120, windowMs: 60_000 },
+  sync: { maxRequests: 600, windowMs: 60_000 },
   foods: { maxRequests: 60, windowMs: 60_000 },
   mcp: { maxRequests: 60, windowMs: 60_000 },
+  share: { maxRequests: 60, windowMs: 60_000 },
 };
 
 interface CounterEntry {

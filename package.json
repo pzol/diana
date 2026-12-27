@@ -10,6 +10,7 @@
     "mobile": "npm run start --workspace @diana/mobile",
     "android:apk": "node scripts/build-android.mjs",
     "android:apk:universal": "node scripts/build-android.mjs --universal",
+    "ios:testflight": "node scripts/release-ios.mjs",
     "typecheck": "node scripts/run-workspaces.mjs typecheck",
     "lint": "node scripts/run-workspaces.mjs lint",
     "lint:nocache": "node scripts/run-workspaces.mjs lint:nocache",

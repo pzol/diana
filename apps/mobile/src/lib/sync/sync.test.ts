@@ -359,8 +359,8 @@ describe("SyncEngine", () => {
   it("exports Xenia-style default timing and batch constants", () => {
     assert.equal(IDLE_DEBOUNCE_MS, 5_000);
     assert.equal(MAX_WAIT_MS, 60_000);
-    assert.equal(MAX_BATCH_RECORDS, 50);
-    assert.equal(MAX_BATCH_BYTES, 128 * 1024);
+    assert.equal(MAX_BATCH_RECORDS, 500);
+    assert.equal(MAX_BATCH_BYTES, 1024 * 1024);
     assert.deepEqual(BACKOFF_STEPS_MS, [5_000, 15_000, 45_000, 120_000, 300_000]);
   });
 
@@ -578,7 +578,7 @@ describe("SyncEngine", () => {
     engine.dispose();
   });
 
-  it("halves oversized batches to stay within 128 KB UTF-8 cap", async () => {
+  it("halves oversized batches to stay within 1 MB UTF-8 cap", async () => {
     const storage = createMemoryStorage();
     const sentByteSizes: number[] = [];
     const engine = new SyncEngine({
@@ -608,7 +608,7 @@ describe("SyncEngine", () => {
     });
 
     await engine.init();
-    const bigBlob = "x".repeat(20_000);
+    const bigBlob = "x".repeat(150_000);
     const records: SyncRecordEnvelope[] = [];
     for (let i = 1; i <= 10; i += 1) {
       records.push(

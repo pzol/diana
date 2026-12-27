@@ -38,6 +38,7 @@ const useSt = themedStyles((c) => ({
 
 export function TextField({
   label,
+  accessibilityLabel,
   value,
   onChangeText,
   placeholder,
@@ -51,6 +52,7 @@ export function TextField({
   style,
 }: {
   label?: string;
+  accessibilityLabel?: string;
   value: string;
   onChangeText: (text: string) => void;
   placeholder?: string;
@@ -85,7 +87,7 @@ export function TextField({
           returnKeyType={returnKeyType}
           onSubmitEditing={onSubmitEditing}
           style={st.input}
-          accessibilityLabel={label ?? placeholder}
+          accessibilityLabel={accessibilityLabel ?? label ?? placeholder}
         />
         {suffix ? (
           <Text variant="smallStrong" color="textMuted">

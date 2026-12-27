@@ -80,6 +80,12 @@ describe("7d and 30d macro compliance", () => {
     assert.equal(c30.windowDays, 30);
     assert.equal(c30.loggedDays, 3);
     assert.equal(c30.kcal.days.length, 30);
+
+    const c90Entries = [...entries, makeEntry("2026-10-15", 2050, 160, 62, 205)];
+    const c90 = computeMacroCompliance(c90Entries, targets, "2026-12-20", 90);
+    assert.equal(c90.windowDays, 90);
+    assert.equal(c90.loggedDays, 4);
+    assert.equal(c90.kcal.days.length, 90);
   });
 
   test("dayFlags excludes partial days from EMA & compliance and includes fasting days in EMA only", () => {
