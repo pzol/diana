@@ -2,12 +2,13 @@ import { useMemo } from "react";
 import { Platform, ScrollView, View } from "react-native";
 import Constants from "expo-constants";
 import { router } from "expo-router";
-import { formatKcal } from "@diana/contracts";
+import { formatHour, formatKcal } from "@diana/contracts";
 import { getAuthDisplayLabel, useAuthSession } from "@/lib/auth/authStore";
 import { usePrivacyPrefs } from "@/lib/privacyClient";
 import { useSyncStatus } from "@/lib/sync/syncClient";
 import { computeWeightTrend } from "@/lib/weightSync";
 import { useFoodLog } from "@/store/foodLogStore";
+import { useRemindersStore } from "@/store/remindersStore";
 import {
   Badge,
   Card,
@@ -119,6 +120,7 @@ function HubRow({
 export function MoreHubScreen() {
   const st = useSt();
   const { state } = useFoodLog();
+  const { preferences: reminderPrefs } = useRemindersStore();
   const { pref } = useAppearance();
   const privacy = usePrivacyPrefs();
   const syncStatus = useSyncStatus();
@@ -174,6 +176,18 @@ export function MoreHubScreen() {
     state.entries.length === 1 ? "entry" : "entries"
   }`;
 
+  const remindersSubtitle = (() => {
+    if (!reminderPrefs.enabled) return "Off";
+    const activeCount = [
+      reminderPrefs.weeklyCheckIn.enabled,
+      reminderPrefs.mealNudge.enabled,
+      reminderPrefs.eveningCloseOut.enabled,
+      reminderPrefs.morningWeighIn.enabled,
+    ].filter(Boolean).length;
+    const quietLabel = `${formatHour(reminderPrefs.quietHours.startHour)}–${formatHour(reminderPrefs.quietHours.endHour)}`;
+    return `${activeCount} active · Quiet ${quietLabel}`;
+  })();
+
   const privacySubtitle = (() => {
     if (privacy.loading) return "Loading…";
     if (privacy.analyticsEnabled && privacy.errorReportingEnabled) return "Analytics on · Errors on";
@@ -221,6 +235,13 @@ export function MoreHubScreen() {
               title="Appearance & Display"
               subtitle={appearanceSubtitle}
               onPress={() => router.push("/settings/appearance")}
+            />
+            <View style={st.divider} />
+            <HubRow
+              icon="bell"
+              title="Reminders & Notifications"
+              subtitle={remindersSubtitle}
+              onPress={() => router.push("/settings/reminders")}
             />
             <View style={st.divider} />
             <HubRow

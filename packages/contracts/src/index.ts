@@ -15,3 +15,4 @@ export * from "./weeklyCheckIn";
 export * from "./nutritionLabelOcr";
 export * from "./share";
 export * from "./telemetry";
+export * from "./reminders";

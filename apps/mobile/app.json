@@ -45,6 +45,12 @@
         }
       ],
       "expo-sqlite",
+      [
+        "expo-notifications",
+        {
+          "enableRemoteNotifications": false
+        }
+      ],
       "expo-sharing",
       "expo-web-browser",
       "expo-apple-authentication",

@@ -57,6 +57,9 @@ function makeDeps(overrides: Partial<DeleteAccountDeps> = {}): {
     resetWeeklyCheckIn: async () => {
       events.push("resetWeeklyCheckIn");
     },
+    resetReminders: async () => {
+      events.push("resetReminders");
+    },
     clearDeleteAttempted: async () => {
       state.deleteAttempted = false;
       events.push("clearDeleteAttempted");
@@ -105,6 +108,7 @@ describe("executeDeleteAccount", () => {
       "resetFoodLog",
       "resetActivity",
       "resetWeeklyCheckIn",
+      "resetReminders",
       "clearDeleteAttempted",
       "clearPendingWipe",
     ]);
@@ -265,6 +269,7 @@ describe("executeDeleteAccount", () => {
       "resetFoodLog",
       "resetActivity",
       "resetWeeklyCheckIn",
+      "resetReminders",
       "clearDeleteAttempted",
       "clearPendingWipe",
     ]);
