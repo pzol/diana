@@ -1,5 +1,6 @@
 import {
   evaluateMacroComplianceStatus,
+  shiftDateKey,
   type ComplianceStatus,
   type DailyTargets,
   type DailyTrendPoint,
@@ -9,6 +10,35 @@ import {
 export type MacroKind = "protein" | "fat" | "carbs";
 export type MacroWindow = 7 | 30 | 90;
 export type ComplianceTone = "success" | "warning" | "danger" | "neutral";
+
+export type MacroWindowConfig = {
+  complianceEndDateKey: DateKey;
+  seriesEndDateKey: DateKey;
+  seriesWindowDays: number;
+  includesToday: boolean;
+};
+
+/**
+ * Resolves the compliance window (completed days ending yesterday, excluding today)
+ * and the chart series window (7d+today = 8 bars, 30d+today = 31 bars, 90d = 90 completed days).
+ */
+export function resolveMacroWindowConfig(todayKey: DateKey, windowDays: MacroWindow): MacroWindowConfig {
+  const complianceEndDateKey = shiftDateKey(todayKey, -1);
+  if (windowDays === 90) {
+    return {
+      complianceEndDateKey,
+      seriesEndDateKey: complianceEndDateKey,
+      seriesWindowDays: 90,
+      includesToday: false,
+    };
+  }
+  return {
+    complianceEndDateKey,
+    seriesEndDateKey: todayKey,
+    seriesWindowDays: windowDays + 1,
+    includesToday: true,
+  };
+}
 
 export type EnergySplit = {
   proteinKcal: number;
@@ -242,8 +272,8 @@ export function buildWeeklyMacroBuckets(
 }
 
 /**
- * Picks the most recent logged index so the inspector defaults to real data
- * rather than an unlogged today; falls back to the last index if nothing is logged.
+ * Picks the most recent compliance-counted logged index so the inspector defaults to
+ * completed data rather than an unlogged or in-progress day; falls back to the last index if empty.
  */
 export function defaultSelectedIndex(loggedMask: readonly boolean[]): number {
   for (let i = loggedMask.length - 1; i >= 0; i -= 1) {
