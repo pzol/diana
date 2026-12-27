@@ -62,7 +62,9 @@ FOOD & DATA
   2. **`/settings/weight` — Weight & Health Connect:** `HealthConnectCard` (Android Health Connect permissions/auto-sync, weight trend summary, and manual weigh-in entry).
   3. **`/settings/appearance` — Appearance & Display:** Theme selector (`System` / `Light` / `Dark`), `Show all 24 timeline hours`, and `Lock Screen Live Activity` (native only).
   4. **`/settings/food-database` — Polish Food Database:** Catalog count, last updated timestamp, `Update Food Database`, `Open Food Facts Poland (online)` toggle, and recents/custom food counts.
-  5. **`/settings/data` — Import, Export & Data:** `ImportExportCsvCard` (Export 7d/30d/All Time, Import CSV File, Paste CSV, and its sheets) + `Data` card (`Seed Sample PL Days`, `Clear All Logs`).
+  5. **`/settings/data` — Import, Export & Data:** `ImportExportCsvCard` (Export 7d/30d/All Time, Import CSV File, Paste CSV, and its sheets) + `Data` card (`Clear All Logs` only).
+- **Remove sample data seeding (`Seed Sample PL Days`):**
+  - Remove the `Seed Sample PL Days` button from the `Data` card and delete `foodLogActions.seedSampleDays()` from `foodLogStore.ts` and `seedSamplePolishDays()` from `foodLogEngine.ts` (replacing its usage in `foodLogEngine.test.ts` with a test-local helper).
 - **Direct deep-links from existing entry points:**
   - Dashboard Goal Plan card (`Edit` / `Plan`) pushes `/goal-plan`.
   - Dashboard `WeightTrendCard` ("Manage") and `DynamicTdeeCard` ("Sync weight") push `/settings/weight`.
