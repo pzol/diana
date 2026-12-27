@@ -2,6 +2,8 @@
 
 ## Build 53 — unpushed
 
+- Fixed **Active Users** counts on the internal `/diagnostics` dashboard to count distinct signed-in accounts separately from anonymous **installs** (shown as a sub-label on the 24h / 30d / 90d KPI cards), and fixed a mobile analytics cold-start race that could flush events before the persisted `install_id` finished loading.
+- Added **Mandarynka (bez skórki)** and **Pomelo (miąższ)** to the bundled Polish food staples catalog so fresh fruit searches find them directly instead of only matching flavored yogurts, juices, or beers.
 - Expanded **Usual-Hour Meal Nudge** auto-inference from 2 to up to **3** typical meal hours (e.g. breakfast, lunch, and dinner, `≥ 3h` apart and logged on at least 25% of days) so midday meals are no longer dropped.
 
 ## Build 52 — 2026-12-27
