@@ -60,3 +60,16 @@ export const AuthMeResponseSchema = z.object({
   user: AuthUserSchema.nullable(),
 });
 export type AuthMeResponse = z.infer<typeof AuthMeResponseSchema>;
+
+export const DeleteAccountResponseSchema = z.object({
+  ok: z.literal(true),
+  deletedOwnerId: z.string().min(1).max(128),
+  deleted: z.object({
+    syncRecords: z.number().int().nonnegative(),
+    syncDevices: z.number().int().nonnegative(),
+    authSessions: z.number().int().nonnegative(),
+    oauthTokens: z.number().int().nonnegative(),
+    sharedMeals: z.number().int().nonnegative(),
+  }),
+});
+export type DeleteAccountResponse = z.infer<typeof DeleteAccountResponseSchema>;

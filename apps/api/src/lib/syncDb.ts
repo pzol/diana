@@ -48,11 +48,28 @@ interface ExistingSyncRow {
   payloadJson: string | null;
 }
 
+export class DeletedOwnerError extends Error {
+  constructor(ownerId: string) {
+    super(`Account has been deleted for owner ${ownerId}`);
+    this.name = "DeletedOwnerError";
+  }
+}
+
+export function hashOwnerId(ownerId: string): string {
+  return crypto.createHash("sha256").update(ownerId, "utf8").digest("hex");
+}
+
 function syncRecordKey(entityType: string, recordId: string): string {
   return `${entityType}\0${recordId}`;
 }
 
+export const DELETED_OWNERS_SCHEMA_SQL = `CREATE TABLE IF NOT EXISTS deleted_owners (
+    owner_id_hash TEXT PRIMARY KEY,
+    deleted_at TEXT NOT NULL
+  )`;
+
 const SCHEMA_STATEMENTS = [
+  DELETED_OWNERS_SCHEMA_SQL,
   `CREATE TABLE IF NOT EXISTS sync_records (
     owner_id TEXT NOT NULL,
     entity_type TEXT NOT NULL,
@@ -280,8 +297,12 @@ export async function applySyncPush(client: Client, req: SyncPushRequest): Promi
 
   const tx = await client.transaction("write");
   try {
-    // All reads (sync_meta seq + chunked prefetch of existing rows) go in one batch: 1 round-trip.
+    // All reads (deleted_owners check + sync_meta seq + chunked prefetch of existing rows) go in one batch: 1 round-trip.
     const readStatements: InStatement[] = [
+      {
+        sql: "SELECT 1 FROM deleted_owners WHERE owner_id_hash = ? LIMIT 1",
+        args: [hashOwnerId(req.ownerId)],
+      },
       {
         sql: "SELECT value FROM sync_meta WHERE key = ?",
         args: [META_LAST_SERVER_SEQ_KEY],
@@ -315,7 +336,10 @@ export async function applySyncPush(client: Client, req: SyncPushRequest): Promi
       }
     }
 
-    const [seqResult, ...prefetchResults] = await tx.batch(readStatements);
+    const [deletedResult, seqResult, ...prefetchResults] = await tx.batch(readStatements);
+    if ((deletedResult?.rows.length ?? 0) > 0) {
+      throw new DeletedOwnerError(req.ownerId);
+    }
 
     const seqRow = seqResult?.rows[0];
     let serverSeq = seqRow ? Number.parseInt(String(seqRow.value), 10) : 0;

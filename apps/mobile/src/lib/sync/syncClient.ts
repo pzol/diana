@@ -112,6 +112,10 @@ export function clearAuthSessionFromSync(): void {
   getEngine().clearAuthToken();
 }
 
+export function resetSyncForAccountDeletion(): Promise<void> {
+  return getEngine().resetForAccountDeletion();
+}
+
 export function enqueueStateDiff(prev: FoodLogState, next: FoodLogState): void {
   const engine = getEngine();
   const records = diffFoodLogState(prev, next, engine.getOwnerId(), new Date().toISOString(), makeUuidV4);

@@ -18,6 +18,7 @@ import { createInitialFoodLogState, type FoodLogState } from "../../store/foodLo
 import { diffFoodLogState, hasSyncableUserData, snapshotAllSyncRecords } from "./syncDiff";
 import { applyServerSyncRecords } from "./syncPull";
 import {
+  BACKFILLED_KEY,
   LAST_SERVER_SEQ_KEY,
   MAX_BATCH_BYTES,
   OWNER_ID_KEY,
@@ -1522,5 +1523,208 @@ describe("SyncEngine self-push fast-forward and pull cooldown", () => {
     assert.equal(engine.getStatus().lastError, null);
     assert.equal(engine.getStatus().lastSyncAt, new Date(now).toISOString());
     assert.equal(engine["lastPullCompletedAt"], now);
+  });
+});
+
+describe("SyncEngine.resetForAccountDeletion", () => {
+  it("clears pending queue, rotates ownerId, resets cursors/backfill/authToken, aborts in-flight push, and does not re-sync old owner records", async (t) => {
+    const storage = createMemoryStorage();
+    const oldOwnerId = "owner-deleted-1";
+    const oldOwnerSeqKey = `${LAST_SERVER_SEQ_KEY}.${oldOwnerId}`;
+    storage.data.set(OWNER_ID_KEY, oldOwnerId);
+    storage.data.set(oldOwnerSeqKey, "42");
+    storage.data.set(LAST_SERVER_SEQ_KEY, "17");
+    storage.data.set(BACKFILLED_KEY, "1");
+
+    const seenPushes: { auth: string | null; body: SyncPushRequest }[] = [];
+    let pushStartedResolve!: () => void;
+    const pushStarted = new Promise<void>((resolve) => {
+      pushStartedResolve = resolve;
+    });
+    let inFlightAborted = false;
+    let firstPush = true;
+
+    const engine = new SyncEngine({
+      storage,
+      serverUrl: () => "http://sync.test",
+      platform: "ios",
+      randomUUID: makeCounterId("fresh-uuid"),
+      idleDebounceMs: 10_000,
+      maxWaitMs: 60_000,
+      fetchFn: async (_url, init) => {
+        const headers = new Headers(init?.headers);
+        const body = JSON.parse(String(init?.body)) as SyncPushRequest;
+        seenPushes.push({ auth: headers.get("authorization"), body });
+
+        if (firstPush) {
+          firstPush = false;
+          pushStartedResolve();
+          return await new Promise<Response>((_resolve, reject) => {
+            init?.signal?.addEventListener("abort", () => {
+              inFlightAborted = true;
+              reject(new DOMException("Aborted", "AbortError"));
+            });
+          });
+        }
+
+        return Response.json({
+          ok: true,
+          ackedMutationIds: body.records.map((r) => r.mutationId),
+          applied: body.records.length,
+          ignoredStale: 0,
+          serverSeq: 1,
+        });
+      },
+    });
+    t.after(() => engine.dispose());
+
+    await engine.init();
+    engine.setAuthToken("diana_sess_old_token");
+    assert.equal(engine.getOwnerId(), oldOwnerId);
+    assert.equal(engine.getLastServerSeq(), 42);
+
+    // Enqueue old-owner records and start an in-flight push.
+    engine.enqueue([
+      makeEnvelope({
+        ownerId: oldOwnerId,
+        entityType: "food_entry",
+        recordId: "old-entry-1",
+        mutationId: "mut-old-1",
+      }),
+    ]);
+    await engine.waitForStorage();
+    const inflightFlush = engine.flush();
+    await pushStarted;
+
+    // Reset for account deletion while push is in flight.
+    await engine.resetForAccountDeletion();
+    await inflightFlush;
+
+    assert.equal(inFlightAborted, true, "in-flight push should be aborted");
+    assert.equal(engine.getQueueSize(), 0, "queue should be cleared");
+    assert.notEqual(engine.getOwnerId(), oldOwnerId, "ownerId should rotate to a fresh UUID");
+    const newOwnerId = engine.getOwnerId();
+    assert.equal(storage.data.get(OWNER_ID_KEY), newOwnerId, "new ownerId should be persisted");
+    assert.equal(engine.getLastServerSeq(), 0, "lastServerSeq should reset to 0");
+    assert.equal(storage.data.has(oldOwnerSeqKey), false, "old per-owner seq key should be removed");
+    assert.equal(storage.data.has(LAST_SERVER_SEQ_KEY), false, "legacy seq key should be removed");
+    assert.equal(storage.data.has(BACKFILLED_KEY), false, "backfilled flag should be removed");
+    assert.equal(engine.getStatus().lastError, null);
+    assert.equal(engine.getStatus().lastStatus, null);
+    assert.equal(engine.getStatus().lastSyncAt, null);
+
+    // Flushing now should not send anything since the queue is empty.
+    await engine.flush();
+    assert.equal(seenPushes.length, 1, "no push should occur for old owner records after reset");
+
+    // Enqueuing a new record and flushing should use the new ownerId and NO old auth token.
+    engine.enqueue([
+      makeEnvelope({
+        ownerId: newOwnerId,
+        entityType: "food_entry",
+        recordId: "new-entry-1",
+        mutationId: "mut-new-1",
+      }),
+    ]);
+    await engine.flush();
+    assert.equal(seenPushes.length, 2);
+    assert.equal(seenPushes[1]?.auth, null, "old session auth token must be cleared");
+    assert.equal(seenPushes[1]?.body.ownerId, newOwnerId);
+    assert.deepEqual(
+      seenPushes[1]?.body.records.map((r) => r.recordId),
+      ["new-entry-1"],
+    );
+  });
+
+  it("rotates ownerId synchronously before any await so a concurrent pull cannot use the deleted ownerId", async (t) => {
+    const storage = createMemoryStorage();
+    const oldOwnerId = "owner-deleted-sync-check";
+    storage.data.set(OWNER_ID_KEY, oldOwnerId);
+
+    const pulledOwnerIds: string[] = [];
+    const engine = new SyncEngine({
+      storage,
+      serverUrl: () => "http://sync.test",
+      platform: "ios",
+      randomUUID: makeCounterId("rotated-uuid"),
+      fetchFn: async (url) => {
+        const parsed = new URL(String(url));
+        pulledOwnerIds.push(parsed.searchParams.get("ownerId") ?? "");
+        return Response.json({
+          ownerId: parsed.searchParams.get("ownerId") ?? "",
+          serverSeq: 0,
+          hasMore: false,
+          records: [],
+        });
+      },
+    });
+    t.after(() => engine.dispose());
+
+    await engine.init();
+    assert.equal(engine.getOwnerId(), oldOwnerId);
+
+    const resetPromise = engine.resetForAccountDeletion();
+    // Immediately after calling resetForAccountDeletion (before awaiting), ownerId must already be rotated.
+    const rotatedOwnerId = engine.getOwnerId();
+    assert.notEqual(rotatedOwnerId, oldOwnerId);
+
+    // A concurrent pull started in this window must use the new ownerId, never the deleted one.
+    const pullPromise = engine.pullIfNewer(() => 0, { force: true });
+    await Promise.all([resetPromise, pullPromise]);
+
+    assert.equal(pulledOwnerIds.length, 1);
+    assert.equal(pulledOwnerIds[0], rotatedOwnerId);
+  });
+
+  it("propagates storage failures during resetForAccountDeletion so pending-wipe recovery stays armed", async (t) => {
+    const base = createMemoryStorage();
+    let failOwnerWrite = false;
+    let failQueueRemove = false;
+    const storage: KeyValueStorage & { data: Map<string, string> } = {
+      ...base,
+      async setItem(key, value) {
+        if (failOwnerWrite && key === OWNER_ID_KEY) {
+          throw new Error("Simulated OWNER_ID write failure");
+        }
+        await base.setItem(key, value);
+      },
+      async removeItem(key) {
+        if (failQueueRemove && key.startsWith("diana.sync.q.")) {
+          throw new Error("Simulated queue remove failure");
+        }
+        await base.removeItem(key);
+      },
+    };
+    base.data.set(OWNER_ID_KEY, "owner-fail-wipe");
+
+    const engine = new SyncEngine({
+      storage,
+      serverUrl: () => "http://sync.test",
+      platform: "ios",
+      randomUUID: makeCounterId("rotated-fail"),
+      fetchFn: async () => Response.json({ ok: true }),
+    });
+    t.after(() => engine.dispose());
+
+    await engine.init();
+    engine.enqueue([
+      makeEnvelope({
+        ownerId: "owner-fail-wipe",
+        entityType: "food_entry",
+        recordId: "entry-1",
+        mutationId: "mut-1",
+      }),
+    ]);
+
+    failQueueRemove = true;
+    await assert.rejects(() => engine.resetForAccountDeletion(), /queue remove failure/);
+    failQueueRemove = false;
+
+    failOwnerWrite = true;
+    await assert.rejects(() => engine.resetForAccountDeletion(), /OWNER_ID write failure/);
+    failOwnerWrite = false;
+
+    await engine.resetForAccountDeletion();
+    assert.equal(base.data.get(OWNER_ID_KEY), engine.getOwnerId());
   });
 });

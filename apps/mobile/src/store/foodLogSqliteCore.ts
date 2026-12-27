@@ -29,6 +29,7 @@ export type LoadedFoodLogResult = LoadedStateResult<FoodLogState>;
 export type FoodLogPersistenceDriver = {
   loadState: () => Promise<LoadedFoodLogResult>;
   persistState: (nextState: FoodLogState) => Promise<void>;
+  wipeState: () => Promise<void>;
 };
 
 type EntryRow = {
@@ -468,8 +469,23 @@ export function createSqliteFoodLogPersistence(
     lastPersistedState = nextState;
   }
 
+  async function wipeState(): Promise<void> {
+    await ensureSchema();
+    await adapter.withTransaction(async () => {
+      await adapter.run("DELETE FROM entries");
+      await adapter.run("DELETE FROM kv_meta");
+      await adapter.run(UPSERT_META_SQL, [MIGRATED_KEY, "1"]);
+    });
+    await legacy.removeLegacyRaw();
+    loadCompleted = true;
+    pendingLegacyCleanup = false;
+    legacyOverflowSkipped = false;
+    lastPersistedState = null;
+  }
+
   return {
     loadState,
     persistState,
+    wipeState,
   };
 }

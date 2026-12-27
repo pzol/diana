@@ -24,6 +24,7 @@ import {
 } from "@/lib/sync/syncClient";
 import { applyPulledSyncRecords, getFoodLogStateSnapshot } from "@/store/foodLogStore";
 import { Badge, Button, Card, Heading, Text, themedStyles, radius, space, useScheme, type BadgeTone } from "@/ui";
+import { DeleteAccountSheet } from "./DeleteAccountSheet";
 
 WebBrowser.maybeCompleteAuthSession();
 
@@ -55,6 +56,14 @@ const useSt = themedStyles((c) => ({
   },
   accountIdentity: {
     gap: 2,
+  },
+  accountActions: {
+    flexDirection: "row",
+    gap: space.sm,
+  },
+  accountDivider: {
+    height: 1,
+    backgroundColor: c.border,
   },
   signInButtons: {
     gap: space.sm,
@@ -353,6 +362,7 @@ export function SyncStatusCard() {
   const [busyAction, setBusyAction] = useState<"sync" | "restore" | "backfill" | "signout" | null>(null);
   const [authNotice, setAuthNotice] = useState<string | null>(null);
   const [authError, setAuthError] = useState<string | null>(null);
+  const [deleteSheetOpen, setDeleteSheetOpen] = useState(false);
   const mountedRef = useRef(true);
 
   useEffect(() => {
@@ -463,6 +473,12 @@ export function SyncStatusCard() {
     setAuthError(message || null);
   };
 
+  const handleAccountDeleted = () => {
+    setDeleteSheetOpen(false);
+    setAuthError(null);
+    setAuthNotice("Your account and all synced data have been permanently deleted.");
+  };
+
   const isBusy = busyAction !== null || status.flushing || status.pulling;
 
   const signedInBadgeLabel = auth.user
@@ -529,14 +545,29 @@ export function SyncStatusCard() {
                   onError={handleAuthError}
                 />
               ) : null}
-              <Button
-                title="Sign out"
-                variant="outline"
-                size="sm"
-                loading={busyAction === "signout"}
-                disabled={busyAction !== null}
-                onPress={() => void handleSignOut()}
-              />
+              <View style={st.accountActions}>
+                <Button
+                  title="Sign out"
+                  variant="outline"
+                  size="sm"
+                  loading={busyAction === "signout"}
+                  disabled={busyAction !== null}
+                  style={{ flex: 1 }}
+                  onPress={() => void handleSignOut()}
+                />
+                <Button
+                  title="Delete Account"
+                  icon="trash"
+                  variant="danger"
+                  size="sm"
+                  disabled={busyAction !== null}
+                  style={{ flex: 1 }}
+                  onPress={() => {
+                    setAuthError(null);
+                    setDeleteSheetOpen(true);
+                  }}
+                />
+              </View>
             </View>
           </>
         ) : (
@@ -570,6 +601,10 @@ export function SyncStatusCard() {
                 </>
               )}
             </View>
+            <View style={st.accountDivider} />
+            <Text variant="caption" color="textSubtle">
+              Sign in to delete a cloud account, or use Clear All Logs in Data below to clear local food log entries.
+            </Text>
           </>
         )}
 
@@ -673,6 +708,13 @@ export function SyncStatusCard() {
           onPress={() => void handleFullBackfill()}
         />
       </View>
+
+      <DeleteAccountSheet
+        visible={deleteSheetOpen}
+        user={auth.user}
+        onClose={() => setDeleteSheetOpen(false)}
+        onDeleted={handleAccountDeleted}
+      />
     </Card>
   );
 }

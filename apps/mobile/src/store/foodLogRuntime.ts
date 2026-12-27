@@ -6,6 +6,7 @@ export type FoodLogRuntimeDeps<S, R> = {
   parsePersistedState: (rawJson: unknown) => S | null;
   loadState?: () => Promise<LoadedStateResult<S>>;
   persistState?: (nextState: S) => Promise<void>;
+  wipeState?: () => Promise<void>;
   createInitialState: () => S;
   applyServerSyncRecords: (
     state: S,
@@ -35,6 +36,8 @@ type PendingPreHydrationMutation<S, R> =
 export function createFoodLogRuntime<S, R>(deps: FoodLogRuntimeDeps<S, R>) {
   let hydratePromise: Promise<void> | null = null;
   let hydrated = false;
+  let resetGeneration = 0;
+  let resetting = false;
   let pendingPreHydrationMutations: PendingPreHydrationMutation<S, R>[] = [];
   let persistChain: Promise<void> = Promise.resolve();
 
@@ -101,10 +104,12 @@ export function createFoodLogRuntime<S, R>(deps: FoodLogRuntimeDeps<S, R>) {
 
   function hydrate(): Promise<void> {
     if (hydratePromise) return hydratePromise;
+    const gen = resetGeneration;
     hydratePromise = (async () => {
       try {
         if (deps.loadState) {
           const loaded = await deps.loadState();
+          if (gen !== resetGeneration) return;
           if (loaded.status === "ok") {
             const replayed = replayPendingPreHydrationMutations(loaded.state);
             hydrated = true;
@@ -134,6 +139,7 @@ export function createFoodLogRuntime<S, R>(deps: FoodLogRuntimeDeps<S, R>) {
           return;
         }
         const raw = await deps.readRaw();
+        if (gen !== resetGeneration) return;
         if (raw) {
           let parsedJson: unknown;
           try {
@@ -172,6 +178,7 @@ export function createFoodLogRuntime<S, R>(deps: FoodLogRuntimeDeps<S, R>) {
           deps.enqueueStateDiff(diff.prev, diff.next);
         }
       } catch {
+        if (gen !== resetGeneration) return;
         finalizeFallbackHydration();
       }
     })();
@@ -179,6 +186,7 @@ export function createFoodLogRuntime<S, R>(deps: FoodLogRuntimeDeps<S, R>) {
   }
 
   function commit(updater: (prev: S) => S, replayUpdater: (prev: S) => S = updater): void {
+    if (resetting) return;
     const prevState = deps.getState();
     const nextState = updater(prevState);
     if (nextState === prevState) return;
@@ -202,6 +210,7 @@ export function createFoodLogRuntime<S, R>(deps: FoodLogRuntimeDeps<S, R>) {
   }
 
   function applyPulledSyncRecords(records: readonly R[], pendingKeys: ReadonlySet<string>): number {
+    if (resetting) return 0;
     if (!hydrated) {
       pendingPreHydrationMutations.push({
         kind: "syncPull",
@@ -224,10 +233,37 @@ export function createFoodLogRuntime<S, R>(deps: FoodLogRuntimeDeps<S, R>) {
     return appliedCount;
   }
 
+  async function resetStateWithoutSync(): Promise<void> {
+    resetGeneration += 1;
+    resetting = true;
+    pendingPreHydrationMutations = [];
+    const initial = deps.createInitialState();
+    const wipeOp = persistChain.then(async () => {
+      if (deps.wipeState) {
+        await deps.wipeState();
+      } else {
+        await deps.writeRaw(JSON.stringify(initial));
+      }
+    });
+    persistChain = wipeOp.catch(() => {
+      // Keep persistChain resolved for future writes; wipeOp propagates to caller.
+    });
+    try {
+      await wipeOp;
+      hydrated = true;
+      hydratePromise = Promise.resolve();
+      deps.setState(initial, { loading: false });
+      deps.syncWidget(initial);
+    } finally {
+      resetting = false;
+    }
+  }
+
   return {
     hydrate,
     commit,
     applyPulledSyncRecords,
+    resetStateWithoutSync,
     waitForPersist: () => persistChain,
   };
 }

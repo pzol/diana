@@ -3,7 +3,7 @@ import { authorizeSyncRequest } from "@/lib/authDb";
 import { jsonWithCors, optionsCors } from "@/lib/cors";
 import { withOtelRoute } from "@/lib/otel";
 import { checkRateLimit, rateLimitedResponse } from "@/lib/rateLimit";
-import { applySyncPush, getDefaultSyncDb } from "@/lib/syncDb";
+import { applySyncPush, DeletedOwnerError, getDefaultSyncDb } from "@/lib/syncDb";
 
 export function OPTIONS(request?: Request) {
   return optionsCors(request);
@@ -83,7 +83,10 @@ export async function POST(request: Request) {
         "sync.server_seq": validated.serverSeq,
       });
       return jsonWithCors(validated, 200, request);
-    } catch {
+    } catch (error) {
+      if (error instanceof DeletedOwnerError) {
+        return jsonWithCors({ ok: false, error: "Account has been deleted" }, 401, request);
+      }
       return jsonWithCors({ ok: false, error: "Sync database temporarily unavailable" }, 503, request);
     }
   });

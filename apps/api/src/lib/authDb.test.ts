@@ -7,10 +7,12 @@ import {
   authorizeSyncRequest,
   bindGoogleAccountAndCreateSession,
   bindProviderAccountAndCreateSession,
+  deleteAccountByOwnerId,
   ensureAuthSchema,
   getAuthSessionByToken,
   hashSessionToken,
   isOwnerBound,
+  isOwnerDeleted,
   revokeAuthSession,
   SESSION_LAST_USED_THROTTLE_MS,
   SESSION_TOKEN_PREFIX,
@@ -28,7 +30,16 @@ import {
   verifyGoogleIdToken,
 } from "./googleAuth";
 import { resetRateLimiterForTests } from "./rateLimit";
-import { closeSyncDbForTests, createSyncDbClient } from "./syncDb";
+import {
+  applySyncPush,
+  closeSyncDbForTests,
+  createSyncDbClient,
+  DeletedOwnerError,
+  ensureSyncSchema,
+  hashOwnerId,
+} from "./syncDb";
+import { ensureMcpOAuthSchema } from "./mcpOAuth";
+import { createSharedMeal, ensureShareSchema, getSharedMeal } from "./shareDb";
 import { OPTIONS as appleOptions, POST as applePost } from "@/app/api/auth/apple/route";
 import { OPTIONS as googleOptions, POST as googlePost } from "@/app/api/auth/google/route";
 import { GET as meGet, OPTIONS as meOptions } from "@/app/api/auth/me/route";
@@ -827,6 +838,395 @@ describe("authDb", () => {
       }),
     );
     expect(pullAfterLogout.status).toBe(401);
+  });
+
+  describe("deleteAccountByOwnerId", () => {
+    it("succeeds on a minimal database where optional tables do not exist yet", async () => {
+      const alice = await bindGoogleAccountAndCreateSession(
+        client,
+        { sub: "sub-alice", email: "alice@example.com" },
+        { currentOwnerId: "owner-alice" },
+      );
+
+      const result = await deleteAccountByOwnerId(client, "owner-alice");
+
+      expect(result).toEqual({
+        ok: true,
+        deletedOwnerId: "owner-alice",
+        deleted: {
+          syncRecords: 0,
+          syncDevices: 0,
+          authSessions: 1,
+          oauthTokens: 0,
+          sharedMeals: 0,
+        },
+      });
+      expect(await getAuthSessionByToken(client, alice.sessionToken)).toBeNull();
+      expect(await isOwnerBound(client, "owner-alice")).toBe(false);
+    });
+
+    it("atomically deletes all target owner rows across every table while leaving other owners untouched", async () => {
+      await ensureSyncSchema(client);
+      await ensureMcpOAuthSchema(client);
+      await ensureShareSchema(client);
+
+      const nowIso = "2026-12-27T10:00:00.000Z";
+      const futureIso = "2027-12-27T10:00:00.000Z";
+
+      // Create two sessions for Alice (phone + tablet) and one session for Bob
+      const alice1 = await bindGoogleAccountAndCreateSession(
+        client,
+        { sub: "sub-alice", email: "alice@example.com" },
+        { currentOwnerId: "owner-alice", deviceId: "alice-phone" },
+      );
+      const alice2 = await bindGoogleAccountAndCreateSession(
+        client,
+        { sub: "sub-alice", email: "alice@example.com" },
+        { deviceId: "alice-tablet" },
+      );
+      const bob = await bindGoogleAccountAndCreateSession(
+        client,
+        { sub: "sub-bob", email: "bob@example.com" },
+        { currentOwnerId: "owner-bob", deviceId: "bob-phone" },
+      );
+
+      // Insert Apple owner_identities rows for both owners
+      await client.batch(
+        [
+          {
+            sql: `INSERT INTO owner_identities (provider, provider_sub, owner_id, created_at, updated_at)
+                  VALUES (?, ?, ?, ?, ?)`,
+            args: ["apple", "apple-alice", "owner-alice", nowIso, nowIso],
+          },
+          {
+            sql: `INSERT INTO owner_identities (provider, provider_sub, owner_id, created_at, updated_at)
+                  VALUES (?, ?, ?, ?, ?)`,
+            args: ["apple", "apple-bob", "owner-bob", nowIso, nowIso],
+          },
+        ],
+        "write",
+      );
+
+      // Push sync records & devices for both Alice (2 records across 2 devices) and Bob (1 record, 1 device)
+      await applySyncPush(client, {
+        ...makePushBody("owner-alice", "food-a1"),
+        deviceId: "alice-phone",
+      });
+      await applySyncPush(client, {
+        ...makePushBody("owner-alice", "food-a2"),
+        deviceId: "alice-tablet",
+      });
+      await applySyncPush(client, {
+        ...makePushBody("owner-bob", "food-b1"),
+        deviceId: "bob-phone",
+      });
+
+      // Seed OAuth auth codes, access tokens, and refresh tokens for Alice (3 total) and Bob (3 total)
+      await client.batch(
+        [
+          {
+            sql: `INSERT INTO oauth_auth_codes (code_hash, client_id, redirect_uri, code_challenge, owner_id, google_sub, scope, expires_at, created_at)
+                  VALUES (?, 'c1', 'http://localhost/cb', 'ch', ?, ?, 'diana:mcp', ?, ?)`,
+            args: ["code-alice", "owner-alice", "sub-alice", futureIso, nowIso],
+          },
+          {
+            sql: `INSERT INTO oauth_access_tokens (token_hash, client_id, owner_id, google_sub, scope, expires_at, created_at, last_used_at)
+                  VALUES (?, 'c1', ?, ?, 'diana:mcp', ?, ?, ?)`,
+            args: ["at-alice", "owner-alice", "sub-alice", futureIso, nowIso, nowIso],
+          },
+          {
+            sql: `INSERT INTO oauth_refresh_tokens (token_hash, client_id, owner_id, google_sub, scope, expires_at, created_at)
+                  VALUES (?, 'c1', ?, ?, 'diana:mcp', ?, ?)`,
+            args: ["rt-alice", "owner-alice", "sub-alice", futureIso, nowIso],
+          },
+          {
+            sql: `INSERT INTO oauth_auth_codes (code_hash, client_id, redirect_uri, code_challenge, owner_id, google_sub, scope, expires_at, created_at)
+                  VALUES (?, 'c1', 'http://localhost/cb', 'ch', ?, ?, 'diana:mcp', ?, ?)`,
+            args: ["code-bob", "owner-bob", "sub-bob", futureIso, nowIso],
+          },
+          {
+            sql: `INSERT INTO oauth_access_tokens (token_hash, client_id, owner_id, google_sub, scope, expires_at, created_at, last_used_at)
+                  VALUES (?, 'c1', ?, ?, 'diana:mcp', ?, ?, ?)`,
+            args: ["at-bob", "owner-bob", "sub-bob", futureIso, nowIso, nowIso],
+          },
+          {
+            sql: `INSERT INTO oauth_refresh_tokens (token_hash, client_id, owner_id, google_sub, scope, expires_at, created_at)
+                  VALUES (?, 'c1', ?, ?, 'diana:mcp', ?, ?)`,
+            args: ["rt-bob", "owner-bob", "sub-bob", futureIso, nowIso],
+          },
+        ],
+        "write",
+      );
+
+      // Seed shared meals for Alice (2) and Bob (1)
+      const sampleMeal = {
+        title: "Owsianka",
+        typicalHour: 8,
+        items: [
+          {
+            foodId: "food-oats",
+            name: "Oats",
+            source: "polish-staples" as const,
+            servingId: "g-100",
+            servingLabel: "100 g",
+            servingGrams: 100,
+            amount: 0.8,
+            totalGrams: 80,
+            kcal: 300,
+            protein: 10,
+            carbs: 50,
+            fat: 6,
+          },
+        ],
+      };
+      const aliceShare1 = await createSharedMeal(client, sampleMeal, { createdByOwnerId: "owner-alice" });
+      const aliceShare2 = await createSharedMeal(client, sampleMeal, { createdByOwnerId: "owner-alice" });
+      const bobShare = await createSharedMeal(client, sampleMeal, { createdByOwnerId: "owner-bob" });
+
+      // Delete Alice's account
+      const result = await deleteAccountByOwnerId(client, "owner-alice");
+
+      expect(result).toEqual({
+        ok: true,
+        deletedOwnerId: "owner-alice",
+        deleted: {
+          syncRecords: 2,
+          syncDevices: 2,
+          authSessions: 2,
+          oauthTokens: 3,
+          sharedMeals: 2,
+        },
+      });
+
+      // Alice's sessions, account binding, identities, and shares are gone
+      expect(await getAuthSessionByToken(client, alice1.sessionToken)).toBeNull();
+      expect(await getAuthSessionByToken(client, alice2.sessionToken)).toBeNull();
+      expect(await isOwnerBound(client, "owner-alice")).toBe(false);
+      expect(await getSharedMeal(client, aliceShare1.shareId)).toBeNull();
+      expect(await getSharedMeal(client, aliceShare2.shareId)).toBeNull();
+
+      const remainingAliceIdentities = await client.execute({
+        sql: `SELECT * FROM owner_identities WHERE owner_id = ?`,
+        args: ["owner-alice"],
+      });
+      expect(remainingAliceIdentities.rows).toHaveLength(0);
+
+      // Bob's account, session, identities, sync records, devices, OAuth tokens, and shares are untouched
+      expect(await getAuthSessionByToken(client, bob.sessionToken)).toEqual(bob.user);
+      expect(await isOwnerBound(client, "owner-bob")).toBe(true);
+      expect(await getSharedMeal(client, bobShare.shareId)).not.toBeNull();
+
+      const bobIdentities = await client.execute({
+        sql: `SELECT * FROM owner_identities WHERE owner_id = ?`,
+        args: ["owner-bob"],
+      });
+      expect(bobIdentities.rows).toHaveLength(2);
+
+      const bobSyncRecords = await client.execute({
+        sql: `SELECT * FROM sync_records WHERE owner_id = ?`,
+        args: ["owner-bob"],
+      });
+      expect(bobSyncRecords.rows).toHaveLength(1);
+
+      const bobDevices = await client.execute({
+        sql: `SELECT * FROM sync_devices WHERE owner_id = ?`,
+        args: ["owner-bob"],
+      });
+      expect(bobDevices.rows).toHaveLength(1);
+
+      const bobAccessTokens = await client.execute({
+        sql: `SELECT * FROM oauth_access_tokens WHERE owner_id = ?`,
+        args: ["owner-bob"],
+      });
+      expect(bobAccessTokens.rows).toHaveLength(1);
+    });
+
+    it("records a hashed deleted_owners tombstone, rejects anonymous sync with 401, and refuses re-adoption", async () => {
+      const alice = await bindGoogleAccountAndCreateSession(
+        client,
+        { sub: "sub-alice", email: "alice@example.com" },
+        { currentOwnerId: "owner-alice" },
+      );
+
+      expect(await isOwnerDeleted(client, "owner-alice")).toBe(false);
+
+      await deleteAccountByOwnerId(client, "owner-alice");
+
+      expect(await isOwnerDeleted(client, "owner-alice")).toBe(true);
+      expect(await getAuthSessionByToken(client, alice.sessionToken)).toBeNull();
+
+      // Raw ownerId is not stored in deleted_owners, only its SHA-256 hash
+      const tombstoneRows = await client.execute("SELECT owner_id_hash FROM deleted_owners");
+      expect(tombstoneRows.rows).toHaveLength(1);
+      expect(String(tombstoneRows.rows[0]?.owner_id_hash)).toBe(hashOwnerId("owner-alice"));
+      expect(String(tombstoneRows.rows[0]?.owner_id_hash)).not.toBe("owner-alice");
+
+      // authorizeSyncRequest rejects anonymous access to deleted owner even when DIANA_REQUIRE_AUTH is unset
+      const anonAuth = await authorizeSyncRequest(
+        client,
+        new Request("http://localhost:8000/api/sync/pull?ownerId=owner-alice"),
+        "owner-alice",
+      );
+      expect(anonAuth).toEqual({
+        ok: false,
+        status: 401,
+        error: "Account has been deleted",
+      });
+
+      // bindGoogleAccountAndCreateSession refuses to re-adopt the deleted currentOwnerId
+      const reSignIn = await bindGoogleAccountAndCreateSession(
+        client,
+        { sub: "sub-alice", email: "alice@example.com" },
+        { currentOwnerId: "owner-alice" },
+      );
+      expect(reSignIn.adoptedExistingOwner).toBe(false);
+      expect(reSignIn.user.ownerId).not.toBe("owner-alice");
+      expect(reSignIn.user.ownerId).toMatch(/^[a-f0-9-]{36}$/);
+    });
+
+    it("deletes Apple-bound and Apple+Google linked accounts across owner_identities, owner_accounts, and auth_sessions and tombstones the owner", async () => {
+      const nowIso = "2026-12-27T10:00:00.000Z";
+
+      // 1. Apple-only bound account
+      const appleOnly = await bindProviderAccountAndCreateSession(
+        client,
+        { provider: "apple", sub: "apple-solo-sub", email: "solo@privaterelay.appleid.com", name: "Solo Apple" },
+        { currentOwnerId: "owner-apple-solo", deviceId: "iphone-solo" },
+      );
+      const appleOnlyDel = await deleteAccountByOwnerId(client, "owner-apple-solo");
+      expect(appleOnlyDel.deleted.authSessions).toBe(1);
+      expect(await getAuthSessionByToken(client, appleOnly.sessionToken)).toBeNull();
+      expect(await isOwnerBound(client, "owner-apple-solo")).toBe(false);
+      expect(await isOwnerDeleted(client, "owner-apple-solo")).toBe(true);
+
+      // 2. Apple + Google linked account (with a legacy owner_accounts row too)
+      const appleLinked = await bindProviderAccountAndCreateSession(
+        client,
+        { provider: "apple", sub: "apple-linked-sub", email: "linked@privaterelay.appleid.com" },
+        { currentOwnerId: "owner-linked", deviceId: "iphone-1" },
+      );
+      const googleLinked = await bindProviderAccountAndCreateSession(
+        client,
+        { provider: "google", sub: "google-linked-sub", email: "linked@example.com", name: "Linked User" },
+        { authenticatedOwnerId: "owner-linked", deviceId: "android-1" },
+      );
+      await client.execute({
+        sql: `INSERT INTO owner_accounts (google_sub, owner_id, email, name, picture, created_at, updated_at)
+              VALUES (?, ?, ?, ?, ?, ?, ?)`,
+        args: ["google-linked-sub", "owner-linked", "linked@example.com", "Linked User", null, nowIso, nowIso],
+      });
+
+      const linkedDel = await deleteAccountByOwnerId(client, "owner-linked");
+      expect(linkedDel.ok).toBe(true);
+      expect(linkedDel.deleted.authSessions).toBe(2);
+
+      expect(await getAuthSessionByToken(client, appleLinked.sessionToken)).toBeNull();
+      expect(await getAuthSessionByToken(client, googleLinked.sessionToken)).toBeNull();
+      expect(await isOwnerBound(client, "owner-linked")).toBe(false);
+      expect(await isOwnerDeleted(client, "owner-linked")).toBe(true);
+
+      const remainingIdentities = await client.execute({
+        sql: `SELECT * FROM owner_identities WHERE owner_id = ?`,
+        args: ["owner-linked"],
+      });
+      expect(remainingIdentities.rows).toHaveLength(0);
+
+      const remainingAccounts = await client.execute({
+        sql: `SELECT * FROM owner_accounts WHERE owner_id = ?`,
+        args: ["owner-linked"],
+      });
+      expect(remainingAccounts.rows).toHaveLength(0);
+
+      const remainingSessions = await client.execute({
+        sql: `SELECT * FROM auth_sessions WHERE owner_id = ?`,
+        args: ["owner-linked"],
+      });
+      expect(remainingSessions.rows).toHaveLength(0);
+    });
+
+    it("refuses to re-adopt a deleted ownerId when signing in with Apple", async () => {
+      await bindProviderAccountAndCreateSession(
+        client,
+        { provider: "apple", sub: "apple-sub-del", email: "del@privaterelay.appleid.com" },
+        { currentOwnerId: "owner-apple-deleted" },
+      );
+      await deleteAccountByOwnerId(client, "owner-apple-deleted");
+
+      const reSignIn = await bindProviderAccountAndCreateSession(
+        client,
+        { provider: "apple", sub: "apple-sub-del", email: "del@privaterelay.appleid.com" },
+        { currentOwnerId: "owner-apple-deleted" },
+      );
+
+      expect(reSignIn.adoptedExistingOwner).toBe(false);
+      expect(reSignIn.user.ownerId).not.toBe("owner-apple-deleted");
+      expect(reSignIn.user.ownerId).toMatch(/^[a-f0-9-]{36}$/);
+    });
+
+    it("throws DeletedOwnerError and creates no identity or session when authenticatedOwnerId is deleted", async () => {
+      await bindGoogleAccountAndCreateSession(
+        client,
+        { sub: "google-sub-tomb", email: "tomb@example.com" },
+        { currentOwnerId: "owner-tombstoned" },
+      );
+      await deleteAccountByOwnerId(client, "owner-tombstoned");
+
+      await expect(
+        bindProviderAccountAndCreateSession(
+          client,
+          { provider: "apple", sub: "apple-sub-new", email: "new@privaterelay.appleid.com" },
+          { authenticatedOwnerId: "owner-tombstoned" },
+        ),
+      ).rejects.toThrow(DeletedOwnerError);
+
+      const identities = await client.execute({
+        sql: `SELECT * FROM owner_identities WHERE provider = 'apple' AND provider_sub = ?`,
+        args: ["apple-sub-new"],
+      });
+      expect(identities.rows).toHaveLength(0);
+
+      const sessions = await client.execute({
+        sql: `SELECT * FROM auth_sessions WHERE owner_id = ?`,
+        args: ["owner-tombstoned"],
+      });
+      expect(sessions.rows).toHaveLength(0);
+    });
+
+    it("rolls back all deletes and the tombstone if a statement inside the transaction fails", async () => {
+      await ensureSyncSchema(client);
+
+      const alice = await bindGoogleAccountAndCreateSession(
+        client,
+        { sub: "sub-alice", email: "alice@example.com" },
+        { currentOwnerId: "owner-alice", deviceId: "alice-phone" },
+      );
+      await applySyncPush(client, {
+        ...makePushBody("owner-alice", "food-a1"),
+        deviceId: "alice-phone",
+      });
+
+      // Trigger aborts when deleting from sync_records (after owner_accounts and auth_sessions deletes)
+      await client.execute(`
+        CREATE TRIGGER fail_sync_records_delete
+        BEFORE DELETE ON sync_records
+        BEGIN
+          SELECT RAISE(ABORT, 'simulated delete failure');
+        END
+      `);
+
+      await expect(deleteAccountByOwnerId(client, "owner-alice")).rejects.toThrow(/simulated delete failure/);
+
+      // Nothing was partially deleted and no tombstone was committed
+      expect(await isOwnerBound(client, "owner-alice")).toBe(true);
+      expect(await isOwnerDeleted(client, "owner-alice")).toBe(false);
+      expect(await getAuthSessionByToken(client, alice.sessionToken)).toEqual(alice.user);
+
+      const remainingSync = await client.execute({
+        sql: `SELECT * FROM sync_records WHERE owner_id = ?`,
+        args: ["owner-alice"],
+      });
+      expect(remainingSync.rows).toHaveLength(1);
+    });
   });
 
   it("migrates legacy owner_accounts and auth_sessions without provider column idempotently", async () => {

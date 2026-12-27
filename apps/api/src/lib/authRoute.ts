@@ -11,7 +11,7 @@ import { PayloadTooLargeError, readBoundedText } from "./bodyLimit";
 import { jsonWithCors } from "./cors";
 import { withOtelRoute } from "./otel";
 import { checkRateLimit, rateLimitedResponse } from "./rateLimit";
-import { getDefaultSyncDb } from "./syncDb";
+import { DeletedOwnerError, getDefaultSyncDb } from "./syncDb";
 
 const AUTH_MAX_BODY_BYTES = 32 * 1024;
 
@@ -111,6 +111,9 @@ export async function handleAuthExchangePost<TPayload extends BaseAuthExchangePa
     } catch (error) {
       if (error instanceof AuthConflictError) {
         return jsonWithCors({ ok: false, error: error.message }, 409, request);
+      }
+      if (error instanceof DeletedOwnerError) {
+        return jsonWithCors({ ok: false, error: "Account has been deleted" }, 401, request);
       }
       return jsonWithCors({ ok: false, error: "Auth database temporarily unavailable" }, 503, request);
     }

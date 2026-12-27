@@ -245,6 +245,7 @@ const runtime = createFoodLogRuntime<FoodLogState, SyncServerRecord>({
     ? {
         loadState: nativePersistence.loadState,
         persistState: nativePersistence.persistState,
+        wipeState: nativePersistence.wipeState,
       }
     : {}),
   readRaw: () => AsyncStorage.getItem(STORAGE_KEY),
@@ -280,6 +281,29 @@ export function applyPulledSyncRecords(records: readonly SyncServerRecord[], pen
 
 export function hydrateFoodLog(): Promise<void> {
   return runtime.hydrate();
+}
+
+export async function resetLocalFoodLogForAccountDeletion(): Promise<void> {
+  liveActivityEpoch += 1;
+  const epoch = liveActivityEpoch;
+  resetWidgetPayloadCache("liveActivity");
+  resetWidgetPayloadCache("widget");
+
+  const today = toDateKey(new Date());
+  snapshot = { ...snapshot, todayDate: today, selectedDate: today };
+
+  await runtime.resetStateWithoutSync();
+
+  liveActivityChain = liveActivityChain
+    .then(async () => {
+      if (epoch !== liveActivityEpoch) return;
+      resetWidgetPayloadCache("liveActivity");
+      await endLiveActivity();
+    })
+    .catch(() => {
+      // Non-fatal Live Activity end error.
+    });
+  await liveActivityChain;
 }
 
 export function getSelectedDateSnapshot(): DateKey {

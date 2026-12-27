@@ -5,6 +5,7 @@ import {
   AuthExchangeResponseSchema,
   type AppleAuthExchangeRequest,
   type AuthUser,
+  type DeleteAccountResponse,
   type GoogleAuthExchangeRequest,
 } from "@diana/contracts";
 import {
@@ -16,9 +17,10 @@ import {
   getSyncPlatform,
   initMobileSync,
   pullSyncIfNewer,
+  resetSyncForAccountDeletion,
   triggerSyncNow,
 } from "@/lib/sync/syncClient";
-import { applyPulledSyncRecords } from "@/store/foodLogStore";
+import { applyPulledSyncRecords, resetLocalFoodLogForAccountDeletion } from "@/store/foodLogStore";
 import {
   buildAppleExchangeRequest,
   buildAuthExchangeHeaders,
@@ -29,10 +31,13 @@ import {
   type AppleIdentityTokenInput,
   type StoredAuthSession,
 } from "./authHelpers";
+import { executeDeleteAccount, runAccountDeletionWipe, type AccountDeletionWipeDeps } from "./deleteAccountCore";
 
 export { formatAppleFullName, getAuthDisplayLabel };
 
 export const AUTH_SESSION_STORAGE_KEY = "diana.auth.session.v1";
+export const PENDING_ACCOUNT_WIPE_KEY = "diana.auth.pendingWipe.v1";
+export const DELETE_ATTEMPTED_KEY = "diana.auth.deleteAttempted.v1";
 
 export type AuthSessionState = {
   loading: boolean;
@@ -85,10 +90,46 @@ export function getGoogleAuthClientIds(): GoogleAuthClientIds {
   };
 }
 
+function makeAccountDeletionWipeDeps(): AccountDeletionWipeDeps {
+  return {
+    markPendingWipe: () => AsyncStorage.setItem(PENDING_ACCOUNT_WIPE_KEY, "1"),
+    clearAuthSession: async () => {
+      await AsyncStorage.removeItem(AUTH_SESSION_STORAGE_KEY);
+      setAuthState({
+        loading: false,
+        user: null,
+        sessionToken: null,
+        expiresAt: null,
+      });
+    },
+    resetSync: () => resetSyncForAccountDeletion(),
+    resetFoodLog: () => resetLocalFoodLogForAccountDeletion(),
+    clearDeleteAttempted: () => AsyncStorage.removeItem(DELETE_ATTEMPTED_KEY),
+    clearPendingWipe: () => AsyncStorage.removeItem(PENDING_ACCOUNT_WIPE_KEY),
+  };
+}
+
+export async function completePendingAccountWipeIfNeeded(): Promise<boolean> {
+  const pending = await AsyncStorage.getItem(PENDING_ACCOUNT_WIPE_KEY);
+  if (pending !== "1") return false;
+  await runAccountDeletionWipe(makeAccountDeletionWipeDeps());
+  return true;
+}
+
+export async function eraseLocalDeviceDataAfterAccountDeletion(): Promise<void> {
+  await runAccountDeletionWipe(makeAccountDeletionWipeDeps());
+}
+
 export function hydrateAuthSession(): Promise<void> {
   if (hydratePromise) return hydratePromise;
   hydratePromise = (async () => {
     try {
+      const wiped = await completePendingAccountWipeIfNeeded();
+      if (wiped) {
+        setAuthState({ loading: false, user: null, sessionToken: null, expiresAt: null });
+        return;
+      }
+
       const raw = await AsyncStorage.getItem(AUTH_SESSION_STORAGE_KEY);
       if (!raw) {
         setAuthState({ loading: false, user: null, sessionToken: null, expiresAt: null });
@@ -127,8 +168,8 @@ async function exchangeProviderToken(
   });
 
   if (!res.ok) {
-    const bodyText = await res.text().catch(() => "");
-    throw new Error(formatAuthExchangeError(res.status, bodyText));
+    const rawError = await res.text().catch(() => "");
+    throw new Error(formatAuthExchangeError(res.status, rawError));
   }
 
   let json: unknown;
@@ -150,6 +191,7 @@ async function exchangeProviderToken(
   };
 
   await AsyncStorage.setItem(AUTH_SESSION_STORAGE_KEY, JSON.stringify(session));
+  await AsyncStorage.removeItem(DELETE_ATTEMPTED_KEY).catch(() => {});
   setAuthState({
     loading: false,
     user: session.user,
@@ -165,6 +207,7 @@ async function exchangeProviderToken(
 }
 
 export async function exchangeGoogleIdToken(idToken: string): Promise<AuthUser> {
+  await completePendingAccountWipeIfNeeded();
   await initMobileSync();
 
   const body: GoogleAuthExchangeRequest = {
@@ -178,6 +221,7 @@ export async function exchangeGoogleIdToken(idToken: string): Promise<AuthUser> 
 }
 
 export async function exchangeAppleIdentityToken(input: AppleIdentityTokenInput): Promise<AuthUser> {
+  await completePendingAccountWipeIfNeeded();
   await initMobileSync();
 
   const body = buildAppleExchangeRequest(input, {
@@ -193,7 +237,10 @@ export async function signOutAccount(): Promise<void> {
   const token = authState.sessionToken;
 
   // Clear local session state immediately so sign-out never blocks on network availability.
-  await AsyncStorage.removeItem(AUTH_SESSION_STORAGE_KEY).catch(() => {});
+  await Promise.all([
+    AsyncStorage.removeItem(AUTH_SESSION_STORAGE_KEY).catch(() => {}),
+    AsyncStorage.removeItem(DELETE_ATTEMPTED_KEY).catch(() => {}),
+  ]);
   setAuthState({
     loading: false,
     user: null,
@@ -213,6 +260,16 @@ export async function signOutAccount(): Promise<void> {
       .catch(() => {})
       .finally(() => clearTimeout(timer));
   }
+}
+
+export async function deleteAccount(): Promise<DeleteAccountResponse> {
+  return executeDeleteAccount({
+    sessionToken: authState.sessionToken,
+    apiUrl: getSyncApiUrl(),
+    wasDeleteAttempted: async () => (await AsyncStorage.getItem(DELETE_ATTEMPTED_KEY).catch(() => null)) === "1",
+    markDeleteAttempted: () => AsyncStorage.setItem(DELETE_ATTEMPTED_KEY, "1"),
+    ...makeAccountDeletionWipeDeps(),
+  });
 }
 
 export function getAuthSessionSnapshot(): AuthSessionState {

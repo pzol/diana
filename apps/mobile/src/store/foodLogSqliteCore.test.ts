@@ -455,4 +455,79 @@ describe("foodLogSqliteCore", () => {
     assert.equal(migratedAfter?.value, "1");
     db.close();
   });
+
+  it("wipeState clears both tables, sets migrated flag, removes legacy key, bypasses load guard, and allows subsequent persists", async () => {
+    const db = new DatabaseSync(":memory:");
+    const { adapter } = createNodeSqliteAdapter(db);
+    const food = POLISH_FOOD_STAPLES[0]!;
+    const legacyState = logFoodItem(createInitialFoodLogState(), {
+      food,
+      date: "2026-12-25",
+      hour: 8,
+      id: "e-legacy-wipe",
+    }).state;
+    const legacy = makeLegacyBridge(JSON.stringify(legacyState));
+
+    // Seed SQLite with an entry and metadata first.
+    const seededStore = createSqliteFoodLogPersistence(adapter, makeLegacyBridge(null).bridge);
+    await seededStore.loadState();
+    await seededStore.persistState(legacyState);
+
+    // Fresh store where loadState has NOT been called (simulating corrupt/failed/unloaded guard).
+    const freshStore = createSqliteFoodLogPersistence(adapter, legacy.bridge);
+    await freshStore.wipeState();
+
+    // Legacy AsyncStorage key must be removed.
+    assert.equal(legacy.getRaw(), null);
+
+    // SQLite entries and meta_v1 must be empty, while migrated_from_async_v1 is set to "1".
+    const remainingEntries = await adapter.getAll<{ id: string }>("SELECT id FROM entries");
+    assert.equal(remainingEntries.length, 0);
+    const metaRow = await adapter.getFirst<{ value: string }>("SELECT value FROM kv_meta WHERE key = ?", ["meta_v1"]);
+    assert.equal(metaRow, null);
+    const migratedRow = await adapter.getFirst<{ value: string }>("SELECT value FROM kv_meta WHERE key = ?", [
+      "migrated_from_async_v1",
+    ]);
+    assert.equal(migratedRow?.value, "1");
+
+    // Subsequent persistState must succeed without throwing the loadCompleted guard.
+    const newState = logFoodItem(createInitialFoodLogState(), {
+      food,
+      date: "2026-12-27",
+      hour: 9,
+      id: "e-after-wipe",
+    }).state;
+    await freshStore.persistState(newState);
+
+    const reloaded = await createSqliteFoodLogPersistence(adapter, legacy.bridge).loadState();
+    assert.equal(reloaded.status, "ok");
+    assert.deepEqual(
+      reloaded.state.entries.map((e) => e.id),
+      ["e-after-wipe"],
+    );
+    db.close();
+  });
+
+  it("wipeState propagates SQLite and legacy removal errors instead of swallowing them", async () => {
+    const db = new DatabaseSync(":memory:");
+    const { adapter } = createNodeSqliteAdapter(db);
+    const failingSqlite: SqliteAdapter = {
+      ...adapter,
+      async withTransaction() {
+        throw new Error("Simulated SQLite wipe error");
+      },
+    };
+    const store1 = createSqliteFoodLogPersistence(failingSqlite, makeLegacyBridge("legacy-data").bridge);
+    await assert.rejects(() => store1.wipeState(), /SQLite wipe error/);
+
+    const failingLegacy: LegacyAsyncStorageBridge = {
+      ...makeLegacyBridge("legacy-data").bridge,
+      async removeLegacyRaw() {
+        throw new Error("Simulated AsyncStorage remove error");
+      },
+    };
+    const store2 = createSqliteFoodLogPersistence(adapter, failingLegacy);
+    await assert.rejects(() => store2.wipeState(), /AsyncStorage remove error/);
+    db.close();
+  });
 });
