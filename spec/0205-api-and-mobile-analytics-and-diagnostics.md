@@ -1,7 +1,8 @@
 ---
 id: 0205-api-and-mobile-analytics-and-diagnostics
 title: Xenia-style mobile analytics & diagnostics stored on the local server API with Settings opt-out
-status: built
+status: release
+build: 45
 created: 2026-12-27
 updated: 2026-12-27
 owner: pzol

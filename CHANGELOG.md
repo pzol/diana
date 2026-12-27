@@ -1,6 +1,6 @@
 # Changelog
 
-## Build 45 — unpushed
+## Build 45 — 2026-12-27
 
 - Added privacy-safe mobile usage analytics and crash/diagnostics reporting stored on your local Diana server (`POST /api/analytics/events`, `POST /api/diagnostics/telemetry`), an internal-only server usage dashboard (`GET /diagnostics` with 24h/30d/90d active users, most-used and unused features, recent errors, and slow spans), and independent **Usage Analytics** and **Error & Crash Reporting** opt-out toggles under **More & Settings → Privacy & Diagnostics**.
 - Added daily step-count hints (`<5k`, `5–8k`, `8–12k`, `12k+` steps/day) to the **Activity Level** selector on **Goal Plan & Macros**.
