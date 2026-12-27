@@ -8,6 +8,7 @@ import { bindGoogleAccountAndCreateSession, deleteAccountByOwnerId } from "./aut
 import {
   deductAiCredit,
   ensureAiCreditsSchema,
+  getAiCreditsDailyUsage,
   getInitialFreeCredits,
   getOrCreateAiCredits,
   grantAiCredits,
@@ -302,5 +303,97 @@ describe("aiCreditsDb", () => {
         fs.rmSync(`${dbPath}${suffix}`, { force: true });
       }
     }
+  });
+
+  it("getAiCreditsDailyUsage returns 7 zero-filled days oldest-to-today for empty history", async () => {
+    const now = new Date("2026-12-27T12:00:00.000Z");
+    const usage = await getAiCreditsDailyUsage(client, "owner-empty-usage", { now });
+
+    expect(usage).toEqual([
+      { date: "2026-12-21", creditsUsed: 0 },
+      { date: "2026-12-22", creditsUsed: 0 },
+      { date: "2026-12-23", creditsUsed: 0 },
+      { date: "2026-12-24", creditsUsed: 0 },
+      { date: "2026-12-25", creditsUsed: 0 },
+      { date: "2026-12-26", creditsUsed: 0 },
+      { date: "2026-12-27", creditsUsed: 0 },
+    ]);
+  });
+
+  it("getAiCreditsDailyUsage nets deductions and refunds (flooring at 0), excludes grants, and isolates owners", async () => {
+    const now = new Date("2026-12-27T15:00:00.000Z");
+
+    // Initial grant + purchased pack on Dec 26 should not count as usage
+    await getOrCreateAiCredits(client, "owner-usage", new Date("2026-12-21T08:00:00.000Z"));
+    await grantAiCredits(client, "owner-usage", 50, "purchase_pack", {
+      refId: "pack-1",
+      revenueUsd: 2.5,
+      now: new Date("2026-12-26T09:00:00.000Z"),
+    });
+
+    // Activity before the 7-day window (Dec 20) should be excluded
+    await deductAiCredit(client, "owner-usage", "food_photo_snap", "old-snap", new Date("2026-12-20T23:59:59.000Z"));
+
+    // Dec 26: 3 deductions + 1 refund => net 2
+    await deductAiCredit(client, "owner-usage", "food_photo_snap", "s1", new Date("2026-12-26T10:00:00.000Z"));
+    await deductAiCredit(client, "owner-usage", "food_photo_snap", "s2", new Date("2026-12-26T12:00:00.000Z"));
+    await deductAiCredit(client, "owner-usage", "food_photo_snap", "s3", new Date("2026-12-26T14:00:00.000Z"));
+    await refundAiCredit(client, "owner-usage", "refund_upstream_error", "r1", new Date("2026-12-26T14:01:00.000Z"));
+
+    // Dec 25: 1 deduction + 2 refunds => floored at 0
+    await deductAiCredit(client, "owner-usage", "food_photo_snap", "s4", new Date("2026-12-25T10:00:00.000Z"));
+    await refundAiCredit(client, "owner-usage", "refund_upstream_error", "r2", new Date("2026-12-25T10:01:00.000Z"));
+    await refundAiCredit(client, "owner-usage", "refund_manual", "r3", new Date("2026-12-25T10:02:00.000Z"));
+
+    // Dec 27: 1 deduction
+    await deductAiCredit(client, "owner-usage", "food_photo_snap", "s5", new Date("2026-12-27T11:00:00.000Z"));
+
+    // Another owner's deductions must not leak into owner-usage
+    await deductAiCredit(client, "owner-other", "food_photo_snap", "other-s1", new Date("2026-12-27T11:00:00.000Z"));
+    await deductAiCredit(client, "owner-other", "food_photo_snap", "other-s2", new Date("2026-12-27T12:00:00.000Z"));
+
+    const usage = await getAiCreditsDailyUsage(client, "owner-usage", { now });
+    expect(usage).toEqual([
+      { date: "2026-12-21", creditsUsed: 0 },
+      { date: "2026-12-22", creditsUsed: 0 },
+      { date: "2026-12-23", creditsUsed: 0 },
+      { date: "2026-12-24", creditsUsed: 0 },
+      { date: "2026-12-25", creditsUsed: 0 },
+      { date: "2026-12-26", creditsUsed: 2 },
+      { date: "2026-12-27", creditsUsed: 1 },
+    ]);
+  });
+
+  it("getAiCreditsDailyUsage shifts day boundaries accurately using tzOffsetMinutes", async () => {
+    const now = new Date("2026-12-27T23:30:00.000Z");
+
+    // 2026-12-26T23:30:00Z is Dec 26 in UTC, Dec 27 in UTC+1 (+60), and Dec 26 in UTC-5 (-300)
+    await deductAiCredit(client, "owner-tz", "food_photo_snap", "tz-1", new Date("2026-12-26T23:30:00.000Z"));
+    // 2026-12-27T01:00:00Z is Dec 27 in UTC, Dec 27 in UTC+1 (+60), and Dec 26 in UTC-5 (-300)
+    await deductAiCredit(client, "owner-tz", "food_photo_snap", "tz-2", new Date("2026-12-27T01:00:00.000Z"));
+
+    // UTC+1: now is 2026-12-28T00:30 local -> window is Dec 22..Dec 28, both snaps fall on Dec 27
+    const usageUtcPlus1 = await getAiCreditsDailyUsage(client, "owner-tz", { now, tzOffsetMinutes: 60 });
+    expect(usageUtcPlus1).toEqual([
+      { date: "2026-12-22", creditsUsed: 0 },
+      { date: "2026-12-23", creditsUsed: 0 },
+      { date: "2026-12-24", creditsUsed: 0 },
+      { date: "2026-12-25", creditsUsed: 0 },
+      { date: "2026-12-26", creditsUsed: 0 },
+      { date: "2026-12-27", creditsUsed: 2 },
+      { date: "2026-12-28", creditsUsed: 0 },
+    ]);
+
+    // UTC-5: now is 2026-12-27T18:30 local -> window is Dec 21..Dec 27, both snaps fall on Dec 26
+    const usageUtcMinus5 = await getAiCreditsDailyUsage(client, "owner-tz", { now, tzOffsetMinutes: -300 });
+    expect(usageUtcMinus5).toEqual([
+      { date: "2026-12-21", creditsUsed: 0 },
+      { date: "2026-12-22", creditsUsed: 0 },
+      { date: "2026-12-23", creditsUsed: 0 },
+      { date: "2026-12-24", creditsUsed: 0 },
+      { date: "2026-12-25", creditsUsed: 0 },
+      { date: "2026-12-26", creditsUsed: 2 },
+      { date: "2026-12-27", creditsUsed: 0 },
+    ]);
   });
 });

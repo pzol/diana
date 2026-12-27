@@ -1,5 +1,9 @@
 # Changelog
 
+## Build 54 — unpushed
+
+- Added an **AI Credits** item under **Account & Sync** in **More & Settings** with a dedicated subscreen showing your remaining credit balance, last-7-days daily usage breakdown, and a coming-soon **Buy Credits** placeholder.
+
 ## Build 53 — 2026-12-27
 
 - Added a persistent **Curated Diana Food SQL Overlay** (`curated_foods` table in libSQL/Turso, `GET /api/foods/curated` with `ETag`/`304`, and `npm run db:curated-foods` CLI) synced and cached on-device so Diana-curated foods and barcode fixes rank ahead of bundled staples and Open Food Facts without requiring a new app build.

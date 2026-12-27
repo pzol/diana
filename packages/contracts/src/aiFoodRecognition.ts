@@ -1,6 +1,13 @@
 import { z } from "zod";
 import { roundKcal, roundMacro, roundSalt } from "./nutrition";
-import { type Macros, MacrosSchema } from "./schemas";
+import { DateKeySchema, type Macros, MacrosSchema } from "./schemas";
+
+export const AI_CREDITS_MAX_TZ_OFFSET_MINUTES = 840;
+
+export function clampTzOffsetMinutes(raw: number): number {
+  if (!Number.isFinite(raw)) return 0;
+  return Math.min(AI_CREDITS_MAX_TZ_OFFSET_MINUTES, Math.max(-AI_CREDITS_MAX_TZ_OFFSET_MINUTES, Math.trunc(raw)));
+}
 
 export const AI_PHOTO_MAX_BODY_BYTES = 4 * 1024 * 1024;
 export const AI_PHOTO_MAX_BASE64_LENGTH = 4_000_000;
@@ -97,12 +104,19 @@ export const AiFoodPhotoResponseSchema = z.object({
 });
 export type AiFoodPhotoResponse = z.infer<typeof AiFoodPhotoResponseSchema>;
 
+export const AiCreditsDailyUsagePointSchema = z.object({
+  date: DateKeySchema,
+  creditsUsed: z.number().int().min(0),
+});
+export type AiCreditsDailyUsagePoint = z.infer<typeof AiCreditsDailyUsagePointSchema>;
+
 export const AiCreditsBalanceResponseSchema = z.object({
   ok: z.literal(true),
   balance: z.number().int().min(0),
   totalGranted: z.number().int().min(0),
   totalSpent: z.number().int().min(0),
   initialFreeGrant: z.number().int().min(0),
+  dailyUsageLast7d: z.array(AiCreditsDailyUsagePointSchema).length(7).optional(),
 });
 export type AiCreditsBalanceResponse = z.infer<typeof AiCreditsBalanceResponseSchema>;
 

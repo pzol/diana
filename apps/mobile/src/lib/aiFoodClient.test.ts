@@ -1,6 +1,16 @@
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
-import { AiFoodClientError, fetchAiCredits, recognizeFoodPhoto, recognizeNutritionLabel } from "./aiFoodClient";
+import {
+  AiFoodClientError,
+  fetchAiCredits,
+  fetchAndCacheAiCredits,
+  getCachedAiCredits,
+  recognizeFoodPhoto,
+  recognizeNutritionLabel,
+  setCachedAiCredits,
+  subscribeAiCreditsCache,
+  updateCachedAiCreditsBalance,
+} from "./aiFoodClient";
 
 const BASE_URL = "https://api.example.test";
 const TOKEN = "diana-session-token-123456";
@@ -34,15 +44,160 @@ describe("aiFoodClient", () => {
       const res = await fetchAiCredits({
         sessionToken: TOKEN,
         baseUrl: `${BASE_URL}/`,
+        tzOffsetMinutes: 60,
         fetchImpl: fakeFetch,
       });
 
-      assert.equal(seenUrl, `${BASE_URL}/api/ai/credits`);
+      assert.equal(seenUrl, `${BASE_URL}/api/ai/credits?tzOffsetMinutes=60`);
       assert.equal(seenAuth, `Bearer ${TOKEN}`);
       assert.equal(res.balance, 97);
       assert.equal(res.totalGranted, 100);
       assert.equal(res.totalSpent, 3);
       assert.equal(res.initialFreeGrant, 100);
+    });
+
+    it("defaults tzOffsetMinutes from device timezone, clamps out-of-range values, and parses dailyUsageLast7d", async () => {
+      const seenUrls: string[] = [];
+      const dailyUsageLast7d = [
+        { date: "2026-12-21", creditsUsed: 2 },
+        { date: "2026-12-22", creditsUsed: 0 },
+        { date: "2026-12-23", creditsUsed: 3 },
+        { date: "2026-12-24", creditsUsed: 1 },
+        { date: "2026-12-25", creditsUsed: 0 },
+        { date: "2026-12-26", creditsUsed: 2 },
+        { date: "2026-12-27", creditsUsed: 1 },
+      ];
+      const fakeFetch: typeof fetch = async (input) => {
+        seenUrls.push(String(input));
+        return jsonResponse({
+          ok: true,
+          balance: 91,
+          totalGranted: 100,
+          totalSpent: 9,
+          initialFreeGrant: 100,
+          dailyUsageLast7d,
+        });
+      };
+
+      const defaultRes = await fetchAiCredits({
+        sessionToken: TOKEN,
+        baseUrl: BASE_URL,
+        fetchImpl: fakeFetch,
+      });
+      const expectedDefaultOffset = -new Date().getTimezoneOffset();
+      const expectedNormalizedOffset = Object.is(expectedDefaultOffset, -0) ? 0 : expectedDefaultOffset;
+      assert.equal(seenUrls[0], `${BASE_URL}/api/ai/credits?tzOffsetMinutes=${expectedNormalizedOffset}`);
+      assert.deepEqual(defaultRes.dailyUsageLast7d, dailyUsageLast7d);
+
+      await fetchAiCredits({
+        sessionToken: TOKEN,
+        baseUrl: BASE_URL,
+        tzOffsetMinutes: 2000,
+        fetchImpl: fakeFetch,
+      });
+      assert.equal(seenUrls[1], `${BASE_URL}/api/ai/credits?tzOffsetMinutes=840`);
+
+      await fetchAiCredits({
+        sessionToken: TOKEN,
+        baseUrl: BASE_URL,
+        tzOffsetMinutes: -2000,
+        fetchImpl: fakeFetch,
+      });
+      assert.equal(seenUrls[2], `${BASE_URL}/api/ai/credits?tzOffsetMinutes=-840`);
+    });
+
+    it("stores, updates, and notifies subscribers via shared AI credits cache without inventing totals", () => {
+      const ownerId = "owner-cache-test-1";
+      assert.equal(getCachedAiCredits(ownerId), null);
+
+      let notifications = 0;
+      const unsubscribe = subscribeAiCreditsCache(() => {
+        notifications += 1;
+      });
+
+      try {
+        updateCachedAiCreditsBalance(ownerId, 88);
+        assert.equal(notifications, 1);
+        const minimal = getCachedAiCredits(ownerId);
+        assert.ok(minimal);
+        assert.equal(minimal.balance, 88);
+        assert.equal(minimal.snapshot, null);
+        assert.equal(minimal.fetchedAtMs, null);
+
+        setCachedAiCredits(ownerId, {
+          ok: true,
+          balance: 85,
+          totalGranted: 100,
+          totalSpent: 15,
+          initialFreeGrant: 100,
+          dailyUsageLast7d: [
+            { date: "2026-12-21", creditsUsed: 0 },
+            { date: "2026-12-22", creditsUsed: 0 },
+            { date: "2026-12-23", creditsUsed: 0 },
+            { date: "2026-12-24", creditsUsed: 0 },
+            { date: "2026-12-25", creditsUsed: 0 },
+            { date: "2026-12-26", creditsUsed: 1 },
+            { date: "2026-12-27", creditsUsed: 2 },
+          ],
+        });
+        assert.equal(notifications, 2);
+        const full = getCachedAiCredits(ownerId);
+        assert.equal(full?.balance, 85);
+        assert.equal(full?.snapshot?.totalSpent, 15);
+        assert.equal(full?.snapshot?.dailyUsageLast7d?.length, 7);
+
+        // Changing balance invalidates stale snapshot so totals/usage are not shown in contradiction.
+        updateCachedAiCreditsBalance(ownerId, 84);
+        assert.equal(notifications, 3);
+        const updated = getCachedAiCredits(ownerId);
+        assert.equal(updated?.balance, 84);
+        assert.equal(updated?.snapshot, null);
+        assert.equal(updated?.fetchedAtMs, null);
+      } finally {
+        unsubscribe();
+      }
+
+      updateCachedAiCreditsBalance(ownerId, 83);
+      assert.equal(notifications, 3);
+    });
+
+    it("deduplicates in-flight fetches and respects freshness in fetchAndCacheAiCredits", async () => {
+      const ownerId = "owner-dedupe-test-1";
+      let calls = 0;
+      const fakeFetch: typeof fetch = async () => {
+        calls += 1;
+        await new Promise((resolve) => setTimeout(resolve, 10));
+        return jsonResponse({
+          ok: true,
+          balance: 90,
+          totalGranted: 100,
+          totalSpent: 10,
+          initialFreeGrant: 100,
+        });
+      };
+
+      const [a, b] = await Promise.all([
+        fetchAndCacheAiCredits({ ownerId, sessionToken: TOKEN, baseUrl: BASE_URL, fetchImpl: fakeFetch }),
+        fetchAndCacheAiCredits({ ownerId, sessionToken: TOKEN, baseUrl: BASE_URL, fetchImpl: fakeFetch }),
+      ]);
+      assert.equal(calls, 1);
+      assert.equal(a.balance, 90);
+      assert.equal(b.balance, 90);
+
+      // Fresh cache hit skips network call.
+      const c = await fetchAndCacheAiCredits({ ownerId, sessionToken: TOKEN, baseUrl: BASE_URL, fetchImpl: fakeFetch });
+      assert.equal(calls, 1);
+      assert.equal(c.balance, 90);
+
+      // Force bypasses freshness window.
+      await fetchAndCacheAiCredits({
+        ownerId,
+        sessionToken: TOKEN,
+        baseUrl: BASE_URL,
+        force: true,
+        fetchImpl: fakeFetch,
+      });
+      assert.equal(calls, 2);
     });
 
     it("maps 401 to AUTH_REQUIRED", async () => {

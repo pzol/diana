@@ -9,6 +9,7 @@ import {
   AI_PHOTO_MAX_BODY_BYTES,
   AI_PHOTO_MAX_NOTE_LENGTH,
   AiCreditsBalanceResponseSchema,
+  AiCreditsDailyUsagePointSchema,
   AiFoodPhotoRequestSchema,
   AiFoodPhotoResponseSchema,
   AiNutritionLabelPer100gSchema,
@@ -232,6 +233,61 @@ describe("AI food photo recognition contracts", () => {
         initialFreeGrant: 100,
       }).success,
       true,
+    );
+
+    const validDailyUsage = [
+      { date: "2026-12-21", creditsUsed: 2 },
+      { date: "2026-12-22", creditsUsed: 0 },
+      { date: "2026-12-23", creditsUsed: 3 },
+      { date: "2026-12-24", creditsUsed: 1 },
+      { date: "2026-12-25", creditsUsed: 0 },
+      { date: "2026-12-26", creditsUsed: 2 },
+      { date: "2026-12-27", creditsUsed: 1 },
+    ];
+    assert.equal(
+      AiCreditsBalanceResponseSchema.safeParse({
+        ok: true,
+        balance: 91,
+        totalGranted: 100,
+        totalSpent: 9,
+        initialFreeGrant: 100,
+        dailyUsageLast7d: validDailyUsage,
+      }).success,
+      true,
+    );
+
+    // Rejects wrong array length (6 or 8 instead of 7)
+    assert.equal(
+      AiCreditsBalanceResponseSchema.safeParse({
+        ok: true,
+        balance: 91,
+        totalGranted: 100,
+        totalSpent: 9,
+        initialFreeGrant: 100,
+        dailyUsageLast7d: validDailyUsage.slice(0, 6),
+      }).success,
+      false,
+    );
+    assert.equal(
+      AiCreditsBalanceResponseSchema.safeParse({
+        ok: true,
+        balance: 91,
+        totalGranted: 100,
+        totalSpent: 9,
+        initialFreeGrant: 100,
+        dailyUsageLast7d: [...validDailyUsage, { date: "2026-12-28", creditsUsed: 0 }],
+      }).success,
+      false,
+    );
+
+    // Rejects negative or non-integer creditsUsed and bad date formats
+    assert.equal(AiCreditsDailyUsagePointSchema.safeParse({ date: "2026-12-27", creditsUsed: -1 }).success, false);
+    assert.equal(AiCreditsDailyUsagePointSchema.safeParse({ date: "2026-12-27", creditsUsed: 1.5 }).success, false);
+    assert.equal(AiCreditsDailyUsagePointSchema.safeParse({ date: "2026/12/27", creditsUsed: 1 }).success, false);
+    assert.equal(AiCreditsDailyUsagePointSchema.safeParse({ date: "26-12-27", creditsUsed: 1 }).success, false);
+    assert.equal(
+      AiCreditsDailyUsagePointSchema.safeParse({ date: "2026-12-27T00:00:00Z", creditsUsed: 1 }).success,
+      false,
     );
 
     const aiUsage = {

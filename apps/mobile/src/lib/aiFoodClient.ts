@@ -2,6 +2,7 @@ import {
   AiCreditsBalanceResponseSchema,
   AiFoodPhotoResponseSchema,
   AiNutritionLabelResponseSchema,
+  clampTzOffsetMinutes,
   type AiCreditsBalanceResponse,
   type AiFoodPhotoResponse,
   type AiNutritionLabelResponse,
@@ -11,6 +12,107 @@ import { startBridgedApiSpan } from "../features/telemetry/apiSpanBridge";
 
 const DEFAULT_CREDITS_TIMEOUT_MS = 12_000;
 const DEFAULT_RECOGNIZE_TIMEOUT_MS = 45_000;
+const DEFAULT_CREDITS_MAX_AGE_MS = 30_000;
+
+export interface CachedAiCreditsState {
+  balance: number;
+  snapshot: AiCreditsBalanceResponse | null;
+  fetchedAtMs: number | null;
+}
+
+const aiCreditsCacheByOwner = new Map<string, CachedAiCreditsState>();
+const inFlightAiCreditsByKey = new Map<string, Promise<AiCreditsBalanceResponse>>();
+const aiCreditsCacheListeners = new Set<() => void>();
+
+function notifyAiCreditsCacheListeners(): void {
+  for (const listener of aiCreditsCacheListeners) {
+    listener();
+  }
+}
+
+export function getCachedAiCredits(ownerId: string): CachedAiCreditsState | null {
+  return aiCreditsCacheByOwner.get(ownerId) ?? null;
+}
+
+export function setCachedAiCredits(ownerId: string, credits: AiCreditsBalanceResponse): void {
+  aiCreditsCacheByOwner.set(ownerId, {
+    balance: credits.balance,
+    snapshot: credits,
+    fetchedAtMs: Date.now(),
+  });
+  notifyAiCreditsCacheListeners();
+}
+
+export function updateCachedAiCreditsBalance(ownerId: string, balance: number): void {
+  const safeBalance = Number.isFinite(balance) && balance >= 0 ? Math.floor(balance) : 0;
+  const existing = aiCreditsCacheByOwner.get(ownerId);
+  if (existing && existing.balance === safeBalance) {
+    return;
+  }
+  aiCreditsCacheByOwner.set(ownerId, {
+    balance: safeBalance,
+    snapshot: null,
+    fetchedAtMs: null,
+  });
+  notifyAiCreditsCacheListeners();
+}
+
+export function subscribeAiCreditsCache(listener: () => void): () => void {
+  aiCreditsCacheListeners.add(listener);
+  return () => {
+    aiCreditsCacheListeners.delete(listener);
+  };
+}
+
+export type FetchAndCacheAiCreditsOptions = {
+  ownerId: string;
+  sessionToken: string;
+  baseUrl: string;
+  force?: boolean;
+  maxAgeMs?: number;
+  tzOffsetMinutes?: number;
+  fetchImpl?: typeof fetch;
+  timeoutMs?: number;
+};
+
+export async function fetchAndCacheAiCredits(
+  options: FetchAndCacheAiCreditsOptions,
+): Promise<AiCreditsBalanceResponse> {
+  const cached = aiCreditsCacheByOwner.get(options.ownerId);
+  const maxAgeMs = options.maxAgeMs ?? DEFAULT_CREDITS_MAX_AGE_MS;
+  if (!options.force && cached?.snapshot && cached.fetchedAtMs !== null && Date.now() - cached.fetchedAtMs < maxAgeMs) {
+    return cached.snapshot;
+  }
+
+  const key = `${options.ownerId}:${options.sessionToken.trim()}`;
+  const existingInFlight = inFlightAiCreditsByKey.get(key);
+  if (existingInFlight) {
+    return existingInFlight;
+  }
+
+  const promise = fetchAiCredits({
+    sessionToken: options.sessionToken,
+    baseUrl: options.baseUrl,
+    ...(options.tzOffsetMinutes !== undefined ? { tzOffsetMinutes: options.tzOffsetMinutes } : {}),
+    ...(options.fetchImpl ? { fetchImpl: options.fetchImpl } : {}),
+    ...(options.timeoutMs !== undefined ? { timeoutMs: options.timeoutMs } : {}),
+  }).then((res) => {
+    setCachedAiCredits(options.ownerId, res);
+    return res;
+  });
+
+  inFlightAiCreditsByKey.set(key, promise);
+  void promise.finally(() => {
+    if (inFlightAiCreditsByKey.get(key) === promise) {
+      inFlightAiCreditsByKey.delete(key);
+    }
+  });
+  return promise;
+}
+
+function resolveTzOffsetMinutes(raw?: number): number {
+  return clampTzOffsetMinutes(raw ?? -new Date().getTimezoneOffset());
+}
 
 export type AiFoodClientErrorCode =
   | "AUTH_REQUIRED"
@@ -40,6 +142,7 @@ export class AiFoodClientError extends Error {
 export type FetchAiCreditsOptions = {
   sessionToken: string;
   baseUrl: string;
+  tzOffsetMinutes?: number;
   fetchImpl?: typeof fetch;
   signal?: AbortSignal;
   timeoutMs?: number;
@@ -149,6 +252,7 @@ async function fetchWithSpanAndTimeout(
   baseUrl: string,
   path: "/api/ai/credits" | "/api/ai/recognize-food" | "/api/ai/recognize-nutrition-label",
   init: {
+    query?: string;
     headers: Record<string, string>;
     body?: string;
     signal?: AbortSignal;
@@ -179,8 +283,10 @@ async function fetchWithSpanAndTimeout(
     }
   }
 
+  const requestUrl = init.query ? `${baseUrl}${path}?${init.query}` : `${baseUrl}${path}`;
+
   try {
-    const res = await init.fetchImpl(`${baseUrl}${path}`, {
+    const res = await init.fetchImpl(requestUrl, {
       method,
       headers,
       ...(init.body !== undefined ? { body: init.body } : {}),
@@ -216,8 +322,10 @@ export async function fetchAiCredits(options: FetchAiCreditsOptions): Promise<Ai
 
   const baseUrl = normalizeBaseUrl(options.baseUrl);
   const fetchImpl = options.fetchImpl ?? fetch;
+  const tzOffsetMinutes = resolveTzOffsetMinutes(options.tzOffsetMinutes);
 
   const res = await fetchWithSpanAndTimeout("GET", baseUrl, "/api/ai/credits", {
+    query: `tzOffsetMinutes=${tzOffsetMinutes}`,
     headers: {
       Authorization: `Bearer ${token}`,
       Accept: "application/json",

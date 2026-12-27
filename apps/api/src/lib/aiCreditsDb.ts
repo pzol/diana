@@ -1,6 +1,6 @@
 import crypto from "node:crypto";
 import type { Client, Transaction } from "@libsql/client";
-import { AI_DEFAULT_INITIAL_FREE_CREDITS } from "@diana/contracts";
+import { AI_DEFAULT_INITIAL_FREE_CREDITS, clampTzOffsetMinutes, type AiCreditsDailyUsagePoint } from "@diana/contracts";
 import { ensureLocalSqlitePragmas } from "./syncDb";
 
 const AI_CREDITS_SCHEMA_STATEMENTS = [
@@ -159,6 +159,78 @@ export interface GrantAiCreditsOptions {
 export interface GrantAiCreditsResult {
   balance: number;
   alreadyApplied: boolean;
+}
+
+export interface GetAiCreditsDailyUsageOptions {
+  days?: number;
+  tzOffsetMinutes?: number;
+  now?: Date;
+}
+
+const MS_PER_MINUTE = 60_000;
+const MS_PER_DAY = 86_400_000;
+
+function formatUtcDateKey(ms: number): string {
+  return new Date(ms).toISOString().slice(0, 10);
+}
+
+export async function getAiCreditsDailyUsage(
+  client: Client,
+  ownerId: string,
+  opts?: GetAiCreditsDailyUsageOptions,
+): Promise<AiCreditsDailyUsagePoint[]> {
+  await ensureAiCreditsSchema(client);
+
+  const rawDays = opts?.days ?? 7;
+  const days = Number.isInteger(rawDays) && rawDays > 0 ? rawDays : 7;
+  const tzOffsetMinutes = clampTzOffsetMinutes(opts?.tzOffsetMinutes ?? 0);
+
+  const now = opts?.now ?? new Date();
+  const offsetMs = tzOffsetMinutes * MS_PER_MINUTE;
+  const localNow = new Date(now.getTime() + offsetMs);
+  const todayLocalMidnightMs = Date.UTC(localNow.getUTCFullYear(), localNow.getUTCMonth(), localNow.getUTCDate());
+  const earliestLocalMidnightMs = todayLocalMidnightMs - (days - 1) * MS_PER_DAY;
+  const minCreatedAtIso = new Date(earliestLocalMidnightMs - offsetMs).toISOString();
+
+  const dates: string[] = [];
+  const buckets = new Map<string, { deductions: number; refunds: number }>();
+  for (let i = 0; i < days; i++) {
+    const dateKey = formatUtcDateKey(earliestLocalMidnightMs + i * MS_PER_DAY);
+    dates.push(dateKey);
+    buckets.set(dateKey, { deductions: 0, refunds: 0 });
+  }
+
+  const result = await client.execute({
+    sql: `SELECT delta, reason, created_at
+          FROM ai_credit_ledger
+          WHERE owner_id = ? AND created_at >= ?`,
+    args: [ownerId, minCreatedAtIso],
+  });
+
+  for (const row of result.rows) {
+    const createdMs = Date.parse(String(row.created_at ?? ""));
+    if (!Number.isFinite(createdMs)) continue;
+
+    const localDateKey = formatUtcDateKey(createdMs + offsetMs);
+    const bucket = buckets.get(localDateKey);
+    if (!bucket) continue;
+
+    const delta = Number(row.delta ?? 0);
+    if (!Number.isFinite(delta)) continue;
+
+    const reason = String(row.reason ?? "");
+    if (delta < 0) {
+      bucket.deductions += -delta;
+    } else if (delta > 0 && reason.startsWith("refund_")) {
+      bucket.refunds += delta;
+    }
+  }
+
+  return dates.map((date) => {
+    const bucket = buckets.get(date);
+    const creditsUsed = bucket ? Math.max(0, Math.round(bucket.deductions - bucket.refunds)) : 0;
+    return { date, creditsUsed };
+  });
 }
 
 async function ensureAccountRowInTx(
