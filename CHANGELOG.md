@@ -1,5 +1,9 @@
 # Changelog
 
+## Build 55 — unpushed
+
+- Added server-side collection of unrecognised barcode lookups (with automatic cleanup when a barcode is recognised or added to Diana's curated food overlay) and an **Unrecognised Barcodes** KPI card and ranked table on the internal `/diagnostics` dashboard.
+
 ## Build 54 — 2026-12-27
 
 - Added an inline **Copy from yesterday?** (or previous day) prompt on empty Food Log timeline rows at your inferred usual meal hours, previewing the matched meal and calories with 1-tap copy and timed Undo.
