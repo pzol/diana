@@ -1,5 +1,5 @@
-import { SettingsScreen } from "@/features/settings/SettingsScreen";
+import { MoreHubScreen } from "@/features/settings/MoreHubScreen";
 
 export default function MoreRoute() {
-  return <SettingsScreen />;
+  return <MoreHubScreen />;
 }

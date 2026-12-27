@@ -1,5 +1,14 @@
-import { parseDateKey } from "./nutrition";
-import type { ActivityLevel, DailyTargets, DateKey, GoalPlan, GoalPriority } from "./schemas";
+import { parseDateKey, toDateKey } from "./nutrition";
+import {
+  MacroPercentsSchema,
+  type ActivityLevel,
+  type DailyTargets,
+  type DateKey,
+  type GoalMacroMode,
+  type GoalPlan,
+  type GoalPriority,
+  type MacroPercents,
+} from "./schemas";
 
 const KCAL_PER_KG = 7700;
 const MIN_SAFE_KCAL = 1200;
@@ -104,13 +113,86 @@ function allocateMacros(kcal: number, refWeightKg: number, priority: GoalPriorit
   };
 }
 
+export function allocateMacrosFromPercents(kcal: number, percents: MacroPercents): DailyTargets {
+  const safeKcal = Math.max(MIN_SAFE_KCAL, Math.min(MAX_SAFE_KCAL, Math.round(kcal)));
+  const protein = Math.max(0, Math.min(600, Math.round((safeKcal * percents.protein) / 100 / 4)));
+  const fat = Math.max(0, Math.min(400, Math.round((safeKcal * percents.fat) / 100 / 9)));
+  const carbs = Math.max(0, Math.min(1200, Math.round((safeKcal - protein * 4 - fat * 9) / 4)));
+  return {
+    kcal: safeKcal,
+    protein,
+    fat,
+    carbs,
+  };
+}
+
+function allocatePresetMacros(
+  kcal: number,
+  currentWeightKg: number,
+  targetWeightKg: number,
+  priority: GoalPriority,
+): DailyTargets {
+  // Use average/target reference weight so protein scales smoothly without over-inflating for heavy cuts
+  const proteinRefKg = targetWeightKg < currentWeightKg ? (currentWeightKg + targetWeightKg) / 2 : currentWeightKg;
+  return allocateMacros(kcal, proteinRefKg, priority);
+}
+
+export function resolveGoalPlanStartDateKey(goalPlan: GoalPlan, fallback: DateKey): DateKey {
+  if (goalPlan.startDate) {
+    return goalPlan.startDate;
+  }
+  const parsed = Date.parse(goalPlan.updatedAt);
+  if (Number.isFinite(parsed)) {
+    return toDateKey(new Date(parsed));
+  }
+  return fallback;
+}
+
+export function resolveGoalPlanMacroMode(goalPlan: GoalPlan, activeTargets?: DailyTargets): GoalMacroMode {
+  if (goalPlan.macroMode) {
+    return goalPlan.macroMode;
+  }
+  const candidate = activeTargets ?? goalPlan.plannedTargets;
+  if (
+    candidate.kcal !== goalPlan.plannedTargets.kcal ||
+    candidate.protein !== goalPlan.plannedTargets.protein ||
+    candidate.fat !== goalPlan.plannedTargets.fat ||
+    candidate.carbs !== goalPlan.plannedTargets.carbs
+  ) {
+    return "custom";
+  }
+  const plannedKcal = goalPlan.estimatedMaintenanceKcal + goalPlan.dailyDeltaKcal;
+  if (candidate.kcal !== plannedKcal) {
+    return "custom";
+  }
+  const expectedPreset = allocatePresetMacros(
+    candidate.kcal,
+    goalPlan.currentWeightKg,
+    goalPlan.targetWeightKg,
+    goalPlan.priority,
+  );
+  if (
+    candidate.kcal !== expectedPreset.kcal ||
+    candidate.protein !== expectedPreset.protein ||
+    candidate.fat !== expectedPreset.fat ||
+    candidate.carbs !== expectedPreset.carbs
+  ) {
+    return "custom";
+  }
+  return "preset";
+}
+
 export function computeGoalPlan(input: {
   currentWeightKg: number;
   targetWeightKg: number;
+  startDate?: DateKey;
   targetDate: DateKey;
   todayKey: DateKey;
   priority: GoalPriority;
   activityLevel?: ActivityLevel;
+  macroMode?: GoalMacroMode;
+  macroPercents?: MacroPercents;
+  customTargets?: DailyTargets;
   updatedAt?: string;
 }): GoalPlan {
   const currentWeightKg = Math.round(Math.max(30, Math.min(300, input.currentWeightKg)) * 10) / 10;
@@ -118,24 +200,64 @@ export function computeGoalPlan(input: {
   const activityLevel: ActivityLevel = input.activityLevel ?? "moderate";
   const maintenance = estimateMaintenanceKcal(currentWeightKg, activityLevel);
 
-  const rawDays = daysBetweenDateKeys(input.todayKey, input.targetDate);
+  const paceStartDate = input.startDate ?? input.todayKey;
+  const rawDays = daysBetweenDateKeys(paceStartDate, input.targetDate);
   const effectiveDays = Math.max(7, rawDays);
   const totalDeltaKg = targetWeightKg - currentWeightKg;
   const rawDailyDelta = Math.round((totalDeltaKg * KCAL_PER_KG) / effectiveDays);
   const unclampedKcal = maintenance + rawDailyDelta;
 
   const clampedKcal = Math.max(MIN_SAFE_KCAL, Math.min(MAX_SAFE_KCAL, Math.round(unclampedKcal / 10) * 10));
-  const actualDailyDelta = clampedKcal - maintenance;
-  const weeklyRateKg = Math.round(((actualDailyDelta * 7) / KCAL_PER_KG) * 100) / 100;
+  let actualDailyDelta = clampedKcal - maintenance;
+  let weeklyRateKg = Math.round(((actualDailyDelta * 7) / KCAL_PER_KG) * 100) / 100;
 
-  // Use average/target reference weight so protein scales smoothly without over-inflating for heavy cuts
-  const proteinRefKg = targetWeightKg < currentWeightKg ? (currentWeightKg + targetWeightKg) / 2 : currentWeightKg;
-  const plannedTargets = allocateMacros(clampedKcal, proteinRefKg, input.priority);
+  const allocatePresetTargets = (): DailyTargets =>
+    allocatePresetMacros(clampedKcal, currentWeightKg, targetWeightKg, input.priority);
 
+  let plannedTargets: DailyTargets;
+  let resolvedMacroMode: GoalMacroMode | undefined;
+  let resolvedMacroPercents: MacroPercents | undefined;
+
+  if (input.macroMode === "percent" && input.macroPercents) {
+    const parsedPercents = MacroPercentsSchema.safeParse(input.macroPercents);
+    if (parsedPercents.success) {
+      plannedTargets = allocateMacrosFromPercents(clampedKcal, parsedPercents.data);
+      resolvedMacroMode = "percent";
+      resolvedMacroPercents = parsedPercents.data;
+    } else {
+      plannedTargets = allocatePresetTargets();
+    }
+  } else if (input.macroMode === "custom" && input.customTargets) {
+    plannedTargets = {
+      kcal: Math.max(500, Math.min(10000, Math.round(input.customTargets.kcal))),
+      protein: Math.max(0, Math.min(600, Math.round(input.customTargets.protein))),
+      fat: Math.max(0, Math.min(400, Math.round(input.customTargets.fat))),
+      carbs: Math.max(0, Math.min(1200, Math.round(input.customTargets.carbs))),
+    };
+    actualDailyDelta = Math.max(-4000, Math.min(4000, plannedTargets.kcal - maintenance));
+    weeklyRateKg = Math.max(-5, Math.min(5, Math.round(((actualDailyDelta * 7) / KCAL_PER_KG) * 100) / 100));
+    resolvedMacroMode = "custom";
+  } else {
+    plannedTargets = allocatePresetTargets();
+    if (input.macroMode === "preset") {
+      resolvedMacroMode = "preset";
+    }
+  }
+
+  const daysFromToday = daysBetweenDateKeys(input.todayKey, input.targetDate);
   let safetyNote: string | undefined;
-  if (rawDays < 7) {
+  if (resolvedMacroMode === "custom" && totalDeltaKg < -0.1 && actualDailyDelta > 50) {
+    safetyNote = "Custom calories are above maintenance while your target weight is lower than your current weight.";
+  } else if (resolvedMacroMode === "custom" && totalDeltaKg > 0.1 && actualDailyDelta < -50) {
+    safetyNote = "Custom calories are below maintenance while your target weight is higher than your current weight.";
+  } else if (rawDays < 7) {
     safetyNote = "Target date is less than 1 week away — paced over a minimum 7-day window.";
-  } else if (unclampedKcal < MIN_SAFE_KCAL) {
+  } else if (daysFromToday < 7) {
+    safetyNote =
+      daysFromToday <= 0
+        ? "Target date has passed — consider setting a new target date."
+        : "Target date is less than 1 week away — consider extending your target date.";
+  } else if (resolvedMacroMode !== "custom" && unclampedKcal < MIN_SAFE_KCAL) {
     safetyNote = `Floor applied at ${MIN_SAFE_KCAL} kcal/day for sustainability. Consider a later target date.`;
   } else if (actualDailyDelta < -1000) {
     safetyNote = "Aggressive deficit (>1,000 kcal/day). Extending your target date makes adherence easier.";
@@ -146,8 +268,11 @@ export function computeGoalPlan(input: {
   return {
     currentWeightKg,
     targetWeightKg,
+    startDate: input.startDate ?? input.todayKey,
     targetDate: input.targetDate,
     priority: input.priority,
+    ...(resolvedMacroMode ? { macroMode: resolvedMacroMode } : {}),
+    ...(resolvedMacroPercents ? { macroPercents: resolvedMacroPercents } : {}),
     activityLevel,
     estimatedMaintenanceKcal: maintenance,
     weeklyRateKg,

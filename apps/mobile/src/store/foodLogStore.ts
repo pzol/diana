@@ -77,7 +77,6 @@ import {
   restoreEntries as engineRestoreEntries,
   saveCustomFood as engineSaveCustomFood,
   saveMeal as engineSaveMeal,
-  seedSamplePolishDays,
   setDayFlag as engineSetDayFlag,
   setHealthConnectEnabled as engineSetHealthConnectEnabled,
   setLiveActivityEnabled as engineSetLiveActivityEnabled,
@@ -470,14 +469,6 @@ export const foodLogActions = {
   },
   updateTimelinePrefs(prefs: Parameters<typeof engineUpdateTimelinePrefs>[1]) {
     commit((prev) => engineUpdateTimelinePrefs(prev, prefs));
-  },
-  seedSampleDays() {
-    commit((prev) =>
-      seedSamplePolishDays(
-        { ...prev, entries: [], recents: [], hiddenMealSignatures: [], dayFlags: {} },
-        toDateKey(new Date()),
-      ),
-    );
   },
   clearAllLogs() {
     commit((prev) => ({ ...prev, entries: [], recents: [], hiddenMealSignatures: [], dayFlags: {} }));

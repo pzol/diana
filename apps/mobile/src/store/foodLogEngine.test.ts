@@ -1,7 +1,16 @@
 import assert from "node:assert/strict";
 import { describe, test } from "node:test";
 import * as fc from "fast-check";
-import { parseMacroFactorCsv, POLISH_FOOD_STAPLES, type FoodEntry, type Hour } from "@diana/contracts";
+import {
+  allocateMacrosFromPercents,
+  computeGoalPlan,
+  parseMacroFactorCsv,
+  POLISH_FOOD_STAPLES,
+  shiftDateKey,
+  type DateKey,
+  type FoodEntry,
+  type Hour,
+} from "@diana/contracts";
 import {
   applyGoalPlan,
   applyPreparedMacroFactorImport,
@@ -47,13 +56,70 @@ import {
   restoreEntries,
   saveMeal,
   setDayFlag,
-  seedSamplePolishDays,
   stagedItemsToSavedMealItems,
+  syncWeightToGoalPlan,
   unhideFrequentMeal,
   updateEntry,
   updateTargets,
   weekStripDayKcalMap,
+  type FoodLogState,
 } from "./foodLogEngine";
+
+const STAPLES_BY_ID = new Map(POLISH_FOOD_STAPLES.map((f) => [f.id, f]));
+
+const SAMPLE_MEALS = {
+  breakfast: [
+    { hour: 8 as Hour, foodId: "pl-skyr-naturalny", servingId: "opak", amount: 1 },
+    { hour: 8 as Hour, foodId: "pl-bialko-wpc", servingId: "miarka", amount: 1 },
+    { hour: 8 as Hour, foodId: "pl-banan", servingId: "szt", amount: 1 },
+    { hour: 8 as Hour, foodId: "pl-borowki", servingId: "g", amount: 80 },
+  ],
+  lunch: [
+    { hour: 13 as Hour, foodId: "pl-piers-kurczaka-pieczona", servingId: "g", amount: 200 },
+    { hour: 13 as Hour, foodId: "pl-kasza-gryczana", servingId: "g", amount: 80 },
+    { hour: 13 as Hour, foodId: "pl-oliwa-z-oliwek", servingId: "lyzka", amount: 1 },
+  ],
+  dinner: [
+    { hour: 19 as Hour, foodId: "pl-twarog-poltlusty", servingId: "g", amount: 180 },
+    { hour: 19 as Hour, foodId: "pl-chleb-zytni", servingId: "kromka", amount: 2 },
+  ],
+  pierogi: [{ hour: 13 as Hour, foodId: "pl-pierogi-ruskie", servingId: "szt", amount: 10 }],
+  eggs: [{ hour: 8 as Hour, foodId: "pl-jajko-kurze", servingId: "szt", amount: 3 }],
+} as const;
+
+const SAMPLE_WEEK_SCHEDULE: readonly { dayOffset: number; meals: readonly (keyof typeof SAMPLE_MEALS)[] }[] = [
+  { dayOffset: 0, meals: ["breakfast", "lunch", "dinner"] },
+  { dayOffset: -1, meals: ["breakfast", "pierogi"] },
+  { dayOffset: -2, meals: ["breakfast", "dinner"] },
+  { dayOffset: -3, meals: ["lunch"] },
+  { dayOffset: -4, meals: ["pierogi", "eggs"] },
+  { dayOffset: -5, meals: ["eggs", "dinner"] },
+  { dayOffset: -6, meals: ["breakfast", "lunch"] },
+];
+
+function seedSampleDaysFixture(state: FoodLogState, today: DateKey): FoodLogState {
+  let next = state;
+  let tick = Date.parse(`${today}T06:00:00.000Z`);
+  for (const { dayOffset, meals } of SAMPLE_WEEK_SCHEDULE) {
+    const date = shiftDateKey(today, dayOffset);
+    for (const mealKey of meals) {
+      for (const item of SAMPLE_MEALS[mealKey]) {
+        const food = STAPLES_BY_ID.get(item.foodId);
+        if (!food) continue;
+        tick += 60_000;
+        next = logFoodItem(next, {
+          food,
+          date,
+          hour: item.hour,
+          servingId: item.servingId,
+          amount: item.amount,
+          nowIso: new Date(tick).toISOString(),
+        }).state;
+      }
+    }
+  }
+  return next;
+}
 
 describe("foodLogEngine", () => {
   const skyr = POLISH_FOOD_STAPLES.find((f) => f.id === "pl-skyr-naturalny")!;
@@ -193,7 +259,7 @@ describe("foodLogEngine", () => {
   });
 
   test("aggregates dayCaloriesMap and monthSummary accurately", () => {
-    const seeded = seedSamplePolishDays(createInitialFoodLogState(), "2026-12-20");
+    const seeded = seedSampleDaysFixture(createInitialFoodLogState(), "2026-12-20");
     const calMap = dayCaloriesMap(seeded);
     assert.ok((calMap["2026-12-20"] ?? 0) > 500);
     assert.ok((calMap["2026-12-19"] ?? 0) > 500);
@@ -227,7 +293,7 @@ describe("foodLogEngine", () => {
   });
 
   test("extracts frequent bundled meals, plans onto an empty day, and confirms eaten in one tap", () => {
-    const seeded = seedSamplePolishDays(createInitialFoodLogState(), "2026-12-20");
+    const seeded = seedSampleDaysFixture(createInitialFoodLogState(), "2026-12-20");
     const bundles = extractFrequentMeals(seeded, 20);
     assert.ok(bundles.length >= 3);
     assert.ok(bundles.every((b) => b.saved || b.timesLogged >= 2));
@@ -264,7 +330,7 @@ describe("foodLogEngine", () => {
   });
 
   test("plans routine or single meal across tomorrow and whole week without duplicating occupied hours", () => {
-    const seeded = seedSamplePolishDays(createInitialFoodLogState(), "2026-12-20");
+    const seeded = seedSampleDaysFixture(createInitialFoodLogState(), "2026-12-20");
     const weekDates = [
       "2026-12-20",
       "2026-12-21",
@@ -290,7 +356,7 @@ describe("foodLogEngine", () => {
   });
 
   test("saves and edits a frequent meal without duplicating, and restores deleted entries for undo", () => {
-    const seeded = seedSamplePolishDays(createInitialFoodLogState(), "2026-12-20");
+    const seeded = seedSampleDaysFixture(createInitialFoodLogState(), "2026-12-20");
     const breakfast = extractFrequentMeals(seeded, 5)[0]!;
 
     const withSaved = saveMeal(seeded, {
@@ -323,7 +389,7 @@ describe("foodLogEngine", () => {
   });
 
   test("builds a save-as-meal draft from a logged hour and recognizes already-saved matches", () => {
-    const seeded = seedSamplePolishDays(createInitialFoodLogState(), "2026-12-20");
+    const seeded = seedSampleDaysFixture(createInitialFoodLogState(), "2026-12-20");
     const today8 = seeded.entries.filter((e) => e.date === "2026-12-20" && e.hour === 8);
     assert.ok(today8.length >= 2);
 
@@ -351,7 +417,7 @@ describe("foodLogEngine", () => {
   });
 
   test("hides auto-frequent meals without removing logged history and restores on unhide", () => {
-    const seeded = seedSamplePolishDays(createInitialFoodLogState(), "2026-12-20");
+    const seeded = seedSampleDaysFixture(createInitialFoodLogState(), "2026-12-20");
     const before = extractFrequentMeals(seeded, 10);
     const target = before.find((b) => !b.saved)!;
     assert.ok(target);
@@ -367,7 +433,7 @@ describe("foodLogEngine", () => {
   });
 
   test("bulk removes and restores mixed saved and auto-frequent meals atomically", () => {
-    const seeded = seedSamplePolishDays(createInitialFoodLogState(), "2026-12-20");
+    const seeded = seedSampleDaysFixture(createInitialFoodLogState(), "2026-12-20");
     const bundles = extractFrequentMeals(seeded, 10);
     const auto1 = bundles[0]!;
     const auto2 = bundles[1]!;
@@ -403,7 +469,7 @@ describe("foodLogEngine", () => {
   });
 
   test("plans multiple selected bundles across a week without overwriting occupied hours", () => {
-    const seeded = seedSamplePolishDays(createInitialFoodLogState(), "2026-12-20");
+    const seeded = seedSampleDaysFixture(createInitialFoodLogState(), "2026-12-20");
     const bundles = extractFrequentMeals(seeded, 10).slice(0, 2);
     assert.equal(bundles.length, 2);
     const dates = ["2026-12-21", "2026-12-22", "2026-12-23"] as const;
@@ -480,8 +546,65 @@ describe("foodLogEngine", () => {
     assert.equal(updated.goalPlan?.dailyDeltaKcal, -800);
   });
 
+  test("syncWeightToGoalPlan preserves percent, custom, and legacy customized macro modes", () => {
+    const percentPlan = computeGoalPlan({
+      currentWeightKg: 84,
+      targetWeightKg: 77,
+      targetDate: "2027-03-28",
+      todayKey: "2026-12-20",
+      priority: "high-protein",
+      activityLevel: "moderate",
+      macroMode: "percent",
+      macroPercents: { protein: 35, fat: 25, carbs: 40 },
+    });
+    const percentState = applyGoalPlan(createInitialFoodLogState(), percentPlan);
+    const syncedPercent = syncWeightToGoalPlan(percentState, 82, "2027-01-10");
+    assert.equal(syncedPercent.goalPlan?.macroMode, "percent");
+    assert.deepEqual(syncedPercent.goalPlan?.macroPercents, { protein: 35, fat: 25, carbs: 40 });
+    assert.equal(syncedPercent.goalPlan?.startDate, "2027-01-10");
+    assert.deepEqual(
+      syncedPercent.targets,
+      allocateMacrosFromPercents(syncedPercent.goalPlan!.plannedTargets.kcal, { protein: 35, fat: 25, carbs: 40 }),
+    );
+
+    const customTargets = { kcal: 2050, protein: 185, fat: 60, carbs: 192 };
+    const customPlan = computeGoalPlan({
+      currentWeightKg: 84,
+      targetWeightKg: 77,
+      targetDate: "2027-03-28",
+      todayKey: "2026-12-20",
+      priority: "balanced",
+      activityLevel: "moderate",
+      macroMode: "custom",
+      customTargets,
+    });
+    const customState = applyGoalPlan(createInitialFoodLogState(), customPlan);
+    const syncedCustom = syncWeightToGoalPlan(customState, 81.5, "2027-01-15");
+    assert.equal(syncedCustom.goalPlan?.macroMode, "custom");
+    assert.deepEqual(syncedCustom.targets, customTargets);
+    assert.deepEqual(syncedCustom.goalPlan?.plannedTargets, customTargets);
+    assert.equal(syncedCustom.goalPlan?.startDate, "2027-01-15");
+
+    // Real legacy flow: applyGoalPlan (without macroMode) followed by updateTargets (which also rewrote plannedTargets)
+    const legacyBase = computeGoalPlan({
+      currentWeightKg: 84,
+      targetWeightKg: 77,
+      targetDate: "2027-03-28",
+      todayKey: "2026-12-20",
+      priority: "high-protein",
+      activityLevel: "moderate",
+    });
+    delete legacyBase.macroMode;
+    const legacyApplied = applyGoalPlan(createInitialFoodLogState(), legacyBase);
+    const legacyEdited = updateTargets(legacyApplied, { kcal: 1950, protein: 175, fat: 55, carbs: 189 });
+    const syncedLegacy = syncWeightToGoalPlan(legacyEdited, 82.5, "2027-01-12");
+    assert.equal(syncedLegacy.goalPlan?.macroMode, "custom");
+    assert.deepEqual(syncedLegacy.targets, { kcal: 1950, protein: 175, fat: 55, carbs: 189 });
+    assert.deepEqual(syncedLegacy.goalPlan?.plannedTargets, { kcal: 1950, protein: 175, fat: 55, carbs: 189 });
+  });
+
   test("imports MacroFactor CSV rows with clear-imported-days, merge, and clear-all modes", () => {
-    const seeded = seedSamplePolishDays(createInitialFoodLogState(), "2026-12-20");
+    const seeded = seedSampleDaysFixture(createInitialFoodLogState(), "2026-12-20");
     const csv = `"Date","Time","Food Name","Serving Size","Serving Qty","Serving Weight (g)","Calories (kcal)","Fat (g)","Carbs (g)","Protein (g)"
 "2026-12-20","08:08","Skyr","g","200.0","1.0","128","0","8","24"
 "2026-12-20","08:08","Blueberries, Fresh","g","220.0","1.0","125","1","32","2"
@@ -692,7 +815,7 @@ describe("foodLogEngine", () => {
   });
 
   test("prepareMacroFactorImportAsync yields chunked progress and matches synchronous import across modes", async () => {
-    const seeded = seedSamplePolishDays(createInitialFoodLogState(), "2026-12-20");
+    const seeded = seedSampleDaysFixture(createInitialFoodLogState(), "2026-12-20");
     const header =
       '"Date","Time","Food Name","Serving Size","Serving Qty","Serving Weight (g)","Calories (kcal)","Fat (g)","Carbs (g)","Protein (g)"';
     const lines = [header];

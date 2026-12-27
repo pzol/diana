@@ -127,14 +127,31 @@ export const DEFAULT_DAILY_TARGETS: DailyTargets = {
 export const GoalPrioritySchema = z.enum(["high-protein", "balanced", "low-carb", "high-carb"]);
 export type GoalPriority = z.infer<typeof GoalPrioritySchema>;
 
+export const GoalMacroModeSchema = z.enum(["preset", "percent", "custom"]);
+export type GoalMacroMode = z.infer<typeof GoalMacroModeSchema>;
+
+export const MacroPercentsSchema = z
+  .object({
+    protein: z.number().int().min(0).max(100),
+    fat: z.number().int().min(0).max(100),
+    carbs: z.number().int().min(0).max(100),
+  })
+  .refine((v) => v.protein + v.fat + v.carbs === 100, {
+    message: "Macro percentages must sum to 100",
+  });
+export type MacroPercents = z.infer<typeof MacroPercentsSchema>;
+
 export const ActivityLevelSchema = z.enum(["sedentary", "light", "moderate", "active"]);
 export type ActivityLevel = z.infer<typeof ActivityLevelSchema>;
 
 export const GoalPlanSchema = z.object({
   currentWeightKg: z.number().min(30).max(300),
   targetWeightKg: z.number().min(30).max(300),
+  startDate: DateKeySchema.optional(),
   targetDate: DateKeySchema,
   priority: GoalPrioritySchema,
+  macroMode: GoalMacroModeSchema.optional(),
+  macroPercents: MacroPercentsSchema.optional(),
   activityLevel: ActivityLevelSchema.default("moderate"),
   estimatedMaintenanceKcal: z.number().int().min(800).max(6000),
   weeklyRateKg: z.number().min(-5).max(5),

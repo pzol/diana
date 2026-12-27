@@ -1,9 +1,15 @@
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
 import * as fc from "fast-check";
-import { computeGoalPlan, daysBetweenDateKeys, goalDirectionLabel } from "./goalPlanner";
+import {
+  allocateMacrosFromPercents,
+  computeGoalPlan,
+  daysBetweenDateKeys,
+  goalDirectionLabel,
+  resolveGoalPlanMacroMode,
+} from "./goalPlanner";
 import { shiftDateKey } from "./nutrition";
-import { GoalPlanSchema } from "./schemas";
+import { GoalPlanSchema, MacroPercentsSchema } from "./schemas";
 
 describe("Weight & Calorie Goal Planner", () => {
   it("plans a steady cut with high-protein priority", () => {
@@ -69,6 +75,161 @@ describe("Weight & Calorie Goal Planner", () => {
     });
     assert.ok(bulk.dailyDeltaKcal > 0);
     assert.equal(goalDirectionLabel(bulk), "Lean Bulk");
+  });
+
+  it("allocates macros from percentages matching the 2160 kcal 35/25/40% worked example", () => {
+    const targets = allocateMacrosFromPercents(2160, { protein: 35, fat: 25, carbs: 40 });
+    assert.deepEqual(targets, {
+      kcal: 2160,
+      protein: 189,
+      fat: 60,
+      carbs: 216,
+    });
+
+    const floored = allocateMacrosFromPercents(900, { protein: 40, fat: 30, carbs: 30 });
+    assert.equal(floored.kcal, 1200);
+    assert.ok(floored.protein > 0 && floored.fat > 0 && floored.carbs >= 0);
+
+    const capped = allocateMacrosFromPercents(9000, { protein: 30, fat: 30, carbs: 40 });
+    assert.equal(capped.kcal, 5000);
+  });
+
+  it("computes goal plans in percent and custom macro modes", () => {
+    const percentPlan = computeGoalPlan({
+      currentWeightKg: 84,
+      targetWeightKg: 77,
+      targetDate: "2027-03-28",
+      todayKey: "2026-12-20",
+      priority: "high-protein",
+      activityLevel: "moderate",
+      macroMode: "percent",
+      macroPercents: { protein: 35, fat: 25, carbs: 40 },
+    });
+    assert.equal(GoalPlanSchema.safeParse(percentPlan).success, true);
+    assert.equal(percentPlan.macroMode, "percent");
+    assert.deepEqual(percentPlan.macroPercents, { protein: 35, fat: 25, carbs: 40 });
+    assert.deepEqual(
+      percentPlan.plannedTargets,
+      allocateMacrosFromPercents(percentPlan.plannedTargets.kcal, { protein: 35, fat: 25, carbs: 40 }),
+    );
+
+    const customPlan = computeGoalPlan({
+      currentWeightKg: 84,
+      targetWeightKg: 77,
+      targetDate: "2027-03-28",
+      todayKey: "2026-12-20",
+      priority: "balanced",
+      activityLevel: "moderate",
+      macroMode: "custom",
+      customTargets: { kcal: 2000.4, protein: 185.2, fat: 55.6, carbs: 190.1 },
+    });
+    assert.equal(GoalPlanSchema.safeParse(customPlan).success, true);
+    assert.equal(customPlan.macroMode, "custom");
+    assert.equal(customPlan.macroPercents, undefined);
+    assert.deepEqual(customPlan.plannedTargets, { kcal: 2000, protein: 185, fat: 56, carbs: 190 });
+    assert.equal(customPlan.dailyDeltaKcal, 2000 - customPlan.estimatedMaintenanceKcal);
+    assert.equal(customPlan.weeklyRateKg, Math.round(((customPlan.dailyDeltaKcal * 7) / 7700) * 100) / 100);
+  });
+
+  it("preserves GoalPlanSchema backward compatibility and validates MacroPercents sum", () => {
+    const legacyPlan = {
+      currentWeightKg: 84,
+      targetWeightKg: 77,
+      targetDate: "2027-03-28",
+      priority: "high-protein",
+      activityLevel: "moderate",
+      estimatedMaintenanceKcal: 2770,
+      weeklyRateKg: -0.5,
+      dailyDeltaKcal: -550,
+      plannedTargets: { kcal: 2220, protein: 177, fat: 62, carbs: 239 },
+      updatedAt: "2026-12-20T12:00:00.000Z",
+    };
+    assert.equal(GoalPlanSchema.safeParse(legacyPlan).success, true);
+    assert.equal(MacroPercentsSchema.safeParse({ protein: 35, fat: 25, carbs: 40 }).success, true);
+    assert.equal(MacroPercentsSchema.safeParse({ protein: 35, fat: 25, carbs: 35 }).success, false);
+  });
+
+  it("sets startDate from input or todayKey, warns on opposing custom calories, and resolves macroMode", () => {
+    const defaultStart = computeGoalPlan({
+      currentWeightKg: 84,
+      targetWeightKg: 77,
+      targetDate: "2027-03-28",
+      todayKey: "2026-12-20",
+      priority: "high-protein",
+    });
+    assert.equal(defaultStart.startDate, "2026-12-20");
+
+    const explicitStart = computeGoalPlan({
+      currentWeightKg: 84,
+      targetWeightKg: 77,
+      startDate: "2026-11-15",
+      targetDate: "2027-03-28",
+      todayKey: "2026-12-20",
+      priority: "high-protein",
+    });
+    assert.equal(explicitStart.startDate, "2026-11-15");
+
+    const surplusDuringCut = computeGoalPlan({
+      currentWeightKg: 84,
+      targetWeightKg: 77,
+      targetDate: "2027-03-28",
+      todayKey: "2026-12-20",
+      priority: "balanced",
+      activityLevel: "moderate",
+      macroMode: "custom",
+      customTargets: { kcal: 3100, protein: 180, fat: 80, carbs: 415 },
+    });
+    assert.ok(surplusDuringCut.safetyNote?.includes("above maintenance"));
+
+    const deficitDuringBulk = computeGoalPlan({
+      currentWeightKg: 72,
+      targetWeightKg: 78,
+      targetDate: "2027-04-20",
+      todayKey: "2026-12-20",
+      priority: "balanced",
+      activityLevel: "moderate",
+      macroMode: "custom",
+      customTargets: { kcal: 1900, protein: 160, fat: 60, carbs: 180 },
+    });
+    assert.ok(deficitDuringBulk.safetyNote?.includes("below maintenance"));
+
+    assert.equal(resolveGoalPlanMacroMode(defaultStart), "preset");
+    assert.equal(resolveGoalPlanMacroMode(defaultStart, defaultStart.plannedTargets), "preset");
+    assert.equal(resolveGoalPlanMacroMode(defaultStart, { ...defaultStart.plannedTargets, kcal: 1950 }), "custom");
+    assert.equal(resolveGoalPlanMacroMode(surplusDuringCut), "custom");
+
+    // M1: legacy plan where updateTargets overwrote plannedTargets to match activeTargets
+    const legacyEditedTargets = { kcal: 1950, protein: 175, fat: 55, carbs: 189 };
+    const legacyEditedPlan = { ...defaultStart, plannedTargets: legacyEditedTargets };
+    delete legacyEditedPlan.macroMode;
+    assert.equal(resolveGoalPlanMacroMode(legacyEditedPlan, legacyEditedTargets), "custom");
+  });
+
+  it("paces from startDate when re-applying macro-only edits mid-plan (M3)", () => {
+    const day0 = computeGoalPlan({
+      currentWeightKg: 84,
+      targetWeightKg: 77,
+      startDate: "2026-12-20",
+      targetDate: "2027-03-28",
+      todayKey: "2026-12-20",
+      priority: "high-protein",
+      activityLevel: "moderate",
+    });
+
+    const day49MacroEdit = computeGoalPlan({
+      currentWeightKg: 84,
+      targetWeightKg: 77,
+      startDate: "2026-12-20",
+      targetDate: "2027-03-28",
+      todayKey: "2027-02-07",
+      priority: "high-protein",
+      activityLevel: "moderate",
+      macroMode: "percent",
+      macroPercents: { protein: 35, fat: 25, carbs: 40 },
+    });
+
+    assert.equal(day49MacroEdit.plannedTargets.kcal, day0.plannedTargets.kcal);
+    assert.equal(day49MacroEdit.weeklyRateKg, day0.weeklyRateKg);
   });
 
   it("property: always produces a valid schema-compliant plan with bounded kcal and macros", () => {

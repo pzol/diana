@@ -5,18 +5,33 @@ import {
   computeDailySeriesWithEma,
   computeDynamicTdee,
   daysBetweenDateKeys,
+  findSevenDayReferencePoint,
   formatKcal,
-  GOAL_PRIORITY_META,
   parseDateKey,
   type DateKey,
 } from "@diana/contracts";
 import { MacroGapSheet } from "@/features/timeline/MacroGapSheet";
 import { MacroSummaryCard } from "@/features/timeline/MacroSummaryCard";
+import { computeWeightTrend } from "@/lib/weightSync";
 import { dayMacros } from "@/store/foodLogEngine";
 import { foodLogActions, useFoodLog } from "@/store/foodLogStore";
-import { Badge, Button, Card, Heading, IconButton, Screen, Tappable, Text, themedStyles, radius, space } from "@/ui";
+import {
+  Badge,
+  Button,
+  Card,
+  Heading,
+  IconButton,
+  Screen,
+  Tappable,
+  Text,
+  themedStyles,
+  useColors,
+  radius,
+  space,
+} from "@/ui";
 import { CalorieEmaChart } from "./CalorieEmaChart";
 import { DynamicTdeeCard } from "./DynamicTdeeCard";
+import { computeGoalPlanProgress, type GoalPlanProgressTone } from "./goalPlanProgress";
 import { WeeklyMacrosChart } from "./WeeklyMacrosChart";
 import { WeightTrendCard } from "./WeightTrendCard";
 
@@ -42,6 +57,46 @@ const useSt = themedStyles((c) => ({
     justifyContent: "space-between",
     gap: space.sm,
   },
+  goalHeaderRight: {
+    flexDirection: "row",
+    alignItems: "center",
+    gap: space.xs,
+  },
+  progressBox: {
+    padding: space.sm,
+    borderRadius: radius.md,
+    backgroundColor: c.surfaceMuted,
+    gap: space.xs,
+  },
+  progressTrackWrap: {
+    position: "relative",
+    height: 8,
+    justifyContent: "center",
+  },
+  progressTrack: {
+    height: 8,
+    borderRadius: radius.pill,
+    backgroundColor: c.border,
+    overflow: "hidden",
+  },
+  progressFill: {
+    height: "100%",
+    borderRadius: radius.pill,
+  },
+  expectedTick: {
+    position: "absolute",
+    top: -2,
+    bottom: -2,
+    width: 2,
+    borderRadius: 1,
+    backgroundColor: c.text,
+  },
+  progressCaptionRow: {
+    flexDirection: "row",
+    alignItems: "center",
+    justifyContent: "space-between",
+    gap: space.xs,
+  },
   goalStatsRow: {
     flexDirection: "row",
     gap: space.sm,
@@ -63,6 +118,7 @@ const useSt = themedStyles((c) => ({
 
 export function DashboardScreen() {
   const st = useSt();
+  const c = useColors();
   const { state, todayDate: todayKey } = useFoodLog();
   const [macroGapOpen, setMacroGapOpen] = useState(false);
   const todayTotals = useMemo(() => dayMacros({ entries: state.entries }, todayKey), [state.entries, todayKey]);
@@ -71,6 +127,7 @@ export function DashboardScreen() {
     [state.entries, todayKey, state.dayFlags],
   );
   const emaLatestKcal = weekTrend.latestEmaKcal;
+  const weightTrend = useMemo(() => computeWeightTrend(state.weightEntries), [state.weightEntries]);
   const dynamicTdee = useMemo(
     () =>
       computeDynamicTdee({
@@ -94,8 +151,56 @@ export function DashboardScreen() {
       })
     : "";
   const goalDailyDelta = goalPlan ? state.targets.kcal - goalPlan.estimatedMaintenanceKcal : 0;
-  const goalWeeklyRateKg = goalPlan ? Math.round(((goalDailyDelta * 7) / 7700) * 100) / 100 : 0;
   const emaDiffFromPlan = goalPlan && emaLatestKcal !== null ? Math.round(emaLatestKcal - state.targets.kcal) : null;
+
+  const latestWeightKg = weightTrend.latestTrendKg ?? weightTrend.latestScaleKg;
+  const latestWeightKind = weightTrend.latestTrendKg !== null ? "trend" : "scale";
+  const isWeightStale = !weightTrend.latestEntry || daysBetweenDateKeys(weightTrend.latestEntry.date, todayKey) > 21;
+  const actualWeeklyRateKg = useMemo(() => {
+    if (isWeightStale) return null;
+    if (dynamicTdee.status === "ready") return dynamicTdee.weeklyWeightChangeKg;
+    const latestPoint = weightTrend.points[weightTrend.points.length - 1];
+    if (!latestPoint) return null;
+    const refPoint = findSevenDayReferencePoint(weightTrend.points, latestPoint.date);
+    if (!refPoint) return null;
+    const spanDays = daysBetweenDateKeys(refPoint.date, latestPoint.date);
+    if (spanDays < 3) return null;
+    return Math.round(((latestPoint.trendWeightKg - refPoint.trendWeightKg) / spanDays) * 7 * 100) / 100;
+  }, [isWeightStale, dynamicTdee, weightTrend.points]);
+
+  const isMaintenancePlan = goalPlan ? Math.abs(goalPlan.targetWeightKg - goalPlan.currentWeightKg) < 0.1 : false;
+
+  const goalProgress = useMemo(
+    () =>
+      goalPlan
+        ? computeGoalPlanProgress({
+            goalPlan,
+            activeTargets: state.targets,
+            latestWeightKg,
+            isWeightStale,
+            actualWeeklyRateKg,
+            emaLatestKcal,
+            targetKcal: state.targets.kcal,
+            todayKey,
+          })
+        : null,
+    [goalPlan, state.targets, latestWeightKg, isWeightStale, actualWeeklyRateKg, emaLatestKcal, todayKey],
+  );
+
+  const progressFillColor = (tone: GoalPlanProgressTone): string => {
+    switch (tone) {
+      case "success":
+        return c.success;
+      case "primary":
+        return c.primary;
+      case "warning":
+        return c.warning;
+      case "danger":
+        return c.danger;
+      case "neutral":
+        return c.textSubtle;
+    }
+  };
 
   const todayFormatted = parseDateKey(todayKey).toLocaleDateString("en-GB", {
     weekday: "long",
@@ -144,7 +249,7 @@ export function DashboardScreen() {
           leanBodyMassEntries={state.leanBodyMassEntries}
           healthConnectEnabled={state.healthConnectEnabled}
           lastSyncedAt={state.healthConnectLastSyncedAt}
-          onPressManage={() => router.navigate("/more")}
+          onPressManage={() => router.push("/settings/weight")}
         />
 
         <DynamicTdeeCard
@@ -154,10 +259,10 @@ export function DashboardScreen() {
           todayKey={todayKey}
           goalPlan={goalPlan}
           dayFlags={state.dayFlags}
-          onPressSyncWeight={() => router.navigate("/more")}
+          onPressSyncWeight={() => router.push("/settings/weight")}
         />
 
-        {goalPlan ? (
+        {goalPlan && goalProgress ? (
           <Card style={{ gap: space.sm }}>
             <View style={st.sectionRow}>
               <View style={{ flex: 1, gap: 2 }}>
@@ -168,38 +273,79 @@ export function DashboardScreen() {
                   {goalPlan.currentWeightKg.toFixed(1)} kg → {goalPlan.targetWeightKg.toFixed(1)} kg
                 </Heading>
               </View>
-              <Button
-                title="Edit"
-                icon="pencil"
-                variant="secondary"
-                size="sm"
-                onPress={() => router.navigate("/more")}
-              />
+              <View style={st.goalHeaderRight}>
+                <Badge label={goalProgress.statusLabel} tone={goalProgress.statusTone} />
+                <Button
+                  title="Edit"
+                  icon="pencil"
+                  variant="secondary"
+                  size="sm"
+                  onPress={() => router.push("/goal-plan")}
+                />
+              </View>
             </View>
 
-            <View style={st.badgeRow}>
-              <Badge
-                label={
-                  goalDailyDelta < -50
-                    ? Math.abs(goalWeeklyRateKg) > 0.75
-                      ? "Aggressive Cut"
-                      : "Steady Cut"
-                    : goalDailyDelta > 50
-                      ? goalWeeklyRateKg > 0.5
-                        ? "Fast Bulk"
-                        : "Lean Bulk"
-                      : "Maintenance"
-                }
-                tone={goalDailyDelta < -50 ? "primary" : goalDailyDelta > 50 ? "success" : "neutral"}
-              />
-              <Badge label={GOAL_PRIORITY_META[goalPlan.priority].shortLabel} tone="primary" />
-              <Badge
-                label={
-                  goalDaysLeft > 0 ? `${goalDaysLeft}d left · ${goalDateFormatted}` : `Target ${goalDateFormatted}`
-                }
-                tone="neutral"
-              />
-            </View>
+            {goalProgress.progressPct !== null || latestWeightKg !== null ? (
+              <View style={st.progressBox}>
+                <View style={st.sectionRow}>
+                  <Text variant="smallStrong" tabular style={{ flex: 1 }}>
+                    {latestWeightKg !== null ? `${latestWeightKg.toFixed(1)} kg ${latestWeightKind}` : ""}
+                    {goalProgress.remainingKg !== null
+                      ? isMaintenancePlan
+                        ? ` · vs ${goalPlan.targetWeightKg.toFixed(1)} kg target`
+                        : goalProgress.status === "goal-reached"
+                          ? " · Goal reached"
+                          : ` · ${goalProgress.remainingKg.toFixed(1)} kg to go`
+                      : ""}
+                  </Text>
+                  {goalProgress.progressPct !== null ? (
+                    <Badge label={`${goalProgress.progressPct}%`} tone={goalProgress.statusTone} />
+                  ) : null}
+                </View>
+
+                {goalProgress.progressPct !== null ? (
+                  <>
+                    <View style={st.progressTrackWrap}>
+                      <View style={st.progressTrack}>
+                        <View
+                          style={[
+                            st.progressFill,
+                            {
+                              width: `${goalProgress.progressPct}%`,
+                              backgroundColor: progressFillColor(goalProgress.statusTone),
+                            },
+                          ]}
+                        />
+                      </View>
+                      {goalProgress.expectedProgressPct !== null ? (
+                        <View style={[st.expectedTick, { left: `${goalProgress.expectedProgressPct}%` }]} />
+                      ) : null}
+                    </View>
+                    <View style={st.progressCaptionRow}>
+                      <Text variant="caption" color="textSubtle" tabular>
+                        Start {goalPlan.currentWeightKg.toFixed(1)}
+                      </Text>
+                      {goalProgress.expectedProgressPct !== null ? (
+                        <Text variant="caption" color="textSubtle" tabular>
+                          Expected today ({goalProgress.expectedProgressPct}%)
+                        </Text>
+                      ) : null}
+                      <Text variant="caption" color="textSubtle" tabular>
+                        Goal {goalPlan.targetWeightKg.toFixed(1)}
+                      </Text>
+                    </View>
+                  </>
+                ) : null}
+
+                <Text variant="small" color="textMuted" tabular>
+                  {goalProgress.paceSummary}
+                </Text>
+              </View>
+            ) : (
+              <Text variant="small" color="textMuted" tabular>
+                {goalProgress.paceSummary}
+              </Text>
+            )}
 
             <View style={st.goalStatsRow}>
               <View style={st.goalStatTile}>
@@ -217,20 +363,7 @@ export function DashboardScreen() {
 
               <View style={st.goalStatTile}>
                 <Text variant="caption" color="textMuted">
-                  TARGET PACE
-                </Text>
-                <Text variant="bodyStrong" tabular>
-                  {goalWeeklyRateKg >= 0 ? "+" : ""}
-                  {goalWeeklyRateKg.toFixed(2)} kg/wk
-                </Text>
-                <Text variant="caption" color="textSubtle" tabular>
-                  Maint. ~{formatKcal(goalPlan.estimatedMaintenanceKcal)}
-                </Text>
-              </View>
-
-              <View style={st.goalStatTile}>
-                <Text variant="caption" color="textMuted">
-                  7D EMA VS PLAN
+                  7D CALORIE EMA
                 </Text>
                 <Text variant="bodyStrong" tabular>
                   {emaLatestKcal !== null ? `${formatKcal(emaLatestKcal)} kcal` : "—"}
@@ -249,9 +382,26 @@ export function DashboardScreen() {
                       : `${emaDiffFromPlan > 0 ? "+" : ""}${formatKcal(emaDiffFromPlan)}/d`}
                 </Text>
               </View>
+
+              <View style={st.goalStatTile}>
+                <Text variant="caption" color="textMuted">
+                  TIMELINE
+                </Text>
+                <Text variant="bodyStrong" tabular>
+                  {goalDaysLeft > 0
+                    ? `${goalDaysLeft}d left`
+                    : goalDaysLeft === 0
+                      ? "Today"
+                      : `${Math.abs(goalDaysLeft)}d past`}
+                </Text>
+                <Text variant="caption" color="textSubtle" tabular>
+                  {goalDateFormatted}
+                </Text>
+              </View>
             </View>
 
             <View style={st.badgeRow}>
+              <Badge label={goalProgress.macroModeBadge} tone="primary" />
               <Badge label={`P ${state.targets.protein}g`} tone="protein" />
               <Badge label={`F ${state.targets.fat}g`} tone="fat" />
               <Badge label={`C ${state.targets.carbs}g`} tone="carbs" />
@@ -267,7 +417,13 @@ export function DashboardScreen() {
                   goal.
                 </Text>
               </View>
-              <Button title="Plan" icon="bolt" variant="secondary" size="sm" onPress={() => router.navigate("/more")} />
+              <Button
+                title="Plan"
+                icon="bolt"
+                variant="secondary"
+                size="sm"
+                onPress={() => router.push("/goal-plan")}
+              />
             </View>
           </Card>
         )}

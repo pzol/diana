@@ -1,0 +1,241 @@
+import { useMemo } from "react";
+import { Platform, ScrollView, View } from "react-native";
+import Constants from "expo-constants";
+import { router } from "expo-router";
+import { formatKcal } from "@diana/contracts";
+import { getAuthDisplayLabel, useAuthSession } from "@/lib/auth/authStore";
+import { useSyncStatus } from "@/lib/sync/syncClient";
+import { computeWeightTrend } from "@/lib/weightSync";
+import { useFoodLog } from "@/store/foodLogStore";
+import {
+  Badge,
+  Card,
+  Heading,
+  Icon,
+  Screen,
+  Tappable,
+  Text,
+  radius,
+  space,
+  themedStyles,
+  useAppearance,
+  type IconName,
+} from "@/ui";
+
+const useSt = themedStyles((c) => ({
+  header: {
+    flexDirection: "row",
+    alignItems: "center",
+    justifyContent: "space-between",
+    gap: space.md,
+    paddingHorizontal: space.lg,
+    paddingVertical: space.md,
+  },
+  content: {
+    paddingHorizontal: space.lg,
+    paddingBottom: space.xxxl,
+    gap: space.lg,
+  },
+  section: {
+    gap: space.xs,
+  },
+  sectionLabel: {
+    paddingHorizontal: space.xs,
+  },
+  groupCard: {
+    padding: 0,
+    overflow: "hidden",
+  },
+  row: {
+    flexDirection: "row",
+    alignItems: "center",
+    gap: space.md,
+    paddingHorizontal: space.lg,
+    paddingVertical: space.md,
+  },
+  iconBox: {
+    width: 36,
+    height: 36,
+    borderRadius: radius.md,
+    backgroundColor: c.primarySoft,
+    alignItems: "center",
+    justifyContent: "center",
+  },
+  rowText: {
+    flex: 1,
+    gap: 2,
+  },
+  divider: {
+    height: 1,
+    backgroundColor: c.border,
+    marginLeft: space.lg + 36 + space.md,
+  },
+}));
+
+function resolveAppVersionLabel(): string {
+  const version = Constants.expoConfig?.version ?? "1.0.0";
+  const extraBuild = (Constants.expoConfig?.extra as { build?: unknown } | undefined)?.build;
+  const buildNum =
+    typeof extraBuild === "number" || typeof extraBuild === "string"
+      ? String(extraBuild)
+      : Constants.expoConfig?.android?.versionCode
+        ? String(Constants.expoConfig.android.versionCode)
+        : (Constants.expoConfig?.ios?.buildNumber ?? "1");
+  return `v${version} · Build ${buildNum}`;
+}
+
+function HubRow({
+  icon,
+  title,
+  subtitle,
+  onPress,
+}: {
+  icon: IconName;
+  title: string;
+  subtitle: string;
+  onPress: () => void;
+}) {
+  const st = useSt();
+
+  return (
+    <Tappable label={`${title}. ${subtitle}`} onPress={onPress} style={st.row}>
+      <View style={st.iconBox}>
+        <Icon name={icon} size={20} color="primary" />
+      </View>
+      <View style={st.rowText}>
+        <Text variant="bodyStrong" numberOfLines={1}>
+          {title}
+        </Text>
+        <Text variant="small" color="textMuted" numberOfLines={1}>
+          {subtitle}
+        </Text>
+      </View>
+      <Icon name="chevronRight" size={20} color="textSubtle" />
+    </Tappable>
+  );
+}
+
+export function MoreHubScreen() {
+  const st = useSt();
+  const { state } = useFoodLog();
+  const { pref } = useAppearance();
+  const syncStatus = useSyncStatus();
+  const auth = useAuthSession();
+  const versionLabel = resolveAppVersionLabel();
+  const weightTrend = useMemo(() => computeWeightTrend(state.weightEntries), [state.weightEntries]);
+
+  const syncSubtitle = (() => {
+    const accountLabel = auth.user ? getAuthDisplayLabel(auth.user) : null;
+    if (syncStatus.flushing || syncStatus.pulling) {
+      return accountLabel ? `Syncing… · ${accountLabel}` : "Syncing…";
+    }
+    if (syncStatus.lastError) {
+      return syncStatus.queueSize > 0 ? `Offline · ${syncStatus.queueSize} queued` : "Sync error";
+    }
+    if (syncStatus.queueSize > 0) {
+      return accountLabel
+        ? `${syncStatus.queueSize} queued · ${accountLabel}`
+        : `${syncStatus.queueSize} queued · Not signed in`;
+    }
+    if (accountLabel) {
+      return syncStatus.lastSyncAt ? `Synced · ${accountLabel}` : `Signed in · ${accountLabel}`;
+    }
+    return auth.loading ? "Checking account…" : "Not signed in";
+  })();
+
+  const weightSubtitle = (() => {
+    const latestKg = weightTrend.latestTrendKg ?? weightTrend.latestScaleKg;
+    const healthLabel = Platform.OS === "ios" ? "Apple Health" : "Health Connect";
+    if (latestKg != null) {
+      return state.healthConnectEnabled
+        ? `${latestKg.toFixed(1)} kg · ${healthLabel} on`
+        : `${latestKg.toFixed(1)} kg · Manual weigh-ins`;
+    }
+    return state.healthConnectEnabled ? `${healthLabel} on · No weigh-ins yet` : `Log weigh-ins & ${healthLabel}`;
+  })();
+
+  const appearanceSubtitle = (() => {
+    const themeLabel = pref === "system" ? "System" : pref === "light" ? "Light" : "Dark";
+    const hoursLabel = state.showAllHours ? "All 24h" : "06:00–23:00";
+    const liveActivityPart =
+      Platform.OS !== "web" ? (state.liveActivityEnabled ? " · Live Activity on" : " · Live Activity off") : "";
+    return `${themeLabel} · ${hoursLabel}${liveActivityPart}`;
+  })();
+
+  const foodDbSubtitle = (() => {
+    const onlinePart = state.onlineFoodDbEnabled ? "Open Food Facts on" : "Open Food Facts off";
+    const customPart = state.customFoods.length > 0 ? ` · ${state.customFoods.length} custom` : "";
+    return `On-device PL catalog · ${onlinePart}${customPart}`;
+  })();
+
+  const dataSubtitle = `MacroFactor CSV · ${formatKcal(state.entries.length)} logged ${
+    state.entries.length === 1 ? "entry" : "entries"
+  }`;
+
+  return (
+    <Screen>
+      <View style={st.header}>
+        <Heading level={1}>More & Settings</Heading>
+        <Badge label={versionLabel} tone="neutral" />
+      </View>
+
+      <ScrollView contentContainerStyle={st.content}>
+        <View style={st.section}>
+          <Text variant="caption" color="textMuted" style={st.sectionLabel}>
+            ACCOUNT & SYNC
+          </Text>
+          <Card style={st.groupCard}>
+            <HubRow
+              icon="cloud"
+              title="Account & Server Sync"
+              subtitle={syncSubtitle}
+              onPress={() => router.push("/settings/sync")}
+            />
+            <View style={st.divider} />
+            <HubRow
+              icon="scale"
+              title="Weight & Health Connect"
+              subtitle={weightSubtitle}
+              onPress={() => router.push("/settings/weight")}
+            />
+          </Card>
+        </View>
+
+        <View style={st.section}>
+          <Text variant="caption" color="textMuted" style={st.sectionLabel}>
+            PREFERENCES
+          </Text>
+          <Card style={st.groupCard}>
+            <HubRow
+              icon="sun"
+              title="Appearance & Display"
+              subtitle={appearanceSubtitle}
+              onPress={() => router.push("/settings/appearance")}
+            />
+          </Card>
+        </View>
+
+        <View style={st.section}>
+          <Text variant="caption" color="textMuted" style={st.sectionLabel}>
+            FOOD & DATA
+          </Text>
+          <Card style={st.groupCard}>
+            <HubRow
+              icon="search"
+              title="Polish Food Database"
+              subtitle={foodDbSubtitle}
+              onPress={() => router.push("/settings/food-database")}
+            />
+            <View style={st.divider} />
+            <HubRow
+              icon="swapVertical"
+              title="Import, Export & Data"
+              subtitle={dataSubtitle}
+              onPress={() => router.push("/settings/data")}
+            />
+          </Card>
+        </View>
+      </ScrollView>
+    </Screen>
+  );
+}
