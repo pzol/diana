@@ -1,4 +1,5 @@
 import { DeleteAccountResponseSchema, type DeleteAccountResponse } from "@diana/contracts";
+import { parseAuthErrorDetail } from "./authHelpers";
 
 const DELETE_ACCOUNT_TIMEOUT_MS = 15_000;
 
@@ -56,30 +57,6 @@ async function readTextWithSignal(res: Response, signal: AbortSignal): Promise<s
       },
     );
   });
-}
-
-function parseErrorDetailFromText(rawText: string): string {
-  const text = rawText.trim();
-  if (!text) return "";
-  try {
-    const errJson = JSON.parse(text) as { error?: unknown; message?: unknown };
-    if (errJson && typeof errJson === "object") {
-      if (typeof errJson.error === "string" && errJson.error.trim()) {
-        return errJson.error.trim();
-      }
-      if (typeof errJson.message === "string" && errJson.message.trim()) {
-        return errJson.message.trim();
-      }
-    }
-  } catch {
-    // Plain-text error body.
-  }
-  return text.slice(0, 160);
-}
-
-export async function extractErrorDetail(res: Response): Promise<string> {
-  const rawText = await res.text().catch(() => "");
-  return parseErrorDetailFromText(rawText);
 }
 
 export async function runAccountDeletionWipe(deps: AccountDeletionWipeDeps): Promise<void> {
@@ -145,7 +122,7 @@ export async function executeDeleteAccount(deps: DeleteAccountDeps): Promise<Del
   }
 
   if (!res.ok) {
-    const detail = parseErrorDetailFromText(bodyText);
+    const detail = parseAuthErrorDetail(bodyText);
     throw new Error(
       detail
         ? `Account deletion failed (${res.status}): ${detail}`

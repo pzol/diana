@@ -25,17 +25,13 @@ import {
   buildAppleExchangeRequest,
   buildAuthExchangeHeaders,
   formatAppleFullName,
+  formatAuthExchangeError,
   getAuthDisplayLabel,
   parseStoredAuthSession,
   type AppleIdentityTokenInput,
   type StoredAuthSession,
 } from "./authHelpers";
-import {
-  executeDeleteAccount,
-  extractErrorDetail,
-  runAccountDeletionWipe,
-  type AccountDeletionWipeDeps,
-} from "./deleteAccountCore";
+import { executeDeleteAccount, runAccountDeletionWipe, type AccountDeletionWipeDeps } from "./deleteAccountCore";
 
 export { formatAppleFullName, getAuthDisplayLabel };
 
@@ -172,8 +168,8 @@ async function exchangeProviderToken(
   });
 
   if (!res.ok) {
-    const detail = await extractErrorDetail(res);
-    throw new Error(detail ? `Sign-in failed (${res.status}): ${detail}` : `Sign-in failed (HTTP ${res.status})`);
+    const rawError = await res.text().catch(() => "");
+    throw new Error(formatAuthExchangeError(res.status, rawError));
   }
 
   let json: unknown;

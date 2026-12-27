@@ -78,17 +78,26 @@ export function buildAppleExchangeRequest(
   };
 }
 
-export function formatAuthExchangeError(status: number, bodyText: string): string {
-  let detail = "";
+export function parseAuthErrorDetail(bodyText: string): string {
+  const text = bodyText.trim();
+  if (!text) return "";
   try {
-    const errJson = JSON.parse(bodyText) as { error?: unknown; message?: unknown };
-    if (typeof errJson.error === "string" && errJson.error.trim()) {
-      detail = errJson.error.trim();
-    } else if (typeof errJson.message === "string" && errJson.message.trim()) {
-      detail = errJson.message.trim();
+    const errJson = JSON.parse(text) as { error?: unknown; message?: unknown };
+    if (errJson && typeof errJson === "object") {
+      if (typeof errJson.error === "string" && errJson.error.trim()) {
+        return errJson.error.trim();
+      }
+      if (typeof errJson.message === "string" && errJson.message.trim()) {
+        return errJson.message.trim();
+      }
     }
+    return "";
   } catch {
-    detail = bodyText.trim();
+    return text.slice(0, 160);
   }
+}
+
+export function formatAuthExchangeError(status: number, bodyText: string): string {
+  const detail = parseAuthErrorDetail(bodyText);
   return detail ? `Sign-in failed (${status}): ${detail}` : `Sign-in failed (HTTP ${status})`;
 }

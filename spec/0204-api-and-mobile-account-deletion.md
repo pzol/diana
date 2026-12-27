@@ -1,7 +1,7 @@
 ---
 id: 0204-api-and-mobile-account-deletion
 title: Account deletion API endpoint and in-app Delete Account flow in More
-status: review
+status: built
 created: 2026-12-27
 updated: 2026-12-27
 owner: pzol
@@ -105,4 +105,8 @@ Related specs: [0201-api-and-mobile-record-sync.md](./0201-api-and-mobile-record
 
 ## Shipped
 
-_To be filled in Stage 4 (`built`)._
+- Added `DeleteAccountResponseSchema` and `DeleteAccountResponse` in `@diana/contracts` (`packages/contracts/src/auth.ts`).
+- Implemented atomic `deleteAccountByOwnerId(client, ownerId)` in `apps/api/src/lib/authDb.ts` deleting all rows for `owner_id` across `owner_identities`, `owner_accounts`, `auth_sessions`, `sync_records`, `sync_devices`, `oauth_auth_codes`, `oauth_access_tokens`, `oauth_refresh_tokens`, and `shared_meals`, while recording a SHA-256 hash in `deleted_owners` inside the same write transaction.
+- Added `DELETE /api/auth/account` (+ `OPTIONS` CORS preflight with `DELETE` allowed in `cors.ts`) with session bearer auth, rate limiting, and `Cache-Control: no-store`; enforced `deleted_owners` tombstone checks in `authorizeSyncRequest`, `bindProviderAccountAndCreateSession` (for both `currentOwnerId` and `authenticatedOwnerId`, returning HTTP `401`), and inside `applySyncPush`'s write transaction (`DeletedOwnerError` -> HTTP `401`).
+- Implemented crash-safe mobile account deletion in `apps/mobile/src/lib/auth/deleteAccountCore.ts` and `authStore.ts` with a persistent pending-wipe marker replayed on startup (`_layout.tsx`) and before sign-in, response-body timeout enforcement, ambiguous-401 / local-wipe-failure **Erase This Device** recovery, error-propagating `SyncEngine.resetForAccountDeletion()` (with synchronous `ownerId` rotation), and `FoodLogPersistenceDriver.wipeState()` / `FoodLogRuntime.resetStateWithoutSync()` guarding concurrent commits.
+- Added `DeleteAccountSheet` (with typed `DELETE` confirmation and optional-email Apple account display) wired into the **More** tab (`SyncStatusCard.tsx`) with signed-in and signed-out states, plus comprehensive unit tests across `@diana/api` and `@diana/mobile`.
