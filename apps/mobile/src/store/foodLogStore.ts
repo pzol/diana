@@ -12,6 +12,7 @@ import {
   LeanBodyMassEntrySchema,
   NutriScoreSystemSchema,
   RecentFoodSchema,
+  RecipeSchema,
   SavedMealSchema,
   toDateKey,
   WeeklyCheckInPreferencesSchema,
@@ -27,6 +28,7 @@ import {
   type LeanBodyMassEntry,
   type NutriScoreSystem,
   type ParsedMacroFactorRow,
+  type Recipe,
   type SavedMeal,
   type SharedMealPayload,
   type SyncServerRecord,
@@ -59,6 +61,7 @@ import {
   copyHour as engineCopyHour,
   createInitialFoodLogState,
   deleteEntries as engineDeleteEntries,
+  deleteRecipe as engineDeleteRecipe,
   deleteSavedMeal as engineDeleteSavedMeal,
   dismissWeeklyReview as engineDismissWeeklyReview,
   hideFrequentMeal as engineHideFrequentMeal,
@@ -71,6 +74,7 @@ import {
   logFoodItem as engineLogFoodItem,
   logManualWeight as engineLogManualWeight,
   logMealBatch as engineLogMealBatch,
+  logRecipe as engineLogRecipe,
   mergeSyncedBodyCompositionEntries as engineMergeSyncedBodyCompositionEntries,
   mergeSyncedWeightEntries as engineMergeSyncedWeightEntries,
   moveEntries as engineMoveEntries,
@@ -82,6 +86,8 @@ import {
   restoreEntries as engineRestoreEntries,
   saveCustomFood as engineSaveCustomFood,
   saveMeal as engineSaveMeal,
+  saveRecipe as engineSaveRecipe,
+  saveRecipes as engineSaveRecipes,
   setDayFlag as engineSetDayFlag,
   setHealthConnectEnabled as engineSetHealthConnectEnabled,
   setLiveActivityEnabled as engineSetLiveActivityEnabled,
@@ -96,6 +102,7 @@ import {
   type CsvImportResult,
   type FoodLogState,
   type FrequentMealBundle,
+  type LogRecipeInput,
   type StagedMealItem,
 } from "./foodLogEngine";
 
@@ -145,6 +152,7 @@ function parsePersistedStateDefensively(rawJson: unknown): FoodLogState | null {
     recents: filterValidItems(obj.recents, RecentFoodSchema),
     customFoods: filterValidItems(obj.customFoods, FoodItemSchema),
     savedMeals: filterValidItems(obj.savedMeals, SavedMealSchema),
+    recipes: filterValidItems(obj.recipes, RecipeSchema),
     hiddenMealSignatures: filterValidItems(obj.hiddenMealSignatures, z.string()),
     dayFlags: filterValidDayFlags(obj.dayFlags),
     targets: parsedTargets.success ? parsedTargets.data : base.targets,
@@ -469,6 +477,28 @@ export const foodLogActions = {
   },
   deleteSavedMeal(mealId: string) {
     commit((prev) => engineDeleteSavedMeal(prev, mealId));
+  },
+  saveRecipe(recipe: Recipe) {
+    commit((prev) => engineSaveRecipe(prev, recipe));
+  },
+  saveRecipes(recipes: readonly Recipe[]) {
+    commit((prev) => engineSaveRecipes(prev, recipes));
+  },
+  deleteRecipe(recipeId: string) {
+    commit((prev) => engineDeleteRecipe(prev, recipeId));
+  },
+  logRecipe(input: LogRecipeInput): FoodEntry[] {
+    let createdEntries: FoodEntry[] = [];
+    commit(
+      (prev) => {
+        const res = engineLogRecipe(prev, input);
+        createdEntries = res.entries;
+        return res.state;
+      },
+      (prev) =>
+        createdEntries.length > 0 ? engineRestoreEntries(prev, createdEntries) : engineLogRecipe(prev, input).state,
+    );
+    return createdEntries;
   },
   hideFrequentMeal(signature: string) {
     commit((prev) => engineHideFrequentMeal(prev, signature));

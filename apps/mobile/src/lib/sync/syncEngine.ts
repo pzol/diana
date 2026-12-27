@@ -1,5 +1,6 @@
 import {
   SYNC_SCHEMA_VERSION,
+  SyncEntityTypeSchema,
   SyncPullResponseSchema,
   SyncPushResponseSchema,
   type SyncPlatform,
@@ -14,6 +15,7 @@ export const OWNER_ID_KEY = "diana.sync.ownerId";
 export const DEVICE_ID_KEY = "diana.sync.deviceId";
 export const BACKFILLED_KEY = "diana.sync.backfilled.v1";
 export const LAST_SERVER_SEQ_KEY = "diana.sync.lastServerSeq";
+export const SYNC_CAPS_KEY = "diana.sync.caps";
 
 export const IDLE_DEBOUNCE_MS = 5_000;
 export const MAX_WAIT_MS = 60_000;
@@ -77,6 +79,24 @@ function isPermanentPayloadRejection(status: number): boolean {
 }
 
 /**
+ * Drops records whose `entityType` is not recognized by this client before strict schema validation,
+ * so future entity types added on the server never brick older mobile builds during pull.
+ */
+export function filterKnownPullResponseRecords(raw: unknown): unknown {
+  if (!raw || typeof raw !== "object" || Array.isArray(raw)) return raw;
+  const obj = raw as Record<string, unknown>;
+  if (!Array.isArray(obj.records)) return raw;
+  const knownRecords = obj.records.filter(
+    (rec) =>
+      rec !== null &&
+      typeof rec === "object" &&
+      SyncEntityTypeSchema.safeParse((rec as Record<string, unknown>).entityType).success,
+  );
+  if (knownRecords.length === obj.records.length) return raw;
+  return { ...obj, records: knownRecords };
+}
+
+/**
  * Pure, Node-testable Xenia-style mobile sync engine (Spec 0201).
  * - Holds mutations for `5 s` idle or at most `60 s` before flushing.
  * - Flushes immediately on app background / web visibility hidden.
@@ -98,6 +118,7 @@ export class SyncEngine {
   private authToken: string | null = null;
   private backfilled = false;
   private lastServerSeq = 0;
+  private grantedCaps = new Set<string>();
   private lastPullCompletedAt: number | null = null;
   private pullNeedsRetry = false;
   private ownerEpoch = 0;
@@ -170,6 +191,36 @@ export class SyncEngine {
     return `${LAST_SERVER_SEQ_KEY}.${ownerId}`;
   }
 
+  private syncCapsKeyFor(ownerId: string): string {
+    return `${SYNC_CAPS_KEY}.${ownerId}`;
+  }
+
+  private parseStoredCaps(raw: string | null): Set<string> {
+    if (!raw) return new Set();
+    try {
+      const parsed: unknown = JSON.parse(raw);
+      if (Array.isArray(parsed)) {
+        return new Set(parsed.filter((v): v is string => typeof v === "string" && v.length > 0));
+      }
+    } catch {
+      // Fall back to comma-separated format.
+    }
+    return new Set(
+      raw
+        .split(",")
+        .map((s) => s.trim())
+        .filter(Boolean),
+    );
+  }
+
+  private async persistStoredCap(ownerId: string, cap: string): Promise<void> {
+    if (this.grantedCaps.has(cap)) return;
+    this.grantedCaps.add(cap);
+    await this.opts.storage
+      .setItem(this.syncCapsKeyFor(ownerId), JSON.stringify(Array.from(this.grantedCaps)))
+      .catch(() => {});
+  }
+
   private detachInflight(): void {
     this.ownerEpoch += 1;
     this.clearAllTimers();
@@ -202,9 +253,13 @@ export class SyncEngine {
     this.queue.rewriteOwnerId(ownerId);
 
     if (switchedOwner) {
-      const savedOwnerSeq = await this.opts.storage.getItem(this.lastServerSeqKeyFor(ownerId)).catch(() => null);
+      const [savedOwnerSeq, savedOwnerCaps] = await Promise.all([
+        this.opts.storage.getItem(this.lastServerSeqKeyFor(ownerId)).catch(() => null),
+        this.opts.storage.getItem(this.syncCapsKeyFor(ownerId)).catch(() => null),
+      ]);
       const parsedOwnerSeq = savedOwnerSeq ? Number.parseInt(savedOwnerSeq, 10) : 0;
       this.lastServerSeq = Number.isFinite(parsedOwnerSeq) && parsedOwnerSeq >= 0 ? parsedOwnerSeq : 0;
+      this.grantedCaps = this.parseStoredCaps(savedOwnerCaps);
       await this.opts.storage.setItem(this.lastServerSeqKeyFor(ownerId), String(this.lastServerSeq)).catch(() => {});
     }
 
@@ -237,12 +292,14 @@ export class SyncEngine {
     this.lastPulledCount = 0;
     this.backfilled = false;
     this.lastServerSeq = 0;
+    this.grantedCaps = new Set();
     this.ownerReadFailed = false;
 
     await this.queue.clear({ throwOnError: true });
 
     await Promise.all([
       this.opts.storage.removeItem(this.lastServerSeqKeyFor(previousOwnerId)),
+      this.opts.storage.removeItem(this.syncCapsKeyFor(previousOwnerId)),
       this.opts.storage.removeItem(LAST_SERVER_SEQ_KEY),
       this.opts.storage.removeItem(BACKFILLED_KEY),
       this.opts.storage.setItem(OWNER_ID_KEY, this.ownerId),
@@ -278,13 +335,15 @@ export class SyncEngine {
         // Keep in-memory deviceId without overwriting storage.
       }
 
-      const [storedBackfilled, storedOwnerSeq, legacySeq] = await Promise.all([
+      const [storedBackfilled, storedOwnerSeq, legacySeq, storedOwnerCaps] = await Promise.all([
         this.opts.storage.getItem(BACKFILLED_KEY).catch(() => null),
         this.opts.storage.getItem(this.lastServerSeqKeyFor(this.ownerId)).catch(() => null),
         this.opts.storage.getItem(LAST_SERVER_SEQ_KEY).catch(() => null),
+        this.opts.storage.getItem(this.syncCapsKeyFor(this.ownerId)).catch(() => null),
       ]);
 
       this.backfilled = storedBackfilled === "1";
+      this.grantedCaps = this.parseStoredCaps(storedOwnerCaps);
       const seqRaw = storedOwnerSeq ?? legacySeq;
       if (seqRaw) {
         const parsedSeq = Number.parseInt(seqRaw, 10);
@@ -683,16 +742,60 @@ export class SyncEngine {
       this.pulling = true;
       this.emitStatus();
       try {
-        let cursor = forceFullPull ? 0 : this.lastServerSeq;
+        const initialCursor = forceFullPull ? 0 : this.lastServerSeq;
+        const needsRecipeCatchUp = initialCursor > 0 && !this.grantedCaps.has("recipe");
+        const recipeCollected: SyncServerRecord[] = [];
+        let recipeHasMore = false;
+
+        if (needsRecipeCatchUp) {
+          let recipeCursor = 0;
+          recipeHasMore = true;
+          let recipePages = 0;
+
+          while (recipeHasMore && recipePages < 200) {
+            if (pullEpoch !== this.ownerEpoch) return { pulled: 0, serverSeq: this.lastServerSeq };
+            recipePages += 1;
+            const recipeController = new AbortController();
+            const recipeUrl = `${baseUrl}/api/sync/pull?ownerId=${encodeURIComponent(pullOwnerId)}&entityType=recipe&sinceSeq=${recipeCursor}&limit=500`;
+            const recipeRes = await this.fetchWithTimeout(recipeUrl, { method: "GET", headers }, recipeController);
+            if (pullEpoch !== this.ownerEpoch) return { pulled: 0, serverSeq: this.lastServerSeq };
+            if (!recipeRes.ok) {
+              this.lastStatus = recipeRes.status;
+              this.lastError = `Pull HTTP ${recipeRes.status}`;
+              this.opts.onSyncError?.({ direction: "pull", statusCode: recipeRes.status });
+              return { pulled: 0, serverSeq: this.lastServerSeq };
+            }
+
+            const rawRecipePull: unknown = await recipeRes.json().catch(() => null);
+            const parsedRecipePull = SyncPullResponseSchema.safeParse(filterKnownPullResponseRecords(rawRecipePull));
+            if (pullEpoch !== this.ownerEpoch) return { pulled: 0, serverSeq: this.lastServerSeq };
+            if (!parsedRecipePull.success) {
+              this.lastStatus = recipeRes.status;
+              this.lastError = "Invalid pull response";
+              this.opts.onSyncError?.({ direction: "pull", statusCode: recipeRes.status });
+              return { pulled: 0, serverSeq: this.lastServerSeq };
+            }
+
+            recipeCollected.push(...parsedRecipePull.data.records);
+            if (parsedRecipePull.data.serverSeq > recipeCursor) {
+              recipeCursor = parsedRecipePull.data.serverSeq;
+            } else if (parsedRecipePull.data.hasMore) {
+              break;
+            }
+            recipeHasMore = parsedRecipePull.data.hasMore;
+          }
+        }
+
+        let cursor = initialCursor;
         let hasMore = true;
-        const collected: SyncServerRecord[] = [];
+        const incrementalCollected: SyncServerRecord[] = [];
         let pages = 0;
 
         while (hasMore && pages < 200) {
           if (pullEpoch !== this.ownerEpoch) return { pulled: 0, serverSeq: this.lastServerSeq };
           pages += 1;
           const pullController = new AbortController();
-          const pullUrl = `${baseUrl}/api/sync/pull?ownerId=${encodeURIComponent(pullOwnerId)}&sinceSeq=${cursor}&limit=500`;
+          const pullUrl = `${baseUrl}/api/sync/pull?ownerId=${encodeURIComponent(pullOwnerId)}&sinceSeq=${cursor}&limit=500&syncCaps=recipe`;
           const pullRes = await this.fetchWithTimeout(pullUrl, { method: "GET", headers }, pullController);
           if (pullEpoch !== this.ownerEpoch) return { pulled: 0, serverSeq: this.lastServerSeq };
           if (!pullRes.ok) {
@@ -702,7 +805,8 @@ export class SyncEngine {
             return { pulled: 0, serverSeq: this.lastServerSeq };
           }
 
-          const parsedPull = SyncPullResponseSchema.safeParse(await pullRes.json().catch(() => null));
+          const rawPull: unknown = await pullRes.json().catch(() => null);
+          const parsedPull = SyncPullResponseSchema.safeParse(filterKnownPullResponseRecords(rawPull));
           if (pullEpoch !== this.ownerEpoch) return { pulled: 0, serverSeq: this.lastServerSeq };
           if (!parsedPull.success) {
             this.lastStatus = pullRes.status;
@@ -711,7 +815,7 @@ export class SyncEngine {
             return { pulled: 0, serverSeq: this.lastServerSeq };
           }
 
-          collected.push(...parsedPull.data.records);
+          incrementalCollected.push(...parsedPull.data.records);
           if (parsedPull.data.serverSeq > cursor) {
             cursor = parsedPull.data.serverSeq;
           } else if (parsedPull.data.hasMore) {
@@ -724,6 +828,19 @@ export class SyncEngine {
           return { pulled: 0, serverSeq: this.lastServerSeq };
         }
 
+        let collected: SyncServerRecord[];
+        if (recipeCollected.length > 0 && incrementalCollected.length > 0) {
+          const incrementalKeys = new Set(incrementalCollected.map((r) => `${r.entityType}:${r.recordId}`));
+          collected = [
+            ...recipeCollected.filter((r) => !incrementalKeys.has(`${r.entityType}:${r.recordId}`)),
+            ...incrementalCollected,
+          ];
+        } else if (recipeCollected.length > 0) {
+          collected = recipeCollected;
+        } else {
+          collected = incrementalCollected;
+        }
+
         const appliedCount = collected.length > 0 ? applyRecords(collected, this.queue.getPendingKeys()) : 0;
 
         if (cursor > this.lastServerSeq) {
@@ -731,7 +848,11 @@ export class SyncEngine {
           await this.opts.storage.setItem(this.lastServerSeqKeyFor(pullOwnerId), String(cursor)).catch(() => {});
         }
         if (pullEpoch !== this.ownerEpoch) return { pulled: 0, serverSeq: this.lastServerSeq };
-        if (!hasMore) {
+        if (!hasMore && !recipeHasMore) {
+          if (needsRecipeCatchUp || initialCursor === 0) {
+            await this.persistStoredCap(pullOwnerId, "recipe");
+          }
+          if (pullEpoch !== this.ownerEpoch) return { pulled: 0, serverSeq: this.lastServerSeq };
           this.lastStatus = 200;
           this.lastError = null;
           this.lastPullCompletedAt = this.now();

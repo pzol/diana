@@ -7,6 +7,7 @@ import {
   GoalPlanSchema,
   LeanBodyMassEntrySchema,
   NutriScoreSystemSchema,
+  RecipeSchema,
   SavedMealSchema,
   WeeklyCheckInPreferencesSchema,
   WeightEntrySchema,
@@ -15,6 +16,7 @@ import {
   type FoodItem,
   type Hour,
   type LeanBodyMassEntry,
+  type Recipe,
   type SavedMeal,
   type SyncServerRecord,
   type WeeklyCheckInPreferences,
@@ -91,6 +93,7 @@ export function applyServerSyncRecords(
   const leanBodyMassEntries = new CollectionMerger<LeanBodyMassEntry>(prev.leanBodyMassEntries);
   const savedMeals = new CollectionMerger<SavedMeal>(prev.savedMeals);
   const customFoods = new CollectionMerger<FoodItem>(prev.customFoods);
+  const recipes = new CollectionMerger<Recipe>(prev.recipes);
   let targets = prev.targets;
   let goalPlan = prev.goalPlan;
   let timelineStartHour = prev.timelineStartHour;
@@ -188,6 +191,19 @@ export function applyServerSyncRecords(
         }
         break;
       }
+      case "recipe": {
+        if (rec.op === "delete") {
+          recipes.delete(rec.recordId);
+          appliedCount += 1;
+        } else if (rec.payload) {
+          const parsed = RecipeSchema.safeParse(rec.payload);
+          if (parsed.success) {
+            recipes.upsert(parsed.data);
+            appliedCount += 1;
+          }
+        }
+        break;
+      }
       case "daily_targets": {
         if (rec.op === "upsert" && rec.payload) {
           const parsed = DailyTargetsSchema.safeParse(rec.payload);
@@ -265,6 +281,7 @@ export function applyServerSyncRecords(
     leanBodyMassEntries: leanBodyMassEntries.toSortedArray((a, b) => a.date.localeCompare(b.date)),
     savedMeals: savedMeals.toArray(),
     customFoods: customFoods.toArray(),
+    recipes: recipes.toArray(),
     targets,
     timelineStartHour,
     timelineEndHour,

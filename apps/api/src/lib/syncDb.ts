@@ -31,6 +31,7 @@ export interface PullSyncOptions {
   ownerId: string;
   sinceSeq?: number;
   entityType?: SyncEntityType;
+  excludeEntityTypes?: readonly SyncEntityType[];
   dateFrom?: string;
   dateTo?: string;
   limit?: number;
@@ -497,6 +498,11 @@ export async function pullSyncRecords(client: Client, opts: PullSyncOptions): Pr
   if (opts.entityType !== undefined) {
     conditions.push("entity_type = ?");
     args.push(opts.entityType);
+  }
+  if (opts.excludeEntityTypes && opts.excludeEntityTypes.length > 0) {
+    const placeholders = opts.excludeEntityTypes.map(() => "?").join(", ");
+    conditions.push(`entity_type NOT IN (${placeholders})`);
+    args.push(...opts.excludeEntityTypes);
   }
   if (opts.dateFrom !== undefined) {
     conditions.push("date_key IS NOT NULL AND date_key >= ?");

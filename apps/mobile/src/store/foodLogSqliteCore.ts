@@ -248,6 +248,7 @@ function hasMetaChanged(prev: FoodLogState | null, next: FoodLogState): boolean 
     prev.recents !== next.recents ||
     prev.customFoods !== next.customFoods ||
     prev.savedMeals !== next.savedMeals ||
+    prev.recipes !== next.recipes ||
     prev.hiddenMealSignatures !== next.hiddenMealSignatures ||
     prev.dayFlags !== next.dayFlags ||
     prev.targets !== next.targets ||

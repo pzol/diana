@@ -1,6 +1,12 @@
 import {
+  BAKERS_DEFAULT_OIL_PER_100G,
+  BAKERS_DEFAULT_SALT_PER_100G,
+  BAKERS_DEFAULT_SUGAR_PER_100G,
+  BAKERS_DEFAULT_YEAST_PER_100G,
+  computeBakersDough,
   computeEntryNutrition,
   computeGoalPlan,
+  computeRecipeNutrition,
   computeTotalGrams,
   DEFAULT_DAILY_TARGETS,
   DEFAULT_NUTRI_SCORE_SYSTEM,
@@ -9,6 +15,7 @@ import {
   NutriScoreSystemSchema,
   parseDateKey,
   pickExtendedNutrients,
+  recipeToFoodItem,
   resolveGoalPlanMacroMode,
   resolveServing,
   roundKcal,
@@ -21,6 +28,7 @@ import {
   type DailyTargets,
   type DateKey,
   type DayLogFlag,
+  type EntryStatus,
   type FoodEntry,
   type FoodItem,
   type GoalPlan,
@@ -30,6 +38,7 @@ import {
   type NutriScoreSystem,
   type ParsedMacroFactorRow,
   type RecentFood,
+  type Recipe,
   type SavedMeal,
   type SavedMealItem,
   type SharedMealPayload,
@@ -45,6 +54,7 @@ export type FoodLogState = {
   recents: RecentFood[];
   customFoods: FoodItem[];
   savedMeals: SavedMeal[];
+  recipes: Recipe[];
   hiddenMealSignatures: string[];
   dayFlags: Record<DateKey, DayLogFlag>;
   targets: DailyTargets;
@@ -75,6 +85,7 @@ export function createInitialFoodLogState(): FoodLogState {
     recents: [],
     customFoods: [],
     savedMeals: [],
+    recipes: [],
     hiddenMealSignatures: [],
     dayFlags: {},
     targets: { ...DEFAULT_DAILY_TARGETS },
@@ -833,6 +844,331 @@ export function deleteCustomFood(state: FoodLogState, foodId: string): FoodLogSt
   return {
     ...state,
     customFoods: state.customFoods.filter((f) => f.id !== foodId),
+  };
+}
+
+export function saveRecipe(state: FoodLogState, recipe: Recipe): FoodLogState {
+  const filtered = state.recipes.filter((r) => r.id !== recipe.id);
+  const next = [recipe, ...filtered].sort((a, b) => b.updatedAt.localeCompare(a.updatedAt));
+  return {
+    ...state,
+    recipes: next,
+  };
+}
+
+export function saveRecipes(state: FoodLogState, recipes: readonly Recipe[]): FoodLogState {
+  if (recipes.length === 0) return state;
+  const byId = new Map<string, Recipe>();
+  for (const existing of state.recipes) {
+    byId.set(existing.id, existing);
+  }
+  for (const incoming of recipes) {
+    byId.set(incoming.id, incoming);
+  }
+  const next = Array.from(byId.values()).sort((a, b) => b.updatedAt.localeCompare(a.updatedAt));
+  return {
+    ...state,
+    recipes: next,
+  };
+}
+
+export function deleteRecipe(state: FoodLogState, recipeId: string): FoodLogState {
+  if (!state.recipes.some((r) => r.id === recipeId)) return state;
+  return {
+    ...state,
+    recipes: state.recipes.filter((r) => r.id !== recipeId),
+  };
+}
+
+export type LogRecipeUnit = "serving" | "slice" | "grams";
+export type LogRecipeMode = "single" | "explode";
+
+export type LogRecipeInput = {
+  recipe: Recipe;
+  date: DateKey;
+  hour: Hour;
+  status?: EntryStatus;
+  now?: string;
+  mealLabel?: string;
+  bakersScope?: "full" | "dough";
+  unit: LogRecipeUnit;
+  amount: number;
+  mode?: LogRecipeMode;
+};
+
+function isPureWaterMacros(per100g: Macros): boolean {
+  return (
+    per100g.kcal === 0 &&
+    per100g.protein === 0 &&
+    per100g.fat === 0 &&
+    per100g.carbs === 0 &&
+    !(per100g.salt !== undefined && per100g.salt > 0)
+  );
+}
+
+function roundRecipeWeight(value: number): number {
+  if (!Number.isFinite(value) || value <= 0) return 0;
+  return Math.round(value * 10) / 10;
+}
+
+export function logRecipe(state: FoodLogState, input: LogRecipeInput): { state: FoodLogState; entries: FoodEntry[] } {
+  const { recipe } = input;
+  const safeAmount = Number.isFinite(input.amount) && input.amount > 0 ? input.amount : 1;
+  const mode: LogRecipeMode = input.mode ?? "single";
+  const bakersScope: "full" | "dough" = input.bakersScope ?? "full";
+  const nowIso = input.now ?? new Date().toISOString();
+  const parsedMs = Date.parse(nowIso);
+  const baseMs = Number.isFinite(parsedMs) ? parsedMs : Date.now();
+  const nutrition = computeRecipeNutrition(recipe, { bakersScope });
+
+  let fractionOfBatch = 0;
+  let servingId = "serving";
+  let servingLabel = nutrition.servingLabel;
+  let servingGrams = Math.max(0.1, roundRecipeWeight(nutrition.gramsPerServing));
+  let totalGrams = Math.max(0.1, roundRecipeWeight(nutrition.gramsPerServing * safeAmount));
+
+  switch (input.unit) {
+    case "serving": {
+      fractionOfBatch = nutrition.servingsCount > 0 ? safeAmount / nutrition.servingsCount : 0;
+      servingId = "serving";
+      servingLabel = nutrition.servingLabel;
+      servingGrams = Math.max(0.1, roundRecipeWeight(nutrition.gramsPerServing));
+      totalGrams = Math.max(0.1, roundRecipeWeight(nutrition.gramsPerServing * safeAmount));
+      break;
+    }
+    case "slice": {
+      const slicesPerUnit =
+        recipe.kind === "bakers" && recipe.bakers.slicesPerUnit && recipe.bakers.slicesPerUnit > 0
+          ? recipe.bakers.slicesPerUnit
+          : 1;
+      fractionOfBatch = nutrition.servingsCount > 0 ? safeAmount / (nutrition.servingsCount * slicesPerUnit) : 0;
+      servingId = "slice";
+      servingLabel = slicesPerUnit > 1 ? `slice (1/${slicesPerUnit})` : nutrition.servingLabel;
+      const gramsPerSlice = nutrition.gramsPerServing / slicesPerUnit;
+      servingGrams = Math.max(0.1, roundRecipeWeight(gramsPerSlice));
+      totalGrams = Math.max(0.1, roundRecipeWeight(gramsPerSlice * safeAmount));
+      break;
+    }
+    case "grams": {
+      fractionOfBatch = nutrition.finishedWeightGrams > 0 ? safeAmount / nutrition.finishedWeightGrams : 0;
+      servingId = "g";
+      servingLabel = "g";
+      servingGrams = 1;
+      totalGrams = Math.max(0.1, roundRecipeWeight(safeAmount));
+      break;
+    }
+  }
+
+  if (mode === "single") {
+    const foodItem = recipeToFoodItem(recipe, { bakersScope });
+    const scaledMacros: Macros =
+      input.unit === "serving" && Math.abs(safeAmount - 1) < 1e-9
+        ? { ...nutrition.perServingMacros }
+        : {
+            kcal: roundKcal(nutrition.batchMacros.kcal * fractionOfBatch),
+            protein: roundMacro(nutrition.batchMacros.protein * fractionOfBatch),
+            fat: roundMacro(nutrition.batchMacros.fat * fractionOfBatch),
+            carbs: roundMacro(nutrition.batchMacros.carbs * fractionOfBatch),
+            ...scaleExtendedNutrients(nutrition.batchMacros, fractionOfBatch),
+          };
+    const mealLabel = input.mealLabel?.trim() || undefined;
+
+    const entry: FoodEntry = {
+      id: generateId("entry"),
+      date: input.date,
+      hour: input.hour,
+      ...(input.status ? { status: input.status } : {}),
+      ...(mealLabel ? { mealLabel } : {}),
+      foodId: foodItem.id,
+      name: foodItem.name,
+      source: "custom",
+      servingId,
+      servingLabel,
+      servingGrams,
+      amount: safeAmount,
+      totalGrams,
+      kcal: scaledMacros.kcal,
+      protein: scaledMacros.protein,
+      fat: scaledMacros.fat,
+      carbs: scaledMacros.carbs,
+      ...pickExtendedNutrients(scaledMacros),
+      loggedAt: nowIso,
+    };
+
+    return {
+      entries: [entry],
+      state: {
+        ...state,
+        entries: [...state.entries, entry],
+        recents: upsertRecent(state.recents, foodItem, servingId, safeAmount, nowIso),
+      },
+    };
+  }
+
+  // Explode mode: log constituent ingredients grouped under one mealId & mealLabel.
+  type ExplodeIngredient = {
+    foodId: string;
+    name: string;
+    brand?: string;
+    source: FoodEntry["source"];
+    per100g: Macros;
+    rawGrams: number;
+  };
+
+  const ingredientsToLog: ExplodeIngredient[] = [];
+
+  if (recipe.kind === "standard") {
+    for (const ing of recipe.ingredients) {
+      const rawGrams = ing.grams * fractionOfBatch;
+      if (rawGrams <= 0 || isPureWaterMacros(ing.per100g)) continue;
+      ingredientsToLog.push({
+        foodId: ing.foodId,
+        name: ing.name,
+        ...(ing.brand ? { brand: ing.brand } : {}),
+        source: ing.source,
+        per100g: ing.per100g,
+        rawGrams,
+      });
+    }
+  } else {
+    const computed = computeBakersDough(recipe.bakers);
+    const flourPctSum = recipe.bakers.flours.reduce((sum, f) => sum + f.pct, 0);
+    const safeFlourPctSum = flourPctSum > 0 ? flourPctSum : 100;
+
+    // Total flours counted once (never double-counting preferment flour).
+    for (const flour of recipe.bakers.flours) {
+      const rawGrams = computed.totalFlourGrams * (flour.pct / safeFlourPctSum) * fractionOfBatch;
+      if (rawGrams <= 0 || isPureWaterMacros(flour.per100g)) continue;
+      ingredientsToLog.push({
+        foodId: flour.foodId,
+        name: flour.name,
+        source: "custom",
+        per100g: flour.per100g,
+        rawGrams,
+      });
+    }
+
+    if (computed.saltGrams > 0) {
+      const rawGrams = computed.saltGrams * fractionOfBatch;
+      if (rawGrams > 0) {
+        ingredientsToLog.push({
+          foodId: "bakers-salt",
+          name: "Salt",
+          source: "custom",
+          per100g: BAKERS_DEFAULT_SALT_PER_100G,
+          rawGrams,
+        });
+      }
+    }
+
+    if (computed.yeastGrams > 0 && recipe.bakers.yeastType !== "none") {
+      const rawGrams = computed.yeastGrams * fractionOfBatch;
+      if (rawGrams > 0) {
+        const isFresh = recipe.bakers.yeastType === "fresh";
+        ingredientsToLog.push({
+          foodId: isFresh ? "bakers-fresh-yeast" : "bakers-dry-yeast",
+          name: isFresh ? "Fresh yeast" : "Dry yeast",
+          source: "custom",
+          per100g: BAKERS_DEFAULT_YEAST_PER_100G[recipe.bakers.yeastType],
+          rawGrams,
+        });
+      }
+    }
+
+    if (computed.oilGrams > 0) {
+      const rawGrams = computed.oilGrams * fractionOfBatch;
+      if (rawGrams > 0) {
+        ingredientsToLog.push({
+          foodId: "bakers-olive-oil",
+          name: "Olive oil",
+          source: "custom",
+          per100g: BAKERS_DEFAULT_OIL_PER_100G,
+          rawGrams,
+        });
+      }
+    }
+
+    if (computed.sugarGrams > 0) {
+      const rawGrams = computed.sugarGrams * fractionOfBatch;
+      if (rawGrams > 0) {
+        ingredientsToLog.push({
+          foodId: "bakers-sugar",
+          name: "Sugar",
+          source: "custom",
+          per100g: BAKERS_DEFAULT_SUGAR_PER_100G,
+          rawGrams,
+        });
+      }
+    }
+
+    for (const addIn of recipe.bakers.otherDoughIngredients ?? []) {
+      const rawGrams = computed.totalFlourGrams * (addIn.pct / 100) * fractionOfBatch;
+      if (rawGrams <= 0 || isPureWaterMacros(addIn.per100g)) continue;
+      ingredientsToLog.push({
+        foodId: addIn.foodId,
+        name: addIn.name,
+        source: "custom",
+        per100g: addIn.per100g,
+        rawGrams,
+      });
+    }
+
+    if (bakersScope === "full") {
+      for (const topping of computed.toppingsBatch) {
+        const rawGrams = topping.batchGrams * fractionOfBatch;
+        if (rawGrams <= 0 || isPureWaterMacros(topping.per100g)) continue;
+        ingredientsToLog.push({
+          foodId: topping.foodId,
+          name: topping.name,
+          source: topping.source,
+          per100g: topping.per100g,
+          rawGrams,
+        });
+      }
+    }
+  }
+
+  if (ingredientsToLog.length === 0) {
+    return { state, entries: [] };
+  }
+
+  const mealId = generateId("meal");
+  const mealLabel = input.mealLabel?.trim() || recipe.name;
+
+  const created: FoodEntry[] = ingredientsToLog.map((item, idx) => {
+    const entryGrams = Math.max(0.1, roundRecipeWeight(item.rawGrams));
+    const macros = computeEntryNutrition(item.per100g, item.rawGrams);
+    return {
+      id: generateId("entry"),
+      date: input.date,
+      hour: input.hour,
+      ...(input.status ? { status: input.status } : {}),
+      mealId,
+      mealLabel,
+      foodId: item.foodId,
+      name: item.name,
+      ...(item.brand ? { brand: item.brand } : {}),
+      source: item.source,
+      servingId: "g",
+      servingLabel: "g",
+      servingGrams: 1,
+      amount: entryGrams,
+      totalGrams: entryGrams,
+      kcal: macros.kcal,
+      protein: macros.protein,
+      fat: macros.fat,
+      carbs: macros.carbs,
+      ...pickExtendedNutrients(macros),
+      loggedAt: new Date(baseMs + idx).toISOString(),
+    };
+  });
+
+  return {
+    entries: created,
+    state: {
+      ...state,
+      entries: [...state.entries, ...created],
+    },
   };
 }
 

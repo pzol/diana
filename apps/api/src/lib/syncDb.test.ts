@@ -730,4 +730,118 @@ describe("syncDb", () => {
     });
     expect(devices.rows).toHaveLength(0);
   });
+
+  it("pushes and pulls recipe records and omits them when excludeEntityTypes includes recipe or syncCaps omits recipe", async () => {
+    await applySyncPush(
+      client,
+      makePushRequest("owner-recipe", [
+        {
+          mutationId: "mut-food-1",
+          ownerId: "owner-recipe",
+          entityType: "food_entry",
+          recordId: "food-1",
+          op: "upsert",
+          updatedAt: "2026-12-27T10:00:00.000Z",
+          dateKey: "2026-12-27",
+          payload: { name: "Owsianka", kcal: 350 },
+        },
+        {
+          mutationId: "mut-recipe-1",
+          ownerId: "owner-recipe",
+          entityType: "recipe",
+          recordId: "recipe-neapolitan",
+          op: "upsert",
+          updatedAt: "2026-12-27T10:01:00.000Z",
+          payload: { kind: "bakers", id: "recipe-neapolitan", name: "Neapolitan Pizza" },
+        },
+        {
+          mutationId: "mut-meal-1",
+          ownerId: "owner-recipe",
+          entityType: "saved_meal",
+          recordId: "meal-1",
+          op: "upsert",
+          updatedAt: "2026-12-27T10:02:00.000Z",
+          payload: { name: "Breakfast Bowl" },
+        },
+      ]),
+    );
+
+    // Full pull includes recipe records
+    const fullPull = await pullSyncRecords(client, { ownerId: "owner-recipe" });
+    expect(fullPull.records.map((r) => `${r.entityType}:${r.recordId}`)).toEqual([
+      "food_entry:food-1",
+      "recipe:recipe-neapolitan",
+      "saved_meal:meal-1",
+    ]);
+    expect(fullPull.serverSeq).toBe(3);
+
+    // Pull with excludeEntityTypes: ["recipe"] omits recipe while returning food_entry & saved_meal cleanly
+    const legacyPull = await pullSyncRecords(client, {
+      ownerId: "owner-recipe",
+      excludeEntityTypes: ["recipe"],
+    });
+    expect(legacyPull.records.map((r) => `${r.entityType}:${r.recordId}`)).toEqual([
+      "food_entry:food-1",
+      "saved_meal:meal-1",
+    ]);
+    expect(legacyPull.serverSeq).toBe(3);
+
+    // Route handler: without syncCaps=recipe, omits recipe; with syncCaps=recipe or entityType=recipe, includes it
+    process.env.DIANA_SYNC_DB_URL = ":memory:";
+    const pushRes = await pushPost(
+      new Request("http://localhost:8000/api/sync/push", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(
+          makePushRequest("owner-caps", [
+            {
+              mutationId: "c-food-1",
+              ownerId: "owner-caps",
+              entityType: "food_entry",
+              recordId: "food-c1",
+              op: "upsert",
+              updatedAt: "2026-12-27T10:00:00.000Z",
+              dateKey: "2026-12-27",
+              payload: { name: "Kefir", kcal: 150 },
+            },
+            {
+              mutationId: "c-recipe-1",
+              ownerId: "owner-caps",
+              entityType: "recipe",
+              recordId: "recipe-c1",
+              op: "upsert",
+              updatedAt: "2026-12-27T10:01:00.000Z",
+              payload: { kind: "standard", id: "recipe-c1", name: "Chili" },
+            },
+          ]),
+        ),
+      }),
+    );
+    expect(pushRes.status).toBe(200);
+
+    const legacyRouteRes = await pullGet(new Request("http://localhost:8000/api/sync/pull?ownerId=owner-caps"));
+    expect(legacyRouteRes.status).toBe(200);
+    const legacyRouteBody = (await legacyRouteRes.json()) as {
+      records: Array<{ entityType: string; recordId: string }>;
+    };
+    expect(legacyRouteBody.records.map((r) => r.entityType)).toEqual(["food_entry"]);
+
+    const capsRouteRes = await pullGet(
+      new Request("http://localhost:8000/api/sync/pull?ownerId=owner-caps&syncCaps=recipe"),
+    );
+    expect(capsRouteRes.status).toBe(200);
+    const capsRouteBody = (await capsRouteRes.json()) as {
+      records: Array<{ entityType: string; recordId: string }>;
+    };
+    expect(capsRouteBody.records.map((r) => r.entityType)).toEqual(["food_entry", "recipe"]);
+
+    const explicitRecipeRes = await pullGet(
+      new Request("http://localhost:8000/api/sync/pull?ownerId=owner-caps&entityType=recipe"),
+    );
+    expect(explicitRecipeRes.status).toBe(200);
+    const explicitRecipeBody = (await explicitRecipeRes.json()) as {
+      records: Array<{ entityType: string; recordId: string }>;
+    };
+    expect(explicitRecipeBody.records.map((r) => r.entityType)).toEqual(["recipe"]);
+  });
 });

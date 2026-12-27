@@ -1,12 +1,14 @@
 import assert from "node:assert/strict";
 import { createRequire } from "node:module";
 import { describe, it } from "node:test";
-import { POLISH_FOOD_STAPLES, type FoodEntry } from "@diana/contracts";
+import { BAKERS_RECIPE_TEMPLATES, POLISH_FOOD_STAPLES, type FoodEntry, type StandardRecipe } from "@diana/contracts";
 import {
   createInitialFoodLogState,
   deleteEntries,
+  deleteRecipe,
   dismissWeeklyReview,
   logFoodItem,
+  saveRecipe,
   setNutriScoreSystem,
   updateEntry,
   updateTargets,
@@ -829,6 +831,62 @@ describe("foodLogSqliteCore", () => {
     assert.equal(regEntry?.aiRecognized, undefined);
     assert.equal("aiRecognized" in (regEntry ?? {}), false);
     assert.equal(preEntry?.aiRecognized, undefined);
+    db.close();
+  });
+
+  it("round-trips Standard and Baker's recipes through SQLite meta persistence", async () => {
+    const db = new DatabaseSync(":memory:");
+    const { adapter } = createNodeSqliteAdapter(db);
+    const store = createSqliteFoodLogPersistence(adapter, makeLegacyBridge(null).bridge);
+
+    const empty = await store.loadState();
+    assert.equal(empty.status, "empty");
+
+    const stdRecipe: StandardRecipe = {
+      kind: "standard",
+      id: "rec-std-1",
+      name: "Chicken Rice Bowl",
+      servingsCount: 2,
+      servingLabel: "bowl",
+      cookedWeightGrams: 600,
+      ingredients: [
+        {
+          id: "ing-1",
+          foodId: POLISH_FOOD_STAPLES[0]!.id,
+          name: POLISH_FOOD_STAPLES[0]!.name,
+          source: POLISH_FOOD_STAPLES[0]!.source,
+          per100g: { ...POLISH_FOOD_STAPLES[0]!.per100g },
+          grams: 200,
+        },
+      ],
+      updatedAt: "2026-12-27T10:00:00.000Z",
+    };
+    const bakersRecipe = {
+      ...BAKERS_RECIPE_TEMPLATES[0]!,
+      id: "rec-bakers-1",
+      updatedAt: "2026-12-27T11:00:00.000Z",
+    };
+
+    let state = createInitialFoodLogState();
+    state = saveRecipe(state, stdRecipe);
+    state = saveRecipe(state, bakersRecipe);
+    await store.persistState(state);
+
+    // Reload in a fresh persistence instance
+    const store2 = createSqliteFoodLogPersistence(adapter, makeLegacyBridge(null).bridge);
+    const reloaded = await store2.loadState();
+    assert.equal(reloaded.status, "ok");
+    assert.equal(reloaded.state.recipes.length, 2);
+    assert.deepEqual(reloaded.state.recipes, [bakersRecipe, stdRecipe]);
+
+    // Delete one recipe and verify meta update persists
+    const afterDelete = deleteRecipe(reloaded.state, "rec-std-1");
+    await store2.persistState(afterDelete);
+
+    const store3 = createSqliteFoodLogPersistence(adapter, makeLegacyBridge(null).bridge);
+    const reloadedAfterDelete = await store3.loadState();
+    assert.equal(reloadedAfterDelete.status, "ok");
+    assert.deepEqual(reloadedAfterDelete.state.recipes, [bakersRecipe]);
     db.close();
   });
 });

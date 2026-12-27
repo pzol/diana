@@ -10,9 +10,10 @@ import {
   type MacroFactorCsvParseResult,
 } from "@diana/contracts";
 import { track } from "@/features/analytics";
+import { RecipeCsvSheet } from "@/features/recipes/RecipeCsvSheet";
 import { copyTextToClipboard, exportCsvFile, pickCsvFileText, shareCsvFileWeb } from "@/lib/csvFileIO";
 import type { CsvImportClearMode, CsvImportProgress } from "@/store/foodLogEngine";
-import { foodLogActions } from "@/store/foodLogStore";
+import { foodLogActions, useFoodLog } from "@/store/foodLogStore";
 import { Badge, Button, Card, Heading, Sheet, Text, radius, space, themedStyles, useColors } from "@/ui";
 import { CsvFileImportButton, WebCsvDownloadLink } from "./CsvActionButtons";
 
@@ -104,9 +105,11 @@ const useSt = themedStyles((c) => ({
 }));
 
 export function ImportExportCsvCard({ entries }: { entries: readonly FoodEntry[] }) {
+  const { state: logState } = useFoodLog();
   const st = useSt();
   const c = useColors();
   const [busy, setBusy] = useState(false);
+  const [recipeCsvOpen, setRecipeCsvOpen] = useState(false);
   const [notice, setNotice] = useState<{ tone: "success" | "error"; text: string } | null>(null);
   const [pendingImport, setPendingImport] = useState<{
     fileName: string;
@@ -385,6 +388,32 @@ export function ImportExportCsvCard({ entries }: { entries: readonly FoodEntry[]
           </View>
         </View>
 
+        <View style={st.csvDivider} />
+
+        <View style={{ gap: space.xs }}>
+          <View style={st.rowBetween}>
+            <Text variant="bodyStrong">Recipes CSV</Text>
+            <Badge
+              label={`${logState.recipes.length} ${logState.recipes.length === 1 ? "recipe" : "recipes"}`}
+              tone="neutral"
+            />
+          </View>
+          <Text variant="small" color="textMuted">
+            Export your recipe library or import Diana, MacroFactor, or simple Recipe CSVs.
+          </Text>
+          <View style={{ marginTop: space.xs }}>
+            <Button
+              title="Import / Export Recipes CSV"
+              icon="download"
+              variant="outline"
+              size="sm"
+              disabled={busy}
+              fullWidth
+              onPress={() => setRecipeCsvOpen(true)}
+            />
+          </View>
+        </View>
+
         {notice ? (
           <View style={[st.csvNoticeBox, notice.tone === "success" ? st.csvNoticeSuccess : st.csvNoticeError]}>
             <Text variant="caption" color={notice.tone === "success" ? "primary" : "danger"}>
@@ -637,6 +666,7 @@ export function ImportExportCsvCard({ entries }: { entries: readonly FoodEntry[]
           </View>
         ) : null}
       </Sheet>
+      <RecipeCsvSheet visible={recipeCsvOpen} recipes={logState.recipes} onClose={() => setRecipeCsvOpen(false)} />
     </>
   );
 }

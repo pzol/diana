@@ -1,7 +1,7 @@
 ---
 id: 0120-mobile-recipes-and-bakers-mode
 title: Custom Recipes with Yield Scaling and Baker's Mode (Pizza & Bread with Poolish, Biga, and Sourdough)
-status: spec
+status: built
 created: 2026-12-27
 updated: 2026-12-27
 owner: pzol
@@ -134,6 +134,9 @@ Add first-class **My Recipes** to Diana (local-first, synced across devices) wit
   - Logging supports **servings / pizzas / slices / grams** (live macro preview) and two modes:
     - **Log as single entry** (default — keeps the timeline clean; preserves a snapshot of macros so later recipe edits never mutate history).
     - **Log ingredients separately** (optional Fitatu-style explode into a meal group for per-topping tweaks).
+- **Recipe CSV Import & Export (`@diana/contracts` + `apps/mobile`):**
+  - Lossless CSV export & import for both Standard and Baker's recipes (reusing Diana's existing cross-platform `csvFileIO` and `CsvActionButtons` used by MacroFactor Food Log CSV), accessible from **Plan → Recipes** and **More & Settings → Data**, plus single-recipe CSV export from `RecipeDetailSheet`.
+  - Auto-detects and imports **MacroFactor Recipes CSV** exports (`Recipe Name`, `Total Weight (g)`, `Serving Qty`, pipe-delimited `Ingredients` lines `Name | Serving | X g`, and exact batch `Calories (kcal)`, `Protein (g)`, `Fat (g)`, `Carbs (g)`, `Fiber (g)`, `Sugars (g)`, `Saturated Fat (g)`, `Sodium (mg)` converted to salt) as well as minimal spreadsheet-authored Standard Recipe CSVs.
 
 ### What it costs
 
@@ -145,12 +148,47 @@ Add first-class **My Recipes** to Diana (local-first, synced across devices) wit
 
 ## Requirements
 
-_To be written in Stage 2 (`build`) after reviewing applicable ADRs._
+1. **Standard Recipe data & math (`@diana/contracts`):**
+   - `Recipe` supports `kind: "standard"` with `name`, optional `notes`, `ingredients[]` (food `per100g` snapshot + `grams`), `servingsCount`, `servingLabel`, and optional `cookedWeightGrams`.
+   - `computeRecipeNutrition` computes exact `batchMacros`, `perServingMacros`, and `per100gMacros` across `kcal`, `protein`, `fat`, `carbs`, `fiber`, `sugars`, `saturatedFat`, and `salt`; setting `cookedWeightGrams` preserves `batchMacros` while adjusting `per100gMacros` to `batchMacros / cookedWeightGrams * 100`.
+   - `scaleStandardRecipe` scales all ingredient weights proportionally by multiplier, target servings, target weight, or an anchor ingredient's target weight without mutating the source recipe.
+2. **Baker's Mode data & math (`@diana/contracts`):**
+   - `Recipe` supports `kind: "bakers"` with `unitCount`, `unitWeightGrams`, `unitLabel`, optional `slicesPerUnit`, `flours[]` (percentages summing to `100%`), `hydrationPct`, `saltPct`, `yeastPct`, `yeastType` (`"idy" | "ady" | "fresh" | "none"`), optional `oilPct`, `sugarPct`, `otherDoughIngredients[]`, `preferment` (`"none" | "poolish" | "biga" | "levain"` with `flourPctOfTotal`, `hydrationPct`, `yeastSharePct`), optional `bakeLossPct` / `cookedWeightGrams`, and optional `toppings[]` (`"per-unit" | "whole-batch"`).
+   - `computeBakersDough` solves total flour from `unitCount * unitWeightGrams / (totalPct / 100)` (or from a target flour weight), splits Stage 1 (Preferment) and Stage 2 (Final Dough) so `prefermentFlour + finalFlour === totalFlour` and `prefermentWater + finalWater === totalWater`, converts yeast losslessly (`1 g IDY = 1.25 g ADY = 3.0 g Fresh`), and computes nutrition without double-counting preferment flour.
+   - Four editable starter templates (`Neapolitan Pizza (Poolish)`, `Neapolitan Pizza (Direct)`, `Biga Pizza / Roman Pan`, `Sourdough Country Bread`) and curated baking staples in `polishFoods.ts` work offline.
+3. **Persistence, Engine & Sync (`apps/mobile`, `@diana/contracts`):**
+   - `FoodLogState` stores `recipes: Recipe[]` persisted in local SQLite/AsyncStorage and synced via `SyncEntityType: "recipe"` (`syncDiff` and `syncPull`).
+   - Logging a recipe supports both **single entry** (immutable macro snapshot) and **explode ingredients** (individual entries in one meal group), plus **Full Pizza (Dough + Toppings)** vs **Dough Only** for Baker's recipes, and never mutates historical `FoodEntry` rows when a recipe is edited later.
+4. **Mobile UI (`apps/mobile`):**
+   - `PlanScreen` provides a `Saved Meals` | `Recipes` toggle with `All` | `Standard` | `Pizza & Bread` filters and `+ New Recipe` (Standard or Baker's templates).
+   - `RecipeDetailSheet` renders Standard scaling (0.5×/1×/1.5×/2× + anchor-ingredient scaling + cooked-weight KPIs) and Baker's Kitchen View (ball stepper, yeast switcher, Direct/Poolish/Biga/Levain toggle, Stage 1 + Stage 2 + Toppings).
+   - `EditRecipeSheet` creates/edits both Standard and Baker's recipes with ingredient search from Diana's food catalog.
+   - `LogRecipeSheet` logs by servings, slices, or grams in single-entry or explode mode, and `AddFoodSheet` surfaces saved recipes in search results with a `Recipe` badge and quick-filter.
+5. **Recipe CSV Import & Export (`@diana/contracts`, `apps/mobile`):**
+   - `exportRecipesToCsv` and `parseRecipesCsv` in `@diana/contracts` round-trip both Standard and Baker's recipes (including preferments, flour blends, toppings, cooked weight, and extended nutrients) losslessly and also parse minimal user-authored Standard Recipe CSVs.
+   - Users can export all recipes (or a single recipe) to CSV and import recipes from a CSV file with a preview/merge confirmation from **Plan → Recipes** and **More & Settings → Data**.
 
 ## Implementation plan
 
-_To be written in Stage 2 (`build`)._
+- [x] **Slice 1 — Contracts, baking staples & pure recipe/baker's math**
+  - **Files:** `packages/contracts/src/recipes.ts`, `packages/contracts/src/recipes.test.ts`, `packages/contracts/src/recipes.property.test.ts`, `packages/contracts/src/polishFoods.ts`, `packages/contracts/src/sync.ts`, `packages/contracts/src/index.ts`
+  - **Interfaces:** `RecipeSchema`, `StandardRecipe`, `BakersRecipe`, `BakersConfig`, `PrefermentConfig`, `YeastType`, `computeRecipeNutrition`, `scaleStandardRecipe`, `computeBakersDough`, `convertYeastGrams`, `BAKERS_RECIPE_TEMPLATES`, `SyncEntityType` (`"recipe"`).
+- [x] **Slice 2 — Mobile store, SQLite/AsyncStorage persistence & sync**
+  - **Files:** `apps/mobile/src/store/foodLogEngine.ts`, `apps/mobile/src/store/foodLogEngine.test.ts`, `apps/mobile/src/store/foodLogStore.ts`, `apps/mobile/src/store/foodLogSqliteCore.ts`, `apps/mobile/src/store/foodLogSqliteCore.test.ts`, `apps/mobile/src/lib/sync/syncDiff.ts`, `apps/mobile/src/lib/sync/syncPull.ts`, `apps/mobile/src/lib/sync/sync.test.ts`
+  - **Interfaces:** `FoodLogState.recipes`, `saveRecipe`, `deleteRecipe`, `logRecipe` (single-entry & explode modes), `recipes` SQLite/AsyncStorage persistence, `"recipe"` sync diff & pull.
+- [x] **Slice 3 — Recipe Detail, Baker's Kitchen View, Recipe Editor & Plan tab integration**
+  - **Files:** `apps/mobile/src/features/recipes/recipeHelpers.ts`, `apps/mobile/src/features/recipes/recipeHelpers.test.ts`, `apps/mobile/src/features/recipes/RecipeDetailSheet.tsx`, `apps/mobile/src/features/recipes/EditRecipeSheet.tsx`, `apps/mobile/src/features/plan/PlanScreen.tsx`
+  - **Interfaces:** `RecipeDetailSheet`, `EditRecipeSheet`, `PlanScreen` (`Saved Meals` | `Recipes` switch, filters, `+ New Recipe` flow).
+- [x] **Slice 4 — Log Recipe Sheet & AddFoodSheet search integration**
+  - **Files:** `apps/mobile/src/features/recipes/LogRecipeSheet.tsx`, `apps/mobile/src/features/entry/AddFoodSheet.tsx`
+  - **Interfaces:** `LogRecipeSheet` (Full vs Dough Only, Servings/Slices/Grams, Single vs Explode), `AddFoodSheet` recipe search hits + `Recipes` filter pill.
+- [x] **Slice 5 — Recipe CSV Import & Export**
+  - **Files:** `packages/contracts/src/recipeCsv.ts`, `packages/contracts/src/recipeCsv.test.ts`, `packages/contracts/src/index.ts`, `apps/mobile/src/features/recipes/RecipeCsvSheet.tsx`, `apps/mobile/src/features/recipes/RecipeDetailSheet.tsx`, `apps/mobile/src/features/plan/PlanScreen.tsx`, `apps/mobile/src/features/settings/ImportExportCsvCard.tsx`
+  - **Interfaces:** `exportRecipesToCsv`, `parseRecipesCsv`, `RECIPE_CSV_HEADERS`, `RecipeCsvParseResult`, `RecipeCsvSheet`.
 
 ## Shipped
 
-_To be completed in Stage 4 (`built` / `WRAPUP`)._
+- Added `RecipeSchema` (`StandardRecipe` and `BakersRecipe`), pure nutrition/yield/scaling math (`computeRecipeNutrition`, `scaleStandardRecipe`, `computeBakersDough`, `convertYeastGrams`, `recipeToFoodItem`), 4 Baker's starter templates, and 11 curated Polish baking staples in `@diana/contracts` with unit and fast-check property tests.
+- Added lossless Recipe CSV export/import (`exportRecipesToCsv`, `parseRecipesCsv`) supporting Diana Standard + Baker's CSVs, MacroFactor Recipes CSV auto-detection, and minimal spreadsheet CSVs, with formula-injection neutralization and linear-time parsing.
+- Added local-first `recipes` persistence (`foodLogEngine`, `foodLogStore`, `foodLogSqliteCore`), `logRecipe` (single-entry immutable snapshot and Fitatu-style explode mode, Full Pizza vs Dough Only), and backwards-compatible `"recipe"` sync (`syncCaps=recipe` gating on `GET /api/sync/pull` plus automatic one-time `entityType=recipe&sinceSeq=0` catch-up pull on upgraded devices).
+- Added mobile UI for **Plan → Recipes**, **RecipeDetailSheet** (Standard batch/anchor scaling + Baker's Kitchen View with live dough ball count, dough ball size, total flour, hydration %, poolish/biga/levain %, and yeast conversion), **EditRecipeSheet**, **LogRecipeSheet**, **RecipeCsvSheet**, **AddFoodSheet** recipe search, and **More & Settings → Data** Recipe CSV access.
