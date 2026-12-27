@@ -1,4 +1,12 @@
-import { planLocalReminders } from "@diana/contracts";
+import {
+  computeDynamicTdee,
+  DEFAULT_WEEKLY_CHECK_IN_PREFERENCES,
+  evaluateWeeklyCheckIn,
+  getTargetsForDate,
+  getWeeklyCheckInNotificationSummary,
+  planLocalReminders,
+  toDateKey,
+} from "@diana/contracts";
 import { reconcileLocalReminders } from "@/lib/localReminders";
 import type { FoodLogState } from "@/store/foodLogEngine";
 import { getRemindersSnapshot, remindersStoreActions } from "@/store/remindersStore";
@@ -12,13 +20,37 @@ async function runReconciliation(state: FoodLogState): Promise<void> {
   try {
     await remindersStoreActions.hydrate();
     const { preferences } = getRemindersSnapshot();
+    const now = new Date();
+    const todayKey = toDateKey(now);
+    const todayTargetKcal = getTargetsForDate(todayKey, state.targets).kcal;
+    const checkInPrefs = state.weeklyCheckIn ?? DEFAULT_WEEKLY_CHECK_IN_PREFERENCES;
+    const dynamicTdee = computeDynamicTdee({
+      entries: state.entries,
+      weightEntries: state.weightEntries,
+      todayKey,
+      goalPlan: state.goalPlan,
+      dayFlags: state.dayFlags,
+    });
+    const checkInEval = evaluateWeeklyCheckIn({
+      todayKey,
+      goalPlan: state.goalPlan,
+      currentTargets: state.targets,
+      dynamicTdee,
+      entries: state.entries,
+      weightEntries: state.weightEntries,
+      dayFlags: state.dayFlags,
+      preferences: checkInPrefs,
+    });
+    const checkInNotification = getWeeklyCheckInNotificationSummary(checkInEval, checkInPrefs);
     const planned = planLocalReminders({
-      now: new Date(),
+      now,
       preferences,
       entries: state.entries,
       dayFlags: state.dayFlags,
-      targetKcal: state.targets.kcal,
+      targetKcal: todayTargetKcal,
       weightEntries: state.weightEntries,
+      weeklyCheckInDue: checkInNotification.shouldNotify,
+      weeklyCheckInCompletedThisWeek: checkInEval.status === "not-due" && checkInEval.reason === "already-completed",
     });
     await reconcileLocalReminders(planned);
   } catch {
