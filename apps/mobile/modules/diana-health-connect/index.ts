@@ -7,6 +7,8 @@ export type HealthConnectPermissions = {
   write: boolean;
   readBodyFat: boolean;
   readLeanBodyMass: boolean;
+  readSteps: boolean;
+  readActiveCalories: boolean;
 };
 
 export type HealthConnectWeightRecord = {
@@ -30,11 +32,23 @@ export type HealthConnectLeanBodyMassRecord = {
   massKg: number;
 };
 
+export type HealthConnectDailyStepsRecord = {
+  date: string;
+  steps: number;
+};
+
+export type HealthConnectDailyActiveCaloriesRecord = {
+  date: string;
+  activeKcal: number;
+};
+
 const EMPTY_PERMISSIONS: HealthConnectPermissions = {
   read: false,
   write: false,
   readBodyFat: false,
   readLeanBodyMass: false,
+  readSteps: false,
+  readActiveCalories: false,
 };
 
 type DianaHealthConnectNativeModule = {
@@ -46,6 +60,8 @@ type DianaHealthConnectNativeModule = {
   writeWeightRecord(weightKg: number, recordedAtIso: string | null): Promise<HealthConnectWeightRecord>;
   readBodyFatRecords(days: number): Promise<HealthConnectBodyFatRecord[]>;
   readLeanBodyMassRecords(days: number): Promise<HealthConnectLeanBodyMassRecord[]>;
+  readDailyStepTotals?: (days: number) => Promise<HealthConnectDailyStepsRecord[]>;
+  readDailyActiveCalories?: (days: number) => Promise<HealthConnectDailyActiveCaloriesRecord[]>;
 };
 
 const nativeModule = requireOptionalNativeModule<DianaHealthConnectNativeModule>("DianaHealthConnect");
@@ -63,12 +79,14 @@ export async function getSdkStatus(): Promise<HealthConnectSdkStatus> {
   }
 }
 
-function normalizePermissions(raw: HealthConnectPermissions): HealthConnectPermissions {
+function normalizePermissions(raw: Partial<HealthConnectPermissions> | null | undefined): HealthConnectPermissions {
   return {
-    read: Boolean(raw.read),
-    write: Boolean(raw.write),
-    readBodyFat: Boolean(raw.readBodyFat),
-    readLeanBodyMass: Boolean(raw.readLeanBodyMass),
+    read: Boolean(raw?.read),
+    write: Boolean(raw?.write),
+    readBodyFat: Boolean(raw?.readBodyFat),
+    readLeanBodyMass: Boolean(raw?.readLeanBodyMass),
+    readSteps: Boolean(raw?.readSteps),
+    readActiveCalories: Boolean(raw?.readActiveCalories),
   };
 }
 
@@ -121,4 +139,14 @@ export async function readBodyFatRecords(days = 30): Promise<HealthConnectBodyFa
 export async function readLeanBodyMassRecords(days = 30): Promise<HealthConnectLeanBodyMassRecord[]> {
   if (!nativeModule) return [];
   return nativeModule.readLeanBodyMassRecords(days);
+}
+
+export async function readDailyStepTotals(days = 90): Promise<HealthConnectDailyStepsRecord[]> {
+  if (!nativeModule || typeof nativeModule.readDailyStepTotals !== "function") return [];
+  return nativeModule.readDailyStepTotals(days);
+}
+
+export async function readDailyActiveCalories(days = 90): Promise<HealthConnectDailyActiveCaloriesRecord[]> {
+  if (!nativeModule || typeof nativeModule.readDailyActiveCalories !== "function") return [];
+  return nativeModule.readDailyActiveCalories(days);
 }

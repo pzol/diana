@@ -12,6 +12,8 @@ const HEALTH_PERMISSIONS = [
   "android.permission.health.WRITE_WEIGHT",
   "android.permission.health.READ_BODY_FAT",
   "android.permission.health.READ_LEAN_BODY_MASS",
+  "android.permission.health.READ_STEPS",
+  "android.permission.health.READ_ACTIVE_CALORIES_BURNED",
 ];
 const HEALTH_CONNECT_PACKAGE = "com.google.android.apps.healthdata";
 const VIEW_USAGE_ACTION = "android.intent.action.VIEW_PERMISSION_USAGE";
@@ -88,19 +90,19 @@ function ensureViewPermissionUsageAlias(application) {
 }
 
 /**
- * Expo config plugin for Android Health Connect weight sync:
+ * Expo config plugin for Android Health Connect and iOS Apple HealthKit sync:
+ * - Sets iOS HealthKit usage descriptions and com.apple.developer.healthkit entitlement.
  * - Raises android.minSdkVersion to at least 26 (required by connect-client:1.1.0).
- * - Adds READ_WEIGHT and WRITE_WEIGHT health permissions.
+ * - Adds Android Health Connect permissions for weight (read/write), body fat, lean body mass,
+ *   steps, and active calories burned.
  * - Adds <queries> entry for com.google.android.apps.healthdata.
  * - Adds Android 14+ ViewPermissionUsageActivity activity-alias targeting PermissionsRationaleActivity
  *   (standard launchMode, never aborting the active Health Connect permission sheet).
  */
 function withHealthConnect(config) {
   config = withInfoPlist(config, (mod) => {
-    if (!mod.modResults.NSHealthShareUsageDescription) {
-      mod.modResults.NSHealthShareUsageDescription =
-        "Allow Diana to read your body weight, body fat percentage, and lean body mass from Apple Health to track your weight trend and estimate Dynamic TDEE.";
-    }
+    mod.modResults.NSHealthShareUsageDescription =
+      "Allow Diana to read your body weight, body fat percentage, lean body mass, daily steps, and active calories from Apple Health to track your trends and calibrate your activity level.";
     if (!mod.modResults.NSHealthUpdateUsageDescription) {
       mod.modResults.NSHealthUpdateUsageDescription =
         "Allow Diana to save manual weigh-ins logged in the app to Apple Health.";

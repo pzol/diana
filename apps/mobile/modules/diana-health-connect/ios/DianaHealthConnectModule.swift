@@ -5,6 +5,15 @@ import UIKit
 
 public class DianaHealthConnectModule: Module {
   private static let authRequestedKey = "diana.healthkit.authorizationRequested.v1"
+  private static let authRequestedV2Key = "diana.healthkit.authorizationRequested.v2"
+  private static let emptyPermissions: [String: Bool] = [
+    "read": false,
+    "write": false,
+    "readBodyFat": false,
+    "readLeanBodyMass": false,
+    "readSteps": false,
+    "readActiveCalories": false,
+  ]
   private let healthStore = HKHealthStore()
 
   private var bodyMassType: HKQuantityType? {
@@ -19,11 +28,21 @@ public class DianaHealthConnectModule: Module {
     HKObjectType.quantityType(forIdentifier: .leanBodyMass)
   }
 
+  private var stepCountType: HKQuantityType? {
+    HKObjectType.quantityType(forIdentifier: .stepCount)
+  }
+
+  private var activeEnergyType: HKQuantityType? {
+    HKObjectType.quantityType(forIdentifier: .activeEnergyBurned)
+  }
+
   private var readTypes: Set<HKObjectType> {
     var types = Set<HKObjectType>()
     if let t = bodyMassType { types.insert(t) }
     if let t = bodyFatType { types.insert(t) }
     if let t = leanBodyMassType { types.insert(t) }
+    if let t = stepCountType { types.insert(t) }
+    if let t = activeEnergyType { types.insert(t) }
     return types
   }
 
@@ -97,12 +116,7 @@ public class DianaHealthConnectModule: Module {
     completion: @escaping (Result<[String: Bool], Error>) -> Void
   ) {
     guard HKHealthStore.isHealthDataAvailable() else {
-      completion(.success([
-        "read": false,
-        "write": false,
-        "readBodyFat": false,
-        "readLeanBodyMass": false,
-      ]))
+      completion(.success(Self.emptyPermissions))
       return
     }
 
@@ -114,17 +128,23 @@ public class DianaHealthConnectModule: Module {
     }
 
     // Apple HealthKit hides read authorization status for privacy. Once requestAuthorization has
-    // completed with success == true for our read types, treat read access as connected so the
-    // UI never gets stuck showing "weight read not granted" when HealthKit authorization succeeded.
-    if assumedRequested || UserDefaults.standard.bool(forKey: Self.authRequestedKey) {
+    // completed with success == true for all v2 read types, treat all read permissions as requested
+    // so the UI never gets stuck showing "not granted" when HealthKit authorization succeeded.
+    if assumedRequested || UserDefaults.standard.bool(forKey: Self.authRequestedV2Key) {
       completion(.success([
         "read": true,
         "write": canWrite,
         "readBodyFat": true,
         "readLeanBodyMass": true,
+        "readSteps": true,
+        "readActiveCalories": true,
       ]))
       return
     }
+
+    // Keep v1 read permissions backward-compatible for users who already authorized before steps
+    // and active calories were added, while probing the new v2 activity types independently.
+    let v1Requested = UserDefaults.standard.bool(forKey: Self.authRequestedKey)
 
     // Check each read type independently (both request status and a 1-sample probe) so an
     // already-granted read permission is recognized even if write is off or request status lags.
@@ -133,72 +153,116 @@ public class DianaHealthConnectModule: Module {
     var readWeight = false
     var readBodyFat = false
     var readLeanBodyMass = false
+    var readSteps = false
+    var readActiveCalories = false
     var hasWeightSample = false
     var hasBodyFatSample = false
     var hasLeanMassSample = false
+    var hasStepsSample = false
+    var hasActiveCaloriesSample = false
     var weightError: Error?
 
-    group.enter()
-    isReadRequested(for: bodyMassType) { result in
-      lock.lock()
-      switch result {
-      case .success(let requested):
-        readWeight = requested
-      case .failure(let error):
-        weightError = error
+    if !v1Requested {
+      group.enter()
+      isReadRequested(for: bodyMassType) { result in
+        lock.lock()
+        switch result {
+        case .success(let requested):
+          readWeight = requested
+        case .failure(let error):
+          weightError = error
+        }
+        lock.unlock()
+        group.leave()
       }
-      lock.unlock()
-      group.leave()
+
+      group.enter()
+      hasReadableSample(for: bodyMassType) { hasSample in
+        lock.lock()
+        hasWeightSample = hasSample
+        lock.unlock()
+        group.leave()
+      }
+
+      group.enter()
+      isReadRequested(for: bodyFatType) { result in
+        lock.lock()
+        if case .success(let requested) = result {
+          readBodyFat = requested
+        }
+        lock.unlock()
+        group.leave()
+      }
+
+      group.enter()
+      hasReadableSample(for: bodyFatType) { hasSample in
+        lock.lock()
+        hasBodyFatSample = hasSample
+        lock.unlock()
+        group.leave()
+      }
+
+      group.enter()
+      isReadRequested(for: leanBodyMassType) { result in
+        lock.lock()
+        if case .success(let requested) = result {
+          readLeanBodyMass = requested
+        }
+        lock.unlock()
+        group.leave()
+      }
+
+      group.enter()
+      hasReadableSample(for: leanBodyMassType) { hasSample in
+        lock.lock()
+        hasLeanMassSample = hasSample
+        lock.unlock()
+        group.leave()
+      }
     }
 
     group.enter()
-    hasReadableSample(for: bodyMassType) { hasSample in
-      lock.lock()
-      hasWeightSample = hasSample
-      lock.unlock()
-      group.leave()
-    }
-
-    group.enter()
-    isReadRequested(for: bodyFatType) { result in
+    isReadRequested(for: stepCountType) { result in
       lock.lock()
       if case .success(let requested) = result {
-        readBodyFat = requested
+        readSteps = requested
       }
       lock.unlock()
       group.leave()
     }
 
     group.enter()
-    hasReadableSample(for: bodyFatType) { hasSample in
+    hasReadableSample(for: stepCountType) { hasSample in
       lock.lock()
-      hasBodyFatSample = hasSample
+      hasStepsSample = hasSample
       lock.unlock()
       group.leave()
     }
 
     group.enter()
-    isReadRequested(for: leanBodyMassType) { result in
+    isReadRequested(for: activeEnergyType) { result in
       lock.lock()
       if case .success(let requested) = result {
-        readLeanBodyMass = requested
+        readActiveCalories = requested
       }
       lock.unlock()
       group.leave()
     }
 
     group.enter()
-    hasReadableSample(for: leanBodyMassType) { hasSample in
+    hasReadableSample(for: activeEnergyType) { hasSample in
       lock.lock()
-      hasLeanMassSample = hasSample
+      hasActiveCaloriesSample = hasSample
       lock.unlock()
       group.leave()
     }
 
     group.notify(queue: .main) {
-      let effectiveRead = readWeight || canWrite || hasWeightSample
-      let effectiveBodyFat = readBodyFat || hasBodyFatSample
-      let effectiveLeanMass = readLeanBodyMass || hasLeanMassSample
+      let effectiveRead = v1Requested || readWeight || canWrite || hasWeightSample
+      let effectiveBodyFat = v1Requested || readBodyFat || hasBodyFatSample
+      let effectiveLeanMass = v1Requested || readLeanBodyMass || hasLeanMassSample
+      let effectiveSteps = readSteps || hasStepsSample
+      let effectiveActiveCalories = readActiveCalories || hasActiveCaloriesSample
       if let error = weightError, !effectiveRead {
         completion(.failure(error))
         return
@@ -208,8 +272,55 @@ public class DianaHealthConnectModule: Module {
         "write": canWrite,
         "readBodyFat": effectiveBodyFat,
         "readLeanBodyMass": effectiveLeanMass,
+        "readSteps": effectiveSteps,
+        "readActiveCalories": effectiveActiveCalories,
       ]))
     }
+  }
+
+  private func queryDailyCumulativeSums(
+    type: HKQuantityType,
+    unit: HKUnit,
+    days: Int,
+    completion: @escaping (Result<[(date: String, value: Double)], Error>) -> Void
+  ) {
+    let clampedDays = max(1, min(days, 365))
+    let calendar = Calendar.current
+    let endDate = Date()
+    let startOfToday = calendar.startOfDay(for: endDate)
+    let startDate = calendar.date(byAdding: .day, value: -clampedDays, to: startOfToday) ?? startOfToday
+    let predicate = HKQuery.predicateForSamples(withStart: startDate, end: endDate, options: [])
+    var interval = DateComponents()
+    interval.day = 1
+
+    let query = HKStatisticsCollectionQuery(
+      quantityType: type,
+      quantitySamplePredicate: predicate,
+      options: .cumulativeSum,
+      anchorDate: startOfToday,
+      intervalComponents: interval
+    )
+    query.initialResultsHandler = { _, collection, error in
+      if let error = error {
+        completion(.failure(error))
+        return
+      }
+      guard let collection = collection else {
+        completion(.success([]))
+        return
+      }
+      var results: [(date: String, value: Double)] = []
+      collection.enumerateStatistics(from: startDate, to: endDate) { stat, _ in
+        guard let sum = stat.sumQuantity() else { return }
+        let val = sum.doubleValue(for: unit)
+        if val.isFinite && val > 0 {
+          results.append((date: self.formatLocalDateKey(stat.startDate), value: val))
+        }
+      }
+      completion(.success(results))
+    }
+
+    healthStore.execute(query)
   }
 
   private func queryQuantitySamples(
@@ -260,12 +371,7 @@ public class DianaHealthConnectModule: Module {
 
     AsyncFunction("requestWeightPermissions") { (promise: Promise) in
       guard HKHealthStore.isHealthDataAvailable() else {
-        promise.resolve([
-          "read": false,
-          "write": false,
-          "readBodyFat": false,
-          "readLeanBodyMass": false,
-        ])
+        promise.resolve(Self.emptyPermissions)
         return
       }
 
@@ -275,16 +381,12 @@ public class DianaHealthConnectModule: Module {
             if let error = error {
               promise.reject("E_HEALTHKIT_AUTH", error.localizedDescription)
             } else {
-              promise.resolve([
-                "read": false,
-                "write": false,
-                "readBodyFat": false,
-                "readLeanBodyMass": false,
-              ])
+              promise.resolve(Self.emptyPermissions)
             }
             return
           }
           UserDefaults.standard.set(true, forKey: Self.authRequestedKey)
+          UserDefaults.standard.set(true, forKey: Self.authRequestedV2Key)
           self.currentPermissions(assumedRequested: true) { result in
             switch result {
             case .success(let perms):
@@ -409,6 +511,52 @@ public class DianaHealthConnectModule: Module {
               "date": self.formatLocalDateKey(sample.startDate),
               "recordedAt": self.formatIso(sample.startDate),
               "massKg": sample.quantity.doubleValue(for: kgUnit),
+            ]
+          }
+          promise.resolve(mapped)
+        }
+      }
+    }
+
+    AsyncFunction("readDailyStepTotals") { (days: Int, promise: Promise) in
+      guard HKHealthStore.isHealthDataAvailable(), let type = self.stepCountType else {
+        promise.resolve([])
+        return
+      }
+      self.queryDailyCumulativeSums(type: type, unit: HKUnit.count(), days: days) { result in
+        switch result {
+        case .failure(let error):
+          promise.reject("E_HEALTHKIT_READ", error.localizedDescription)
+        case .success(let rows):
+          let mapped: [[String: Any]] = rows.compactMap { row in
+            let steps = Int(round(row.value))
+            guard steps > 0 else { return nil }
+            return [
+              "date": row.date,
+              "steps": steps,
+            ]
+          }
+          promise.resolve(mapped)
+        }
+      }
+    }
+
+    AsyncFunction("readDailyActiveCalories") { (days: Int, promise: Promise) in
+      guard HKHealthStore.isHealthDataAvailable(), let type = self.activeEnergyType else {
+        promise.resolve([])
+        return
+      }
+      self.queryDailyCumulativeSums(type: type, unit: HKUnit.kilocalorie(), days: days) { result in
+        switch result {
+        case .failure(let error):
+          promise.reject("E_HEALTHKIT_READ", error.localizedDescription)
+        case .success(let rows):
+          let mapped: [[String: Any]] = rows.compactMap { row in
+            let activeKcal = round(row.value)
+            guard activeKcal > 0 else { return nil }
+            return [
+              "date": row.date,
+              "activeKcal": activeKcal,
             ]
           }
           promise.resolve(mapped)

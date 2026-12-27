@@ -5,6 +5,10 @@ export type HealthConnectionStatus = {
   permissions: {
     read: boolean;
     write?: boolean;
+    readBodyFat?: boolean;
+    readLeanBodyMass?: boolean;
+    readSteps?: boolean;
+    readActiveCalories?: boolean;
   };
   checkFailed?: boolean;
 };
@@ -72,4 +76,131 @@ export function shouldDisableAutoSyncForStatus(
   if (!status.isSupportedPlatform || !status.moduleAvailable) return false;
   if (status.sdkStatus !== "available") return false;
   return !status.permissions.read;
+}
+
+/**
+ * Returns human-readable labels for any Health Connect / Apple Health permissions not yet granted.
+ * Returns an empty list if the platform/module/SDK is unavailable or the permission check failed.
+ */
+export function getMissingHealthPermissionLabels(status: HealthConnectionStatus | null, isIos: boolean): string[] {
+  if (
+    !status ||
+    status.checkFailed ||
+    !status.isSupportedPlatform ||
+    !status.moduleAvailable ||
+    status.sdkStatus !== "available"
+  ) {
+    return [];
+  }
+
+  const missing: string[] = [];
+  if (!status.permissions.read) missing.push("Weight");
+  if (!isIos && !status.permissions.write) missing.push("Write Weight");
+  if (!status.permissions.readBodyFat) missing.push("Body Fat");
+  if (!status.permissions.readLeanBodyMass) missing.push("Lean Body Mass");
+  if (!status.permissions.readSteps) missing.push("Steps");
+  if (!status.permissions.readActiveCalories) missing.push("Active Calories");
+  return missing;
+}
+
+/**
+ * Parses a persisted JSON array of dismissed permission labels.
+ */
+export function parseDismissedPermissionLabels(raw: string | null): string[] {
+  if (!raw) return [];
+  try {
+    const parsed: unknown = JSON.parse(raw);
+    if (!Array.isArray(parsed)) return [];
+    const seen = new Set<string>();
+    const result: string[] = [];
+    for (const item of parsed) {
+      if (typeof item !== "string") continue;
+      const trimmed = item.trim();
+      if (!trimmed || seen.has(trimmed)) continue;
+      seen.add(trimmed);
+      result.push(trimmed);
+    }
+    return result;
+  } catch {
+    return [];
+  }
+}
+
+/**
+ * Returns missing permission labels that have not yet been prompted/dismissed.
+ */
+export function getUnpromptedMissingPermissions(
+  missingLabels: readonly string[],
+  dismissedLabels: readonly string[],
+): string[] {
+  const dismissed = new Set(dismissedLabels);
+  return missingLabels.filter((label) => !dismissed.has(label));
+}
+
+/**
+ * Merges newly dismissed permission labels into the existing dismissed list (deduplicated & sorted).
+ */
+export function mergeDismissedPermissionLabels(
+  existing: readonly string[],
+  newlyDismissed: readonly string[],
+): string[] {
+  const merged = new Set<string>();
+  for (const label of existing) {
+    const trimmed = label.trim();
+    if (trimmed) merged.add(trimmed);
+  }
+  for (const label of newlyDismissed) {
+    const trimmed = label.trim();
+    if (trimmed) merged.add(trimmed);
+  }
+  return [...merged].sort();
+}
+
+function joinNaturalList(items: readonly string[]): string {
+  if (items.length === 0) return "";
+  if (items.length === 1) return items[0]!;
+  if (items.length === 2) return `${items[0]} and ${items[1]}`;
+  return `${items.slice(0, -1).join(", ")}, and ${items[items.length - 1]}`;
+}
+
+/**
+ * Formats an accurate startup permission prompt body for any combination of missing
+ * Health Connect / Apple Health permissions (weight, body composition, write weight, steps, active calories).
+ */
+export function formatMissingHealthPermissionsPromptBody(
+  missingLabels: readonly string[],
+  platformLabel: string,
+): string {
+  const writeLabels = missingLabels.filter((label) => label === "Write Weight");
+  const readLabels = missingLabels.filter((label) => label !== "Write Weight");
+
+  const hasWrite = writeLabels.length > 0;
+  const hasActivity = readLabels.some((label) => label === "Steps" || label === "Active Calories");
+  const hasBody = readLabels.some((label) => label !== "Steps" && label !== "Active Calories");
+
+  let actionPhrase: string;
+  if (readLabels.length > 0 && hasWrite) {
+    actionPhrase = `read ${joinNaturalList(readLabels)} and save manual weigh-ins (Write Weight) with ${platformLabel}`;
+  } else if (hasWrite) {
+    actionPhrase = `save manual weigh-ins to ${platformLabel} (Write Weight)`;
+  } else {
+    actionPhrase = `read ${joinNaturalList(readLabels)} from ${platformLabel}`;
+  }
+
+  let purposePhrase: string;
+  if (hasActivity && hasBody) {
+    purposePhrase = "to keep your body trends, Activity chart, and Goal Plan up to date.";
+  } else if (hasActivity && hasWrite) {
+    purposePhrase = "to show your Activity chart, calibrate your Goal Plan, and keep manual weigh-ins synced.";
+  } else if (hasActivity) {
+    purposePhrase = "to show your Activity chart and calibrate your Goal Plan.";
+  } else if (hasBody && hasWrite) {
+    purposePhrase = "to track your body trends and keep manual weigh-ins synced.";
+  } else if (hasBody) {
+    purposePhrase = "to track your weight and body composition trends.";
+  } else {
+    purposePhrase = "to keep manual weigh-ins logged in Diana synced.";
+  }
+
+  return `Diana can also ${actionPhrase} ${purposePhrase}`;
 }

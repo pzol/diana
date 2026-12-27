@@ -51,6 +51,9 @@ function makeDeps(overrides: Partial<DeleteAccountDeps> = {}): {
     resetFoodLog: async () => {
       events.push("resetFoodLog");
     },
+    resetActivity: async () => {
+      events.push("resetActivity");
+    },
     clearDeleteAttempted: async () => {
       state.deleteAttempted = false;
       events.push("clearDeleteAttempted");
@@ -97,6 +100,7 @@ describe("executeDeleteAccount", () => {
       "clearAuthSession",
       "resetSync",
       "resetFoodLog",
+      "resetActivity",
       "clearDeleteAttempted",
       "clearPendingWipe",
     ]);
@@ -255,8 +259,30 @@ describe("executeDeleteAccount", () => {
       "clearAuthSession",
       "resetSync",
       "resetFoodLog",
+      "resetActivity",
       "clearDeleteAttempted",
       "clearPendingWipe",
+    ]);
+  });
+
+  it("propagates resetActivity errors before clearPendingWipe so activity wipe is retried", async () => {
+    const { deps, events, state } = makeDeps({
+      fetchFn: async () => Response.json(makeValidDeleteResponse("owner-activity-err"), { status: 200 }),
+      resetActivity: async () => {
+        events.push("resetActivity");
+        throw new Error("AsyncStorage removeItem failed");
+      },
+    });
+
+    await assert.rejects(() => executeDeleteAccount(deps), AccountLocalWipeError);
+    assert.equal(state.pendingWipe, true);
+    assert.deepEqual(events, [
+      "markDeleteAttempted",
+      "markPendingWipe",
+      "clearAuthSession",
+      "resetSync",
+      "resetFoodLog",
+      "resetActivity",
     ]);
   });
 });
