@@ -2,6 +2,7 @@
 
 ## Build 53 — 2026-12-27
 
+- Added a persistent **Curated Diana Food SQL Overlay** (`curated_foods` table in libSQL/Turso, `GET /api/foods/curated` with `ETag`/`304`, and `npm run db:curated-foods` CLI) synced and cached on-device so Diana-curated foods and barcode fixes rank ahead of bundled staples and Open Food Facts without requiring a new app build.
 - Added an opt-in **Use AI (Free)** fallback to **Scan Nutrition Label** whenever on-device OCR confidence is not high (`medium` or `low`), letting signed-in users read tricky Polish & EU nutrition labels via AI for **0 AI credits** (with explicit privacy disclosure, immediate photo disposal, per-account daily rate limiting, and separate per-feature cost tracking on `/diagnostics`).
 - Fixed **Active Users** counts on the internal `/diagnostics` dashboard to count distinct signed-in accounts separately from anonymous **installs** (shown as a sub-label on the 24h / 30d / 90d KPI cards), and fixed a mobile analytics cold-start race that could flush events before the persisted `install_id` finished loading.
 - Added **Mandarynka (bez skórki)** and **Pomelo (miąższ)** to the bundled Polish food staples catalog so fresh fruit searches find them directly instead of only matching flavored yogurts, juices, or beers.
