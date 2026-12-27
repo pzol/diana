@@ -9,6 +9,7 @@ import {
   type AppAnalyticsBatchRequest,
   type OtlpTelemetryRequest,
 } from "@diana/contracts";
+import { deductAiCredit, grantAiCredits, refundAiCredit } from "./aiCreditsDb";
 import { ensureAuthSchema } from "./authDb";
 import {
   ensureDiagnosticsSchema,
@@ -16,6 +17,7 @@ import {
   ingestAnalyticsBatch,
   ingestTelemetryBatch,
   pruneDiagnosticsTables,
+  recordAiUsageEvent,
 } from "./diagnosticsDb";
 import { ensureSyncSchema } from "./syncDb";
 
@@ -838,6 +840,147 @@ describe("diagnosticsDb", () => {
         "user10@example.com",
       ]);
       expect(summary.recentActiveUsers.some((u) => u.email === "inactive@example.com")).toBe(false);
+    });
+
+    it("aggregates ai_usage_events and ai_credit_ledger into aiUsage cost & profit math", async () => {
+      // Trial phase: 2 snaps using free credits, 1 out-of-credits rejection, $0 revenue
+      await deductAiCredit(client, "owner-trial", "food_photo_snap", undefined, new Date(BASE_NOW_MS - HOUR_MS));
+      await deductAiCredit(client, "owner-trial", "food_photo_snap", undefined, new Date(BASE_NOW_MS - 30 * 60 * 1000));
+
+      await recordAiUsageEvent(
+        client,
+        {
+          feature: "food_photo",
+          model: "gemini-4-hydrogen",
+          inputTokens: 1200,
+          outputTokens: 400,
+          cachedTokens: 0,
+          estimatedCostUsd: 0.00136,
+          durationMs: 1450,
+          status: "success",
+        },
+        BASE_NOW_MS - HOUR_MS,
+      );
+      await recordAiUsageEvent(
+        client,
+        {
+          feature: "food_photo",
+          model: "gemini-4-hydrogen",
+          inputTokens: 1000,
+          outputTokens: 300,
+          cachedTokens: 100,
+          estimatedCostUsd: 0.00104,
+          durationMs: 1200,
+          status: "success",
+        },
+        BASE_NOW_MS - 30 * 60 * 1000,
+      );
+      await recordAiUsageEvent(
+        client,
+        {
+          feature: "food_photo",
+          model: "gemini-4-hydrogen",
+          inputTokens: 0,
+          outputTokens: 0,
+          cachedTokens: 0,
+          estimatedCostUsd: 0,
+          durationMs: 0,
+          status: "insufficient_credits",
+        },
+        BASE_NOW_MS - 15 * 60 * 1000,
+      );
+
+      const trialSummary = await getDiagnosticsSummary(client, "24h", BASE_NOW_MS);
+      expect(trialSummary.aiUsage).toBeDefined();
+      const trialAi = trialSummary.aiUsage!;
+      expect(trialAi.requests).toBe(2);
+      expect(trialAi.successCount).toBe(2);
+      expect(trialAi.errorCount).toBe(0);
+      expect(trialAi.insufficientCreditsCount).toBe(1);
+      expect(trialAi.creditsSpent).toBe(2);
+      expect(trialAi.inputTokens).toBe(2200);
+      expect(trialAi.outputTokens).toBe(700);
+      expect(trialAi.cachedTokens).toBe(100);
+      expect(trialAi.estimatedCostUsd).toBe(0.0024);
+      expect(trialAi.avgCostPerRequestUsd).toBe(0.0012);
+      expect(trialAi.grossRevenueUsd).toBe(0);
+      expect(trialAi.netRevenueUsd).toBe(0);
+      expect(trialAi.netProfitUsd).toBe(-0.0024);
+      // Unit economics: $0.05 * (1 - 0.15) = $0.0425 net/snap; unit profit = 0.0425 - 0.0012 = 0.0413
+      expect(trialAi.unitNetRevenueUsd).toBe(0.0425);
+      expect(trialAi.unitProfitUsd).toBe(0.0413);
+      expect(trialAi.unitMarginPct).toBeCloseTo(97.18, 2);
+      expect(trialAi.byModel).toHaveLength(1);
+      expect(trialAi.byModel[0]?.model).toBe("gemini-4-hydrogen");
+
+      // Paid phase: add a credit pack purchase with $5.00 gross revenue
+      await grantAiCredits(client, "owner-trial", 100, "purchase_pack", {
+        refId: "pack-order-1",
+        revenueUsd: 5.0,
+        now: new Date(BASE_NOW_MS - 10 * 60 * 1000),
+      });
+
+      const paidSummary = await getDiagnosticsSummary(client, "24h", BASE_NOW_MS);
+      const paidAi = paidSummary.aiUsage!;
+      expect(paidAi.grossRevenueUsd).toBe(5);
+      // Net revenue = 5.0 * 0.85 = 4.25; Net profit = 4.25 - 0.0024 = 4.2476
+      expect(paidAi.netRevenueUsd).toBe(4.25);
+      expect(paidAi.netProfitUsd).toBe(4.2476);
+      expect(paidAi.netProfitUsd).toBeGreaterThan(0);
+    });
+
+    it("subtracts refunded credits from creditsSpent and does not dilute avgCostPerRequestUsd with $0 errors", async () => {
+      // 2 snaps deducted, 1 refunded -> net creditsSpent must be 1
+      await deductAiCredit(client, "owner-net", "food_photo_snap", "snap:1", new Date(BASE_NOW_MS - HOUR_MS));
+      await deductAiCredit(client, "owner-net", "food_photo_snap", "snap:2", new Date(BASE_NOW_MS - 30 * 60 * 1000));
+      await refundAiCredit(
+        client,
+        "owner-net",
+        "refund_upstream_error",
+        "refund:2",
+        new Date(BASE_NOW_MS - 29 * 60 * 1000),
+      );
+
+      // 1 successful request ($0.0020) + 3 $0 upstream errors -> avgCostPerRequestUsd must stay $0.0020 (divided by successCount=1)
+      await recordAiUsageEvent(
+        client,
+        {
+          feature: "food_photo",
+          model: "gemini-4-hydrogen",
+          inputTokens: 1000,
+          outputTokens: 680,
+          cachedTokens: 0,
+          estimatedCostUsd: 0.002,
+          durationMs: 1100,
+          status: "success",
+        },
+        BASE_NOW_MS - HOUR_MS,
+      );
+      for (let i = 0; i < 3; i++) {
+        await recordAiUsageEvent(
+          client,
+          {
+            feature: "food_photo",
+            model: "gemini-4-hydrogen",
+            inputTokens: 0,
+            outputTokens: 0,
+            cachedTokens: 0,
+            estimatedCostUsd: 0,
+            durationMs: 250,
+            status: "error",
+          },
+          BASE_NOW_MS - 20 * 60 * 1000,
+        );
+      }
+
+      const summary = await getDiagnosticsSummary(client, "24h", BASE_NOW_MS);
+      const ai = summary.aiUsage!;
+      expect(ai.requests).toBe(4);
+      expect(ai.successCount).toBe(1);
+      expect(ai.errorCount).toBe(3);
+      expect(ai.creditsSpent).toBe(1);
+      expect(ai.estimatedCostUsd).toBe(0.002);
+      expect(ai.avgCostPerRequestUsd).toBe(0.002);
     });
   });
 });

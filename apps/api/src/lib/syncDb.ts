@@ -40,6 +40,7 @@ const DEFAULT_PULL_LIMIT = 500;
 const MAX_PULL_LIMIT = 1000;
 export const META_LAST_SERVER_SEQ_KEY = "last_server_seq";
 const PREFETCH_KEY_CHUNK_SIZE = 200;
+const LOCAL_SQLITE_BUSY_TIMEOUT_MS = 5000;
 
 interface ExistingSyncRow {
   clientUpdatedAt: string;
@@ -184,14 +185,20 @@ export function createSyncDbClient(url?: string, authToken?: string): Client {
     if (driver === "sqlite") {
       ensureLocalSqliteDir(url);
     }
-    const client = createClient(authToken ? { url, authToken } : { url });
+    const client = createClient({
+      url,
+      ...(authToken ? { authToken } : {}),
+      ...(driver === "sqlite" ? { timeout: LOCAL_SQLITE_BUSY_TIMEOUT_MS } : {}),
+    });
     markSyncDbClientDriver(client, driver);
     return client;
   }
   const config = resolveSyncDbConfig();
-  const client = createClient(
-    config.authToken ? { url: config.url, authToken: config.authToken } : { url: config.url },
-  );
+  const client = createClient({
+    url: config.url,
+    ...(config.authToken ? { authToken: config.authToken } : {}),
+    ...(config.driver === "sqlite" ? { timeout: LOCAL_SQLITE_BUSY_TIMEOUT_MS } : {}),
+  });
   markSyncDbClientDriver(client, config.driver);
   return client;
 }
@@ -201,9 +208,11 @@ export function getDefaultSyncDb(): DefaultSyncDb {
     return cachedDefaultSyncDb;
   }
   const config = resolveSyncDbConfig();
-  const client = createClient(
-    config.authToken ? { url: config.url, authToken: config.authToken } : { url: config.url },
-  );
+  const client = createClient({
+    url: config.url,
+    ...(config.authToken ? { authToken: config.authToken } : {}),
+    ...(config.driver === "sqlite" ? { timeout: LOCAL_SQLITE_BUSY_TIMEOUT_MS } : {}),
+  });
   markSyncDbClientDriver(client, config.driver);
   cachedDefaultSyncDb = {
     client,

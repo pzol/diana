@@ -195,6 +195,7 @@ export function logFoodItem(
     name: input.food.name,
     ...(input.food.brand ? { brand: input.food.brand } : {}),
     source: input.food.source,
+    ...(input.food.aiRecognized ? { aiRecognized: true } : {}),
     servingId: serving.id,
     servingLabel: serving.label,
     servingGrams: serving.grams,
@@ -885,6 +886,7 @@ export function stagedItemsToSavedMealItems(items: readonly StagedMealItem[]): S
       name: item.food.name,
       ...(item.food.brand ? { brand: item.food.brand } : {}),
       source: item.food.source,
+      ...(item.food.aiRecognized ? { aiRecognized: true } : {}),
       servingId: serving.id,
       servingLabel: serving.label,
       servingGrams: serving.grams,
@@ -1092,6 +1094,7 @@ export type FrequentMealItemSnapshot = {
   name: string;
   brand?: string;
   source: FoodEntry["source"];
+  aiRecognized?: boolean;
   servingId: string;
   servingLabel: string;
   servingGrams: number;
@@ -1137,6 +1140,7 @@ function toMealItemSnapshot(item: FrequentMealItemSnapshot): FrequentMealItemSna
     name: item.name,
     ...(item.brand ? { brand: item.brand } : {}),
     source: item.source,
+    ...(item.aiRecognized ? { aiRecognized: true } : {}),
     servingId: item.servingId,
     servingLabel: item.servingLabel,
     servingGrams: item.servingGrams,
@@ -1348,6 +1352,7 @@ export function planMealBundle(
     name: item.name,
     ...(item.brand ? { brand: item.brand } : {}),
     source: item.source,
+    ...(item.aiRecognized ? { aiRecognized: true } : {}),
     servingId: item.servingId,
     servingLabel: item.servingLabel,
     servingGrams: item.servingGrams,

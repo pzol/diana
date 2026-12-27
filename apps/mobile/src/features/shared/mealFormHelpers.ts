@@ -14,10 +14,16 @@ import {
 
 export const DAYTIME_HOURS: readonly Hour[] = Array.from({ length: 18 }, (_, i) => (i + 6) as Hour);
 
-export function sourceBadgeLabel(source: FoodSource): {
+export function sourceBadgeLabel(
+  source: FoodSource,
+  aiRecognized?: boolean,
+): {
   label: string;
   tone: "primary" | "neutral" | "carbs" | "warning";
 } {
+  if (aiRecognized) {
+    return { label: "AI", tone: "primary" };
+  }
   switch (source) {
     case "polish-staples":
       return { label: "PL", tone: "primary" };

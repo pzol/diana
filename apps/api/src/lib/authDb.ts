@@ -8,6 +8,7 @@ import type {
   GoogleAuthExchangeResponse,
 } from "@diana/contracts";
 import type { VerifiedGoogleIdentity } from "./googleAuth";
+import { ensureAiCreditsSchema, hashProviderIdentityForCredits } from "./aiCreditsDb";
 import { timingSafeEqualString } from "./jwksAuth";
 import { DELETED_OWNERS_SCHEMA_SQL, DeletedOwnerError, ensureLocalSqlitePragmas, hashOwnerId } from "./syncDb";
 
@@ -448,13 +449,18 @@ const ACCOUNT_DELETE_TARGETS: readonly AccountDeleteTarget[] = [
   { table: "oauth_access_tokens", ownerColumn: "owner_id", countKey: "oauthTokens", optional: true },
   { table: "oauth_refresh_tokens", ownerColumn: "owner_id", countKey: "oauthTokens", optional: true },
   { table: "shared_meals", ownerColumn: "created_by_owner_id", countKey: "sharedMeals", optional: true },
+  { table: "ai_credit_ledger", ownerColumn: "owner_id", optional: true },
+  { table: "ai_credit_accounts", ownerColumn: "owner_id", optional: true },
 ];
 
 export async function deleteAccountByOwnerId(client: Client, ownerId: string): Promise<DeleteAccountResponse> {
   await ensureAuthSchema(client);
+  await ensureAiCreditsSchema(client);
 
   const tx = await client.transaction("write");
   try {
+    const nowIso = new Date().toISOString();
+
     const optionalTables = ACCOUNT_DELETE_TARGETS.filter((t) => t.optional).map((t) => t.table);
     const placeholders = optionalTables.map(() => "?").join(", ");
     const tableResult = await tx.execute({
@@ -462,6 +468,27 @@ export async function deleteAccountByOwnerId(client: Client, ownerId: string): P
       args: optionalTables,
     });
     const existingTables = new Set(tableResult.rows.map((row) => String(row.name)));
+
+    const claimStatements: InStatement[] = [];
+    if (existingTables.has("ai_credit_accounts")) {
+      const creditAccountRes = await tx.execute({
+        sql: `SELECT 1 FROM ai_credit_accounts WHERE owner_id = ? AND total_granted > 0 LIMIT 1`,
+        args: [ownerId],
+      });
+      if (creditAccountRes.rows.length > 0) {
+        const identitiesResult = await tx.execute({
+          sql: `SELECT provider, provider_sub FROM owner_identities WHERE owner_id = ?`,
+          args: [ownerId],
+        });
+        for (const row of identitiesResult.rows) {
+          const identityHash = hashProviderIdentityForCredits(String(row.provider), String(row.provider_sub));
+          claimStatements.push({
+            sql: `INSERT OR IGNORE INTO ai_starter_grant_claims (identity_hash, claimed_at) VALUES (?, ?)`,
+            args: [identityHash, nowIso],
+          });
+        }
+      }
+    }
 
     const deleteStatements: Array<{ countKey?: DeleteCountKey; stmt: InStatement }> = [];
     for (const target of ACCOUNT_DELETE_TARGETS) {
@@ -476,10 +503,10 @@ export async function deleteAccountByOwnerId(client: Client, ownerId: string): P
 
     const tombstoneStmt: InStatement = {
       sql: `INSERT OR REPLACE INTO deleted_owners (owner_id_hash, deleted_at) VALUES (?, ?)`,
-      args: [hashOwnerId(ownerId), new Date().toISOString()],
+      args: [hashOwnerId(ownerId), nowIso],
     };
 
-    const results = await tx.batch([...deleteStatements.map((entry) => entry.stmt), tombstoneStmt]);
+    const results = await tx.batch([...deleteStatements.map((entry) => entry.stmt), ...claimStatements, tombstoneStmt]);
     await tx.commit();
 
     const deleted: Record<DeleteCountKey, number> = {

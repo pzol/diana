@@ -1,6 +1,8 @@
 import crypto from "node:crypto";
 import type { Client, InStatement } from "@libsql/client";
 import {
+  AI_DEFAULT_CREDIT_PRICE_USD,
+  AI_DEFAULT_PAYMENT_FEE_RATE,
   APP_ANALYTICS_ALLOWED_PARAMS,
   APP_ANALYTICS_EVENT_SCHEMAS,
   APP_ANALYTICS_FEATURE_CATALOGUE,
@@ -8,10 +10,13 @@ import {
   AuthProviderSchema,
   DiagnosticsSummaryResponseSchema,
   TELEMETRY_ATTR_ALLOWLIST,
+  computeAiProfitSummary,
   deriveAnalyticsFeatureKey,
   isKnownAppAnalyticsEventId,
   looksLikePii,
   sanitizeTelemetryText,
+  type AiUsageModelBreakdown,
+  type AiUsageSummary,
   type AppAnalyticsBatchRequest,
   type AppAnalyticsBatchResponse,
   type DiagnosticsDailyActiveRow,
@@ -26,6 +31,8 @@ import {
   type OtlpTelemetryRequest,
   type TelemetryIntakeResponse,
 } from "@diana/contracts";
+import { ensureAiCreditsSchema } from "./aiCreditsDb";
+import { parseNonNegativeFloatEnv } from "./aiGateway";
 import { ensureAuthSchema } from "./authDb";
 import { ensureLocalSqlitePragmas, ensureSyncSchema } from "./syncDb";
 
@@ -96,6 +103,19 @@ const DIAGNOSTICS_SCHEMA_STATEMENTS = [
     received_at TEXT NOT NULL
   )`,
   `CREATE INDEX IF NOT EXISTS idx_diagnostics_logs_received ON diagnostics_logs (received_at)`,
+  `CREATE TABLE IF NOT EXISTS ai_usage_events (
+    id TEXT PRIMARY KEY,
+    feature TEXT NOT NULL,
+    model TEXT NOT NULL,
+    input_tokens INTEGER NOT NULL,
+    output_tokens INTEGER NOT NULL,
+    cached_tokens INTEGER NOT NULL,
+    estimated_cost_usd REAL NOT NULL,
+    duration_ms INTEGER NOT NULL,
+    status TEXT NOT NULL,
+    created_at TEXT NOT NULL
+  )`,
+  `CREATE INDEX IF NOT EXISTS idx_ai_usage_events_created ON ai_usage_events (created_at)`,
 ] as const;
 
 const initializedDiagnosticsClients = new WeakMap<Client, Promise<void>>();
@@ -156,6 +176,7 @@ export async function pruneDiagnosticsTables(
   const maxRows = opts?.maxRows ?? parsePositiveIntEnv("DIANA_TELEMETRY_MAX_ROWS", DEFAULT_TELEMETRY_MAX_ROWS);
 
   const analyticsCutoffMs = now - analyticsRetentionDays * DAY_MS;
+  const analyticsCutoffIso = new Date(analyticsCutoffMs).toISOString();
   const diagnosticsCutoffIso = new Date(now - diagnosticsRetentionDays * DAY_MS).toISOString();
 
   const results = await client.batch(
@@ -178,6 +199,13 @@ export async function pruneDiagnosticsTables(
       {
         sql: `DELETE FROM diagnostics_logs WHERE id IN (
           SELECT id FROM diagnostics_logs ORDER BY received_at DESC, rowid DESC LIMIT -1 OFFSET ?
+        )`,
+        args: [maxRows],
+      },
+      { sql: `DELETE FROM ai_usage_events WHERE created_at < ?`, args: [analyticsCutoffIso] },
+      {
+        sql: `DELETE FROM ai_usage_events WHERE id IN (
+          SELECT id FROM ai_usage_events ORDER BY created_at DESC, rowid DESC LIMIT -1 OFFSET ?
         )`,
         args: [maxRows],
       },
@@ -565,6 +593,51 @@ export async function ingestTelemetryBatch(
   };
 }
 
+export type AiUsageEventStatus = "success" | "error" | "insufficient_credits";
+
+export interface RecordAiUsageEventInput {
+  feature: string;
+  model: string;
+  inputTokens: number;
+  outputTokens: number;
+  cachedTokens: number;
+  estimatedCostUsd: number;
+  durationMs: number;
+  status: AiUsageEventStatus;
+}
+
+export async function recordAiUsageEvent(
+  client: Client,
+  event: RecordAiUsageEventInput,
+  nowMs?: number,
+): Promise<void> {
+  await ensureDiagnosticsSchema(client);
+
+  const now = nowMs ?? Date.now();
+  const createdAt = new Date(now).toISOString();
+
+  await client.execute({
+    sql: `INSERT INTO ai_usage_events (
+            id, feature, model, input_tokens, output_tokens, cached_tokens,
+            estimated_cost_usd, duration_ms, status, created_at
+          ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+    args: [
+      crypto.randomUUID(),
+      event.feature,
+      event.model,
+      Math.max(0, Math.floor(event.inputTokens)),
+      Math.max(0, Math.floor(event.outputTokens)),
+      Math.max(0, Math.floor(event.cachedTokens)),
+      Number.isFinite(event.estimatedCostUsd) && event.estimatedCostUsd > 0 ? event.estimatedCostUsd : 0,
+      Math.max(0, Math.round(event.durationMs)),
+      event.status,
+      createdAt,
+    ],
+  });
+
+  await maybePruneDiagnosticsTables(client, now, 1);
+}
+
 function percentile(sortedAsc: readonly number[], p: number): number {
   if (sortedAsc.length === 0) return 0;
   const idx = Math.min(sortedAsc.length - 1, Math.max(0, Math.ceil((p / 100) * sortedAsc.length) - 1));
@@ -584,6 +657,7 @@ export async function getDiagnosticsSummary(
   await ensureDiagnosticsSchema(client);
   await ensureAuthSchema(client);
   await ensureSyncSchema(client);
+  await ensureAiCreditsSchema(client);
 
   const now = nowMs ?? Date.now();
   const generatedAt = new Date(now).toISOString();
@@ -592,6 +666,7 @@ export async function getDiagnosticsSummary(
   const cutoff30dMs = now - 30 * DAY_MS;
   const cutoff90dMs = now - 90 * DAY_MS;
   const windowCutoffMs = window === "24h" ? cutoff24hMs : window === "90d" ? cutoff90dMs : cutoff30dMs;
+  const windowCutoffIso = new Date(windowCutoffMs).toISOString();
 
   const cutoff24hIso = new Date(cutoff24hMs).toISOString();
   const cutoff7dIso = new Date(now - 7 * DAY_MS).toISOString();
@@ -610,6 +685,9 @@ export async function getDiagnosticsSummary(
     recentErrorsResult,
     slowSpansResult,
     recentActiveUsersResult,
+    aiUsageByModelResult,
+    aiInsufficientResult,
+    aiLedgerWindowResult,
   ] = await client.batch(
     [
       {
@@ -724,6 +802,48 @@ export async function getDiagnosticsSummary(
               ORDER BY oa.last_active_at DESC, oa.owner_id ASC
               LIMIT 10`,
         args: [],
+      },
+      {
+        sql: `SELECT
+                model,
+                COUNT(*) AS requests,
+                SUM(CASE WHEN status = 'success' THEN 1 ELSE 0 END) AS success_count,
+                SUM(CASE WHEN status = 'error' THEN 1 ELSE 0 END) AS error_count,
+                COALESCE(SUM(input_tokens), 0) AS input_tokens,
+                COALESCE(SUM(output_tokens), 0) AS output_tokens,
+                COALESCE(SUM(cached_tokens), 0) AS cached_tokens,
+                COALESCE(SUM(estimated_cost_usd), 0) AS estimated_cost_usd
+              FROM ai_usage_events
+              WHERE created_at >= ? AND status != 'insufficient_credits'
+              GROUP BY model
+              ORDER BY estimated_cost_usd DESC, requests DESC, model ASC`,
+        args: [windowCutoffIso],
+      },
+      {
+        sql: `SELECT COUNT(*) AS cnt
+              FROM ai_usage_events
+              WHERE created_at >= ? AND status = 'insufficient_credits'`,
+        args: [windowCutoffIso],
+      },
+      {
+        sql: `SELECT
+                MAX(
+                  0,
+                  COALESCE(
+                    SUM(
+                      CASE
+                        WHEN reason = 'food_photo_snap' THEN -delta
+                        WHEN reason = 'refund_upstream_error' THEN -delta
+                        ELSE 0
+                      END
+                    ),
+                    0
+                  )
+                ) AS credits_spent,
+                COALESCE(SUM(CASE WHEN revenue_usd > 0 THEN revenue_usd ELSE 0 END), 0) AS gross_revenue_usd
+              FROM ai_credit_ledger
+              WHERE created_at >= ?`,
+        args: [windowCutoffIso],
       },
     ],
     "read",
@@ -861,6 +981,86 @@ export async function getDiagnosticsSummary(
     });
   }
 
+  let aiRequests = 0;
+  let aiSuccessCount = 0;
+  let aiErrorCount = 0;
+  let aiInputTokens = 0;
+  let aiOutputTokens = 0;
+  let aiCachedTokens = 0;
+  let aiEstimatedCostUsd = 0;
+
+  const byModel: AiUsageModelBreakdown[] = (aiUsageByModelResult?.rows ?? []).map((row) => {
+    const requests = Number(row.requests ?? 0);
+    const successCount = Number(row.success_count ?? 0);
+    const errorCount = Number(row.error_count ?? 0);
+    const inputTokens = Number(row.input_tokens ?? 0);
+    const outputTokens = Number(row.output_tokens ?? 0);
+    const cachedTokens = Number(row.cached_tokens ?? 0);
+    const estimatedCostUsd = Math.round(Math.max(0, Number(row.estimated_cost_usd ?? 0)) * 1_000_000) / 1_000_000;
+
+    aiRequests += requests;
+    aiSuccessCount += successCount;
+    aiErrorCount += errorCount;
+    aiInputTokens += inputTokens;
+    aiOutputTokens += outputTokens;
+    aiCachedTokens += cachedTokens;
+    aiEstimatedCostUsd += estimatedCostUsd;
+
+    return {
+      model: String(row.model),
+      requests,
+      successCount,
+      errorCount,
+      inputTokens,
+      outputTokens,
+      cachedTokens,
+      estimatedCostUsd,
+    };
+  });
+
+  aiEstimatedCostUsd = Math.round(aiEstimatedCostUsd * 1_000_000) / 1_000_000;
+  const insufficientCreditsCount = Number(aiInsufficientResult?.rows[0]?.cnt ?? 0);
+  const aiLedgerRow = aiLedgerWindowResult?.rows[0];
+  const creditsSpent = Number(aiLedgerRow?.credits_spent ?? 0);
+  const grossRevenueUsd = Math.round(Math.max(0, Number(aiLedgerRow?.gross_revenue_usd ?? 0)) * 1_000_000) / 1_000_000;
+
+  const creditPriceUsd = parseNonNegativeFloatEnv("DIANA_AI_CREDIT_PRICE_USD") ?? AI_DEFAULT_CREDIT_PRICE_USD;
+  const paymentFeeRate = Math.min(
+    1,
+    Math.max(0, parseNonNegativeFloatEnv("DIANA_AI_PAYMENT_FEE_RATE") ?? AI_DEFAULT_PAYMENT_FEE_RATE),
+  );
+
+  const profit = computeAiProfitSummary({
+    requests: aiRequests,
+    successCount: aiSuccessCount,
+    estimatedCostUsd: aiEstimatedCostUsd,
+    grossRevenueUsd,
+    creditPriceUsd,
+    paymentFeeRate,
+  });
+
+  const aiUsage: AiUsageSummary = {
+    requests: aiRequests,
+    successCount: aiSuccessCount,
+    errorCount: aiErrorCount,
+    insufficientCreditsCount,
+    creditsSpent,
+    inputTokens: aiInputTokens,
+    outputTokens: aiOutputTokens,
+    cachedTokens: aiCachedTokens,
+    estimatedCostUsd: aiEstimatedCostUsd,
+    avgCostPerRequestUsd: profit.avgCostPerRequestUsd,
+    grossRevenueUsd,
+    netRevenueUsd: profit.netRevenueUsd,
+    netProfitUsd: profit.netProfitUsd,
+    creditPriceUsd,
+    paymentFeeRate,
+    unitNetRevenueUsd: profit.unitNetRevenueUsd,
+    unitProfitUsd: profit.unitProfitUsd,
+    unitMarginPct: profit.unitMarginPct,
+    byModel,
+  };
+
   const summary: DiagnosticsSummaryResponse = {
     ok: true,
     window,
@@ -882,6 +1082,7 @@ export async function getDiagnosticsSummary(
     unusedFeatures,
     recentErrors,
     slowSpans: slowSpans.slice(0, 15),
+    aiUsage,
   };
 
   return DiagnosticsSummaryResponseSchema.parse(summary);

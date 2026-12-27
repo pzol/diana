@@ -141,6 +141,18 @@ export default async function DiagnosticsPage({
     padding: 16,
   };
 
+  const formatUsd = (value: number, decimals = 4): string => {
+    const sign = value < 0 ? "-" : "";
+    return `${sign}$${Math.abs(value).toFixed(decimals)}`;
+  };
+
+  const formatSignedUsd = (value: number, decimals = 4): string => {
+    const sign = value > 0 ? "+" : value < 0 ? "-" : "";
+    return `${sign}$${Math.abs(value).toFixed(decimals)}`;
+  };
+
+  const aiUsage = summary.aiUsage;
+
   return (
     <main
       style={{
@@ -234,7 +246,160 @@ export default async function DiagnosticsPage({
           </div>
           <div style={{ fontSize: 11, opacity: 0.6, marginTop: 4 }}>{summary.totals.spansLast24h} spans (24h)</div>
         </div>
+        {aiUsage && (
+          <>
+            <div style={cardStyle}>
+              <div style={{ fontSize: 12, opacity: 0.65 }}>AI Cost ({window})</div>
+              <div style={{ fontSize: 30, fontWeight: 700, marginTop: 6, fontVariantNumeric: "tabular-nums" }}>
+                {formatUsd(aiUsage.estimatedCostUsd, 4)}
+              </div>
+              <div style={{ fontSize: 11, opacity: 0.6, marginTop: 4 }}>
+                {aiUsage.requests} snaps ({aiUsage.successCount} ok · {aiUsage.errorCount} err)
+              </div>
+            </div>
+            <div style={cardStyle}>
+              <div style={{ fontSize: 12, opacity: 0.65 }}>AI Net Profit ({window})</div>
+              <div
+                style={{
+                  fontSize: 30,
+                  fontWeight: 700,
+                  marginTop: 6,
+                  fontVariantNumeric: "tabular-nums",
+                  color: aiUsage.netProfitUsd >= 0 ? "#16a34a" : "#dc2626",
+                }}
+              >
+                {formatSignedUsd(aiUsage.netProfitUsd, 4)}
+              </div>
+              <div style={{ fontSize: 11, opacity: 0.6, marginTop: 4 }}>
+                Unit: {formatSignedUsd(aiUsage.unitProfitUsd, 4)}/snap ({aiUsage.unitMarginPct.toFixed(1)}%)
+              </div>
+            </div>
+          </>
+        )}
       </section>
+
+      {/* AI Gateway Cost & Profit */}
+      {aiUsage && (
+        <section style={{ ...cardStyle, marginBottom: 24 }}>
+          <h2 style={{ margin: "0 0 12px", fontSize: 16, fontWeight: 600 }}>AI Gateway Cost &amp; Profit ({window})</h2>
+          <div
+            style={{
+              display: "grid",
+              gridTemplateColumns: "repeat(auto-fit, minmax(165px, 1fr))",
+              gap: 12,
+              marginBottom: 16,
+              fontSize: 13,
+            }}
+          >
+            <div>
+              <div style={{ fontSize: 11, opacity: 0.65 }}>Requests / Credits Spent</div>
+              <div style={{ fontWeight: 600, marginTop: 2, fontVariantNumeric: "tabular-nums" }}>
+                {aiUsage.requests} req · {aiUsage.creditsSpent} credits
+              </div>
+              {aiUsage.insufficientCreditsCount > 0 && (
+                <div style={{ fontSize: 11, opacity: 0.6 }}>
+                  {aiUsage.insufficientCreditsCount} out-of-credits (402)
+                </div>
+              )}
+            </div>
+            <div>
+              <div style={{ fontSize: 11, opacity: 0.65 }}>Tokens (In / Out / Cached)</div>
+              <div style={{ fontWeight: 600, marginTop: 2, fontVariantNumeric: "tabular-nums" }}>
+                {aiUsage.inputTokens.toLocaleString()} / {aiUsage.outputTokens.toLocaleString()} /{" "}
+                {aiUsage.cachedTokens.toLocaleString()}
+              </div>
+            </div>
+            <div>
+              <div style={{ fontSize: 11, opacity: 0.65 }}>API Cost (Avg / Snap)</div>
+              <div style={{ fontWeight: 600, marginTop: 2, fontVariantNumeric: "tabular-nums" }}>
+                {formatUsd(aiUsage.estimatedCostUsd, 4)} ({formatUsd(aiUsage.avgCostPerRequestUsd, 5)})
+              </div>
+            </div>
+            <div>
+              <div style={{ fontSize: 11, opacity: 0.65 }}>Gross / Net Revenue</div>
+              <div style={{ fontWeight: 600, marginTop: 2, fontVariantNumeric: "tabular-nums" }}>
+                {formatUsd(aiUsage.grossRevenueUsd, 2)} / {formatUsd(aiUsage.netRevenueUsd, 2)}
+              </div>
+            </div>
+            <div>
+              <div style={{ fontSize: 11, opacity: 0.65 }}>Actual Net Profit</div>
+              <div
+                style={{
+                  fontWeight: 700,
+                  marginTop: 2,
+                  fontVariantNumeric: "tabular-nums",
+                  color: aiUsage.netProfitUsd >= 0 ? "#16a34a" : "#dc2626",
+                }}
+              >
+                {formatSignedUsd(aiUsage.netProfitUsd, 4)}
+              </div>
+            </div>
+            <div>
+              <div style={{ fontSize: 11, opacity: 0.65 }}>Unit Economics / Paid Snap</div>
+              <div style={{ fontWeight: 600, marginTop: 2, fontVariantNumeric: "tabular-nums" }}>
+                {formatSignedUsd(aiUsage.unitProfitUsd, 4)} ({aiUsage.unitMarginPct.toFixed(1)}%)
+              </div>
+              <div style={{ fontSize: 11, opacity: 0.6 }}>
+                Price {formatUsd(aiUsage.creditPriceUsd, 2)} · Fee {(aiUsage.paymentFeeRate * 100).toFixed(0)}%
+              </div>
+            </div>
+          </div>
+
+          {aiUsage.byModel.length === 0 ? (
+            <p style={{ margin: 0, fontSize: 13, opacity: 0.65 }}>No AI gateway requests recorded in this window.</p>
+          ) : (
+            <div style={{ overflowX: "auto" }}>
+              <table style={{ width: "100%", borderCollapse: "collapse", fontSize: 13 }}>
+                <thead>
+                  <tr style={{ textAlign: "left", borderBottom: "1px solid rgba(128,128,128,0.22)", opacity: 0.7 }}>
+                    <th style={{ padding: "6px 6px" }}>Model</th>
+                    <th style={{ padding: "6px 6px", textAlign: "right" }}>Requests</th>
+                    <th style={{ padding: "6px 6px", textAlign: "right" }}>Success / Err</th>
+                    <th style={{ padding: "6px 6px", textAlign: "right" }}>Input Tok</th>
+                    <th style={{ padding: "6px 6px", textAlign: "right" }}>Output Tok</th>
+                    <th style={{ padding: "6px 6px", textAlign: "right" }}>Cached Tok</th>
+                    <th style={{ padding: "6px 6px", textAlign: "right" }}>Est. Cost</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  {aiUsage.byModel.map((row) => (
+                    <tr key={row.model} style={{ borderBottom: "1px solid rgba(128,128,128,0.12)" }}>
+                      <td style={{ padding: "7px 6px", fontFamily: "ui-monospace, SFMono-Regular, monospace" }}>
+                        {row.model}
+                      </td>
+                      <td style={{ padding: "7px 6px", textAlign: "right", fontVariantNumeric: "tabular-nums" }}>
+                        {row.requests}
+                      </td>
+                      <td style={{ padding: "7px 6px", textAlign: "right", fontVariantNumeric: "tabular-nums" }}>
+                        {row.successCount} / {row.errorCount}
+                      </td>
+                      <td style={{ padding: "7px 6px", textAlign: "right", fontVariantNumeric: "tabular-nums" }}>
+                        {row.inputTokens.toLocaleString()}
+                      </td>
+                      <td style={{ padding: "7px 6px", textAlign: "right", fontVariantNumeric: "tabular-nums" }}>
+                        {row.outputTokens.toLocaleString()}
+                      </td>
+                      <td style={{ padding: "7px 6px", textAlign: "right", fontVariantNumeric: "tabular-nums" }}>
+                        {row.cachedTokens.toLocaleString()}
+                      </td>
+                      <td
+                        style={{
+                          padding: "7px 6px",
+                          textAlign: "right",
+                          fontWeight: 600,
+                          fontVariantNumeric: "tabular-nums",
+                        }}
+                      >
+                        {formatUsd(row.estimatedCostUsd, 5)}
+                      </td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
+          )}
+        </section>
+      )}
 
       {/* 30-day DAU chart */}
       <section style={{ ...cardStyle, marginBottom: 24 }}>

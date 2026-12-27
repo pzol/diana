@@ -39,6 +39,7 @@ import {
   hashOwnerId,
 } from "./syncDb";
 import { ensureMcpOAuthSchema } from "./mcpOAuth";
+import { getOrCreateAiCredits, grantAiCredits, hashProviderIdentityForCredits } from "./aiCreditsDb";
 import { createSharedMeal, ensureShareSchema, getSharedMeal } from "./shareDb";
 import { OPTIONS as appleOptions, POST as applePost } from "@/app/api/auth/apple/route";
 import { OPTIONS as googleOptions, POST as googlePost } from "@/app/api/auth/google/route";
@@ -1226,6 +1227,56 @@ describe("authDb", () => {
         args: ["owner-alice"],
       });
       expect(remainingSync.rows).toHaveLength(1);
+    });
+
+    it("rolls back AI credit deletes and starter-grant claims when deleteAccountByOwnerId fails mid-transaction", async () => {
+      const alice = await bindGoogleAccountAndCreateSession(
+        client,
+        { sub: "sub-alice-credits", email: "alice-credits@example.com" },
+        { currentOwnerId: "owner-alice-credits", deviceId: "alice-phone" },
+      );
+
+      // Grant purchased credits (lazily creates account with starter grant + 50 purchased = 150)
+      await grantAiCredits(client, "owner-alice-credits", 50, "purchase_pack", {
+        refId: "receipt-rollback-1",
+        revenueUsd: 2.5,
+      });
+
+      // Clear any claim written during initial grant so we prove the delete tx's claim insert rolls back too
+      await client.execute("DELETE FROM ai_starter_grant_claims");
+
+      // Trigger aborts at the very end of the batch (after ai_credit_ledger, ai_credit_accounts deletes and claim insert)
+      await client.execute(`
+        CREATE TRIGGER fail_deleted_owners_insert
+        BEFORE INSERT ON deleted_owners
+        BEGIN
+          SELECT RAISE(ABORT, 'simulated tombstone failure');
+        END
+      `);
+
+      await expect(deleteAccountByOwnerId(client, "owner-alice-credits")).rejects.toThrow(
+        /simulated tombstone failure/,
+      );
+
+      // Auth, credit balance, credit ledger, and starter-grant claims all rolled back cleanly
+      expect(await isOwnerBound(client, "owner-alice-credits")).toBe(true);
+      expect(await isOwnerDeleted(client, "owner-alice-credits")).toBe(false);
+      expect(await getAuthSessionByToken(client, alice.sessionToken)).toEqual(alice.user);
+
+      const credits = await getOrCreateAiCredits(client, "owner-alice-credits");
+      expect(credits).toEqual({ balance: 150, totalGranted: 150, totalSpent: 0, initialFreeGrant: 100 });
+
+      const ledgerRows = await client.execute({
+        sql: `SELECT * FROM ai_credit_ledger WHERE owner_id = ?`,
+        args: ["owner-alice-credits"],
+      });
+      expect(ledgerRows.rows).toHaveLength(2);
+
+      const claimRows = await client.execute({
+        sql: `SELECT * FROM ai_starter_grant_claims WHERE identity_hash = ?`,
+        args: [hashProviderIdentityForCredits("google", "sub-alice-credits")],
+      });
+      expect(claimRows.rows).toHaveLength(0);
     });
   });
 

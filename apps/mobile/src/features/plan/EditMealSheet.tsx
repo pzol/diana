@@ -509,7 +509,7 @@ function EditMealSheetContent({
                   ? { label: "Recent", tone: "success" as const }
                   : origin === "history"
                     ? { label: "History", tone: "success" as const }
-                    : sourceBadgeLabel(food.source);
+                    : sourceBadgeLabel(food.source, food.aiRecognized);
               return (
                 <View key={food.id} style={st.searchHitRow}>
                   <View style={{ flex: 1, gap: 2 }}>

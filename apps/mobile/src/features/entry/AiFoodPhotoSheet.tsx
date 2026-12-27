@@ -1,0 +1,854 @@
+import { useEffect, useMemo, useRef, useState, type ComponentRef } from "react";
+import { ActivityIndicator, Platform, ScrollView, View } from "react-native";
+import { CameraView, useCameraPermissions } from "expo-camera";
+import { File } from "expo-file-system";
+import { ImageManipulator, SaveFormat, type ImageManipulatorContext, type ImageRef } from "expo-image-manipulator";
+import {
+  AI_DEFAULT_INITIAL_FREE_CREDITS,
+  AI_PHOTO_MAX_BASE64_LENGTH,
+  AI_PHOTO_MAX_NOTE_LENGTH,
+  formatGrams,
+  formatKcal,
+  toAnalyticsCountBucket,
+} from "@diana/contracts";
+import { track } from "@/features/analytics";
+import { AiFoodClientError, recognizeFoodPhoto } from "@/lib/aiFoodClient";
+import { getSyncApiUrl } from "@/lib/runtimeInfo";
+import type { StagedMealItem } from "@/store/foodLogEngine";
+import {
+  Badge,
+  Button,
+  Card,
+  Icon,
+  Sheet,
+  Tappable,
+  Text,
+  TextField,
+  themedStyles,
+  useColors,
+  radius,
+  space,
+} from "@/ui";
+import {
+  aiItemsToStagedMealItems,
+  buildEditableAiItems,
+  computeDownscaleResize,
+  computeEditableItemMacros,
+  pickBoundedPictureSize,
+  resolveAiSheetView,
+  summarizeSelectedAiItems,
+  updateEditableItemGrams,
+  updateEditableItemMacro,
+  type EditableAiFoodItem,
+} from "./aiFoodHelpers";
+
+const PRIVACY_DISCLOSURE =
+  "Photos are sent to Google Gemini via Diana's server for analysis and discarded immediately after (never stored).";
+
+function detectAiLocale(): "pl" | "en" {
+  try {
+    const locale = Intl.DateTimeFormat().resolvedOptions().locale;
+    if (typeof locale === "string" && locale.toLowerCase().startsWith("pl")) {
+      return "pl";
+    }
+  } catch {
+    // Non-fatal: fall back to English if Intl locale lookup is unavailable.
+  }
+  return "en";
+}
+
+const useSt = themedStyles((c) => ({
+  body: {
+    flex: 1,
+    padding: space.lg,
+    gap: space.md,
+  },
+  scrollContent: {
+    padding: space.lg,
+    gap: space.md,
+    paddingBottom: space.xl,
+  },
+  cameraBox: {
+    flex: 1,
+    minHeight: 240,
+    borderRadius: radius.xl,
+    overflow: "hidden",
+    backgroundColor: c.surfaceMuted,
+    borderWidth: 1,
+    borderColor: c.borderStrong,
+    position: "relative",
+    alignItems: "center",
+    justifyContent: "center",
+  },
+  cameraFill: {
+    position: "absolute",
+    top: 0,
+    right: 0,
+    bottom: 0,
+    left: 0,
+  },
+  guideFrame: {
+    width: "84%",
+    height: "66%",
+    borderRadius: radius.lg,
+    borderWidth: 2,
+    borderColor: c.primary,
+    backgroundColor: "transparent",
+  },
+  guideHint: {
+    position: "absolute",
+    bottom: space.md,
+    paddingHorizontal: space.md,
+    paddingVertical: 6,
+    borderRadius: radius.pill,
+    backgroundColor: c.overlay,
+  },
+  capturingOverlay: {
+    position: "absolute",
+    top: 0,
+    right: 0,
+    bottom: 0,
+    left: 0,
+    backgroundColor: c.overlay,
+    alignItems: "center",
+    justifyContent: "center",
+    gap: space.sm,
+  },
+  centerCard: {
+    flex: 1,
+    justifyContent: "center",
+  },
+  centerBox: {
+    padding: space.xl,
+    alignItems: "center",
+    gap: space.md,
+  },
+  headerRightRow: {
+    flexDirection: "row",
+    alignItems: "center",
+    gap: space.xs,
+  },
+  macroRow: {
+    flexDirection: "row",
+    flexWrap: "wrap",
+    gap: space.xs,
+  },
+  warningCard: {
+    borderColor: c.warning,
+    backgroundColor: c.warningBg,
+    gap: space.xs,
+  },
+  itemCard: {
+    gap: space.sm,
+  },
+  itemCardUnselected: {
+    opacity: 0.55,
+  },
+  itemTopRow: {
+    flexDirection: "row",
+    alignItems: "center",
+    gap: space.sm,
+  },
+  itemEditRow: {
+    flexDirection: "row",
+    alignItems: "flex-end",
+    gap: space.sm,
+  },
+  itemMacroEditRow: {
+    flexDirection: "row",
+    alignItems: "flex-end",
+    gap: space.xs,
+  },
+  footerStack: {
+    gap: space.sm,
+  },
+  footerRow: {
+    flexDirection: "row",
+    gap: space.sm,
+  },
+  packRow: {
+    flexDirection: "row",
+    alignItems: "center",
+    justifyContent: "space-between",
+    paddingVertical: space.sm,
+    borderTopWidth: 1,
+    borderTopColor: c.border,
+  },
+}));
+
+type ViewState =
+  | { kind: "camera" }
+  | { kind: "analyzing" }
+  | { kind: "retry"; message: string; isEmpty?: boolean }
+  | { kind: "out_of_credits" }
+  | { kind: "review"; mealTitle: string; warnings: string[]; items: EditableAiFoodItem[] };
+
+export type AiFoodPhotoSheetProps = {
+  visible: boolean;
+  sessionToken: string | null;
+  creditsRemaining: number | null;
+  hasStagedItems?: boolean;
+  onCreditsChange: (balance: number) => void;
+  onClose: () => void;
+  onRequestSignIn: () => void;
+  onConfirmItems: (items: StagedMealItem[], mealTitle: string, mode: "stage" | "log") => void;
+};
+
+export function AiFoodPhotoSheet(props: AiFoodPhotoSheetProps) {
+  if (!props.visible) return null;
+  return <AiFoodPhotoSheetContent {...props} />;
+}
+
+function AiFoodPhotoSheetContent({
+  visible,
+  sessionToken,
+  creditsRemaining,
+  hasStagedItems = false,
+  onCreditsChange,
+  onClose,
+  onRequestSignIn,
+  onConfirmItems,
+}: AiFoodPhotoSheetProps) {
+  const st = useSt();
+  const c = useColors();
+  const cameraRef = useRef<ComponentRef<typeof CameraView>>(null);
+  const [permission, requestPermission] = useCameraPermissions();
+  const [torch, setTorch] = useState(false);
+  const [capturing, setCapturing] = useState(false);
+  const [pictureSize, setPictureSize] = useState<string | undefined>(undefined);
+  const [note, setNote] = useState("");
+  const [viewState, setViewState] = useState<ViewState>(() =>
+    creditsRemaining === 0 ? { kind: "out_of_credits" } : { kind: "camera" },
+  );
+
+  const autoRequestedPermRef = useRef(false);
+  const activeRef = useRef(visible);
+  const trackedAuthGateRef = useRef(false);
+
+  useEffect(() => {
+    activeRef.current = visible;
+    return () => {
+      activeRef.current = false;
+    };
+  }, [visible]);
+
+  useEffect(() => {
+    if (!sessionToken && !trackedAuthGateRef.current) {
+      trackedAuthGateRef.current = true;
+      track("ai_photo_scan", { result: "auth_required" });
+    }
+  }, [sessionToken]);
+
+  useEffect(() => {
+    if (Platform.OS === "web" || !sessionToken || creditsRemaining === 0) return;
+    if (permission && !permission.granted && permission.canAskAgain && !autoRequestedPermRef.current) {
+      autoRequestedPermRef.current = true;
+      void requestPermission();
+    }
+  }, [permission, requestPermission, sessionToken, creditsRemaining]);
+
+  const resolvedView = resolveAiSheetView(viewState.kind, Boolean(sessionToken), creditsRemaining);
+
+  const handleCameraReady = () => {
+    try {
+      const getSizes = cameraRef.current?.getAvailablePictureSizesAsync;
+      if (typeof getSizes !== "function") return;
+      void getSizes
+        .call(cameraRef.current)
+        .then((sizes) => {
+          if (!activeRef.current) return;
+          const picked = pickBoundedPictureSize(sizes);
+          if (picked) setPictureSize(picked);
+        })
+        .catch(() => {
+          // Non-fatal: fall back to camera default picture size.
+        });
+    } catch {
+      // Non-fatal: fall back to camera default picture size.
+    }
+  };
+
+  const handleCapture = async () => {
+    if (!sessionToken || capturing || viewState.kind === "analyzing" || !cameraRef.current) return;
+    if (creditsRemaining === 0) {
+      track("ai_photo_scan", { result: "insufficient_credits" });
+      setViewState({ kind: "out_of_credits" });
+      return;
+    }
+
+    setCapturing(true);
+
+    let imageBase64: string;
+    try {
+      let tempUri: string | undefined;
+      let manipulatedUri: string | undefined;
+      let context: ImageManipulatorContext | undefined;
+      let rendered: ImageRef | undefined;
+      try {
+        const photo = await cameraRef.current.takePictureAsync({
+          quality: 0.75,
+          skipProcessing: false,
+        });
+        tempUri = photo?.uri;
+        if (!tempUri) {
+          if (!activeRef.current) return;
+          track("ai_photo_scan", { result: "error" });
+          setViewState({ kind: "retry", message: "Could not capture photo. Please try again." });
+          return;
+        }
+
+        const resize = computeDownscaleResize(photo.width, photo.height);
+        context = ImageManipulator.manipulate(tempUri);
+        if (resize) {
+          context.resize(resize);
+        }
+        rendered = await context.renderAsync();
+        const saved = await rendered.saveAsync({
+          compress: 0.7,
+          format: SaveFormat.JPEG,
+          base64: true,
+        });
+        manipulatedUri = saved.uri;
+
+        if (!saved.base64) {
+          if (!activeRef.current) return;
+          track("ai_photo_scan", { result: "error" });
+          setViewState({ kind: "retry", message: "Could not capture photo. Please try again." });
+          return;
+        }
+
+        if (saved.base64.length > AI_PHOTO_MAX_BASE64_LENGTH) {
+          if (!activeRef.current) return;
+          track("ai_photo_scan", { result: "error" });
+          setViewState({
+            kind: "retry",
+            message: "Photo is too large to upload. Try moving slightly back or retaking.",
+          });
+          return;
+        }
+
+        imageBase64 = saved.base64;
+      } finally {
+        try {
+          rendered?.release();
+        } catch {
+          // Non-fatal native image release error.
+        }
+        try {
+          context?.release();
+        } catch {
+          // Non-fatal manipulator context release error.
+        }
+        if (manipulatedUri && manipulatedUri !== tempUri) {
+          try {
+            new File(manipulatedUri).delete();
+          } catch {
+            // Non-fatal manipulated temp photo cleanup error.
+          }
+        }
+        if (tempUri) {
+          try {
+            new File(tempUri).delete();
+          } catch {
+            // Non-fatal camera temp photo cleanup error.
+          }
+        }
+      }
+    } catch (err) {
+      if (!activeRef.current) return;
+      track("ai_photo_scan", { result: "error" });
+      setViewState({
+        kind: "retry",
+        message: err instanceof Error ? err.message : "Could not capture photo. Please try again.",
+      });
+      return;
+    } finally {
+      if (activeRef.current) {
+        setCapturing(false);
+      }
+    }
+
+    if (!activeRef.current) return;
+    setViewState({ kind: "analyzing" });
+
+    try {
+      const trimmedNote = note.trim().slice(0, AI_PHOTO_MAX_NOTE_LENGTH);
+      const response = await recognizeFoodPhoto({
+        sessionToken,
+        imageBase64,
+        mimeType: "image/jpeg",
+        ...(trimmedNote ? { note: trimmedNote } : {}),
+        locale: detectAiLocale(),
+        baseUrl: getSyncApiUrl(),
+      });
+
+      onCreditsChange(response.creditsRemaining);
+      if (!activeRef.current) return;
+
+      if (response.items.length === 0) {
+        track("ai_photo_scan", { result: "empty", item_count_bucket: "0" });
+        setViewState({
+          kind: "retry",
+          isEmpty: true,
+          message: "No recognizable food items were found. Try better lighting or a closer top-down photo.",
+        });
+        return;
+      }
+
+      track("ai_photo_scan", {
+        result: "success",
+        item_count_bucket: toAnalyticsCountBucket(response.items.length),
+      });
+      setViewState({
+        kind: "review",
+        mealTitle: response.mealTitle,
+        warnings: response.warnings,
+        items: buildEditableAiItems(response.items),
+      });
+    } catch (err) {
+      if (err instanceof AiFoodClientError && err.code === "INSUFFICIENT_CREDITS") {
+        onCreditsChange(err.creditsRemaining ?? 0);
+        if (!activeRef.current) return;
+        track("ai_photo_scan", { result: "insufficient_credits" });
+        setViewState({ kind: "out_of_credits" });
+        return;
+      }
+      if (!activeRef.current) return;
+      if (err instanceof AiFoodClientError) {
+        if (err.code === "AUTH_REQUIRED") {
+          track("ai_photo_scan", { result: "auth_required" });
+          setViewState({ kind: "retry", message: err.message });
+          return;
+        }
+        track("ai_photo_scan", { result: "error" });
+        setViewState({ kind: "retry", message: err.message });
+        return;
+      }
+      track("ai_photo_scan", { result: "error" });
+      setViewState({
+        kind: "retry",
+        message: err instanceof Error ? err.message : "Could not analyze food photo. Please try again.",
+      });
+    }
+  };
+
+  const reviewSummary = useMemo(
+    () => summarizeSelectedAiItems(viewState.kind === "review" ? viewState.items : []),
+    [viewState],
+  );
+
+  const transformReviewItem = (id: string, updater: (item: EditableAiFoodItem) => EditableAiFoodItem) => {
+    setViewState((prev) => {
+      if (prev.kind !== "review") return prev;
+      return {
+        ...prev,
+        items: prev.items.map((item) => (item.id === id ? updater(item) : item)),
+      };
+    });
+  };
+
+  const handleRetake = () => {
+    if (creditsRemaining === 0) {
+      track("ai_photo_scan", { result: "insufficient_credits" });
+      setViewState({ kind: "out_of_credits" });
+      return;
+    }
+    setViewState({ kind: "camera" });
+  };
+
+  const handleConfirm = (mode: "stage" | "log") => {
+    if (viewState.kind !== "review") return;
+    const staged = aiItemsToStagedMealItems(viewState.items);
+    if (staged.length === 0) return;
+    onConfirmItems(staged, viewState.mealTitle, mode);
+  };
+
+  const creditsBadgeLabel =
+    creditsRemaining !== null ? `${creditsRemaining} ${creditsRemaining === 1 ? "credit" : "credits"}` : null;
+
+  const showTorchButton = Platform.OS !== "web" && resolvedView === "camera" && Boolean(permission?.granted);
+
+  const headerRight =
+    creditsBadgeLabel || showTorchButton ? (
+      <View style={st.headerRightRow}>
+        {creditsBadgeLabel ? (
+          <Badge label={creditsBadgeLabel} tone={creditsRemaining === 0 ? "warning" : "primary"} />
+        ) : null}
+        {showTorchButton ? (
+          <Button
+            title={torch ? "Flash On" : "Flash"}
+            variant={torch ? "secondary" : "ghost"}
+            size="sm"
+            disabled={capturing}
+            onPress={() => setTorch((v) => !v)}
+          />
+        ) : null}
+      </View>
+    ) : undefined;
+
+  const reviewFooter =
+    Platform.OS !== "web" && resolvedView === "review" && viewState.kind === "review" ? (
+      <View style={st.footerStack}>
+        {hasStagedItems ? (
+          <>
+            <View style={st.footerRow}>
+              <Button title="Retake" icon="camera" variant="outline" size="sm" onPress={handleRetake} />
+              <Button
+                title={`Add to Meal Plate (${reviewSummary.selectedCount} · ${formatKcal(reviewSummary.macros.kcal)} kcal)`}
+                icon="plus"
+                size="sm"
+                style={{ flex: 1 }}
+                disabled={reviewSummary.selectedCount === 0}
+                onPress={() => handleConfirm("stage")}
+              />
+            </View>
+            <Text variant="caption" color="textMuted" align="center">
+              Adds to your current Meal Plate
+            </Text>
+          </>
+        ) : (
+          <>
+            <View style={st.footerRow}>
+              <Button title="Retake" icon="camera" variant="outline" size="sm" onPress={handleRetake} />
+              <Button
+                title="Add to Meal Plate"
+                icon="plus"
+                variant="secondary"
+                size="sm"
+                style={{ flex: 1 }}
+                disabled={reviewSummary.selectedCount === 0}
+                onPress={() => handleConfirm("stage")}
+              />
+            </View>
+            <Button
+              title={`Log Now (${reviewSummary.selectedCount} · ${formatKcal(reviewSummary.macros.kcal)} kcal)`}
+              icon="check"
+              fullWidth
+              disabled={reviewSummary.selectedCount === 0}
+              onPress={() => handleConfirm("log")}
+            />
+          </>
+        )}
+      </View>
+    ) : undefined;
+
+  return (
+    <Sheet
+      visible={visible}
+      variant="full"
+      onClose={onClose}
+      title="AI Food Photo"
+      subtitle={
+        resolvedView === "review"
+          ? "Review & adjust portions before logging"
+          : "Snap your plate for an itemized macro estimate"
+      }
+      headerRight={headerRight}
+      footer={reviewFooter}
+    >
+      {Platform.OS === "web" ? (
+        <View style={[st.body, st.centerCard]}>
+          <Card style={st.centerBox}>
+            <Icon name="camera" size={40} color="textMuted" />
+            <Text variant="h3" align="center">
+              Camera Capture Unavailable on Web
+            </Text>
+            <Text variant="small" color="textMuted" align="center">
+              AI Food Photo capture uses the native iOS or Android camera. Open Diana on your phone to snap meals.
+            </Text>
+            <Button title="Close" variant="outline" onPress={onClose} />
+          </Card>
+        </View>
+      ) : resolvedView === "auth_gate" ? (
+        <View style={[st.body, st.centerCard]}>
+          <Card tone="brand" style={st.centerBox}>
+            <Icon name="sparkle" size={42} color="primary" />
+            <Badge label={`${AI_DEFAULT_INITIAL_FREE_CREDITS} Free Credits`} tone="primary" />
+            <Text variant="h2" align="center">
+              Sign In for AI Food Recognition
+            </Text>
+            <Text variant="body" color="textBody" align="center">
+              Every Diana account includes {AI_DEFAULT_INITIAL_FREE_CREDITS} free AI credits to snap plates and estimate
+              itemized calories and macros.
+            </Text>
+            <Button title="Sign In / Account Settings" icon="cloud" fullWidth onPress={onRequestSignIn} />
+            <Button title="Not Now" variant="ghost" onPress={onClose} />
+          </Card>
+        </View>
+      ) : resolvedView === "out_of_credits" ? (
+        <ScrollView contentContainerStyle={st.scrollContent}>
+          <Card style={{ gap: space.md }}>
+            <View style={{ flexDirection: "row", alignItems: "center", justifyContent: "space-between" }}>
+              <Badge label="0 AI credits remaining" tone="warning" />
+              <Icon name="sparkle" size={22} color="warning" />
+            </View>
+            <Text variant="h2">0 AI credits remaining</Text>
+            <Text variant="body" color="textBody">
+              Each food photo snap uses 1 AI credit. You have used all of your starter credits — manual search, barcode
+              scanning, and nutrition label OCR remain unlimited and free.
+            </Text>
+          </Card>
+
+          <Card tone="muted" style={{ gap: space.sm }}>
+            <View style={{ flexDirection: "row", alignItems: "center", justifyContent: "space-between" }}>
+              <Text variant="h3">Buy More Credits</Text>
+              <Badge label="Coming soon" tone="primary" />
+            </View>
+            <Text variant="small" color="textMuted">
+              In-app credit packs are coming soon for iOS and Android.
+            </Text>
+            <View style={st.packRow}>
+              <View>
+                <Text variant="bodyStrong">Starter Pack · 100 credits</Text>
+                <Text variant="caption" color="textMuted">
+                  100 AI food photo analyses
+                </Text>
+              </View>
+              <Badge label="Coming soon" tone="neutral" />
+            </View>
+            <View style={st.packRow}>
+              <View>
+                <Text variant="bodyStrong">Value Pack · 500 credits</Text>
+                <Text variant="caption" color="textMuted">
+                  500 AI food photo analyses
+                </Text>
+              </View>
+              <Badge label="Coming soon" tone="neutral" />
+            </View>
+          </Card>
+
+          <Button title="Back to Food Search" variant="outline" fullWidth onPress={onClose} />
+        </ScrollView>
+      ) : resolvedView === "analyzing" ? (
+        <View style={[st.body, st.centerCard]}>
+          <Card style={st.centerBox}>
+            <ActivityIndicator size="large" color={c.primary} />
+            <Text variant="h3" align="center">
+              Analyzing your plate with Gemini...
+            </Text>
+            <Text variant="small" color="textMuted" align="center">
+              Estimating foods, portion weights, and macros. {PRIVACY_DISCLOSURE}
+            </Text>
+          </Card>
+        </View>
+      ) : resolvedView === "review" && viewState.kind === "review" ? (
+        <ScrollView contentContainerStyle={st.scrollContent} keyboardShouldPersistTaps="handled">
+          <Card tone="brand" style={{ gap: space.sm }}>
+            <View
+              style={{ flexDirection: "row", justifyContent: "space-between", alignItems: "center", gap: space.sm }}
+            >
+              <Text variant="h2" style={{ flex: 1 }} numberOfLines={2}>
+                {viewState.mealTitle}
+              </Text>
+              <Badge label={`${reviewSummary.selectedCount} selected`} tone="primary" />
+            </View>
+            <View style={{ flexDirection: "row", justifyContent: "space-between", alignItems: "baseline" }}>
+              <Text variant="display" tabular>
+                {formatKcal(reviewSummary.macros.kcal)} kcal
+              </Text>
+              <Text variant="smallStrong" color="textMuted" tabular>
+                {formatGrams(reviewSummary.totalGrams)} g total
+              </Text>
+            </View>
+            <View style={st.macroRow}>
+              <Badge label={`Protein ${formatGrams(reviewSummary.macros.protein)}g`} tone="protein" />
+              <Badge label={`Fat ${formatGrams(reviewSummary.macros.fat)}g`} tone="fat" />
+              <Badge label={`Carbs ${formatGrams(reviewSummary.macros.carbs)}g`} tone="carbs" />
+            </View>
+          </Card>
+
+          {viewState.warnings.length > 0 ? (
+            <Card style={st.warningCard}>
+              <View style={{ flexDirection: "row", alignItems: "center", gap: space.xs }}>
+                <Badge label="Review Note" tone="warning" />
+              </View>
+              {viewState.warnings.map((warning, idx) => (
+                <Text key={idx} variant="small" color="warning">
+                  {warning}
+                </Text>
+              ))}
+            </Card>
+          ) : null}
+
+          {viewState.items.map((item) => {
+            const macros = computeEditableItemMacros(item);
+            const showWarningBadge = Boolean(item.atwaterWarning) || item.confidence === "low";
+            return (
+              <Card key={item.id} style={[st.itemCard, !item.selected ? st.itemCardUnselected : null]}>
+                <View style={st.itemTopRow}>
+                  <Tappable
+                    label={item.selected ? `Uncheck ${item.name}` : `Check ${item.name}`}
+                    onPress={() => transformReviewItem(item.id, (cur) => ({ ...cur, selected: !cur.selected }))}
+                  >
+                    <Icon
+                      name={item.selected ? "checkCircle" : "circleOutline"}
+                      size={24}
+                      color={item.selected ? "primary" : "textMuted"}
+                    />
+                  </Tappable>
+                  <View style={{ flex: 1 }}>
+                    <Text variant="smallStrong" color="primary" tabular>
+                      {formatKcal(macros.kcal)} kcal · P {formatGrams(macros.protein)}g · F {formatGrams(macros.fat)}g ·
+                      C {formatGrams(macros.carbs)}g
+                    </Text>
+                    <Text variant="caption" color="textSubtle" tabular>
+                      Per 100g: {formatKcal(item.per100g.kcal)} kcal · P {formatGrams(item.per100g.protein)}g · F{" "}
+                      {formatGrams(item.per100g.fat)}g · C {formatGrams(item.per100g.carbs)}g
+                    </Text>
+                  </View>
+                  {showWarningBadge ? (
+                    <Badge label={item.atwaterWarning ? "Check macros" : "Low confidence"} tone="warning" />
+                  ) : null}
+                </View>
+
+                <View style={st.itemEditRow}>
+                  <TextField
+                    label="Food item"
+                    value={item.name}
+                    onChangeText={(next) => transformReviewItem(item.id, (cur) => ({ ...cur, name: next }))}
+                    style={{ flex: 2 }}
+                  />
+                  <TextField
+                    label="Weight"
+                    value={item.gramsText}
+                    onChangeText={(next) => transformReviewItem(item.id, (cur) => updateEditableItemGrams(cur, next))}
+                    keyboardType="decimal-pad"
+                    suffix="g"
+                    style={{ flex: 1 }}
+                  />
+                </View>
+
+                <View style={st.itemMacroEditRow}>
+                  <TextField
+                    label="kcal"
+                    value={item.kcalText}
+                    onChangeText={(next) =>
+                      transformReviewItem(item.id, (cur) => updateEditableItemMacro(cur, "kcal", next))
+                    }
+                    keyboardType="numeric"
+                    style={{ flex: 1 }}
+                  />
+                  <TextField
+                    label="P (g)"
+                    value={item.proteinText}
+                    onChangeText={(next) =>
+                      transformReviewItem(item.id, (cur) => updateEditableItemMacro(cur, "protein", next))
+                    }
+                    keyboardType="decimal-pad"
+                    style={{ flex: 1 }}
+                  />
+                  <TextField
+                    label="F (g)"
+                    value={item.fatText}
+                    onChangeText={(next) =>
+                      transformReviewItem(item.id, (cur) => updateEditableItemMacro(cur, "fat", next))
+                    }
+                    keyboardType="decimal-pad"
+                    style={{ flex: 1 }}
+                  />
+                  <TextField
+                    label="C (g)"
+                    value={item.carbsText}
+                    onChangeText={(next) =>
+                      transformReviewItem(item.id, (cur) => updateEditableItemMacro(cur, "carbs", next))
+                    }
+                    keyboardType="decimal-pad"
+                    style={{ flex: 1 }}
+                  />
+                </View>
+
+                {item.notes ? (
+                  <Text variant="caption" color="textMuted">
+                    Note: {item.notes}
+                  </Text>
+                ) : null}
+
+                {item.atwaterWarning ? (
+                  <Text variant="caption" color="warning">
+                    {item.atwaterWarning}
+                  </Text>
+                ) : null}
+              </Card>
+            );
+          })}
+        </ScrollView>
+      ) : (
+        <View style={st.body}>
+          {!permission ? (
+            <View style={st.cameraBox}>
+              <ActivityIndicator color={c.primary} />
+            </View>
+          ) : !permission.granted ? (
+            <View style={st.cameraBox}>
+              <View style={st.centerBox}>
+                <Icon name="camera" size={40} color="primary" />
+                <Text variant="h3" align="center">
+                  Camera Access Required
+                </Text>
+                <Text variant="small" color="textMuted" align="center">
+                  Allow camera access to photograph your plate for AI macro estimation. {PRIVACY_DISCLOSURE}
+                </Text>
+                <Button title="Allow Camera" icon="check" onPress={() => void requestPermission()} />
+              </View>
+            </View>
+          ) : (
+            <View style={st.cameraBox}>
+              <CameraView
+                ref={cameraRef}
+                style={st.cameraFill}
+                facing="back"
+                enableTorch={torch}
+                pictureSize={pictureSize}
+                onCameraReady={handleCameraReady}
+              />
+              <View style={st.guideFrame} />
+              <View style={st.guideHint}>
+                <Text variant="caption" color="onPrimary">
+                  Center your plate in good lighting
+                </Text>
+              </View>
+              {capturing ? (
+                <View style={st.capturingOverlay}>
+                  <ActivityIndicator size="large" color={c.onPrimary} />
+                  <Text variant="smallStrong" color="onPrimary">
+                    Capturing photo...
+                  </Text>
+                </View>
+              ) : null}
+            </View>
+          )}
+
+          {viewState.kind === "retry" ? (
+            <Card style={{ gap: space.sm }}>
+              <Badge label={viewState.isEmpty ? "No Food Detected" : "Try Again"} tone="warning" />
+              <Text variant="small" color="textBody">
+                {viewState.message}
+              </Text>
+              <Button title="Retake Photo" icon="camera" fullWidth disabled={capturing} onPress={handleRetake} />
+            </Card>
+          ) : permission?.granted ? (
+            <View style={{ gap: space.sm }}>
+              <TextField
+                label="Optional context note"
+                value={note}
+                onChangeText={(next) => setNote(next.slice(0, AI_PHOTO_MAX_NOTE_LENGTH))}
+                placeholder="e.g. cooked in olive oil, no sugar"
+                clearable
+              />
+              <Button
+                title={capturing ? "Capturing..." : "Snap & Analyze (1 credit)"}
+                icon="sparkle"
+                fullWidth
+                disabled={capturing}
+                onPress={() => void handleCapture()}
+              />
+              <Text variant="caption" color="textMuted" align="center">
+                You can edit weights and macros before logging. {PRIVACY_DISCLOSURE}
+              </Text>
+            </View>
+          ) : null}
+        </View>
+      )}
+    </Sheet>
+  );
+}

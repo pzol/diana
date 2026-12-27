@@ -306,4 +306,30 @@ describe("historicFoods", () => {
     assert.equal(relogged.saturatedFat, 0.7);
     assert.equal(relogged.salt, 0.01);
   });
+
+  test("preserves aiRecognized on reconstructed historic foods", () => {
+    const entries: FoodEntry[] = [
+      makeEntry({
+        id: "e-ai-hist",
+        foodId: "ai-chicken-curry",
+        name: "Chicken Curry",
+        aiRecognized: true,
+        loggedAt: "2026-11-05T13:00:00.000Z",
+      }),
+      makeEntry({
+        id: "e-non-ai-hist",
+        foodId: "custom-plain-rice",
+        name: "Plain Rice",
+        loggedAt: "2026-11-05T12:00:00.000Z",
+      }),
+    ];
+
+    const catalog = buildLoggedFoodCatalog([], entries);
+    const aiRecord = catalog.find((r) => r.food.id === "ai-chicken-curry");
+    const regularRecord = catalog.find((r) => r.food.id === "custom-plain-rice");
+
+    assert.equal(aiRecord?.food.aiRecognized, true);
+    assert.equal(regularRecord?.food.aiRecognized, undefined);
+    assert.equal("aiRecognized" in (regularRecord?.food ?? {}), false);
+  });
 });

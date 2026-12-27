@@ -19,3 +19,4 @@ export * from "./share";
 export * from "./streak";
 export * from "./telemetry";
 export * from "./reminders";
+export * from "./aiFoodRecognition";

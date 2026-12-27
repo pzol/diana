@@ -1,0 +1,213 @@
+import assert from "node:assert/strict";
+import { describe, it } from "node:test";
+import type { AiRecognizedFoodItem } from "@diana/contracts";
+import {
+  aiItemsToStagedMealItems,
+  buildEditableAiItems,
+  computeDownscaleResize,
+  computeEditableItemMacros,
+  pickBoundedPictureSize,
+  resolveAiSheetView,
+  summarizeSelectedAiItems,
+  updateEditableItemGrams,
+  updateEditableItemMacro,
+} from "./aiFoodHelpers";
+
+const SAMPLE_ITEMS: AiRecognizedFoodItem[] = [
+  {
+    name: "Grilled chicken breast",
+    estimatedGrams: 180,
+    per100g: { kcal: 165, protein: 31, fat: 3.6, carbs: 0 },
+    confidence: "high",
+    notes: "Lightly seasoned",
+  },
+  {
+    name: "Cooked jasmine rice",
+    estimatedGrams: 150,
+    per100g: { kcal: 130, protein: 2.7, fat: 0.3, carbs: 28 },
+    confidence: "medium",
+  },
+];
+
+describe("aiFoodHelpers", () => {
+  describe("resolveAiSheetView", () => {
+    it("shows review even when creditsRemaining is 0 (last credit used)", () => {
+      assert.equal(resolveAiSheetView("review", true, 0), "review");
+      assert.equal(resolveAiSheetView("analyzing", true, 0), "analyzing");
+    });
+
+    it("gates camera and retry on 0 credits, and requires sign-in first", () => {
+      assert.equal(resolveAiSheetView("camera", true, 0), "out_of_credits");
+      assert.equal(resolveAiSheetView("retry", true, 0), "out_of_credits");
+      assert.equal(resolveAiSheetView("camera", true, 5), "camera");
+      assert.equal(resolveAiSheetView("retry", true, 5), "retry");
+      assert.equal(resolveAiSheetView("review", false, 10), "auth_gate");
+      assert.equal(resolveAiSheetView("camera", false, 0), "auth_gate");
+    });
+  });
+
+  describe("pickBoundedPictureSize", () => {
+    it("prefers the smallest size whose longest edge is in [800, 1400]", () => {
+      assert.equal(pickBoundedPictureSize(["4032x3024", "1920x1080", "1280x720", "1024x768", "640x480"]), "1024x768");
+      assert.equal(pickBoundedPictureSize(["1280x960", "800x600", "1400x1050"]), "800x600");
+    });
+
+    it("falls back to smallest >= 1024 when none are in [800, 1400]", () => {
+      assert.equal(pickBoundedPictureSize(["4032x3024", "1920x1080", "640x480"]), "1920x1080");
+    });
+
+    it("falls back to largest <= 1600 when all sizes are below 800", () => {
+      assert.equal(pickBoundedPictureSize(["320x240", "640x480", "720x540"]), "720x540");
+    });
+
+    it("returns undefined for empty or malformed inputs", () => {
+      assert.equal(pickBoundedPictureSize([]), undefined);
+      assert.equal(pickBoundedPictureSize(["invalid", "0x0", "1024"]), undefined);
+    });
+  });
+
+  describe("computeDownscaleResize", () => {
+    it("downscales landscape and square images exceeding maxEdge by width", () => {
+      assert.deepEqual(computeDownscaleResize(4032, 3024), { width: 768 });
+      assert.deepEqual(computeDownscaleResize(1024, 1024), { width: 768 });
+      assert.deepEqual(computeDownscaleResize(1600, 900, 1024), { width: 1024 });
+    });
+
+    it("downscales portrait images exceeding maxEdge by height", () => {
+      assert.deepEqual(computeDownscaleResize(3024, 4032), { height: 768 });
+      assert.deepEqual(computeDownscaleResize(900, 1600, 1024), { height: 1024 });
+    });
+
+    it("returns null when image already fits within maxEdge or has invalid dimensions", () => {
+      assert.equal(computeDownscaleResize(768, 576), null);
+      assert.equal(computeDownscaleResize(576, 768), null);
+      assert.equal(computeDownscaleResize(768, 768), null);
+      assert.equal(computeDownscaleResize(640, 480), null);
+      assert.equal(computeDownscaleResize(0, 1000), null);
+      assert.equal(computeDownscaleResize(1000, -1), null);
+      assert.equal(computeDownscaleResize(Number.NaN, 1000), null);
+      assert.equal(computeDownscaleResize(1000, 1000, 0), null);
+    });
+  });
+
+  it("builds selected editable rows and scales macros when grams change (180g -> 220g chicken)", () => {
+    const rows = buildEditableAiItems(SAMPLE_ITEMS);
+    assert.equal(rows.length, 2);
+    const chicken = rows[0];
+    assert.ok(chicken);
+    assert.equal(chicken.selected, true);
+    assert.equal(chicken.gramsText, "180");
+    assert.equal(chicken.kcalText, "297");
+    assert.equal(chicken.proteinText, "55.8");
+    assert.equal(chicken.fatText, "6.5");
+    assert.equal(chicken.carbsText, "0");
+
+    assert.deepEqual(computeEditableItemMacros(chicken), {
+      kcal: 297,
+      protein: 55.8,
+      fat: 6.5,
+      carbs: 0,
+    });
+
+    const updatedChicken = updateEditableItemGrams(chicken, "220");
+    assert.equal(updatedChicken.kcalText, "363");
+    assert.equal(updatedChicken.proteinText, "68.2");
+    assert.equal(updatedChicken.fatText, "7.9");
+    assert.equal(updatedChicken.carbsText, "0");
+    assert.deepEqual(computeEditableItemMacros(updatedChicken), {
+      kcal: 363,
+      protein: 68.2,
+      fat: 7.9,
+      carbs: 0,
+    });
+  });
+
+  it("supports editing macros directly, back-computes per100g, and recomputes Atwater warning live", () => {
+    const [chicken] = buildEditableAiItems([SAMPLE_ITEMS[0]!]);
+    assert.ok(chicken);
+    assert.equal(chicken.atwaterWarning, undefined);
+
+    // Inflate kcal far beyond 4*P + 9*F + 4*C -> triggers Atwater warning
+    const inflated = updateEditableItemMacro(chicken, "kcal", "900");
+    assert.equal(inflated.kcalText, "900");
+    assert.equal(inflated.per100g.kcal, 500);
+    assert.equal(computeEditableItemMacros(inflated).kcal, 900);
+    assert.ok(inflated.atwaterWarning, "Expected Atwater warning when kcal diverges >25% from macros");
+
+    // Fix kcal back to realistic value -> clears Atwater warning
+    const fixed = updateEditableItemMacro(inflated, "kcal", "297");
+    assert.equal(fixed.per100g.kcal, 165);
+    assert.equal(fixed.atwaterWarning, undefined);
+
+    // Edit protein and verify back-computed per100g
+    const moreProtein = updateEditableItemMacro(fixed, "protein", "72");
+    assert.equal(moreProtein.proteinText, "72");
+    assert.equal(moreProtein.per100g.protein, 40);
+    assert.equal(computeEditableItemMacros(moreProtein).protein, 72);
+  });
+
+  it("supports decimal comma input", () => {
+    const [chicken] = buildEditableAiItems([SAMPLE_ITEMS[0]!]);
+    assert.ok(chicken);
+    const updated = updateEditableItemGrams(chicken, "125,5");
+    assert.deepEqual(computeEditableItemMacros(updated), {
+      kcal: 207,
+      protein: 38.9,
+      fat: 4.5,
+      carbs: 0,
+    });
+  });
+
+  it("defaults invalid, empty, or non-positive gram input to zero", () => {
+    const [chicken] = buildEditableAiItems([SAMPLE_ITEMS[0]!]);
+    assert.ok(chicken);
+    for (const bad of ["", "   ", "abc", "-50", "0"]) {
+      const updated = updateEditableItemGrams(chicken, bad);
+      assert.deepEqual(computeEditableItemMacros(updated), {
+        kcal: 0,
+        protein: 0,
+        fat: 0,
+        carbs: 0,
+      });
+    }
+  });
+
+  it("excludes unchecked and invalid items from summary", () => {
+    const rows = buildEditableAiItems(SAMPLE_ITEMS);
+    const withUnchecked = [{ ...rows[0]!, selected: false }, rows[1]!];
+    const summary = summarizeSelectedAiItems(withUnchecked);
+    assert.equal(summary.selectedCount, 1);
+    assert.equal(summary.totalGrams, 150);
+    assert.deepEqual(summary.macros, {
+      kcal: 195,
+      protein: 4.1,
+      fat: 0.5,
+      carbs: 42,
+    });
+  });
+
+  it("converts selected valid items to StagedMealItem[] with custom source and aiRecognized flag", () => {
+    const rows = buildEditableAiItems(SAMPLE_ITEMS);
+    const modified = [
+      updateEditableItemMacro(updateEditableItemGrams(rows[0]!, "200"), "kcal", "360"),
+      { ...rows[1]!, selected: false },
+    ];
+    let seq = 0;
+    const staged = aiItemsToStagedMealItems(modified, () => `id-${++seq}`);
+
+    assert.equal(staged.length, 1);
+    const first = staged[0];
+    assert.ok(first && first.kind === "food");
+    assert.equal(first.servingId, "g");
+    assert.equal(first.amount, 200);
+    assert.equal(first.food.id, "id-1");
+    assert.equal(first.key, "id-2");
+    assert.equal(first.food.name, "Grilled chicken breast");
+    assert.equal(first.food.source, "custom");
+    assert.equal(first.food.aiRecognized, true);
+    assert.equal(first.food.per100g.kcal, 180);
+    assert.deepEqual(first.food.servings, [{ id: "g", label: "g", grams: 1 }]);
+    assert.equal(first.food.defaultServingId, "g");
+    assert.equal(first.food.defaultAmount, 200);
+  });
+});

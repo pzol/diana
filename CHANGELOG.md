@@ -1,5 +1,14 @@
 # Changelog
 
+## Build 50 — unpushed
+
+- Added **Weekly Check-In** on the Dashboard to review your 7-day intake, weight trend, and Dynamic TDEE shift once a week and accept or keep adaptive calorie and macro target updates (capped at ±150 kcal/week), synced across devices and configurable in **Goal Plan & Macros**.
+- Added smart on-device **Reminders & Notifications** (`expo-notifications`, no remote push) with a dedicated **More & Settings → Reminders & Notifications** screen, quiet hours, and four adherence-neutral reminders (**Weekly Check-In**, **Usual-Hour Meal Nudge** that suppresses on fasting days, today-only **Evening Close-Out** for half-logged days, and **Morning Weigh-In**).
+- Added **Day-of-Week Calorie Shifting** (**Even**, **Higher Weekends**, or **Custom** with protein anchored and an exact 7-day weekly total) across Food Log, What Should I Eat?, Macro Compliance, Dashboard, Calendar, Widgets, Live Activity, and MCP, plus a browsable **Your Week in Review** summary card and sheet on the Dashboard.
+- Added a **Recoverable Logging Streak** counter (with **Fasting** and **Partially Logged** days exempt, a today grace rule, and 1-tap gap recovery) on the Dashboard and Calendar headers, plus a new **Diana Logging Streak** Home Screen Widget for iOS and Android.
+- Added an idempotent server-side nutrient backfill CLI (`npm run db:backfill-nutrients`, dry-run by default with `--apply`, `--owner`, and `--remote-off`) that populates missing fiber, sugars, saturated fat, and salt on synced food entries, saved meals, and custom foods from curated Polish staples and Open Food Facts, with optimistic concurrency and automatic client resync stamping.
+- Added **AI Food Photo Recognition** (**Snap Food Photo** in **Add Food**) powered by a server-side Google Gemini gateway (`gemini-4-hydrogen`), client-side 768 px image downscaling to save input tokens, an editable itemized review sheet (weight, name, kcal/P/F/C with live Atwater checks), server-enforced AI credits (**100 free starter credits** per signed-in account, 1 credit per snap with automatic refund on upstream errors), and automatic **AI Cost**, **AI Net Profit**, and unit-economics counters on the internal `/diagnostics` dashboard.
+
 ## Build 49 — 2026-12-27
 
 - Added a **Recent Active Users (Last 10)** table showing signed-in users' emails, auth provider, and last active timestamp on the internal `/diagnostics` dashboard and `GET /api/diagnostics/summary`, while keeping mobile analytics and telemetry ingestion strictly anonymous.
