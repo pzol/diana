@@ -36,6 +36,11 @@ Related specs: [0204-api-and-mobile-account-deletion.md](./0204-api-and-mobile-a
     - **Custom (g)**: direct manual inputs for `Daily Calories (kcal)`, `Protein (g)`, `Fat (g)`, and `Carbs (g)` with the `Macros = X kcal (sync)` shortcut.
   - A single unified **Planned Daily Goal** summary box and **Apply Goal & Macro Targets** button persists both `goalPlan` (with optional backward-compatible `macroMode` and `macroPercents` on `GoalPlanSchema`) and `targets`.
   - Tapping **Edit** (or **Plan** when no goal plan exists) on the Dashboard's `Calorie & Weight Goal Plan` card pushes `/goal-plan` directly, with a back button returning to the Dashboard.
+  - **Dashboard plan progress indicator:** Upgrade the Dashboard's `Calorie & Weight Goal Plan` card so it clearly shows how the user is doing against their active plan at a glance:
+    - **Status pill (`On Track` / `Ahead` / `Slightly Behind` / `Off Pace` / `Goal Reached` / `Need Weigh-ins`):** evaluated from actual trend weight (`latestTrendKg ?? latestScaleKg`) and actual weekly weight rate vs planned weekly rate (falling back to 7d calorie EMA vs target when fewer than 2 weigh-ins exist).
+    - **Visual progress bar (`startKg → targetKg`)** showing current trend weight, remaining kg, `% complete`, and an **expected-by-today** schedule tick mark on the bar so ahead/behind schedule is immediately visible.
+    - **Actual vs Target pace & projected finish date:** e.g. `Actual -0.26 kg/wk vs -0.22 plan · Est. 14 Feb (6d early)` (or calorie-EMA status when weight rate isn't available yet).
+    - **Macro target mode badge:** displays the active preset (`High Protein`, etc.), `% split` (`35/25/40%`), or `Custom` alongside the P/F/C gram badges.
   - Remove `GoalPlannerCard` and `TargetsCard` from the `More` tab so `More` stays focused on settings and maintenance.
 - **Replace the monolithic `More & Settings` scroll with a compact Settings & Maintenance hub (`/(tabs)/more`)** that fits on one viewport and links to five dedicated stack subscreens, each showing a live status summary and chevron:
 
