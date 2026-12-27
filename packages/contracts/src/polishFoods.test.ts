@@ -50,5 +50,13 @@ describe("Polish food catalog & search", () => {
 
     const chicken = searchFoodsLocally(POLISH_FOOD_STAPLES, "chicken");
     assert.ok(chicken.some((item) => item.id === "pl-piers-z-kurczaka"));
+
+    const mandarynka = searchFoodsLocally(POLISH_FOOD_STAPLES, "mandarynka");
+    assert.equal(mandarynka[0]?.id, "pl-mandarynka");
+    const mandarynki = searchFoodsLocally(POLISH_FOOD_STAPLES, "mandarynki");
+    assert.equal(mandarynki[0]?.id, "pl-mandarynka");
+
+    const pomelo = searchFoodsLocally(POLISH_FOOD_STAPLES, "pomelo");
+    assert.equal(pomelo[0]?.id, "pl-pomelo");
   });
 });
