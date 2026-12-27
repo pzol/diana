@@ -154,6 +154,12 @@ describe("POST /api/ai/recognize-food & GET /api/ai/credits", () => {
           per100g: { kcal: 165, protein: 31, fat: 3.6, carbs: 0 },
           confidence: "high",
         },
+        {
+          name: "Brown rice",
+          estimatedGrams: 150,
+          per100g: { kcal: 123, protein: 2.7, fat: 1, carbs: 25.6, fiber: 1.6 },
+          confidence: "high",
+        },
       ],
       usage: {
         inputTokens: 1100,
@@ -179,7 +185,9 @@ describe("POST /api/ai/recognize-food & GET /api/ai/credits", () => {
     const parsed = AiFoodPhotoResponseSchema.parse(await res.json());
     expect(parsed.creditsRemaining).toBe(99);
     expect(parsed.mealTitle).toBe("Chicken & Rice");
-    expect(parsed.items).toHaveLength(1);
+    expect(parsed.items).toHaveLength(2);
+    expect(parsed.items[0]?.per100g.fiber).toBeUndefined();
+    expect(parsed.items[1]?.per100g.fiber).toBe(1.6);
 
     // GET /api/ai/credits reflects 99 remaining
     const creditsRes = await creditsGet(

@@ -14,6 +14,26 @@ import {
 const KCAL_PER_KG = 7700;
 export const MIN_SAFE_KCAL = 1200;
 export const MAX_SAFE_KCAL = 5000;
+const MIN_DEFAULT_FIBER_G = 15;
+const MAX_DEFAULT_FIBER_G = 60;
+const MAX_FIBER_TARGET_G = 200;
+
+/**
+ * Computes the guideline default daily fiber target (14 g per 1,000 kcal),
+ * rounded to the nearest integer and clamped to `[15, 60]` g.
+ */
+export function computeDefaultFiberTarget(kcal: number): number {
+  if (!Number.isFinite(kcal) || kcal <= 0) return MIN_DEFAULT_FIBER_G;
+  return Math.max(MIN_DEFAULT_FIBER_G, Math.min(MAX_DEFAULT_FIBER_G, Math.round((kcal / 1000) * 14)));
+}
+
+/**
+ * Resolves the effective daily fiber target: returns explicit `targets.fiber` when set,
+ * otherwise derives the guideline default from `targets.kcal`.
+ */
+export function resolveFiberTarget(targets: Pick<DailyTargets, "kcal" | "fiber">): number {
+  return targets.fiber !== undefined ? targets.fiber : computeDefaultFiberTarget(targets.kcal);
+}
 
 export const GOAL_PRIORITY_META: Readonly<
   Record<GoalPriority, { label: string; shortLabel: string; description: string }>
@@ -196,6 +216,7 @@ export function computeGoalPlan(input: {
   macroMode?: GoalMacroMode;
   macroPercents?: MacroPercents;
   customTargets?: DailyTargets;
+  customFiber?: number;
   dayBudgetSchedule?: DayBudgetSchedule;
   updatedAt?: string;
 }): GoalPlan {
@@ -267,6 +288,14 @@ export function computeGoalPlan(input: {
     safetyNote = "Aggressive deficit (>1,000 kcal/day). Extending your target date makes adherence easier.";
   } else if (actualDailyDelta > 700) {
     safetyNote = "Fast surplus (>700 kcal/day). A slower gain reduces excess fat accumulation.";
+  }
+
+  const rawFiber = input.customFiber ?? (resolvedMacroMode === "custom" ? input.customTargets?.fiber : undefined);
+  if (rawFiber !== undefined && Number.isFinite(rawFiber)) {
+    plannedTargets = {
+      ...plannedTargets,
+      fiber: Math.max(0, Math.min(MAX_FIBER_TARGET_G, Math.round(rawFiber))),
+    };
   }
 
   if (input.dayBudgetSchedule) {

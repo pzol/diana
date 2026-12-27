@@ -4,6 +4,7 @@ import {
   evaluateMacroComplianceStatus,
   getTargetsForDate,
   MACRO_COMPLIANCE_BOUNDS,
+  resolveFiberTarget,
   shiftDateKey,
   type ComplianceStatus,
   type DailyTargets,
@@ -13,7 +14,7 @@ import {
 
 export { computeMacroGramAdherence, computePfcOverallGramCompliancePct };
 
-export type MacroKind = "protein" | "fat" | "carbs";
+export type MacroKind = "protein" | "fat" | "carbs" | "fiber";
 export type MacroWindow = 7 | 30 | 90;
 export type ComplianceTone = "success" | "warning" | "danger" | "neutral";
 
@@ -66,6 +67,7 @@ export type WeeklyMacroBucket = {
   avgProtein: number;
   avgFat: number;
   avgCarbs: number;
+  avgFiber: number;
   status: Record<MacroKind, ComplianceStatus>;
 };
 
@@ -120,20 +122,26 @@ export function computeEnergySplit(protein: number, fat: number, carbs: number):
  * - Protein: 90%–115% (visual band around target; >= 90% is compliant)
  * - Fat: 75%–115%
  * - Carbs: 85%–115%
+ * - Fiber: >= 85% (target-floor band from 85% of target up to `maxY`, never `Infinity`)
  */
 export function computeTargetBand(kind: MacroKind, target: number, maxY: number): { low: number; high: number } {
   const safeTarget = Math.max(0, target);
-  const minRatio = kind === "protein" ? 0.9 : kind === "fat" ? 0.75 : 0.85;
-  const maxRatio = 1.15;
+  const safeMaxY = Math.max(0, maxY);
+  const bounds = MACRO_COMPLIANCE_BOUNDS[kind];
+  const low = Math.min(safeMaxY, Math.round(safeTarget * bounds.minRatio * 100) / 100);
+  if (kind === "fiber" && bounds.maxRatio === null) {
+    return { low, high: safeMaxY };
+  }
+  const maxRatio = bounds.maxRatio ?? 1.15;
   return {
-    low: Math.min(maxY, Math.round(safeTarget * minRatio * 100) / 100),
-    high: Math.min(maxY, Math.round(safeTarget * maxRatio * 100) / 100),
+    low,
+    high: Math.min(safeMaxY, Math.round(safeTarget * maxRatio * 100) / 100),
   };
 }
 
 /**
  * Evaluates a single macro value against its target using the same compliance bands
- * as `computeMacroCompliance` (P >= 90%, F 75%–115%, C 85%–115%).
+ * as `computeMacroCompliance` (P >= 90%, F 75%–115%, C 85%–115%, Fi >= 85%).
  */
 export function evaluateMacroStatus(
   kind: MacroKind,
@@ -186,8 +194,8 @@ export function computeMacroRowScale(
   values: readonly number[],
   target: number,
 ): { maxY: number; midY: number } {
-  const step = kind === "fat" ? 5 : 10;
-  const minFloor = kind === "fat" ? 30 : 100;
+  const step = kind === "fat" || kind === "fiber" ? 5 : 10;
+  const minFloor = kind === "fiber" ? 25 : kind === "fat" ? 30 : 100;
   let peak = Math.max(minFloor, target * 1.25);
   for (const v of values) {
     if (v > peak) peak = v;
@@ -245,9 +253,11 @@ export function buildWeeklyMacroBuckets(
     let sumP = 0;
     let sumF = 0;
     let sumC = 0;
+    let sumFiber = 0;
     let sumTargetP = 0;
     let sumTargetF = 0;
     let sumTargetC = 0;
+    let sumTargetFiber = 0;
 
     for (let i = cursor; i < end; i += 1) {
       const pt = points[i]!;
@@ -259,9 +269,11 @@ export function buildWeeklyMacroBuckets(
         sumP += pt.protein;
         sumF += pt.fat;
         sumC += pt.carbs;
+        sumFiber += pt.fiber;
         sumTargetP += dayTargets.protein;
         sumTargetF += dayTargets.fat;
         sumTargetC += dayTargets.carbs;
+        sumTargetFiber += resolveFiberTarget(dayTargets);
       }
     }
 
@@ -269,9 +281,11 @@ export function buildWeeklyMacroBuckets(
     const rawAvgProtein = loggedDays > 0 ? sumP / loggedDays : 0;
     const rawAvgFat = loggedDays > 0 ? sumF / loggedDays : 0;
     const rawAvgCarbs = loggedDays > 0 ? sumC / loggedDays : 0;
+    const rawAvgFiber = loggedDays > 0 ? sumFiber / loggedDays : 0;
     const avgTargetP = loggedDays > 0 ? sumTargetP / loggedDays : targets.protein;
     const avgTargetF = loggedDays > 0 ? sumTargetF / loggedDays : targets.fat;
     const avgTargetC = loggedDays > 0 ? sumTargetC / loggedDays : targets.carbs;
+    const avgTargetFiber = loggedDays > 0 ? sumTargetFiber / loggedDays : resolveFiberTarget(targets);
     const hasData = loggedDays > 0;
 
     buckets.push({
@@ -284,10 +298,12 @@ export function buildWeeklyMacroBuckets(
       avgProtein: Math.round(rawAvgProtein),
       avgFat: Math.round(rawAvgFat),
       avgCarbs: Math.round(rawAvgCarbs),
+      avgFiber: Math.round(rawAvgFiber),
       status: {
         protein: evaluateMacroStatus("protein", rawAvgProtein, avgTargetP, hasData),
         fat: evaluateMacroStatus("fat", rawAvgFat, avgTargetF, hasData),
         carbs: evaluateMacroStatus("carbs", rawAvgCarbs, avgTargetC, hasData),
+        fiber: evaluateMacroStatus("fiber", rawAvgFiber, avgTargetFiber, hasData),
       },
     });
 

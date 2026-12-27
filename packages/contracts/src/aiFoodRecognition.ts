@@ -176,6 +176,7 @@ export interface RawAiItemInput {
     protein?: unknown;
     fat?: unknown;
     carbs?: unknown;
+    fiber?: unknown;
   } | null;
   confidence?: unknown;
   notes?: unknown;
@@ -244,7 +245,14 @@ export function normalizeAiRecognizedItems(rawItems: readonly RawAiItemInput[]):
       continue;
     }
 
-    const per100g: Macros = { kcal, protein, fat, carbs };
+    const fiber = isFiniteNonNegative(rawMacros.fiber) ? roundMacro(Math.min(100, rawMacros.fiber)) : undefined;
+    const per100g: Macros = {
+      kcal,
+      protein,
+      fat,
+      carbs,
+      ...(fiber !== undefined ? { fiber } : {}),
+    };
     const atwaterWarning = computeAtwaterWarning(per100g);
 
     const notes = typeof raw.notes === "string" ? raw.notes.trim().slice(0, AI_MAX_ITEM_NOTES_LENGTH) : "";

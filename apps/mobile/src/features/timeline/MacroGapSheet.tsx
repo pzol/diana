@@ -119,6 +119,7 @@ const useSt = themedStyles((c) => ({
 const FILTERS: readonly { id: MacroGapFilter; label: string }[] = [
   { id: "all", label: "Best Fit" },
   { id: "high-protein", label: "High Protein" },
+  { id: "fiber", label: "High Fiber" },
   { id: "meals", label: "Saved Meals" },
   { id: "foods", label: "Foods" },
 ];
@@ -175,6 +176,7 @@ function MacroGapSheetBody({ date }: { date: DateKey }) {
           <Badge label={`P ${formatGrams(result.remaining.protein)}g left`} tone="protein" />
           <Badge label={`F ${formatGrams(result.remaining.fat)}g left`} tone="fat" />
           <Badge label={`C ${formatGrams(result.remaining.carbs)}g left`} tone="carbs" />
+          <Badge label={`Fi ${formatGrams(result.remaining.fiber)}g left`} tone="fiber" />
         </View>
       </View>
 
@@ -252,6 +254,7 @@ function MacroGapSheetBody({ date }: { date: DateKey }) {
               <Text variant="caption" color="textSubtle" tabular>
                 {formatKcal(item.macros.kcal)} kcal · P {formatGrams(item.macros.protein)}g · F{" "}
                 {formatGrams(item.macros.fat)}g · C {formatGrams(item.macros.carbs)}g
+                {(item.macros.fiber ?? 0) > 0 ? ` · Fi ${formatGrams(item.macros.fiber ?? 0)}g` : ""}
               </Text>
               <Text variant="caption" color="primary">
                 {item.reason}

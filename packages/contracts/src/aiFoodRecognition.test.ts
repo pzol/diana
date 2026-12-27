@@ -433,6 +433,55 @@ describe("AI food photo recognition contracts", () => {
     assert.equal(items[3]?.estimatedGrams, 5000);
   });
 
+  it("preserves bounded per100g.fiber and omits missing, negative, or non-finite fiber", () => {
+    const items = normalizeAiRecognizedItems([
+      {
+        name: "Oatmeal",
+        estimatedGrams: 100,
+        per100g: { kcal: 370, protein: 13, fat: 7, carbs: 60, fiber: 10.46 },
+        confidence: "high",
+      },
+      {
+        name: "Psyllium husk",
+        estimatedGrams: 10,
+        per100g: { kcal: 200, protein: 2, fat: 0, carbs: 5, fiber: 140 },
+        confidence: "medium",
+      },
+      {
+        name: "Chicken breast",
+        estimatedGrams: 150,
+        per100g: { kcal: 165, protein: 31, fat: 3.6, carbs: 0, fiber: 0 },
+        confidence: "high",
+      },
+      {
+        name: "Invalid fiber values",
+        estimatedGrams: 100,
+        per100g: { kcal: 100, protein: 5, fat: 2, carbs: 15, fiber: -3 },
+        confidence: "medium",
+      },
+      {
+        name: "NaN fiber",
+        estimatedGrams: 100,
+        per100g: { kcal: 100, protein: 5, fat: 2, carbs: 15, fiber: Number.NaN },
+        confidence: "medium",
+      },
+      {
+        name: "String fiber",
+        estimatedGrams: 100,
+        per100g: { kcal: 100, protein: 5, fat: 2, carbs: 15, fiber: "5" },
+        confidence: "medium",
+      },
+    ]);
+
+    assert.equal(items.length, 6);
+    assert.equal(items[0]?.per100g.fiber, 10.5);
+    assert.equal(items[1]?.per100g.fiber, 100);
+    assert.equal(items[2]?.per100g.fiber, 0);
+    assert.equal("fiber" in (items[3]?.per100g ?? {}), false);
+    assert.equal("fiber" in (items[4]?.per100g ?? {}), false);
+    assert.equal("fiber" in (items[5]?.per100g ?? {}), false);
+  });
+
   it("computes AI profit and unit economics safely including zero/edge cases", () => {
     const worked = computeAiProfitSummary({
       requests: 10,
@@ -519,6 +568,7 @@ describe("AI food photo recognition contracts", () => {
           protein: fc.double({ min: -10, max: 120, noNaN: false }),
           fat: fc.double({ min: -10, max: 120, noNaN: false }),
           carbs: fc.double({ min: -10, max: 120, noNaN: false }),
+          fiber: fc.oneof(fc.double({ min: -10, max: 150, noNaN: false }), fc.constant(undefined), fc.constant("bad")),
         }),
         fc.constant(null),
       ),
@@ -536,6 +586,9 @@ describe("AI food photo recognition contracts", () => {
           assert.ok(item.estimatedGrams >= 1 && item.estimatedGrams <= 5000);
           assert.ok(item.per100g.kcal >= 0 && item.per100g.kcal <= 900);
           assert.ok(item.per100g.protein + item.per100g.fat + item.per100g.carbs <= 105);
+          if (item.per100g.fiber !== undefined) {
+            assert.ok(item.per100g.fiber >= 0 && item.per100g.fiber <= 100);
+          }
 
           const expected = 4 * item.per100g.protein + 9 * item.per100g.fat + 4 * item.per100g.carbs;
           const violated = Math.abs(item.per100g.kcal - expected) / Math.max(item.per100g.kcal, 1) > 0.25;

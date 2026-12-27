@@ -17,6 +17,7 @@ export const MACROFACTOR_CSV_HEADERS = [
   "Fat (g)",
   "Carbs (g)",
   "Protein (g)",
+  "Fiber (g)",
 ] as const;
 
 export type ParsedMacroFactorRow = {
@@ -32,6 +33,7 @@ export type ParsedMacroFactorRow = {
   fat: number;
   carbs: number;
   protein: number;
+  fiber?: number;
 };
 
 export type MacroFactorCsvParseResult = {
@@ -145,6 +147,12 @@ function parsePositiveNumber(raw: string | undefined, fallback: number): number 
   return n > 0 ? n : fallback;
 }
 
+function parseOptionalNonNegNumber(raw: string | undefined): number | undefined {
+  if (!raw) return undefined;
+  const n = parseNonNegNumber(raw, -1);
+  return n >= 0 ? n : undefined;
+}
+
 /**
  * Parses both 24-hour (`"08:15"`, `"20:05"`) and 12-hour AM/PM (`"7:45 PM"`, `"12:15 AM"`) times.
  */
@@ -224,6 +232,7 @@ export function exportEntriesToMacroFactorCsv(
       String(roundMacro(entry.fat)),
       String(roundMacro(entry.carbs)),
       String(roundMacro(entry.protein)),
+      entry.fiber !== undefined ? String(roundMacro(entry.fiber)) : "",
     ];
     lines.push(row.map(escapeCsvCell).join(","));
   }
@@ -267,6 +276,7 @@ export function parseMacroFactorCsv(csvText: string): MacroFactorCsvParseResult 
   const idxFat = colIndex.get("fat (g)") ?? colIndex.get("fat");
   const idxCarbs = colIndex.get("carbs (g)") ?? colIndex.get("carbs");
   const idxProtein = colIndex.get("protein (g)") ?? colIndex.get("protein");
+  const idxFiber = colIndex.get("fiber (g)") ?? colIndex.get("fiber");
 
   if (idxDate === undefined || idxName === undefined || idxKcal === undefined) {
     return {
@@ -305,6 +315,8 @@ export function parseMacroFactorCsv(csvText: string): MacroFactorCsvParseResult 
     const fat = roundMacro(parseNonNegNumber(idxFat !== undefined ? rec[idxFat] : undefined, 0));
     const carbs = roundMacro(parseNonNegNumber(idxCarbs !== undefined ? rec[idxCarbs] : undefined, 0));
     const protein = roundMacro(parseNonNegNumber(idxProtein !== undefined ? rec[idxProtein] : undefined, 0));
+    const rawFiber = idxFiber !== undefined ? parseOptionalNonNegNumber(rec[idxFiber]) : undefined;
+    const fiber = rawFiber !== undefined ? roundMacro(rawFiber) : undefined;
 
     dateSet.add(rawDate);
     rows.push({
@@ -320,6 +332,7 @@ export function parseMacroFactorCsv(csvText: string): MacroFactorCsvParseResult 
       fat,
       carbs,
       protein,
+      ...(fiber !== undefined ? { fiber } : {}),
     });
   }
 

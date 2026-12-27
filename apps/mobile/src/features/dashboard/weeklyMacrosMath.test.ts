@@ -55,6 +55,11 @@ describe("weeklyMacrosMath", () => {
     const proteinScale = computeMacroRowScale("protein", [150, 174, 185], 170);
     assert.ok(proteinScale.maxY >= 210);
     assert.equal(proteinScale.maxY % 10, 0);
+
+    const fiberScale = computeMacroRowScale("fiber", [18, 26, 34], 30);
+    assert.ok(fiberScale.maxY >= 40 && fiberScale.maxY <= 55);
+    assert.equal(fiberScale.maxY % 5, 0);
+    assert.equal(fiberScale.midY, Math.round(fiberScale.maxY / 2));
   });
 
   it("computes clamped target bands matching compliance ratios", () => {
@@ -69,6 +74,16 @@ describe("weeklyMacrosMath", () => {
     const proteinBand = computeTargetBand("protein", 170, 220);
     assert.equal(proteinBand.low, 153);
     assert.equal(proteinBand.high, 195.5);
+
+    // Fiber has maxRatio === null: band spans from 85% floor up to maxY (finite, never Infinity)
+    const fiberBand = computeTargetBand("fiber", 30, 50);
+    assert.equal(fiberBand.low, 25.5);
+    assert.equal(fiberBand.high, 50);
+    assert.equal(Number.isFinite(fiberBand.high), true);
+
+    const clampedFiberBand = computeTargetBand("fiber", 30, 20);
+    assert.equal(clampedFiberBand.low, 20);
+    assert.equal(clampedFiberBand.high, 20);
   });
 
   it("evaluates macro status on exact band edges, target=0, and semantic tones", () => {
@@ -82,6 +97,12 @@ describe("weeklyMacrosMath", () => {
     assert.equal(evaluateMacroStatus("carbs", 0, 221, false), "empty");
     assert.equal(evaluateMacroStatus("protein", 0, 0, true), "hit");
     assert.equal(evaluateMacroStatus("protein", 10, 0, true), "over");
+    assert.equal(evaluateMacroStatus("fat", 10, 0, true), "over");
+    assert.equal(evaluateMacroStatus("fiber", 30 * 0.85, 30, true), "hit");
+    assert.equal(evaluateMacroStatus("fiber", 55, 30, true), "hit"); // no upper cap for fiber
+    assert.equal(evaluateMacroStatus("fiber", 10, 0, true), "hit"); // no upper cap when target=0
+    assert.equal(evaluateMacroStatus("fiber", 20, 30, true), "under");
+    assert.equal(evaluateMacroStatus("fiber", 0, 30, false), "empty");
 
     assert.equal(complianceTone(80, 6), "success");
     assert.equal(complianceTone(50, 6), "warning");
@@ -116,6 +137,13 @@ describe("weeklyMacrosMath", () => {
     assert.equal(macroGramComplianceTone("carbs", 130, 7, 221), "warning");
     assert.equal(macroGramComplianceTone("carbs", 69, 7, 221), "danger");
     assert.equal(macroGramComplianceTone("carbs", 131, 7, 221), "danger");
+
+    // Fiber: >= 85% success, 70-84% warning, <= 69% danger, no upper cap
+    assert.equal(macroGramComplianceTone("fiber", 85, 7, 30), "success");
+    assert.equal(macroGramComplianceTone("fiber", 160, 7, 30), "success");
+    assert.equal(macroGramComplianceTone("fiber", 84, 7, 30), "warning");
+    assert.equal(macroGramComplianceTone("fiber", 70, 7, 30), "warning");
+    assert.equal(macroGramComplianceTone("fiber", 69, 7, 30), "danger");
 
     // Zero logged days or non-positive target -> neutral
     assert.equal(macroGramComplianceTone("protein", 100, 0, 187), "neutral");
@@ -282,24 +310,72 @@ describe("weeklyMacrosMath", () => {
   it("evaluates weekly bucket compliance on raw averages and tracks lastLoggedDateKey", () => {
     // 5 logged days averaging 168.4g protein vs 187g target (90% = 168.3g -> hit even though rounded avg is 168)
     const points: DailyTrendPoint[] = [
-      { dateKey: "2026-12-21", kcal: 2000, protein: 168, fat: 60, carbs: 210, emaKcal: 2000, hasEntries: true },
-      { dateKey: "2026-12-22", kcal: 2000, protein: 168, fat: 60, carbs: 210, emaKcal: 2000, hasEntries: true },
-      { dateKey: "2026-12-23", kcal: 2000, protein: 168, fat: 60, carbs: 210, emaKcal: 2000, hasEntries: true },
-      { dateKey: "2026-12-24", kcal: 2000, protein: 169, fat: 60, carbs: 210, emaKcal: 2000, hasEntries: true },
-      { dateKey: "2026-12-25", kcal: 2000, protein: 169, fat: 60, carbs: 210, emaKcal: 2000, hasEntries: true },
-      { dateKey: "2026-12-26", kcal: 0, protein: 0, fat: 0, carbs: 0, emaKcal: 2000, hasEntries: false },
-      { dateKey: "2026-12-27", kcal: 0, protein: 0, fat: 0, carbs: 0, emaKcal: 2000, hasEntries: false },
+      {
+        dateKey: "2026-12-21",
+        kcal: 2000,
+        protein: 168,
+        fat: 60,
+        carbs: 210,
+        fiber: 30,
+        emaKcal: 2000,
+        hasEntries: true,
+      },
+      {
+        dateKey: "2026-12-22",
+        kcal: 2000,
+        protein: 168,
+        fat: 60,
+        carbs: 210,
+        fiber: 30,
+        emaKcal: 2000,
+        hasEntries: true,
+      },
+      {
+        dateKey: "2026-12-23",
+        kcal: 2000,
+        protein: 168,
+        fat: 60,
+        carbs: 210,
+        fiber: 30,
+        emaKcal: 2000,
+        hasEntries: true,
+      },
+      {
+        dateKey: "2026-12-24",
+        kcal: 2000,
+        protein: 169,
+        fat: 60,
+        carbs: 210,
+        fiber: 30,
+        emaKcal: 2000,
+        hasEntries: true,
+      },
+      {
+        dateKey: "2026-12-25",
+        kcal: 2000,
+        protein: 169,
+        fat: 60,
+        carbs: 210,
+        fiber: 30,
+        emaKcal: 2000,
+        hasEntries: true,
+      },
+      { dateKey: "2026-12-26", kcal: 0, protein: 0, fat: 0, carbs: 0, fiber: 0, emaKcal: 2000, hasEntries: false },
+      { dateKey: "2026-12-27", kcal: 0, protein: 0, fat: 0, carbs: 0, fiber: 0, emaKcal: 2000, hasEntries: false },
     ];
     const buckets = buildWeeklyMacroBuckets(points, [true, true, true, true, true, false, false], TARGETS);
     assert.equal(buckets.length, 1);
     assert.equal(buckets[0]?.avgProtein, 168);
+    assert.equal(buckets[0]?.avgFiber, 30);
     assert.equal(buckets[0]?.status.protein, "hit");
+    assert.equal(buckets[0]?.status.fiber, "hit");
     assert.equal(buckets[0]?.lastLoggedDateKey, "2026-12-25");
 
     const emptyBuckets = buildWeeklyMacroBuckets(points, [false, false, false, false, false, false, false], TARGETS);
     assert.equal(emptyBuckets[0]?.loggedDays, 0);
     assert.equal(emptyBuckets[0]?.lastLoggedDateKey, null);
     assert.equal(emptyBuckets[0]?.status.protein, "empty");
+    assert.equal(emptyBuckets[0]?.status.fiber, "empty");
   });
 
   it("computes a 7-day EMA series carrying forward across unlogged days", () => {
@@ -322,6 +398,7 @@ describe("weeklyMacrosMath", () => {
         protein: isLogged ? 180 : 0,
         fat: isLogged ? 60 : 0,
         carbs: isLogged ? 210 : 0,
+        fiber: isLogged ? 32 : 0,
         emaKcal: 2100,
         hasEntries: isLogged,
       });
@@ -335,9 +412,11 @@ describe("weeklyMacrosMath", () => {
     assert.equal(buckets[12]?.endDateKey, "2026-12-27");
     assert.equal(buckets[12]?.loggedDays, 6);
     assert.equal(buckets[12]?.avgProtein, 180);
+    assert.equal(buckets[12]?.avgFiber, 32);
     assert.equal(buckets[12]?.status.protein, "hit");
     assert.equal(buckets[12]?.status.fat, "hit");
     assert.equal(buckets[12]?.status.carbs, "hit");
+    assert.equal(buckets[12]?.status.fiber, "hit");
   });
 
   it("selects the latest logged index by default and falls back to last when empty", () => {

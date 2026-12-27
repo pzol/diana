@@ -372,6 +372,17 @@ export function logMealBatch(
   };
 }
 
+function applyFiberPatch(entry: FoodEntry, fiberPatch: number | null | undefined): FoodEntry {
+  if (fiberPatch === undefined) return entry;
+  if (fiberPatch === null) {
+    const { fiber: _f, ...rest } = entry;
+    void _f;
+    return rest;
+  }
+  const safeFiber = Number.isFinite(fiberPatch) ? roundMacro(Math.max(0, fiberPatch)) : 0;
+  return { ...entry, fiber: safeFiber };
+}
+
 export function updateEntry(
   state: FoodLogState,
   entryId: string,
@@ -388,6 +399,7 @@ export function updateEntry(
     protein?: number;
     fat?: number;
     carbs?: number;
+    fiber?: number | null;
   },
 ): FoodLogState {
   return {
@@ -403,22 +415,25 @@ export function updateEntry(
         const amount = Math.max(0.1, patch.amount ?? entry.amount);
         const totalGrams = Math.max(0.1, computeTotalGrams(serving.grams, amount));
         const macros = computeEntryNutrition(patch.food.per100g, totalGrams);
-        return {
-          ...stripExtendedNutrients(entry),
-          date: nextDate,
-          hour: nextHour,
-          name: nextName,
-          servingId: serving.id,
-          servingLabel: serving.label,
-          servingGrams: serving.grams,
-          amount,
-          totalGrams,
-          kcal: patch.kcal !== undefined ? roundKcal(patch.kcal) : macros.kcal,
-          protein: patch.protein !== undefined ? roundMacro(patch.protein) : macros.protein,
-          fat: patch.fat !== undefined ? roundMacro(patch.fat) : macros.fat,
-          carbs: patch.carbs !== undefined ? roundMacro(patch.carbs) : macros.carbs,
-          ...pickExtendedNutrients(macros),
-        };
+        return applyFiberPatch(
+          {
+            ...stripExtendedNutrients(entry),
+            date: nextDate,
+            hour: nextHour,
+            name: nextName,
+            servingId: serving.id,
+            servingLabel: serving.label,
+            servingGrams: serving.grams,
+            amount,
+            totalGrams,
+            kcal: patch.kcal !== undefined ? roundKcal(patch.kcal) : macros.kcal,
+            protein: patch.protein !== undefined ? roundMacro(patch.protein) : macros.protein,
+            fat: patch.fat !== undefined ? roundMacro(patch.fat) : macros.fat,
+            carbs: patch.carbs !== undefined ? roundMacro(patch.carbs) : macros.carbs,
+            ...pickExtendedNutrients(macros),
+          },
+          patch.fiber,
+        );
       }
 
       const nextServingId = patch.servingId ?? entry.servingId;
@@ -432,8 +447,30 @@ export function updateEntry(
 
       if (hasPortionChange && entry.totalGrams > 0 && patch.kcal === undefined) {
         const ratio = nextTotalGrams / entry.totalGrams;
-        return {
-          ...stripExtendedNutrients(entry),
+        return applyFiberPatch(
+          {
+            ...stripExtendedNutrients(entry),
+            date: nextDate,
+            hour: nextHour,
+            name: nextName,
+            servingId: nextServingId,
+            servingLabel: nextServingLabel,
+            servingGrams: nextServingGrams,
+            amount: nextAmount,
+            totalGrams: nextTotalGrams,
+            kcal: roundKcal(entry.kcal * ratio),
+            protein: patch.protein !== undefined ? roundMacro(patch.protein) : roundMacro(entry.protein * ratio),
+            fat: patch.fat !== undefined ? roundMacro(patch.fat) : roundMacro(entry.fat * ratio),
+            carbs: patch.carbs !== undefined ? roundMacro(patch.carbs) : roundMacro(entry.carbs * ratio),
+            ...scaleExtendedNutrients(entry, ratio),
+          },
+          patch.fiber,
+        );
+      }
+
+      return applyFiberPatch(
+        {
+          ...entry,
           date: nextDate,
           hour: nextHour,
           name: nextName,
@@ -442,29 +479,13 @@ export function updateEntry(
           servingGrams: nextServingGrams,
           amount: nextAmount,
           totalGrams: nextTotalGrams,
-          kcal: roundKcal(entry.kcal * ratio),
-          protein: patch.protein !== undefined ? roundMacro(patch.protein) : roundMacro(entry.protein * ratio),
-          fat: patch.fat !== undefined ? roundMacro(patch.fat) : roundMacro(entry.fat * ratio),
-          carbs: patch.carbs !== undefined ? roundMacro(patch.carbs) : roundMacro(entry.carbs * ratio),
-          ...scaleExtendedNutrients(entry, ratio),
-        };
-      }
-
-      return {
-        ...entry,
-        date: nextDate,
-        hour: nextHour,
-        name: nextName,
-        servingId: nextServingId,
-        servingLabel: nextServingLabel,
-        servingGrams: nextServingGrams,
-        amount: nextAmount,
-        totalGrams: nextTotalGrams,
-        kcal: patch.kcal !== undefined ? roundKcal(patch.kcal) : entry.kcal,
-        protein: patch.protein !== undefined ? roundMacro(patch.protein) : entry.protein,
-        fat: patch.fat !== undefined ? roundMacro(patch.fat) : entry.fat,
-        carbs: patch.carbs !== undefined ? roundMacro(patch.carbs) : entry.carbs,
-      };
+          kcal: patch.kcal !== undefined ? roundKcal(patch.kcal) : entry.kcal,
+          protein: patch.protein !== undefined ? roundMacro(patch.protein) : entry.protein,
+          fat: patch.fat !== undefined ? roundMacro(patch.fat) : entry.fat,
+          carbs: patch.carbs !== undefined ? roundMacro(patch.carbs) : entry.carbs,
+        },
+        patch.fiber,
+      );
     }),
   };
 }
@@ -1584,6 +1605,11 @@ function buildImportedRow(
     protein: Math.min(1000, roundMacro(Math.max(0, Number.isFinite(row.protein * factor) ? row.protein * factor : 0))),
     fat: Math.min(1000, roundMacro(Math.max(0, Number.isFinite(row.fat * factor) ? row.fat * factor : 0))),
     carbs: Math.min(1000, roundMacro(Math.max(0, Number.isFinite(row.carbs * factor) ? row.carbs * factor : 0))),
+    ...(row.fiber !== undefined
+      ? {
+          fiber: Math.min(1000, roundMacro(Math.max(0, Number.isFinite(row.fiber * factor) ? row.fiber * factor : 0))),
+        }
+      : {}),
   };
   const servings: ServingOption[] = [{ id: servingId, label: row.servingLabel, grams: row.servingGrams }];
   if (servingId !== "g") {
@@ -1632,6 +1658,7 @@ function buildImportedRow(
     protein: row.protein,
     fat: row.fat,
     carbs: row.carbs,
+    ...(row.fiber !== undefined ? { fiber: row.fiber } : {}),
     loggedAt,
   };
 
@@ -1933,6 +1960,7 @@ export function syncWeightToGoalPlan(state: FoodLogState, weightKg: number, toda
   const clamped = roundWeightKg(Math.max(30, Math.min(300, weightKg)));
   const macroMode = resolveGoalPlanMacroMode(state.goalPlan, state.targets);
   const existingSchedule = state.targets.dayBudgetSchedule ?? state.goalPlan.plannedTargets.dayBudgetSchedule;
+  const existingFiber = state.targets.fiber ?? state.goalPlan.plannedTargets.fiber;
   const updatedPlan = computeGoalPlan({
     currentWeightKg: clamped,
     targetWeightKg: state.goalPlan.targetWeightKg,
@@ -1944,6 +1972,7 @@ export function syncWeightToGoalPlan(state: FoodLogState, weightKg: number, toda
     macroMode,
     ...(state.goalPlan.macroPercents ? { macroPercents: state.goalPlan.macroPercents } : {}),
     ...(macroMode === "custom" ? { customTargets: state.targets } : {}),
+    ...(existingFiber !== undefined ? { customFiber: existingFiber } : {}),
     ...(existingSchedule ? { dayBudgetSchedule: existingSchedule } : {}),
   });
   return {

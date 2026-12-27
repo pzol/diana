@@ -85,6 +85,13 @@ def parse_float(value: object) -> float | None:
         return None
 
 
+def parse_optional_nutrient(value: object, max_value: float, decimals: int = 1) -> float | None:
+    parsed = parse_float(value)
+    if parsed is None or parsed < 0.0 or parsed > max_value:
+        return None
+    return round(parsed, decimals)
+
+
 def parse_serving_grams(serving_quantity: str | None, serving_size: str | None) -> float | None:
     val = parse_float(serving_quantity)
     if val is not None and 5.0 <= val <= 1500.0:
@@ -143,6 +150,7 @@ def iter_parquet_rows(
             resolved = resolve_redirect_once(source)
             print("[off-import] Resolved Hugging Face Parquet CDN URL (single redirect)", flush=True)
         duck.execute("INSTALL httpfs; LOAD httpfs;")
+        duck.execute("SET allow_asterisks_in_http_paths = true;")
         duck.execute("SET enable_http_metadata_cache = true;")
         duck.execute("SET http_retries = 5;")
 
@@ -158,6 +166,7 @@ def iter_parquet_rows(
 
     limit_clause = f"LIMIT {limit}" if limit > 0 else ""
 
+    resolved_sql = resolved.replace("'", "''")
     query = f"""
     WITH raw AS (
       SELECT
@@ -181,14 +190,22 @@ def iter_parquet_rows(
         ) AS kcal_100g,
         COALESCE(list_extract(list_filter(nutriments, lambda x: x.name = 'proteins'), 1)."100g", 0.0) AS protein_100g,
         COALESCE(list_extract(list_filter(nutriments, lambda x: x.name = 'fat'), 1)."100g", 0.0) AS fat_100g,
-        COALESCE(list_extract(list_filter(nutriments, lambda x: x.name = 'carbohydrates'), 1)."100g", 0.0) AS carbs_100g
-      FROM read_parquet('{resolved}')
+        COALESCE(list_extract(list_filter(nutriments, lambda x: x.name = 'carbohydrates'), 1)."100g", 0.0) AS carbs_100g,
+        list_extract(list_filter(nutriments, lambda x: x.name = 'fiber'), 1)."100g" AS fiber_100g,
+        list_extract(list_filter(nutriments, lambda x: x.name = 'sugars'), 1)."100g" AS sugars_100g,
+        list_extract(list_filter(nutriments, lambda x: x.name = 'saturated-fat'), 1)."100g" AS saturated_fat_100g,
+        COALESCE(
+          list_extract(list_filter(nutriments, lambda x: x.name = 'salt'), 1)."100g",
+          list_extract(list_filter(nutriments, lambda x: x.name = 'sodium'), 1)."100g" * 2.5
+        ) AS salt_100g
+      FROM read_parquet('{resolved_sql}')
       WHERE {' AND '.join(where_clauses)}
     )
     SELECT
       code, trim(name) AS name, brands, categories,
       serving_quantity, serving_size, scans_n, completeness,
-      kcal_100g, protein_100g, fat_100g, carbs_100g
+      kcal_100g, protein_100g, fat_100g, carbs_100g,
+      fiber_100g, sugars_100g, saturated_fat_100g, salt_100g
     FROM raw
     WHERE name IS NOT NULL
       AND length(trim(name)) > 0
@@ -291,6 +308,11 @@ def iter_csv_gz_rows(source: str, country: str, limit: int) -> Iterable[tuple[ob
         idx_protein = col["proteins_100g"]
         idx_fat = col["fat_100g"]
         idx_carbs = col["carbohydrates_100g"]
+        idx_fiber = col.get("fiber_100g")
+        idx_sugars = col.get("sugars_100g")
+        idx_sat_fat = col.get("saturated-fat_100g")
+        idx_salt = col.get("salt_100g")
+        idx_sodium = col.get("sodium_100g")
         max_col_idx = max(
             idx_code,
             idx_name,
@@ -359,6 +381,15 @@ def iter_csv_gz_rows(source: str, country: str, limit: int) -> Iterable[tuple[ob
             scans = int(parse_float(row[idx_scans]) or 0)
             completeness = parse_float(row[idx_complete]) or 0.0
 
+            fiber = parse_float(row[idx_fiber]) if idx_fiber is not None and idx_fiber < len(row) else None
+            sugars = parse_float(row[idx_sugars]) if idx_sugars is not None and idx_sugars < len(row) else None
+            sat_fat = parse_float(row[idx_sat_fat]) if idx_sat_fat is not None and idx_sat_fat < len(row) else None
+            salt = parse_float(row[idx_salt]) if idx_salt is not None and idx_salt < len(row) else None
+            if salt is None and idx_sodium is not None and idx_sodium < len(row):
+                sodium = parse_float(row[idx_sodium])
+                if sodium is not None:
+                    salt = sodium * 2.5
+
             yield (
                 code,
                 name,
@@ -372,6 +403,10 @@ def iter_csv_gz_rows(source: str, country: str, limit: int) -> Iterable[tuple[ob
                 protein,
                 fat,
                 carbs,
+                fiber,
+                sugars,
+                sat_fat,
+                salt,
             )
             yielded += 1
             if limit > 0 and yielded >= limit:
@@ -498,6 +533,10 @@ def main() -> int:
           protein_100g REAL NOT NULL,
           fat_100g REAL NOT NULL,
           carbs_100g REAL NOT NULL,
+          fiber_100g REAL,
+          sugars_100g REAL,
+          saturated_fat_100g REAL,
+          salt_100g REAL,
           serving_grams REAL,
           serving_label TEXT,
           scans_n INTEGER NOT NULL DEFAULT 0,
@@ -543,8 +582,9 @@ def main() -> int:
             INSERT OR IGNORE INTO foods (
               code, name, brand, category, name_norm, brand_norm,
               kcal_100g, protein_100g, fat_100g, carbs_100g,
+              fiber_100g, sugars_100g, saturated_fat_100g, salt_100g,
               serving_grams, serving_label, scans_n, completeness
-            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
             """,
             batch,
         )
@@ -565,6 +605,10 @@ def main() -> int:
             protein_100g,
             fat_100g,
             carbs_100g,
+            raw_fiber_100g,
+            raw_sugars_100g,
+            raw_saturated_fat_100g,
+            raw_salt_100g,
         ) = row
         code_str = str(code).strip()
         if not code_str or code_str in seen_codes:
@@ -596,6 +640,10 @@ def main() -> int:
                 round(float(protein_100g), 1),
                 round(float(fat_100g), 1),
                 round(float(carbs_100g), 1),
+                parse_optional_nutrient(raw_fiber_100g, 100.0, 1),
+                parse_optional_nutrient(raw_sugars_100g, 105.0, 1),
+                parse_optional_nutrient(raw_saturated_fat_100g, 105.0, 1),
+                parse_optional_nutrient(raw_salt_100g, 100.0, 2),
                 serving_grams,
                 serving_label,
                 int(scans_n or 0),

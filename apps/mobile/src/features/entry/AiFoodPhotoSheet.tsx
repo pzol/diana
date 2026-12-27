@@ -688,6 +688,9 @@ function AiFoodPhotoSheetContent({
               <Badge label={`Protein ${formatGrams(reviewSummary.macros.protein)}g`} tone="protein" />
               <Badge label={`Fat ${formatGrams(reviewSummary.macros.fat)}g`} tone="fat" />
               <Badge label={`Carbs ${formatGrams(reviewSummary.macros.carbs)}g`} tone="carbs" />
+              {(reviewSummary.macros.fiber ?? 0) > 0 ? (
+                <Badge label={`Fiber ${formatGrams(reviewSummary.macros.fiber ?? 0)}g`} tone="fiber" />
+              ) : null}
             </View>
           </Card>
 
@@ -724,10 +727,12 @@ function AiFoodPhotoSheetContent({
                     <Text variant="smallStrong" color="primary" tabular>
                       {formatKcal(macros.kcal)} kcal · P {formatGrams(macros.protein)}g · F {formatGrams(macros.fat)}g ·
                       C {formatGrams(macros.carbs)}g
+                      {(macros.fiber ?? 0) > 0 ? ` · Fi ${formatGrams(macros.fiber ?? 0)}g` : ""}
                     </Text>
                     <Text variant="caption" color="textSubtle" tabular>
                       Per 100g: {formatKcal(item.per100g.kcal)} kcal · P {formatGrams(item.per100g.protein)}g · F{" "}
                       {formatGrams(item.per100g.fat)}g · C {formatGrams(item.per100g.carbs)}g
+                      {(item.per100g.fiber ?? 0) > 0 ? ` · Fi ${formatGrams(item.per100g.fiber ?? 0)}g` : ""}
                     </Text>
                   </View>
                   {showWarningBadge ? (
@@ -762,6 +767,19 @@ function AiFoodPhotoSheetContent({
                     keyboardType="numeric"
                     style={{ flex: 1 }}
                   />
+                  <TextField
+                    label="Fiber (g)"
+                    value={item.fiberText}
+                    placeholder="—"
+                    onChangeText={(next) =>
+                      transformReviewItem(item.id, (cur) => updateEditableItemMacro(cur, "fiber", next))
+                    }
+                    keyboardType="decimal-pad"
+                    style={{ flex: 1 }}
+                  />
+                </View>
+
+                <View style={st.itemMacroEditRow}>
                   <TextField
                     label="P (g)"
                     value={item.proteinText}

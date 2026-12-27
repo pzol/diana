@@ -60,6 +60,7 @@ type ChartSlot = {
   protein: number;
   fat: number;
   carbs: number;
+  fiber: number;
   hasData: boolean;
   status: Record<MacroKind, ComplianceStatus>;
 };
@@ -174,9 +175,9 @@ const useSt = themedStyles((c) => ({
     borderWidth: 1,
     borderColor: c.border,
     borderRadius: radius.sm,
-    paddingHorizontal: 8,
+    paddingHorizontal: 6,
     paddingVertical: 6,
-    gap: 4,
+    gap: 3,
   },
   summaryMacroLeft: {
     flexDirection: "row",
@@ -395,6 +396,7 @@ export function WeeklyMacrosChart({
         protein: b.avgProtein,
         fat: b.avgFat,
         carbs: b.avgCarbs,
+        fiber: b.avgFiber,
         hasData: b.loggedDays > 0,
         status: b.status,
       }));
@@ -405,6 +407,7 @@ export function WeeklyMacrosChart({
       const pStatus: ComplianceStatus = isToday ? "empty" : (compliance.protein.days[idx]?.status ?? "empty");
       const fStatus: ComplianceStatus = isToday ? "empty" : (compliance.fat.days[idx]?.status ?? "empty");
       const cStatus: ComplianceStatus = isToday ? "empty" : (compliance.carbs.days[idx]?.status ?? "empty");
+      const fiStatus: ComplianceStatus = isToday ? "empty" : (compliance.fiber.days[idx]?.status ?? "empty");
       const splitKcal = computeEnergySplit(pt.protein, pt.fat, pt.carbs).totalKcal;
       const flag = dayFlags?.[pt.dateKey] ?? null;
       return {
@@ -419,8 +422,9 @@ export function WeeklyMacrosChart({
         protein: pt.protein,
         fat: pt.fat,
         carbs: pt.carbs,
+        fiber: pt.fiber,
         hasData: !isToday && pStatus !== "empty",
-        status: { protein: pStatus, fat: fStatus, carbs: cStatus },
+        status: { protein: pStatus, fat: fStatus, carbs: cStatus, fiber: fiStatus },
       };
     });
   }, [
@@ -485,6 +489,7 @@ export function WeeklyMacrosChart({
     const pVals = slots.map((s) => s.protein);
     const fVals = slots.map((s) => s.fat);
     const cVals = slots.map((s) => s.carbs);
+    const fiVals = slots.map((s) => s.fiber);
     return [
       {
         kind: "protein",
@@ -513,8 +518,17 @@ export function WeeklyMacrosChart({
         emaValues: windowDays === 30 ? computeMacroEmaSeries(cVals, slotLoggedMask, 7) : [],
         metric: compliance.carbs,
       },
+      {
+        kind: "fiber",
+        label: "Fiber",
+        color: c.fiber,
+        target: compliance.fiber.target,
+        values: fiVals,
+        emaValues: windowDays === 30 ? computeMacroEmaSeries(fiVals, slotLoggedMask, 7) : [],
+        metric: compliance.fiber,
+      },
     ];
-  }, [c.protein, c.fat, c.carbs, slots, windowDays, compliance]);
+  }, [c.protein, c.fat, c.carbs, c.fiber, slots, windowDays, compliance]);
 
   const handleSelectSlot = (idx: number) => {
     setSelection({ anchor: endDateKey, window: windowDays, idx });
@@ -565,7 +579,7 @@ export function WeeklyMacrosChart({
         } else {
           const statusNote =
             flagNote ??
-            `Protein ${formatGrams(slot.protein)}g ${slot.status.protein}, Fat ${formatGrams(slot.fat)}g ${slot.status.fat}, Carbs ${formatGrams(slot.carbs)}g ${slot.status.carbs}`;
+            `Protein ${formatGrams(slot.protein)}g ${slot.status.protein}, Fat ${formatGrams(slot.fat)}g ${slot.status.fat}, Carbs ${formatGrams(slot.carbs)}g ${slot.status.carbs}, Fiber ${formatGrams(slot.fiber)}g ${slot.status.fiber}`;
           a11yLabel = `${slot.inspectorTitle}, ${formatKcal(slot.kcal)} kcal, ${statusNote}`;
         }
         return (
@@ -656,7 +670,7 @@ export function WeeklyMacrosChart({
 
       {selectedSlot ? (
         <Tappable
-          label={`${selectedSlot.inspectorTitle}${selectedSlot.badgeText ? `, ${selectedSlot.badgeText}` : ""}${selectedSlot.isToday ? (selectedSlot.dayFlag ? `, ${selectedSlot.dayFlag} day, not counted in compliance` : ", not counted in compliance") : selectedSlot.dayFlag ? `, ${selectedSlot.dayFlag} day excluded from compliance` : ""}, ${windowDays === 90 ? "Average " : ""}${formatKcal(selectedSlot.kcal)} kcal, Protein ${formatGrams(selectedSlot.protein)}g${selectedSlot.status.protein !== "empty" ? ` ${selectedSlot.status.protein}` : ""}, Fat ${formatGrams(selectedSlot.fat)}g${selectedSlot.status.fat !== "empty" ? ` ${selectedSlot.status.fat}` : ""}, Carbs ${formatGrams(selectedSlot.carbs)}g${selectedSlot.status.carbs !== "empty" ? ` ${selectedSlot.status.carbs}` : ""}. Open in Food Log`}
+          label={`${selectedSlot.inspectorTitle}${selectedSlot.badgeText ? `, ${selectedSlot.badgeText}` : ""}${selectedSlot.isToday ? (selectedSlot.dayFlag ? `, ${selectedSlot.dayFlag} day, not counted in compliance` : ", not counted in compliance") : selectedSlot.dayFlag ? `, ${selectedSlot.dayFlag} day excluded from compliance` : ""}, ${windowDays === 90 ? "Average " : ""}${formatKcal(selectedSlot.kcal)} kcal, Protein ${formatGrams(selectedSlot.protein)}g${selectedSlot.status.protein !== "empty" ? ` ${selectedSlot.status.protein}` : ""}, Fat ${formatGrams(selectedSlot.fat)}g${selectedSlot.status.fat !== "empty" ? ` ${selectedSlot.status.fat}` : ""}, Carbs ${formatGrams(selectedSlot.carbs)}g${selectedSlot.status.carbs !== "empty" ? ` ${selectedSlot.status.carbs}` : ""}, Fiber ${formatGrams(selectedSlot.fiber)}g${selectedSlot.status.fiber !== "empty" ? ` ${selectedSlot.status.fiber}` : ""}. Open in Food Log`}
           onPress={handleOpenSelected}
           disabled={!onSelectDate}
           style={st.summaryBox}
@@ -704,6 +718,7 @@ export function WeeklyMacrosChart({
                 { kind: "protein", label: "P", value: selectedSlot.protein, color: c.protein },
                 { kind: "fat", label: "F", value: selectedSlot.fat, color: c.fat },
                 { kind: "carbs", label: "C", value: selectedSlot.carbs, color: c.carbs },
+                { kind: "fiber", label: "Fi", value: selectedSlot.fiber, color: c.fiber },
               ] as const
             ).map((item) => {
               const isHit = selectedSlot.status[item.kind] === "hit";
@@ -715,7 +730,7 @@ export function WeeklyMacrosChart({
                       {item.label}
                     </Text>
                   </View>
-                  <Text variant="smallStrong" color={isHit ? "primaryText" : "text"} tabular>
+                  <Text variant="smallStrong" color={isHit ? "primaryText" : "text"} numberOfLines={1} tabular>
                     {formatGrams(item.value)}g{isHit ? " ✓" : ""}
                   </Text>
                 </View>
@@ -809,15 +824,17 @@ export function WeeklyMacrosChart({
                           fill={c.primary}
                           fillOpacity={0.14}
                         />
-                        <Line
-                          x1={ROW_PAD_LEFT}
-                          y1={bandTopY}
-                          x2={ROW_PAD_LEFT + plotW}
-                          y2={bandTopY}
-                          stroke={c.primary}
-                          strokeOpacity={0.28}
-                          strokeWidth={1}
-                        />
+                        {row.kind !== "fiber" ? (
+                          <Line
+                            x1={ROW_PAD_LEFT}
+                            y1={bandTopY}
+                            x2={ROW_PAD_LEFT + plotW}
+                            y2={bandTopY}
+                            stroke={c.primary}
+                            strokeOpacity={0.28}
+                            strokeWidth={1}
+                          />
+                        ) : null}
                         <Line
                           x1={ROW_PAD_LEFT}
                           y1={bandBottomY}
@@ -1200,7 +1217,7 @@ export function WeeklyMacrosChart({
               </View>
             ) : null}
             <Text variant="caption" color="textMuted">
-              · P ≥90% · F 75–115% · C ±15%
+              · P ≥90% · F 75–115% · C ±15% · Fi ≥85%
             </Text>
           </>
         ) : (

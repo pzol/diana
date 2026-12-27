@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { describe, test } from "node:test";
 import fc from "fast-check";
-import { exportEntriesToMacroFactorCsv, parseMacroFactorCsv } from "./macroFactorCsv";
+import { exportEntriesToMacroFactorCsv, MACROFACTOR_CSV_HEADERS, parseMacroFactorCsv } from "./macroFactorCsv";
 import type { FoodEntry, Hour } from "./schemas";
 import { makeFoodEntry } from "./testFixtures";
 
@@ -115,6 +115,45 @@ describe("MacroFactor CSV import & export", () => {
     assert.equal(meal.kcal, 1200);
   });
 
+  test("exports and imports optional Fiber (g) column while remaining compatible with legacy CSVs", () => {
+    assert.equal(MACROFACTOR_CSV_HEADERS.includes("Fiber (g)"), true);
+
+    const entries: FoodEntry[] = [
+      makeFoodEntry({ id: "with-fiber", date: "2026-12-20", name: "Oats", fiber: 8.45 }),
+      makeFoodEntry({ id: "zero-fiber", date: "2026-12-20", name: "Chicken", fiber: 0 }),
+      makeFoodEntry({ id: "no-fiber", date: "2026-12-20", name: "Mystery Snack" }),
+    ];
+
+    const { csv } = exportEntriesToMacroFactorCsv(entries, "all", "2026-12-20");
+    assert.ok(csv.startsWith('"Date",'));
+    assert.ok(csv.includes('"Fiber (g)"'));
+
+    const parsed = parseMacroFactorCsv(csv);
+    assert.equal(parsed.error, undefined);
+    assert.equal(parsed.rows.length, 3);
+    assert.equal(parsed.rows[0]?.fiber, 8.5);
+    assert.equal(parsed.rows[1]?.fiber, 0);
+    assert.equal(parsed.rows[2]?.fiber, undefined);
+    assert.equal("fiber" in parsed.rows[2]!, false);
+
+    // Case-insensitive header, EU decimal comma, and invalid/negative fiber cells
+    const customCsv = [
+      '"Date","Time","Food Name","Calories (kcal)","FIBER (G)"',
+      '"2026-12-20","08:00","Rye Bread","220","6,4"',
+      '"2026-12-20","12:00","Negative Fiber","100","-2"',
+      '"2026-12-20","18:00","Empty Fiber","150",""',
+    ].join("\n");
+    const parsedCustom = parseMacroFactorCsv(customCsv);
+    assert.equal(parsedCustom.rows[0]?.fiber, 6.4);
+    assert.equal(parsedCustom.rows[1]?.fiber, undefined);
+    assert.equal(parsedCustom.rows[2]?.fiber, undefined);
+
+    // Older CSV without Fiber column parses cleanly with fiber omitted
+    const legacyParsed = parseMacroFactorCsv(SAMPLE_MACROFACTOR_CSV);
+    assert.equal(legacyParsed.rows[0]?.fiber, undefined);
+    assert.equal("fiber" in legacyParsed.rows[0]!, false);
+  });
+
   test("property: exported entries round-trip back through parseMacroFactorCsv", () => {
     fc.assert(
       fc.property(
@@ -129,6 +168,7 @@ describe("MacroFactor CSV import & export", () => {
             protein: fc.integer({ min: 0, max: 200 }),
             fat: fc.integer({ min: 0, max: 150 }),
             carbs: fc.integer({ min: 0, max: 300 }),
+            fiber: fc.option(fc.integer({ min: 0, max: 100 }), { nil: undefined }),
           }),
           { minLength: 1, maxLength: 8 },
         ),
@@ -147,6 +187,7 @@ describe("MacroFactor CSV import & export", () => {
               protein: item.protein,
               fat: item.fat,
               carbs: item.carbs,
+              ...(item.fiber !== undefined ? { fiber: item.fiber } : {}),
               loggedAt: `2026-12-20T${String(item.hour).padStart(2, "0")}:00:00.000Z`,
             }),
           );
@@ -158,6 +199,12 @@ describe("MacroFactor CSV import & export", () => {
             parsed.rows.reduce((s, r) => s + r.kcal, 0),
             entries.reduce((s, e) => s + e.kcal, 0),
           );
+          const expected = [...entries].sort(
+            (a, b) => a.date.localeCompare(b.date) || a.hour - b.hour || a.loggedAt.localeCompare(b.loggedAt),
+          );
+          for (let i = 0; i < expected.length; i += 1) {
+            assert.equal(parsed.rows[i]?.fiber, expected[i]?.fiber);
+          }
         },
       ),
     );

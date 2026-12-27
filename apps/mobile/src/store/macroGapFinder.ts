@@ -4,6 +4,7 @@ import {
   computeTotalGrams,
   getTargetsForDate,
   POLISH_FOOD_STAPLES,
+  resolveFiberTarget,
   resolveServing,
   roundKcal,
   type DateKey,
@@ -19,13 +20,14 @@ import {
   type FrequentMealBundle,
 } from "./foodLogEngine";
 
-export type MacroGapFilter = "all" | "high-protein" | "meals" | "foods";
+export type MacroGapFilter = "all" | "high-protein" | "fiber" | "meals" | "foods";
 
 export type MacroGapRemaining = {
   kcal: number;
   protein: number;
   fat: number;
   carbs: number;
+  fiber: number;
 };
 
 export type MacroGapSuggestion =
@@ -80,6 +82,7 @@ function chooseFoodPortion(
   preferredServingId: string,
   preferredAmount: number,
   remaining: MacroGapRemaining,
+  fiberMode = false,
 ): { serving: ServingOption; amount: number; totalGrams: number; macros: Macros } | null {
   if (food.per100g.kcal <= 0) return null;
 
@@ -88,11 +91,15 @@ function chooseFoodPortion(
   const overKcal = remaining.kcal <= OVER_KCAL_THRESHOLD;
   const maxKcalBudget = overKcal ? 220 : remaining.kcal * 1.05;
 
-  // Target grams to fit within remaining kcal, aiming to close the protein gap when protein is needed.
+  // Target grams to fit within remaining kcal, aiming to close the fiber or protein gap when needed.
   const kcalLimitGrams = (maxKcalBudget / food.per100g.kcal) * 100;
   let desiredGrams = baseGrams;
+  const fiberPer100g = food.per100g.fiber ?? 0;
 
-  if (remaining.protein >= 12 && food.per100g.protein >= 8) {
+  if (fiberMode && remaining.fiber >= 4 && fiberPer100g >= 3) {
+    const fiberTargetGrams = (remaining.fiber / fiberPer100g) * 100;
+    desiredGrams = Math.min(fiberTargetGrams, Math.max(baseGrams * 2, 200), 300);
+  } else if (remaining.protein >= 12 && food.per100g.protein >= 8) {
     const proteinTargetGrams = (remaining.protein / food.per100g.protein) * 100;
     // Cap at 2x the user's usual portion (minimum 250g) and at 350g so portions stay realistic.
     desiredGrams = Math.min(proteinTargetGrams, Math.max(baseGrams * 2, 250), 350);
@@ -144,14 +151,17 @@ function scoreCandidate(
   remaining: MacroGapRemaining,
   familiarityBonus: number,
   highProteinMode: boolean,
+  fiberMode: boolean,
 ): { score: number; reason: string; proteinGapPct: number } {
   const safeKcalRem = Math.max(1, remaining.kcal);
   const proteinGapPct =
     remaining.protein > 0 ? Math.min(100, Math.round((macros.protein / remaining.protein) * 100)) : 0;
+  const fiberGrams = macros.fiber ?? 0;
 
   const pClose = remaining.protein > 0 ? clamp(macros.protein / remaining.protein, 0, 1) : 0;
   const cClose = remaining.carbs > 0 ? clamp(macros.carbs / remaining.carbs, 0, 1) : 0;
   const fClose = remaining.fat > 0 ? clamp(macros.fat / remaining.fat, 0, 1) : 0;
+  const fiClose = remaining.fiber > 0 ? clamp(fiberGrams / remaining.fiber, 0, 1) : 0;
 
   // Penalize overflowing fat, carbs, or kcal beyond remaining budget.
   const kcalOver = remaining.kcal > 0 ? Math.max(0, (macros.kcal - remaining.kcal) / safeKcalRem) : 0.4;
@@ -161,19 +171,25 @@ function scoreCandidate(
 
   // Protein density (grams per 100 kcal) rewards lean options when protein gap is tight.
   const proteinDensity = macros.kcal > 0 ? (macros.protein * 100) / macros.kcal : 0;
-  const densityBonus =
-    highProteinMode || (remaining.protein >= 15 && remaining.kcal > 0 && remaining.protein * 4 >= remaining.kcal * 0.28)
+  const fiberDensity = macros.kcal > 0 ? (fiberGrams * 100) / macros.kcal : 0;
+  const densityBonus = fiberMode
+    ? Math.min(0.8, fiberDensity / 8) + Math.min(0.6, fiberGrams / 15)
+    : highProteinMode ||
+        (remaining.protein >= 15 && remaining.kcal > 0 && remaining.protein * 4 >= remaining.kcal * 0.28)
       ? Math.min(0.45, proteinDensity / 35)
       : Math.min(0.15, proteinDensity / 60);
 
-  const pWeight = highProteinMode ? 2.4 : 1.7;
-  const cWeight = highProteinMode ? 0.5 : 0.9;
-  const fWeight = highProteinMode ? 0.4 : 0.8;
+  const fiberBoost = fiberMode ? fiClose * 2.5 : 0;
+
+  const pWeight = fiberMode ? 0.6 : highProteinMode ? 2.4 : 1.7;
+  const cWeight = fiberMode ? 0.4 : highProteinMode ? 0.5 : 0.9;
+  const fWeight = fiberMode ? 0.3 : highProteinMode ? 0.4 : 0.8;
 
   const score =
     pClose * pWeight +
     cClose * cWeight +
     fClose * fWeight +
+    fiberBoost +
     densityBonus +
     familiarityBonus -
     kcalOver * 2.2 -
@@ -181,7 +197,16 @@ function scoreCandidate(
     carbOver * 0.7;
 
   let reason: string;
-  if (remaining.kcal <= OVER_KCAL_THRESHOLD) {
+  if (fiberMode) {
+    const roundedFiber = Math.round(fiberGrams);
+    if (remaining.kcal <= OVER_KCAL_THRESHOLD) {
+      reason = `+${roundedFiber}g fiber · over daily kcal`;
+    } else if (remaining.kcal > 0 && macros.kcal <= remaining.kcal) {
+      reason = `+${roundedFiber}g fiber · fits remaining kcal`;
+    } else {
+      reason = `+${roundedFiber}g fiber · high fiber`;
+    }
+  } else if (remaining.kcal <= OVER_KCAL_THRESHOLD) {
     reason =
       proteinDensity >= 10
         ? `Over daily kcal · lean protein (${Math.round(proteinDensity)}g/100 kcal)`
@@ -218,18 +243,22 @@ export function findMacroGapSuggestions(input: {
   const usedProtein = eaten.protein + planned.protein;
   const usedFat = eaten.fat + planned.fat;
   const usedCarbs = eaten.carbs + planned.carbs;
+  const usedFiber = (eaten.fiber ?? 0) + (planned.fiber ?? 0);
 
   const dayTargets = getTargetsForDate(date, state.targets);
+  const fiberTarget = resolveFiberTarget(dayTargets);
   const rawRemainingKcal = roundKcal(dayTargets.kcal - usedKcal);
   const remaining: MacroGapRemaining = {
     kcal: Math.max(0, rawRemainingKcal),
     protein: Math.max(0, ceilMacro(dayTargets.protein - usedProtein)),
     fat: Math.max(0, ceilMacro(dayTargets.fat - usedFat)),
     carbs: Math.max(0, ceilMacro(dayTargets.carbs - usedCarbs)),
+    fiber: Math.max(0, ceilMacro(fiberTarget - usedFiber)),
   };
 
   const overKcal = rawRemainingKcal <= OVER_KCAL_THRESHOLD;
   const highProteinMode = filter === "high-protein";
+  const fiberMode = filter === "fiber";
   const maxMealKcal = overKcal ? 220 : remaining.kcal * 1.1;
 
   const suggestions: MacroGapSuggestion[] = [];
@@ -240,7 +269,8 @@ export function findMacroGapSuggestions(input: {
     for (const bundle of bundles) {
       if (bundle.totals.kcal <= 0 || bundle.totals.kcal > maxMealKcal) continue;
       if (highProteinMode && bundle.totals.protein < 18) continue;
-      const scored = scoreCandidate(bundle.totals, remaining, bundle.saved ? 0.25 : 0.18, highProteinMode);
+      if (fiberMode && (bundle.totals.fiber ?? 0) < 4) continue;
+      const scored = scoreCandidate(bundle.totals, remaining, bundle.saved ? 0.25 : 0.18, highProteinMode, fiberMode);
       const ingredients = bundle.items.map((item) => item.name).join(" · ");
       suggestions.push({
         id: `meal-${bundle.id}`,
@@ -306,10 +336,11 @@ export function findMacroGapSuggestions(input: {
     }
 
     for (const candidate of foodCandidates) {
-      const portion = chooseFoodPortion(candidate.food, candidate.servingId, candidate.amount, remaining);
+      const portion = chooseFoodPortion(candidate.food, candidate.servingId, candidate.amount, remaining, fiberMode);
       if (!portion) continue;
       if (highProteinMode && portion.macros.protein < 15) continue;
-      const scored = scoreCandidate(portion.macros, remaining, candidate.bonus, highProteinMode);
+      if (fiberMode && (portion.macros.fiber ?? 0) < 3) continue;
+      const scored = scoreCandidate(portion.macros, remaining, candidate.bonus, highProteinMode, fiberMode);
       const portionText =
         portion.serving.grams <= 1.01
           ? `${Math.round(portion.totalGrams)} g`
@@ -333,7 +364,10 @@ export function findMacroGapSuggestions(input: {
   }
 
   suggestions.sort(
-    (a, b) => b.score - a.score || b.macros.protein - a.macros.protein || a.title.localeCompare(b.title),
+    (a, b) =>
+      b.score - a.score ||
+      (fiberMode ? (b.macros.fiber ?? 0) - (a.macros.fiber ?? 0) : b.macros.protein - a.macros.protein) ||
+      a.title.localeCompare(b.title),
   );
 
   return {

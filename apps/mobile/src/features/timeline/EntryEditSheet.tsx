@@ -84,6 +84,7 @@ type EntryEditProps = {
       protein?: number;
       fat?: number;
       carbs?: number;
+      fiber?: number | null;
       name?: string;
     },
   ) => void;
@@ -120,6 +121,8 @@ function EntryEditSheetContent({
   const [proteinText, setProteinText] = useState(String(entry.protein));
   const [fatText, setFatText] = useState(String(entry.fat));
   const [carbsText, setCarbsText] = useState(String(entry.carbs));
+  const [fiberText, setFiberText] = useState(entry.fiber !== undefined ? String(entry.fiber) : "");
+  const [fiberTouched, setFiberTouched] = useState(false);
 
   const isQuickAdd = entry.source === "quick-add";
   const activeServing = servingOptions.find((s) => s.id === selectedServingId) ??
@@ -140,6 +143,21 @@ function EntryEditSheetContent({
   const previewF = isQuickAdd ? roundMacro(Number(fatText.replace(",", ".")) || 0) : roundMacro(entry.fat * ratio);
   const previewC = isQuickAdd ? roundMacro(Number(carbsText.replace(",", ".")) || 0) : roundMacro(entry.carbs * ratio);
 
+  const scaledFiber = !isQuickAdd && entry.fiber !== undefined ? roundMacro(entry.fiber * ratio) : entry.fiber;
+  const displayedFiberText = fiberTouched ? fiberText : scaledFiber !== undefined ? String(scaledFiber) : "";
+  const trimmedFiberText = fiberText.trim().replace(",", ".");
+  const parsedEditedFiber = trimmedFiberText === "" ? null : Number(trimmedFiberText);
+  const validEditedFiber =
+    parsedEditedFiber !== null && Number.isFinite(parsedEditedFiber) && parsedEditedFiber >= 0
+      ? roundMacro(parsedEditedFiber)
+      : null;
+  const fiberInvalid = fiberTouched && trimmedFiberText !== "" && validEditedFiber === null;
+  const previewFiber: number | undefined = fiberTouched
+    ? validEditedFiber !== null
+      ? validEditedFiber
+      : undefined
+    : scaledFiber;
+
   const isGramUnit = isGramServing(activeServing);
   const presets = isGramUnit ? [50, 100, 150, 200, 250] : [0.5, 1, 1.5, 2, 3];
 
@@ -153,6 +171,16 @@ function EntryEditSheetContent({
   };
 
   const handleSave = () => {
+    if (fiberInvalid) return;
+    let fiberPatch: number | null | undefined;
+    if (fiberTouched) {
+      if (trimmedFiberText === "") {
+        fiberPatch = entry.fiber !== undefined ? null : undefined;
+      } else if (validEditedFiber !== null) {
+        fiberPatch = validEditedFiber;
+      }
+    }
+
     if (isQuickAdd) {
       onSave(entry.id, {
         hour,
@@ -161,6 +189,7 @@ function EntryEditSheetContent({
         protein: previewP,
         fat: previewF,
         carbs: previewC,
+        ...(fiberPatch !== undefined ? { fiber: fiberPatch } : {}),
       });
     } else {
       onSave(entry.id, {
@@ -169,6 +198,7 @@ function EntryEditSheetContent({
         servingLabel: activeServing.label,
         servingGrams: activeServing.grams,
         hour,
+        ...(fiberPatch !== undefined ? { fiber: fiberPatch } : {}),
       });
     }
     track("food_entry_edit", {});
@@ -181,7 +211,7 @@ function EntryEditSheetContent({
       onClose={onClose}
       title={entry.name}
       subtitle={entry.brand ? `${entry.brand} · ${formatHour(entry.hour)}` : formatHour(entry.hour)}
-      footer={<Button title="Save Changes" icon="check" fullWidth onPress={handleSave} />}
+      footer={<Button title="Save Changes" icon="check" fullWidth disabled={fiberInvalid} onPress={handleSave} />}
     >
       <ScrollView contentContainerStyle={st.content}>
         <Card tone="muted" style={st.summaryCard}>
@@ -199,6 +229,7 @@ function EntryEditSheetContent({
             <Badge label={`P ${formatGrams(previewP)}g`} tone="protein" />
             <Badge label={`F ${formatGrams(previewF)}g`} tone="fat" />
             <Badge label={`C ${formatGrams(previewC)}g`} tone="carbs" />
+            {previewFiber !== undefined ? <Badge label={`Fi ${formatGrams(previewFiber)}g`} tone="fiber" /> : null}
           </View>
         </Card>
 
@@ -285,6 +316,25 @@ function EntryEditSheetContent({
             </View>
           </View>
         )}
+
+        <View style={{ gap: 4 }}>
+          <TextField
+            label="Fiber (g)"
+            value={displayedFiberText}
+            onChangeText={(text) => {
+              setFiberTouched(true);
+              setFiberText(text);
+            }}
+            keyboardType="decimal-pad"
+            placeholder="Optional"
+            suffix="g"
+          />
+          {fiberInvalid ? (
+            <Text variant="caption" color="danger">
+              Enter a valid non-negative number or leave blank to clear.
+            </Text>
+          ) : null}
+        </View>
 
         <View style={{ gap: space.xs }}>
           <Text variant="smallStrong" color="textMuted">

@@ -173,6 +173,7 @@ function scaleProteinAnchoredMacros(baseTargets: DailyTargets, dayKcal: number):
       protein,
       fat: baseTargets.fat,
       carbs: baseTargets.carbs,
+      ...(baseTargets.fiber !== undefined ? { fiber: baseTargets.fiber } : {}),
     };
   }
 
@@ -211,6 +212,7 @@ function scaleProteinAnchoredMacros(baseTargets: DailyTargets, dayKcal: number):
     protein,
     fat,
     carbs,
+    ...(baseTargets.fiber !== undefined ? { fiber: baseTargets.fiber } : {}),
   };
 }
 
@@ -231,6 +233,7 @@ export function getTargetsForDate(
       protein: baseTargets.protein,
       fat: baseTargets.fat,
       carbs: baseTargets.carbs,
+      ...(baseTargets.fiber !== undefined ? { fiber: baseTargets.fiber } : {}),
     };
   }
 

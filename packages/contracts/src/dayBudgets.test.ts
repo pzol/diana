@@ -76,6 +76,28 @@ describe("dayBudgets", () => {
     assert.equal(sat.protein, 160);
   });
 
+  test("preserves explicit baseTargets.fiber across even, higher-weekends, and custom schedules", () => {
+    const baseWithFiber: DailyTargets = {
+      kcal: 2100,
+      protein: 160,
+      fat: 70,
+      carbs: 208,
+      fiber: 38,
+      dayBudgetSchedule: { mode: "higher-weekends" },
+    };
+    assert.equal(getTargetsForDate("2026-12-14", baseWithFiber).fiber, 38);
+    assert.equal(getTargetsForDate("2026-12-19", baseWithFiber).fiber, 38);
+    assert.equal(getTargetsForDate("2026-12-14", baseWithFiber, { mode: "even" }).fiber, 38);
+
+    const breakdown = getWeeklyTargetBreakdown(baseWithFiber);
+    for (const day of breakdown.days) {
+      assert.equal(day.targets.fiber, 38);
+    }
+
+    const baseWithoutFiber: DailyTargets = { kcal: 2100, protein: 160, fat: 70, carbs: 208 };
+    assert.equal(getTargetsForDate("2026-12-14", baseWithoutFiber, { mode: "higher-weekends" }).fiber, undefined);
+  });
+
   test("balanceCustomOffsets preserves locked weekday and maintains zero sum", () => {
     const offsets = balanceCustomOffsets(2000, [0, 0, 0, 0, 0, 300, 0], 5);
     assert.equal(offsets[5], 300);

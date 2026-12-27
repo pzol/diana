@@ -1,5 +1,12 @@
 import { View } from "react-native";
-import { formatGrams, formatKcal, type DailyTargets, type Macros, type MealNutriScoreResult } from "@diana/contracts";
+import {
+  formatGrams,
+  formatKcal,
+  resolveFiberTarget,
+  type DailyTargets,
+  type Macros,
+  type MealNutriScoreResult,
+} from "@diana/contracts";
 import { NutriScoreBadge } from "@/features/shared/NutriScoreBadge";
 import { Card, Tappable, Text, themedStyles, useColors, radius, space, type ColorToken } from "@/ui";
 
@@ -29,7 +36,7 @@ const useSt = themedStyles((c) => ({
   compactMacros: {
     flexDirection: "row",
     alignItems: "center",
-    gap: 6,
+    gap: 5,
   },
   trackBase: {
     borderRadius: radius.pill,
@@ -78,16 +85,14 @@ const useSt = themedStyles((c) => ({
   },
   macroRow: {
     flexDirection: "row",
-    gap: space.md,
+    gap: space.sm,
   },
   macroCol: {
     flex: 1,
     gap: 4,
   },
   macroHeader: {
-    flexDirection: "row",
-    justifyContent: "space-between",
-    alignItems: "baseline",
+    gap: 1,
   },
   miniTrack: {
     height: 5,
@@ -120,10 +125,10 @@ function MacroColumn({
   return (
     <View style={st.macroCol}>
       <View style={st.macroHeader}>
-        <Text variant="caption" color={colorToken}>
+        <Text variant="caption" color={colorToken} numberOfLines={1}>
           {label}
         </Text>
-        <Text variant="caption" color="textMuted" tabular>
+        <Text variant="caption" color="textMuted" numberOfLines={1} tabular>
           {formatGrams(value)}/{target}g
         </Text>
       </View>
@@ -158,6 +163,7 @@ export function MacroSummaryCard({
 }) {
   const st = useSt();
   const c = useColors();
+  const fiberTarget = resolveFiberTarget(targets);
   const safeTargetKcal = Number.isFinite(targets.kcal) && targets.kcal > 0 ? targets.kcal : 0;
   const safeDynamicTarget =
     typeof dynamicTargetKcal === "number" && Number.isFinite(dynamicTargetKcal) && dynamicTargetKcal > 0
@@ -239,6 +245,9 @@ export function MacroSummaryCard({
             <Text variant="caption" color="carbs" numberOfLines={1} tabular>
               C{formatGrams(totals.carbs)}
             </Text>
+            <Text variant="caption" color="fiber" numberOfLines={1} tabular>
+              Fi{formatGrams(totals.fiber ?? 0)}
+            </Text>
           </View>
 
           <Text variant="smallStrong" color={overTone} numberOfLines={1} tabular>
@@ -319,6 +328,13 @@ export function MacroSummaryCard({
           plannedValue={planned?.carbs}
           target={targets.carbs}
           colorToken="carbs"
+        />
+        <MacroColumn
+          label="Fiber"
+          value={totals.fiber ?? 0}
+          plannedValue={planned?.fiber ?? 0}
+          target={fiberTarget}
+          colorToken="fiber"
         />
       </View>
     </Card>

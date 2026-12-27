@@ -253,17 +253,21 @@ function recalculateProposedTargets(
   currentTargets: DailyTargets,
   goalPlan: GoalPlan,
 ): DailyTargets {
+  const withFiber = (targets: DailyTargets): DailyTargets =>
+    currentTargets.fiber !== undefined ? { ...targets, fiber: currentTargets.fiber } : targets;
   const macroMode = resolveGoalPlanMacroMode(goalPlan, currentTargets);
   if (macroMode === "custom" || proposedKcal < MIN_SAFE_KCAL || proposedKcal > MAX_SAFE_KCAL) {
-    return recalculateCustomMacros(proposedKcal, currentTargets, goalPlan);
+    return withFiber(recalculateCustomMacros(proposedKcal, currentTargets, goalPlan));
   }
   if (macroMode === "percent" && goalPlan.macroPercents) {
     const parsed = MacroPercentsSchema.safeParse(goalPlan.macroPercents);
     if (parsed.success) {
-      return allocateMacrosFromPercents(proposedKcal, parsed.data);
+      return withFiber(allocateMacrosFromPercents(proposedKcal, parsed.data));
     }
   }
-  return allocatePresetMacros(proposedKcal, goalPlan.currentWeightKg, goalPlan.targetWeightKg, goalPlan.priority);
+  return withFiber(
+    allocatePresetMacros(proposedKcal, goalPlan.currentWeightKg, goalPlan.targetWeightKg, goalPlan.priority),
+  );
 }
 
 /**

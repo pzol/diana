@@ -1266,4 +1266,87 @@ describe("foodLogEngine", () => {
     const planned = planMealBundle(state, { date: "2026-12-22", bundle: savedBundle! });
     assert.equal(planned.entries[0]?.aiRecognized, true);
   });
+
+  test("updateEntry supports setting, preserving, clearing, and overriding fiber", () => {
+    const oats: FoodItem = {
+      id: "test-fiber-oats",
+      name: "Oats",
+      source: "custom",
+      per100g: { kcal: 370, protein: 13, fat: 7, carbs: 60, fiber: 10 },
+      servings: [{ id: "g", label: "g", grams: 1 }],
+      defaultServingId: "g",
+      defaultAmount: 100,
+    };
+
+    const { state: s1, entry } = logFoodItem(createInitialFoodLogState(), {
+      food: oats,
+      date: "2026-12-20",
+      hour: 8,
+      amount: 100,
+    });
+    assert.equal(entry.fiber, 10);
+
+    // undefined preserves existing fiber
+    const preserved = updateEntry(s1, entry.id, { hour: 9 });
+    assert.equal(preserved.entries[0]?.fiber, 10);
+
+    // number sets rounded non-negative fiber
+    const updated = updateEntry(s1, entry.id, { fiber: 12.34 });
+    assert.equal(updated.entries[0]?.fiber, 12.3);
+
+    const clamped = updateEntry(s1, entry.id, { fiber: -5 });
+    assert.equal(clamped.entries[0]?.fiber, 0);
+
+    // null clears fiber
+    const cleared = updateEntry(updated, entry.id, { fiber: null });
+    assert.equal(cleared.entries[0]?.fiber, undefined);
+    assert.equal("fiber" in cleared.entries[0]!, false);
+
+    // explicit fiber overrides scaled fiber on portion change (by ratio and with food)
+    const ratioOverride = updateEntry(s1, entry.id, { amount: 200, fiber: 17.5 });
+    assert.equal(ratioOverride.entries[0]?.fiber, 17.5);
+    assert.equal(ratioOverride.entries[0]?.kcal, 740);
+
+    const foodOverride = updateEntry(s1, entry.id, { food: oats, amount: 200, fiber: null });
+    assert.equal(foodOverride.entries[0]?.fiber, undefined);
+    assert.equal(foodOverride.entries[0]?.kcal, 740);
+  });
+
+  test("importMacroFactorRows persists parsed fiber on entries and recents when present", () => {
+    const csv = `"Date","Time","Food Name","Serving Size","Serving Qty","Serving Weight (g)","Calories (kcal)","Fat (g)","Carbs (g)","Protein (g)","Fiber (g)"
+"2026-12-20","08:00","Oats","g","50","1","185","3.5","30","6.5","5.2"
+"2026-12-20","08:00","Skyr","g","200","1","128","0","8","24",""
+`;
+    const parsed = parseMacroFactorCsv(csv);
+    assert.equal(parsed.rows.length, 2);
+
+    const imported = importMacroFactorRows(createInitialFoodLogState(), parsed.rows, "clear-all");
+    const oatsEntry = imported.state.entries.find((e) => e.name === "Oats")!;
+    const skyrEntry = imported.state.entries.find((e) => e.name === "Skyr")!;
+    assert.equal(oatsEntry.fiber, 5.2);
+    assert.equal(skyrEntry.fiber, undefined);
+
+    const oatsRecent = imported.state.recents.find((r) => r.food.name === "Oats")!;
+    const skyrRecent = imported.state.recents.find((r) => r.food.name === "Skyr")!;
+    assert.equal(oatsRecent.food.per100g.fiber, 10.4);
+    assert.equal(skyrRecent.food.per100g.fiber, undefined);
+  });
+
+  test("syncWeightToGoalPlan preserves explicit custom fiber target", () => {
+    const plan = computeGoalPlan({
+      currentWeightKg: 82,
+      targetWeightKg: 76,
+      targetDate: "2027-03-20",
+      todayKey: "2026-12-20",
+      priority: "high-protein",
+      activityLevel: "moderate",
+      customFiber: 38,
+    });
+    const applied = applyGoalPlan(createInitialFoodLogState(), plan);
+    assert.equal(applied.targets.fiber, 38);
+
+    const synced = syncWeightToGoalPlan(applied, 80, "2026-12-27");
+    assert.equal(synced.targets.fiber, 38);
+    assert.equal(synced.goalPlan?.plannedTargets.fiber, 38);
+  });
 });

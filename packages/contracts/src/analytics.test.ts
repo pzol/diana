@@ -1,13 +1,18 @@
 import assert from "node:assert/strict";
 import { describe, test } from "node:test";
 import * as fc from "fast-check";
-import { computeDailySeriesWithEma, computeMacroCompliance } from "./analytics";
+import {
+  computeDailySeriesWithEma,
+  computeMacroCompliance,
+  computePfcOverallGramCompliancePct,
+  evaluateMacroComplianceStatus,
+} from "./analytics";
 import { shiftDateKey } from "./nutrition";
 import type { FoodEntry } from "./schemas";
 import { makeFoodEntry } from "./testFixtures";
 
-function makeEntry(date: string, kcal: number, protein = 100, fat = 60, carbs = 200): FoodEntry {
-  return makeFoodEntry({ date, kcal, protein, fat, carbs });
+function makeEntry(date: string, kcal: number, protein = 100, fat = 60, carbs = 200, fiber?: number): FoodEntry {
+  return makeFoodEntry({ date, kcal, protein, fat, carbs, ...(fiber !== undefined ? { fiber } : {}) });
 }
 
 describe("7d EMA and daily macro series", () => {
@@ -32,7 +37,22 @@ describe("7d EMA and daily macro series", () => {
     const res = computeDailySeriesWithEma(entries, "2026-12-20", 7, 7);
     const dec19 = res.points.find((p) => p.dateKey === "2026-12-19");
     assert.equal(dec19?.kcal, 0);
+    assert.equal(dec19?.fiber, 0);
     assert.equal(dec19?.emaKcal, 2200);
+  });
+
+  test("tracks daily fiber and avgFiber in computeDailySeriesWithEma", () => {
+    const entries = [
+      makeEntry("2026-12-18", 2000, 150, 60, 200, 30),
+      makeEntry("2026-12-19", 2100, 155, 65, 210), // no fiber logged -> 0
+      makeEntry("2026-12-20", 1900, 145, 55, 190, 24.6),
+    ];
+    const res = computeDailySeriesWithEma(entries, "2026-12-20", 7, 7);
+    const byDate = new Map(res.points.map((p) => [p.dateKey, p]));
+    assert.equal(byDate.get("2026-12-18")?.fiber, 30);
+    assert.equal(byDate.get("2026-12-19")?.fiber, 0);
+    assert.equal(byDate.get("2026-12-20")?.fiber, 24.6);
+    assert.equal(res.avgFiber, 18.2);
   });
 
   test("property: constant daily intake always yields identical EMA", () => {
@@ -133,6 +153,34 @@ describe("7d and 30d macro compliance", () => {
     assert.equal(comp.carbs.target, 244);
     assert.equal(comp.carbs.avgPctOfTarget, 100);
     assert.equal(comp.overallCompliancePct, 100);
+  });
+
+  test("evaluates fiber compliance as a target-floor band (>= 85% hit, never over) without altering PFC overall score", () => {
+    assert.equal(evaluateMacroComplianceStatus("fiber", 23.8, 28, true), "hit"); // 85%
+    assert.equal(evaluateMacroComplianceStatus("fiber", 23.7, 28, true), "under"); // < 85%
+    assert.equal(evaluateMacroComplianceStatus("fiber", 80, 28, true), "hit"); // far above target is still hit
+    assert.equal(evaluateMacroComplianceStatus("fiber", 10, 0, true), "hit"); // 0 target never penalized as over
+    assert.equal(evaluateMacroComplianceStatus("fiber", 0, 28, false), "empty");
+
+    // 2000 kcal -> default fiber target = round(2.0 * 14) = 28g; 85% floor = 23.8g
+    const entries = [
+      makeEntry("2026-12-18", 2000, 160, 60, 200, 35), // hit (above target)
+      makeEntry("2026-12-19", 2000, 160, 60, 200, 15), // under
+      makeEntry("2026-12-20", 2000, 160, 60, 200, 24), // hit (>= 23.8)
+    ];
+    const comp = computeMacroCompliance(entries, targets, "2026-12-20", 7);
+    assert.equal(comp.fiber.target, 28);
+    assert.equal(comp.fiber.compliantDays, 2);
+    assert.equal(comp.fiber.compliancePct, 67);
+    assert.equal(comp.fiber.days.length, 7);
+    // Overall compliance and PFC gram compliance stay strictly P/F/C (100% here)
+    assert.equal(comp.overallCompliancePct, 100);
+    assert.equal(computePfcOverallGramCompliancePct(comp, comp.loggedDays), 100);
+
+    // Explicit fiber target override is honored
+    const customFiberComp = computeMacroCompliance(entries, { ...targets, fiber: 40 }, "2026-12-20", 7);
+    assert.equal(customFiberComp.fiber.target, 40);
+    assert.equal(customFiberComp.fiber.compliantDays, 1); // only 35g >= 34g (85% of 40)
   });
 
   test("property: compliance percentages are always integers within [0, 100]", () => {

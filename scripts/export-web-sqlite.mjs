@@ -50,28 +50,44 @@ dst.exec(`
     protein REAL NOT NULL,
     fat REAL NOT NULL,
     carbs REAL NOT NULL,
+    fiber_100g REAL,
+    sugars_100g REAL,
+    saturated_fat_100g REAL,
+    salt_100g REAL,
     serving_grams REAL,
     serving_label TEXT,
     scans_n INTEGER NOT NULL DEFAULT 0
   );
 `);
 
+const srcColumns = new Set(
+  src
+    .prepare("PRAGMA table_info(foods)")
+    .all()
+    .map((r) => r.name),
+);
+const extSelect = ["fiber_100g", "sugars_100g", "saturated_fat_100g", "salt_100g"]
+  .map((col) => (srcColumns.has(col) ? col : `NULL AS ${col}`))
+  .join(", ");
+
 const rows = src
   .prepare(
     `SELECT code, name, brand, trim(COALESCE(name_norm, '') || ' ' || COALESCE(brand_norm, '')) AS search_text,
-            kcal_100g, protein_100g, fat_100g, carbs_100g, serving_grams, serving_label, scans_n
+            kcal_100g, protein_100g, fat_100g, carbs_100g, ${extSelect}, serving_grams, serving_label, scans_n
      FROM foods
      ORDER BY scans_n DESC`,
   )
   .all();
 
 const insert = dst.prepare(
-  `INSERT INTO foods (code, name, brand, search_text, kcal, protein, fat, carbs, serving_grams, serving_label, scans_n)
-   VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+  `INSERT INTO foods (code, name, brand, search_text, kcal, protein, fat, carbs, fiber_100g, sugars_100g, saturated_fat_100g, salt_100g, serving_grams, serving_label, scans_n)
+   VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
 );
 
+let fiberCount = 0;
 dst.exec("BEGIN");
 for (const r of rows) {
+  if (r.fiber_100g !== null && r.fiber_100g !== undefined) fiberCount += 1;
   insert.run(
     r.code,
     r.name,
@@ -81,6 +97,10 @@ for (const r of rows) {
     r.protein_100g,
     r.fat_100g,
     r.carbs_100g,
+    r.fiber_100g ?? null,
+    r.sugars_100g ?? null,
+    r.saturated_fat_100g ?? null,
+    r.salt_100g ?? null,
     r.serving_grams,
     r.serving_label,
     r.scans_n,
@@ -96,6 +116,6 @@ src.close();
 dst.close();
 
 console.log(
-  `Exported ${rows.length} Polish foods (updated ${importedAt}) -> ${path.relative(root, outDb)} ` +
+  `Exported ${rows.length} Polish foods (${fiberCount} with fiber, updated ${importedAt}) -> ${path.relative(root, outDb)} ` +
     `(${(statSync(outDb).size / 1e6).toFixed(2)} MB)`,
 );

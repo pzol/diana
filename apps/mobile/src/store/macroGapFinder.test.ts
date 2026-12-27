@@ -116,4 +116,84 @@ describe("findMacroGapSuggestions", () => {
     assert.equal(sat.remaining.kcal, 1352);
     assert.equal(sat.remaining.protein, 80);
   });
+
+  test("computes remaining fiber budget and ranks high-fiber foods/meals in fiber filter", () => {
+    let state = updateTargets(createInitialFoodLogState(), {
+      kcal: 2000,
+      protein: 150,
+      fat: 65,
+      carbs: 205,
+      fiber: 32,
+    });
+    // User ate 1500 kcal with 10g fiber -> 500 kcal & 22g fiber remaining
+    state = logQuickAdd(state, {
+      date: "2026-12-25",
+      hour: 13,
+      kcal: 1500,
+      protein: 120,
+      fat: 50,
+      carbs: 150,
+      fiber: 10,
+    }).state;
+
+    const highFiberMeal: SavedMeal = {
+      id: "meal-oats",
+      title: "Berry Oats",
+      typicalHour: 8,
+      updatedAt: "2026-12-24T08:00:00.000Z",
+      items: [
+        {
+          id: "i-oats",
+          foodId: "custom-oats",
+          name: "Oats + Raspberries",
+          source: "custom",
+          servingId: "g",
+          servingLabel: "g",
+          servingGrams: 1,
+          amount: 200,
+          totalGrams: 200,
+          kcal: 320,
+          protein: 11,
+          fat: 5,
+          carbs: 56,
+          fiber: 12,
+        },
+      ],
+    };
+    const lowFiberMeal: SavedMeal = {
+      id: "meal-shake",
+      title: "Whey Shake",
+      typicalHour: 16,
+      updatedAt: "2026-12-24T16:00:00.000Z",
+      items: [
+        {
+          id: "i-shake",
+          foodId: "custom-whey",
+          name: "Whey Isolate",
+          source: "custom",
+          servingId: "g",
+          servingLabel: "g",
+          servingGrams: 1,
+          amount: 40,
+          totalGrams: 40,
+          kcal: 150,
+          protein: 32,
+          fat: 1,
+          carbs: 2,
+          fiber: 0,
+        },
+      ],
+    };
+    state = saveMeal(saveMeal(state, highFiberMeal), lowFiberMeal);
+
+    const fiberRes = findMacroGapSuggestions({ state, date: "2026-12-25", filter: "fiber", limit: 10 });
+    assert.equal(fiberRes.remaining.fiber, 22);
+    assert.ok(fiberRes.suggestions.length > 0);
+    assert.ok(fiberRes.suggestions.some((s) => s.title === "Berry Oats"));
+    assert.ok(!fiberRes.suggestions.some((s) => s.title === "Whey Shake"));
+    for (const s of fiberRes.suggestions) {
+      assert.ok((s.macros.fiber ?? 0) >= 3);
+      assert.match(s.reason, /fiber/i);
+    }
+  });
 });

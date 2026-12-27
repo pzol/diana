@@ -702,6 +702,7 @@ export function TimelineScreen() {
                           <Text variant="caption" color="textMuted" tabular>
                             P {formatGrams(hourTotals?.protein ?? 0)} · F {formatGrams(hourTotals?.fat ?? 0)} · C{" "}
                             {formatGrams(hourTotals?.carbs ?? 0)}
+                            {(hourTotals?.fiber ?? 0) > 0 ? ` · Fi ${formatGrams(hourTotals?.fiber ?? 0)}g` : ""}
                           </Text>
                         </View>
 
@@ -860,6 +861,11 @@ export function TimelineScreen() {
                                     <Text variant="caption" color="carbs" tabular>
                                       C{formatGrams(entry.carbs)}
                                     </Text>
+                                    {entry.fiber !== undefined && entry.fiber > 0 ? (
+                                      <Text variant="caption" color="fiber" tabular>
+                                        Fi{formatGrams(entry.fiber)}
+                                      </Text>
+                                    ) : null}
                                   </View>
                                 </View>
                               </Tappable>
