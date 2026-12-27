@@ -38,6 +38,7 @@ import {
   groupEntriesByHour,
   type InferredMealCopySuggestion,
   plannedMacros,
+  type PreviousDayMealOption,
   type RepeatDayOption,
 } from "@/store/foodLogEngine";
 import { foodLogActions, getFoodLogStateSnapshot, useFoodLog } from "@/store/foodLogStore";
@@ -56,6 +57,7 @@ import {
   space,
 } from "@/ui";
 import { CopyMoveSheet, type CopyMoveMode } from "./CopyMoveSheet";
+import { CopyPreviousDayMealSheet, InferredMealCopyPrompt } from "./CopyPreviousDayMealSheet";
 import { DayScrollbar } from "./DayScrollbar";
 import { EntryEditSheet } from "./EntryEditSheet";
 import { FrequentMealsCard } from "./FrequentMealsCard";
@@ -193,30 +195,6 @@ const useSt = themedStyles((c) => ({
     flexDirection: "row",
     alignItems: "center",
     justifyContent: "space-between",
-  },
-  inferredCopyRow: {
-    borderTopWidth: 1,
-    borderTopColor: c.border,
-    paddingHorizontal: space.md,
-    paddingVertical: space.sm,
-    flexDirection: "row",
-    alignItems: "center",
-    gap: space.sm,
-  },
-  inferredCopyTextCol: {
-    flex: 1,
-    gap: 2,
-  },
-  inferredCopyPill: {
-    flexDirection: "row",
-    alignItems: "center",
-    gap: 4,
-    paddingHorizontal: space.sm,
-    paddingVertical: 6,
-    borderRadius: radius.pill,
-    backgroundColor: c.primarySoft,
-    borderWidth: 1,
-    borderColor: c.primaryTint,
   },
   hourPopulatedHeader: {
     flexDirection: "row",
@@ -370,11 +348,13 @@ export function TimelineScreen() {
   const [sharingHour, setSharingHour] = useState<Hour | null>(null);
   const [selectionMode, setSelectionMode] = useState(false);
   const [selectedIds, setSelectedIds] = useState<Set<string>>(() => new Set());
+  const [prevDayPickerHour, setPrevDayPickerHour] = useState<Hour | null>(null);
   const [prevSelectedDate, setPrevSelectedDate] = useState(selectedDate);
   if (selectedDate !== prevSelectedDate) {
     setPrevSelectedDate(selectedDate);
     if (selectionMode) setSelectionMode(false);
     if (selectedIds.size > 0) setSelectedIds(new Set());
+    if (prevDayPickerHour !== null) setPrevDayPickerHour(null);
   }
   const [copyMoveReq, setCopyMoveReq] = useState<CopyMoveRequest | null>(null);
   const [macroGapOpen, setMacroGapOpen] = useState(false);
@@ -420,12 +400,12 @@ export function TimelineScreen() {
     });
   };
 
-  const handleCopyInferredMeal = (suggestion: InferredMealCopySuggestion) => {
+  const handleCopyInferredMeal = (suggestion: InferredMealCopySuggestion, meal: PreviousDayMealOption) => {
     // Guard against rapid double-taps before the empty-hour prompt unmounts.
     if (entriesForDate(getFoodLogStateSnapshot(), selectedDate).some((e) => e.hour === suggestion.targetHour)) {
       return;
     }
-    const createdIds = foodLogActions.copyEntries(suggestion.entryIds, selectedDate, suggestion.targetHour);
+    const createdIds = foodLogActions.copyEntries(meal.entryIds, selectedDate, suggestion.targetHour);
     if (createdIds.length === 0) return;
     track("food_entry_add", {
       source: "repeat_day",
@@ -729,26 +709,11 @@ export function TimelineScreen() {
                         <Icon name="plus" size={16} color="textSubtle" />
                       </Tappable>
                       {inferredCopySuggestion ? (
-                        <Tappable
-                          label={`${inferredCopySuggestion.questionLabel} ${inferredCopySuggestion.mealSummary}, ${formatKcal(inferredCopySuggestion.totalKcal)} kcal`}
-                          onPress={() => handleCopyInferredMeal(inferredCopySuggestion)}
-                          style={st.inferredCopyRow}
-                        >
-                          <View style={st.inferredCopyTextCol}>
-                            <Text variant="smallStrong" color="primary" numberOfLines={1}>
-                              {inferredCopySuggestion.questionLabel}
-                            </Text>
-                            <Text variant="caption" color="textMuted" numberOfLines={1} tabular>
-                              {inferredCopySuggestion.mealSummary} · {formatKcal(inferredCopySuggestion.totalKcal)} kcal
-                            </Text>
-                          </View>
-                          <View style={st.inferredCopyPill}>
-                            <Icon name="copy" size={14} color="primary" />
-                            <Text variant="caption" color="primary">
-                              Copy
-                            </Text>
-                          </View>
-                        </Tappable>
+                        <InferredMealCopyPrompt
+                          suggestion={inferredCopySuggestion}
+                          onCopyMeal={handleCopyInferredMeal}
+                          onOpenPicker={(suggestion) => setPrevDayPickerHour(suggestion.targetHour)}
+                        />
                       ) : null}
                     </View>
                   ) : (
@@ -1179,6 +1144,12 @@ export function TimelineScreen() {
         }
         onClose={() => setCopyMoveReq(null)}
         onConfirm={handleCopyMoveConfirm}
+      />
+
+      <CopyPreviousDayMealSheet
+        suggestion={prevDayPickerHour !== null ? (inferredMealCopyByHour.get(prevDayPickerHour) ?? null) : null}
+        onClose={() => setPrevDayPickerHour(null)}
+        onSelectMeal={handleCopyInferredMeal}
       />
 
       <MacroGapSheet visible={macroGapOpen} date={selectedDate} onClose={() => setMacroGapOpen(false)} />

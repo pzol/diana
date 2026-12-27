@@ -1351,7 +1351,7 @@ describe("foodLogEngine", () => {
     assert.equal(synced.goalPlan?.plannedTargets.fiber, 38);
   });
 
-  test("getInferredMealCopySuggestions matches exact yesterday hour with mealLabel and multi-item summaries", () => {
+  test("getInferredMealCopySuggestions matches exact yesterday hour with mealLabel, multi-item summaries, and sorted availableMeals", () => {
     const today: DateKey = "2026-12-27";
     const yesterday: DateKey = "2026-12-26";
     let state = createInitialFoodLogState();
@@ -1364,10 +1364,39 @@ describe("foodLogEngine", () => {
       state = logQuickAdd(state, { date, hour: 19, kcal: 500, name: "Kolacja" }).state;
     }
 
+    // Log yesterday meals out of chronological order to verify availableMeals sorting
+    // Yesterday 19:00: single item without mealLabel -> "Twaróg"
+    const y19 = logQuickAdd(state, {
+      date: yesterday,
+      hour: 19,
+      kcal: 310,
+      protein: 28,
+      fat: 8,
+      carbs: 30,
+      name: "Twaróg",
+    });
+    state = y19.state;
+
     // Yesterday 08:00: two items without explicit mealLabel -> "Owsianka + 1", 520 kcal
-    const y8a = logQuickAdd(state, { date: yesterday, hour: 8, kcal: 350, name: "Owsianka" });
+    const y8a = logQuickAdd(state, {
+      date: yesterday,
+      hour: 8,
+      kcal: 350,
+      protein: 14,
+      fat: 8,
+      carbs: 54,
+      name: "Owsianka",
+    });
     state = y8a.state;
-    const y8b = logQuickAdd(state, { date: yesterday, hour: 8, kcal: 170, name: "Skyr" });
+    const y8b = logQuickAdd(state, {
+      date: yesterday,
+      hour: 8,
+      kcal: 170,
+      protein: 18,
+      fat: 0,
+      carbs: 10,
+      name: "Skyr",
+    });
     state = y8b.state;
 
     // Yesterday 13:00: batch with explicit mealLabel -> "Obiad białkowy"
@@ -1382,10 +1411,6 @@ describe("foodLogEngine", () => {
     });
     state = y13.state;
 
-    // Yesterday 19:00: single item without mealLabel -> "Twaróg"
-    const y19 = logQuickAdd(state, { date: yesterday, hour: 19, kcal: 310, name: "Twaróg" });
-    state = y19.state;
-
     const suggestions = getInferredMealCopySuggestions(state, today, today);
     assert.equal(suggestions.size, 3);
 
@@ -1393,26 +1418,105 @@ describe("foodLogEngine", () => {
     assert.ok(s8);
     assert.equal(s8.targetHour, 8);
     assert.equal(s8.sourceDate, yesterday);
-    assert.equal(s8.sourceHour, 8);
-    assert.deepEqual(s8.entryIds, [y8a.entry.id, y8b.entry.id]);
     assert.equal(s8.questionLabel, "Copy from yesterday?");
     assert.equal(s8.shortSourceLabel, "yesterday");
-    assert.equal(s8.mealSummary, "Owsianka + 1");
-    assert.equal(s8.totalKcal, 520);
+    assert.deepEqual(s8.matchedMeal, {
+      sourceDate: yesterday,
+      sourceHour: 8,
+      entryIds: [y8a.entry.id, y8b.entry.id],
+      mealSummary: "Owsianka + 1",
+      itemCount: 2,
+      totals: { kcal: 520, protein: 32, fat: 8, carbs: 64 },
+    });
+    assert.deepEqual(
+      s8.availableMeals.map((m) => m.sourceHour),
+      [8, 13, 19],
+    );
+    assert.equal(s8.availableMeals[0]?.itemCount, 2);
+    assert.deepEqual(s8.availableMeals[1]?.totals, { kcal: 640, protein: 46, fat: 12, carbs: 85 });
+    assert.equal(s8.availableMeals[2]?.itemCount, 1);
 
     const s13 = suggestions.get(13);
     assert.ok(s13);
-    assert.equal(s13.mealSummary, "Obiad białkowy");
-    assert.equal(s13.totalKcal, 640);
+    assert.equal(s13.matchedMeal?.mealSummary, "Obiad białkowy");
+    assert.equal(s13.matchedMeal?.itemCount, 2);
+    assert.deepEqual(s13.matchedMeal?.totals, { kcal: 640, protein: 46, fat: 12, carbs: 85 });
     assert.deepEqual(
-      s13.entryIds,
+      s13.matchedMeal?.entryIds,
       y13.entries.map((e) => e.id),
     );
 
     const s19 = suggestions.get(19);
     assert.ok(s19);
-    assert.equal(s19.mealSummary, "Twaróg");
-    assert.equal(s19.totalKcal, 310);
+    assert.equal(s19.matchedMeal?.mealSummary, "Twaróg");
+    assert.equal(s19.matchedMeal?.itemCount, 1);
+    assert.deepEqual(s19.matchedMeal?.totals, { kcal: 310, protein: 28, fat: 8, carbs: 30 });
+  });
+
+  test("getInferredMealCopySuggestions emits matchedMeal: null on shifted schedule while listing all prevDate eaten meals", () => {
+    const today: DateKey = "2026-12-27";
+    const yesterday: DateKey = "2026-12-26";
+    let state = createInitialFoodLogState();
+
+    // Establish habitual hours 8, 13, 19 over 4 days (Dec 22-25)
+    for (let offset = -5; offset <= -2; offset += 1) {
+      const date = shiftDateKey(today, offset);
+      state = logQuickAdd(state, { date, hour: 8, kcal: 400, name: "Breakfast" }).state;
+      state = logQuickAdd(state, { date, hour: 13, kcal: 600, name: "Lunch" }).state;
+      state = logQuickAdd(state, { date, hour: 19, kcal: 500, name: "Dinner" }).state;
+    }
+
+    // With zero eaten entries on yesterday, no suggestions are emitted at all
+    assert.equal(getInferredMealCopySuggestions(state, today, today).size, 0);
+
+    // Yesterday: 08:00, 15:00 (outside [12, 14]), 20:00 (h+1 for 19)
+    const y20 = logQuickAdd(state, {
+      date: yesterday,
+      hour: 20,
+      kcal: 340,
+      protein: 30,
+      fat: 6,
+      carbs: 40,
+      name: "Twaróg",
+    });
+    state = y20.state;
+    const y15 = logQuickAdd(state, {
+      date: yesterday,
+      hour: 15,
+      kcal: 640,
+      protein: 50,
+      fat: 14,
+      carbs: 78,
+      name: "Kurczak z ryżem",
+    });
+    state = y15.state;
+    const y8 = logQuickAdd(state, {
+      date: yesterday,
+      hour: 8,
+      kcal: 520,
+      protein: 32,
+      fat: 10,
+      carbs: 72,
+      name: "Owsianka",
+    });
+    state = y8.state;
+
+    const suggestions = getInferredMealCopySuggestions(state, today, today);
+    assert.equal(suggestions.size, 3);
+
+    // 13:00 has no match in [12, 14] -> matchedMeal is null, availableMeals lists all 3 sorted chronologically
+    const s13 = suggestions.get(13);
+    assert.ok(s13);
+    assert.equal(s13.matchedMeal, null);
+    assert.deepEqual(
+      s13.availableMeals.map((m) => m.sourceHour),
+      [8, 15, 20],
+    );
+    assert.deepEqual(s13.availableMeals[1]?.entryIds, [y15.entry.id]);
+
+    // 08:00 matches 08:00 and 19:00 matches 20:00 (h+1)
+    assert.equal(suggestions.get(8)?.matchedMeal?.sourceHour, 8);
+    assert.equal(suggestions.get(19)?.matchedMeal?.sourceHour, 20);
   });
 
   test("getInferredMealCopySuggestions prefers h - 1 over h + 1 when exact h is empty on prevDate", () => {
@@ -1437,13 +1541,17 @@ describe("foodLogEngine", () => {
     state = y14.state;
 
     const suggestions = getInferredMealCopySuggestions(state, today, today);
-    assert.equal(suggestions.get(8)?.sourceHour, 7);
-    assert.deepEqual(suggestions.get(8)?.entryIds, [y7.entry.id]);
-    assert.equal(suggestions.get(8)?.mealSummary, "Early Oats");
+    assert.equal(suggestions.get(8)?.matchedMeal?.sourceHour, 7);
+    assert.deepEqual(suggestions.get(8)?.matchedMeal?.entryIds, [y7.entry.id]);
+    assert.equal(suggestions.get(8)?.matchedMeal?.mealSummary, "Early Oats");
+    assert.deepEqual(
+      suggestions.get(8)?.availableMeals.map((m) => m.sourceHour),
+      [7, 9, 14],
+    );
 
-    assert.equal(suggestions.get(13)?.sourceHour, 14);
-    assert.deepEqual(suggestions.get(13)?.entryIds, [y14.entry.id]);
-    assert.equal(suggestions.get(13)?.mealSummary, "Late Lunch");
+    assert.equal(suggestions.get(13)?.matchedMeal?.sourceHour, 14);
+    assert.deepEqual(suggestions.get(13)?.matchedMeal?.entryIds, [y14.entry.id]);
+    assert.equal(suggestions.get(13)?.matchedMeal?.mealSummary, "Late Lunch");
   });
 
   test("getInferredMealCopySuggestions suppresses when selectedDate has eaten or planned entry in [h - 1, h + 1]", () => {
@@ -1475,6 +1583,7 @@ describe("foodLogEngine", () => {
     assert.equal(suggestions.has(13), false);
     assert.equal(suggestions.has(19), true);
     assert.equal(suggestions.get(19)?.sourceDate, yesterday);
+    assert.equal(suggestions.get(19)?.matchedMeal?.sourceHour, 19);
   });
 
   test("getInferredMealCopySuggestions suppresses on fasting days and excludes planned entries on prevDate", () => {
@@ -1488,7 +1597,7 @@ describe("foodLogEngine", () => {
       state = logQuickAdd(state, { date, hour: 13, kcal: 600, name: "Lunch" }).state;
     }
 
-    // Yesterday 08:00 is planned-only -> must NOT be suggested
+    // Yesterday 08:00 is planned-only -> excluded from both matchedMeal and availableMeals
     const y8Planned = logQuickAdd(state, { date: yesterday, hour: 8, kcal: 400, name: "Unconfirmed Breakfast" });
     state = {
       ...y8Planned.state,
@@ -1497,7 +1606,7 @@ describe("foodLogEngine", () => {
       ),
     };
 
-    // Yesterday 13:00 is planned, 14:00 is eaten -> must skip 13:00 and suggest 14:00
+    // Yesterday 13:00 is planned -> with only planned entries on prevDate, return empty Map
     const y13Planned = logQuickAdd(state, { date: yesterday, hour: 13, kcal: 600, name: "Planned Lunch" });
     state = {
       ...y13Planned.state,
@@ -1505,13 +1614,24 @@ describe("foodLogEngine", () => {
         e.id === y13Planned.entry.id ? { ...e, status: "planned" as const } : e,
       ),
     };
+    assert.equal(getInferredMealCopySuggestions(state, today, today).size, 0);
+
+    // Add eaten entry at 14:00 -> planned 08:00 & 13:00 stay excluded; 08:00 gets matchedMeal: null, 13:00 matches 14:00
     const y14Eaten = logQuickAdd(state, { date: yesterday, hour: 14, kcal: 550, name: "Eaten Lunch" });
     state = y14Eaten.state;
 
     const normal = getInferredMealCopySuggestions(state, today, today);
-    assert.equal(normal.has(8), false);
-    assert.equal(normal.get(13)?.sourceHour, 14);
-    assert.deepEqual(normal.get(13)?.entryIds, [y14Eaten.entry.id]);
+    assert.equal(normal.get(8)?.matchedMeal, null);
+    assert.deepEqual(
+      normal.get(8)?.availableMeals.map((m) => m.sourceHour),
+      [14],
+    );
+    assert.equal(normal.get(13)?.matchedMeal?.sourceHour, 14);
+    assert.deepEqual(normal.get(13)?.matchedMeal?.entryIds, [y14Eaten.entry.id]);
+    assert.deepEqual(
+      normal.get(13)?.availableMeals.map((m) => m.sourceHour),
+      [14],
+    );
 
     // Fasting day suppresses everything
     const fasting = getInferredMealCopySuggestions(state, today, today, { isFastingDay: true });
@@ -1569,10 +1689,10 @@ describe("foodLogEngine", () => {
     state = y22.state;
 
     const suggestions = getInferredMealCopySuggestions(state, today, today);
-    assert.equal(suggestions.get(0)?.sourceHour, 1);
-    assert.deepEqual(suggestions.get(0)?.entryIds, [y1.entry.id]);
-    assert.equal(suggestions.get(23)?.sourceHour, 22);
-    assert.deepEqual(suggestions.get(23)?.entryIds, [y22.entry.id]);
+    assert.equal(suggestions.get(0)?.matchedMeal?.sourceHour, 1);
+    assert.deepEqual(suggestions.get(0)?.matchedMeal?.entryIds, [y1.entry.id]);
+    assert.equal(suggestions.get(23)?.matchedMeal?.sourceHour, 22);
+    assert.deepEqual(suggestions.get(23)?.matchedMeal?.entryIds, [y22.entry.id]);
 
     // Logging at 23:00 today must suppress 23:00 only — never wrap to suppress 00:00
     const withLateToday = logQuickAdd(state, { date: today, hour: 23, kcal: 280, name: "Tonight Snack" }).state;
