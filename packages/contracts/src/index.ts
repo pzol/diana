@@ -3,6 +3,7 @@ export * from "./schemas";
 export * from "./sync";
 export * from "./nutrition";
 export * from "./nutriScore";
+export * from "./glycemicIndex";
 export * from "./dayBudgets";
 export * from "./analytics";
 export * from "./weeklyReview";

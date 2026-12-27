@@ -86,6 +86,7 @@ import {
   setHealthConnectEnabled as engineSetHealthConnectEnabled,
   setLiveActivityEnabled as engineSetLiveActivityEnabled,
   setNutriScoreSystem as engineSetNutriScoreSystem,
+  setShowGlycemicIndex as engineSetShowGlycemicIndex,
   setWeeklyCheckInPreferences as engineSetWeeklyCheckInPreferences,
   syncWeightToGoalPlan as engineSyncWeightToGoalPlan,
   updateEntry as engineUpdateEntry,
@@ -157,6 +158,7 @@ function parsePersistedStateDefensively(rawJson: unknown): FoodLogState | null {
     usOnlineFoodDbEnabled:
       typeof obj.usOnlineFoodDbEnabled === "boolean" ? obj.usOnlineFoodDbEnabled : base.usOnlineFoodDbEnabled,
     nutriScoreSystem: parsedNutriScoreSystem.success ? parsedNutriScoreSystem.data : base.nutriScoreSystem,
+    showGlycemicIndex: typeof obj.showGlycemicIndex === "boolean" ? obj.showGlycemicIndex : base.showGlycemicIndex,
     weightEntries: filterValidItems(obj.weightEntries, WeightEntrySchema),
     bodyFatEntries: filterValidItems(obj.bodyFatEntries, BodyFatEntrySchema),
     leanBodyMassEntries: filterValidItems(obj.leanBodyMassEntries, LeanBodyMassEntrySchema),
@@ -508,6 +510,9 @@ export const foodLogActions = {
   },
   setNutriScoreSystem(system: NutriScoreSystem) {
     commit((prev) => engineSetNutriScoreSystem(prev, system));
+  },
+  setShowGlycemicIndex(enabled: boolean) {
+    commit((prev) => engineSetShowGlycemicIndex(prev, enabled));
   },
   clearAllLogs() {
     commit((prev) => ({ ...prev, entries: [], recents: [], hiddenMealSignatures: [], dayFlags: {} }));

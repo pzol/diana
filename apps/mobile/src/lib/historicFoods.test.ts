@@ -332,4 +332,40 @@ describe("historicFoods", () => {
     assert.equal(regularRecord?.food.aiRecognized, undefined);
     assert.equal("aiRecognized" in (regularRecord?.food ?? {}), false);
   });
+
+  test("preserves glycemicIndex (including 0 and 42) on reconstructed historic foods", () => {
+    const entries: FoodEntry[] = [
+      makeEntry({
+        id: "e-gi-zero",
+        foodId: "custom-zero-gi",
+        name: "Zero GI Chicken",
+        carbs: 0,
+        glycemicIndex: 0,
+        loggedAt: "2026-11-06T12:00:00.000Z",
+      }),
+      makeEntry({
+        id: "e-gi-42",
+        foodId: "custom-pasta-gi",
+        name: "Whole Grain Pasta",
+        glycemicIndex: 42,
+        loggedAt: "2026-11-06T13:00:00.000Z",
+      }),
+      makeEntry({
+        id: "e-gi-none",
+        foodId: "custom-no-gi",
+        name: "Mystery Dish",
+        loggedAt: "2026-11-06T14:00:00.000Z",
+      }),
+    ];
+
+    const catalog = buildLoggedFoodCatalog([], entries);
+    const zeroRecord = catalog.find((r) => r.food.id === "custom-zero-gi");
+    const pastaRecord = catalog.find((r) => r.food.id === "custom-pasta-gi");
+    const noneRecord = catalog.find((r) => r.food.id === "custom-no-gi");
+
+    assert.equal(zeroRecord?.food.glycemicIndex, 0);
+    assert.equal(pastaRecord?.food.glycemicIndex, 42);
+    assert.equal(noneRecord?.food.glycemicIndex, undefined);
+    assert.equal("glycemicIndex" in (noneRecord?.food ?? {}), false);
+  });
 });

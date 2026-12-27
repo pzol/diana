@@ -149,6 +149,7 @@ export type EditableAiFoodItem = {
   carbsText: string;
   fiberText: string;
   per100g: Macros;
+  glycemicIndex?: number;
   confidence: AiConfidence;
   notes?: string;
   atwaterWarning?: string;
@@ -214,6 +215,7 @@ export function buildEditableAiItems(items: readonly AiRecognizedFoodItem[]): Ed
       carbsText: String(portion.carbs),
       fiberText: portion.fiber !== undefined ? String(portion.fiber) : "",
       per100g,
+      ...(item.glycemicIndex !== undefined ? { glycemicIndex: item.glycemicIndex } : {}),
       confidence: item.confidence,
       ...(item.notes ? { notes: item.notes } : {}),
       ...(atwaterWarning ? { atwaterWarning } : {}),
@@ -381,6 +383,7 @@ export function aiItemsToStagedMealItems(
         carbs: roundMacro(item.per100g.carbs),
         ...(item.per100g.fiber !== undefined ? { fiber: roundMacro(item.per100g.fiber) } : {}),
       },
+      ...(item.glycemicIndex !== undefined ? { glycemicIndex: item.glycemicIndex } : {}),
       servings: [{ id: "g", label: "g", grams: 1 }],
       defaultServingId: "g",
       defaultAmount: grams,

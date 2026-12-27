@@ -256,4 +256,101 @@ describe("curatedFoodsDb", () => {
       warnSpy.mockRestore();
     }
   });
+
+  it("persists and round-trips optional glycemicIndex across list, search, and barcode lookup", async () => {
+    await upsertCuratedFood(client, {
+      id: "diana-oats",
+      name: "Płatki owsiane górskie",
+      barcode: "5901234567890",
+      per100g: { kcal: 366, protein: 11.9, fat: 7.2, carbs: 62.4, fiber: 6.9 },
+      glycemicIndex: 55,
+    });
+    await upsertCuratedFood(client, {
+      id: "diana-chicken",
+      name: "Pierś z kurczaka",
+      per100g: { kcal: 110, protein: 23, fat: 1.5, carbs: 0 },
+      glycemicIndex: 0,
+    });
+    await upsertCuratedFood(client, {
+      id: "diana-no-gi",
+      name: "Produkt bez IG",
+      per100g: { kcal: 200, protein: 5, fat: 5, carbs: 30 },
+    });
+
+    const all = await listCuratedFoods(client);
+    const byId = new Map(all.map((record) => [record.item.id, record.item]));
+    expect(byId.get("diana-oats")?.glycemicIndex).toBe(55);
+    expect(byId.get("diana-chicken")?.glycemicIndex).toBe(0);
+    expect(byId.get("diana-no-gi")?.glycemicIndex).toBeUndefined();
+    expect("glycemicIndex" in (byId.get("diana-no-gi") ?? {})).toBe(false);
+
+    const barcodeHit = await lookupCuratedFoodBarcode(client, "5901234567890");
+    expect(barcodeHit?.glycemicIndex).toBe(55);
+
+    const searchHits = await searchCuratedFoods(client, "owsiane");
+    expect(searchHits[0]?.glycemicIndex).toBe(55);
+
+    // Updating without glycemicIndex clears it cleanly
+    await upsertCuratedFood(client, {
+      id: "diana-oats",
+      name: "Płatki owsiane górskie",
+      barcode: "5901234567890",
+      per100g: { kcal: 366, protein: 11.9, fat: 7.2, carbs: 62.4, fiber: 6.9 },
+    });
+    const cleared = await lookupCuratedFoodBarcode(client, "5901234567890");
+    expect(cleared?.glycemicIndex).toBeUndefined();
+  });
+
+  it("migrates legacy curated_foods tables missing glycemic_index idempotently", async () => {
+    await client.execute({
+      sql: `CREATE TABLE curated_foods (
+        id TEXT PRIMARY KEY,
+        name TEXT NOT NULL,
+        brand TEXT,
+        category TEXT,
+        barcode TEXT,
+        aliases_json TEXT NOT NULL DEFAULT '[]',
+        kcal_100g REAL NOT NULL,
+        protein_100g REAL NOT NULL,
+        fat_100g REAL NOT NULL,
+        carbs_100g REAL NOT NULL,
+        fiber_100g REAL,
+        sugars_100g REAL,
+        saturated_fat_100g REAL,
+        salt_100g REAL,
+        servings_json TEXT NOT NULL,
+        default_serving_id TEXT NOT NULL,
+        default_amount REAL NOT NULL,
+        search_text TEXT NOT NULL,
+        archived INTEGER NOT NULL DEFAULT 0,
+        updated_at TEXT NOT NULL
+      )`,
+      args: [],
+    });
+    await client.execute({
+      sql: `INSERT INTO curated_foods (
+        id, name, aliases_json, kcal_100g, protein_100g, fat_100g, carbs_100g,
+        servings_json, default_serving_id, default_amount, search_text, archived, updated_at
+      ) VALUES (
+        'legacy-1', 'Stary produkt', '[]', 100, 5, 2, 15,
+        '[{"id":"g","label":"g","grams":1}]', 'g', 100, 'stary produkt', 0, '2026-12-27T10:00:00.000Z'
+      )`,
+      args: [],
+    });
+
+    await ensureCuratedFoodsSchema(client);
+    await ensureCuratedFoodsSchema(client);
+
+    await upsertCuratedFood(client, {
+      id: "migrated-gi",
+      name: "Nowy produkt",
+      per100g: { kcal: 150, protein: 4, fat: 2, carbs: 28 },
+      glycemicIndex: 42,
+    });
+
+    const records = await listCuratedFoods(client);
+    const byId = new Map(records.map((r) => [r.item.id, r.item]));
+    expect(byId.get("legacy-1")?.glycemicIndex).toBeUndefined();
+    expect(byId.get("migrated-gi")?.glycemicIndex).toBe(42);
+  });
 });

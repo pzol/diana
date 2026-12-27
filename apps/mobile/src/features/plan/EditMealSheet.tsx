@@ -111,6 +111,7 @@ type EditMealSheetProps = {
   customFoods: readonly FoodItem[];
   onlineFoodDbEnabled: boolean;
   usOnlineFoodDbEnabled?: boolean;
+  showGlycemicIndex?: boolean;
   onClose: () => void;
   onSave: (meal: SavedMeal) => void;
   onDelete?: (mealId: string) => void;
@@ -129,6 +130,7 @@ function EditMealSheetContent({
   customFoods,
   onlineFoodDbEnabled,
   usOnlineFoodDbEnabled = false,
+  showGlycemicIndex = false,
   onClose,
   onSave,
   onDelete,
@@ -309,6 +311,7 @@ function EditMealSheetContent({
         customFoods={customFoods}
         onlineFoodDbEnabled={onlineFoodDbEnabled}
         usOnlineFoodDbEnabled={usOnlineFoodDbEnabled}
+        showGlycemicIndex={showGlycemicIndex}
         onClose={() => setScannerOpen(false)}
         onFoodFound={(food, servingId, amount) => addFood(food, servingId, amount)}
       />

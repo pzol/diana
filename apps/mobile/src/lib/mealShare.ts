@@ -34,6 +34,7 @@ export function bundleToSharedMealPayload(bundle: FrequentMealBundle): SharedMea
       fat: item.fat,
       carbs: item.carbs,
       ...pickExtendedNutrients(item),
+      ...(item.glycemicIndex !== undefined ? { glycemicIndex: item.glycemicIndex } : {}),
     })),
   });
 }

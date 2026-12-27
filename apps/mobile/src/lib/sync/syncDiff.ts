@@ -16,6 +16,7 @@ type SyncPreferencesPayload = {
   onlineFoodDbEnabled: boolean;
   usOnlineFoodDbEnabled: boolean;
   nutriScoreSystem: FoodLogState["nutriScoreSystem"];
+  showGlycemicIndex: boolean;
   hiddenMealSignatures: string[];
   dayFlags: Record<DateKey, DayLogFlag>;
   weeklyCheckIn?: WeeklyCheckInPreferences;
@@ -54,6 +55,7 @@ function extractPreferences(state: FoodLogState): SyncPreferencesPayload {
     onlineFoodDbEnabled: state.onlineFoodDbEnabled,
     usOnlineFoodDbEnabled: state.usOnlineFoodDbEnabled,
     nutriScoreSystem: state.nutriScoreSystem,
+    showGlycemicIndex: state.showGlycemicIndex,
     hiddenMealSignatures: [...state.hiddenMealSignatures],
     dayFlags: { ...state.dayFlags },
     ...(state.weeklyCheckIn ? { weeklyCheckIn: state.weeklyCheckIn } : {}),

@@ -5,6 +5,7 @@ import {
   allocateMacrosFromPercents,
   computeGoalPlan,
   DEFAULT_NUTRI_SCORE_SYSTEM,
+  DEFAULT_SHOW_GLYCEMIC_INDEX,
   parseMacroFactorCsv,
   POLISH_FOOD_STAPLES,
   shiftDateKey,
@@ -61,6 +62,7 @@ import {
   saveMeal,
   setDayFlag,
   setNutriScoreSystem,
+  setShowGlycemicIndex,
   stagedItemsToSavedMealItems,
   syncWeightToGoalPlan,
   unhideFrequentMeal,
@@ -1699,5 +1701,114 @@ describe("foodLogEngine", () => {
     const afterLate = getInferredMealCopySuggestions(withLateToday, today, today);
     assert.equal(afterLate.has(23), false);
     assert.equal(afterLate.has(0), true);
+  });
+
+  test("setShowGlycemicIndex defaults to true, toggles cleanly, and ignores no-ops", () => {
+    const initial = createInitialFoodLogState();
+    assert.equal(initial.showGlycemicIndex, DEFAULT_SHOW_GLYCEMIC_INDEX);
+    assert.equal(initial.showGlycemicIndex, true);
+
+    const same = setShowGlycemicIndex(initial, true);
+    assert.equal(same, initial);
+
+    const disabled = setShowGlycemicIndex(initial, false);
+    assert.equal(disabled.showGlycemicIndex, false);
+
+    const reenabled = setShowGlycemicIndex(disabled, true);
+    assert.equal(reenabled.showGlycemicIndex, true);
+
+    const invalid = setShowGlycemicIndex(reenabled, "yes" as unknown as boolean);
+    assert.equal(invalid, reenabled);
+  });
+
+  test("preserves intrinsic glycemicIndex across log, edit, copy, move, saved meals, plan, and shared meal import", () => {
+    const oats: FoodItem = {
+      id: "test-gi-oats",
+      name: "Płatki owsiane",
+      source: "custom",
+      glycemicIndex: 55,
+      per100g: { kcal: 370, protein: 13, fat: 7, carbs: 60, fiber: 10 },
+      servings: [
+        { id: "g", label: "g", grams: 1 },
+        { id: "porcja", label: "porcja", grams: 50 },
+      ],
+      defaultServingId: "porcja",
+      defaultAmount: 1,
+    };
+
+    // 1. logFoodItem copies intrinsic GI without scaling by portion
+    let state = createInitialFoodLogState();
+    const logged = logFoodItem(state, { food: oats, date: "2026-12-20", hour: 8, servingId: "porcja", amount: 1 });
+    state = logged.state;
+    assert.equal(logged.entry.glycemicIndex, 55);
+
+    // 2. updateEntry portion change preserves GI (does NOT scale it)
+    state = updateEntry(state, logged.entry.id, { amount: 2 });
+    assert.equal(state.entries[0]?.glycemicIndex, 55);
+    assert.equal(state.entries[0]?.totalGrams, 100);
+
+    // 3. updateEntry with food also preserves GI and allows explicit override or null clear
+    state = updateEntry(state, logged.entry.id, { food: oats, amount: 1.5, glycemicIndex: 48 });
+    assert.equal(state.entries[0]?.glycemicIndex, 48);
+
+    // 4. copyEntries & moveEntries preserve GI
+    const copied = copyEntriesWithIds(state, [logged.entry.id], "2026-12-21", 9, {
+      todayKey: "2026-12-20",
+      currentHour: 10,
+    });
+    const copiedEntry = copied.state.entries.find((e) => e.id === copied.createdIds[0]);
+    assert.equal(copiedEntry?.glycemicIndex, 48);
+
+    const moved = moveEntries(copied.state, [copied.createdIds[0]!], "2026-12-21", 10);
+    assert.equal(moved.entries.find((e) => e.id === copied.createdIds[0])?.glycemicIndex, 48);
+
+    // 5. Clearing GI with null removes the property
+    const cleared = updateEntry(state, logged.entry.id, { glycemicIndex: null });
+    assert.equal(cleared.entries[0]?.glycemicIndex, undefined);
+    assert.equal("glycemicIndex" in (cleared.entries[0] ?? {}), false);
+
+    // 6. stagedItemsToSavedMealItems, buildMealBundleFromEntries, saveMeal, and planMealBundle preserve GI
+    const savedItems = stagedItemsToSavedMealItems([
+      { kind: "food", key: "k1", food: oats, servingId: "porcja", amount: 1 },
+    ]);
+    assert.equal(savedItems[0]?.glycemicIndex, 55);
+
+    const bundle = buildMealBundleFromEntries(state.entries, "2026-12-20", 8);
+    assert.equal(bundle.items[0]?.glycemicIndex, 48);
+
+    const planned = planMealBundle(state, { date: "2026-12-22", bundle });
+    assert.equal(planned.entries[0]?.glycemicIndex, 48);
+
+    // 7. importSharedMeal preserves GI on both entries and savedMeal items
+    const imported = importSharedMeal(createInitialFoodLogState(), {
+      meal: {
+        title: "Owsianka",
+        typicalHour: 8,
+        items: [
+          {
+            foodId: oats.id,
+            name: oats.name,
+            source: "custom",
+            servingId: "porcja",
+            servingLabel: "porcja",
+            servingGrams: 50,
+            amount: 1,
+            totalGrams: 50,
+            kcal: 185,
+            protein: 6.5,
+            fat: 3.5,
+            carbs: 30,
+            fiber: 5,
+            glycemicIndex: 55,
+          },
+        ],
+      },
+      mode: "eaten",
+      date: "2026-12-23",
+      hour: 8,
+      alsoSave: true,
+    });
+    assert.equal(imported.entries[0]?.glycemicIndex, 55);
+    assert.equal(imported.savedMeal?.items[0]?.glycemicIndex, 55);
   });
 });
