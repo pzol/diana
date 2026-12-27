@@ -109,11 +109,33 @@ export const SavedMealSchema = z.object({
 });
 export type SavedMeal = z.infer<typeof SavedMealSchema>;
 
+export const DayBudgetModeSchema = z.enum(["even", "higher-weekends", "custom"]);
+export type DayBudgetMode = z.infer<typeof DayBudgetModeSchema>;
+
+/** 7 whole-calorie offsets relative to base daily calories for [Mon, Tue, Wed, Thu, Fri, Sat, Sun]. */
+export const WeekdayOffsetsKcalSchema = z.tuple([
+  z.number().int().min(-3000).max(3000),
+  z.number().int().min(-3000).max(3000),
+  z.number().int().min(-3000).max(3000),
+  z.number().int().min(-3000).max(3000),
+  z.number().int().min(-3000).max(3000),
+  z.number().int().min(-3000).max(3000),
+  z.number().int().min(-3000).max(3000),
+]);
+export type WeekdayOffsetsKcal = z.infer<typeof WeekdayOffsetsKcalSchema>;
+
+export const DayBudgetScheduleSchema = z.object({
+  mode: DayBudgetModeSchema,
+  dayOffsetsKcal: WeekdayOffsetsKcalSchema.optional(),
+});
+export type DayBudgetSchedule = z.infer<typeof DayBudgetScheduleSchema>;
+
 export const DailyTargetsSchema = z.object({
   kcal: z.number().int().min(500).max(10000),
   protein: z.number().int().min(0).max(600),
   fat: z.number().int().min(0).max(400),
   carbs: z.number().int().min(0).max(1200),
+  dayBudgetSchedule: DayBudgetScheduleSchema.optional(),
 });
 export type DailyTargets = z.infer<typeof DailyTargetsSchema>;
 

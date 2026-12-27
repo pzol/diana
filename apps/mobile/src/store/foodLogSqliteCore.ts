@@ -207,7 +207,8 @@ function hasMetaChanged(prev: FoodLogState | null, next: FoodLogState): boolean 
     prev.leanBodyMassEntries !== next.leanBodyMassEntries ||
     prev.healthConnectEnabled !== next.healthConnectEnabled ||
     prev.healthConnectLastSyncedAt !== next.healthConnectLastSyncedAt ||
-    prev.liveActivityEnabled !== next.liveActivityEnabled
+    prev.liveActivityEnabled !== next.liveActivityEnabled ||
+    prev.lastDismissedReviewWeekKey !== next.lastDismissedReviewWeekKey
   );
 }
 

@@ -5,6 +5,7 @@ import { POLISH_FOOD_STAPLES, type FoodEntry } from "@diana/contracts";
 import {
   createInitialFoodLogState,
   deleteEntries,
+  dismissWeeklyReview,
   logFoodItem,
   updateEntry,
   updateTargets,
@@ -528,6 +529,25 @@ describe("foodLogSqliteCore", () => {
     };
     const store2 = createSqliteFoodLogPersistence(adapter, failingLegacy);
     await assert.rejects(() => store2.wipeState(), /AsyncStorage remove error/);
+    db.close();
+  });
+
+  it("persists and reloads lastDismissedReviewWeekKey via metadata round-trip", async () => {
+    const db = new DatabaseSync(":memory:");
+    const { adapter } = createNodeSqliteAdapter(db);
+    const legacy = makeLegacyBridge(null).bridge;
+    const store1 = createSqliteFoodLogPersistence(adapter, legacy);
+
+    const initialLoad = await store1.loadState();
+    assert.equal(initialLoad.status, "empty");
+
+    const dismissed = dismissWeeklyReview(createInitialFoodLogState(), "2026-12-14");
+    await store1.persistState(dismissed);
+
+    const store2 = createSqliteFoodLogPersistence(adapter, legacy);
+    const reloaded = await store2.loadState();
+    assert.equal(reloaded.status, "ok");
+    assert.equal(reloaded.state.lastDismissedReviewWeekKey, "2026-12-14");
     db.close();
   });
 });

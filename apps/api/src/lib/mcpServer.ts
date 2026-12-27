@@ -8,6 +8,7 @@ import {
   DailyTargetsSchema,
   DEFAULT_DAILY_TARGETS,
   FoodEntrySchema,
+  getTargetsForDate,
   GoalPlanSchema,
   LeanBodyMassEntrySchema,
   POLISH_FOOD_STAPLES,
@@ -511,13 +512,14 @@ async function executeTool(
       const plannedEntries = dayEntries.filter((e) => e.status === "planned");
       const eaten = sumMacros(eatenEntries);
       const planned = sumMacros(plannedEntries);
+      const dayTargets = getTargetsForDate(date, data.targets);
       return {
         ownerId,
         date,
-        targets: data.targets,
+        targets: dayTargets,
         eaten,
         planned,
-        remainingKcal: Math.round(data.targets.kcal - eaten.kcal - planned.kcal),
+        remainingKcal: Math.round(dayTargets.kcal - eaten.kcal - planned.kcal),
         entryCount: dayEntries.length,
         entries: dayEntries.map((e) => ({
           id: e.id,

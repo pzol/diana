@@ -240,6 +240,20 @@ describe("Weight & Calorie Goal Planner", () => {
     assert.equal(day49MacroEdit.weeklyRateKg, day0.weeklyRateKg);
   });
 
+  it("preserves optional dayBudgetSchedule on plannedTargets", () => {
+    const plan = computeGoalPlan({
+      currentWeightKg: 82,
+      targetWeightKg: 76,
+      targetDate: "2027-03-20",
+      todayKey: "2026-12-20",
+      priority: "high-protein",
+      activityLevel: "moderate",
+      dayBudgetSchedule: { mode: "higher-weekends" },
+    });
+    assert.deepEqual(plan.plannedTargets.dayBudgetSchedule, { mode: "higher-weekends" });
+    assert.equal(GoalPlanSchema.safeParse(plan).success, true);
+  });
+
   it("property: always produces a valid schema-compliant plan with bounded kcal and macros", () => {
     fc.assert(
       fc.property(

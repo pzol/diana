@@ -2,6 +2,7 @@ import {
   ceilMacro,
   computeDailySeriesWithEma,
   computeDynamicTdee,
+  getTargetsForDate,
   roundKcal,
   sumMacros,
   type DailyTargets,
@@ -75,24 +76,25 @@ export function computeWidgetSnapshot(input: {
   updatedAt?: string;
 }): WidgetSnapshot {
   const { entries, targets, dateKey, weightEntries = [], goalPlan, dayFlags } = input;
+  const dayTargets = getTargetsForDate(dateKey, targets);
   const eatenToday = entries.filter((entry) => entry.date === dateKey && entry.status !== "planned");
   const totals = sumMacros(eatenToday);
 
   const kcal = safeNonNegKcal(totals.kcal);
-  const kcalTarget = safeNonNegKcal(targets.kcal);
+  const kcalTarget = safeNonNegKcal(dayTargets.kcal);
   const kcalProgress = kcalTarget > 0 ? clampUnit(totals.kcal / kcalTarget) : 0;
 
   const protein = ceilMacro(totals.protein);
-  const proteinTarget = ceilMacro(targets.protein);
-  const proteinPct = computePct(totals.protein, targets.protein);
+  const proteinTarget = ceilMacro(dayTargets.protein);
+  const proteinPct = computePct(totals.protein, dayTargets.protein);
 
   const fat = ceilMacro(totals.fat);
-  const fatTarget = ceilMacro(targets.fat);
-  const fatPct = computePct(totals.fat, targets.fat);
+  const fatTarget = ceilMacro(dayTargets.fat);
+  const fatPct = computePct(totals.fat, dayTargets.fat);
 
   const carbs = ceilMacro(totals.carbs);
-  const carbsTarget = ceilMacro(targets.carbs);
-  const carbsPct = computePct(totals.carbs, targets.carbs);
+  const carbsTarget = ceilMacro(dayTargets.carbs);
+  const carbsPct = computePct(totals.carbs, dayTargets.carbs);
 
   const series7 = computeDailySeriesWithEma(entries, dateKey, 7, 7, dayFlags);
   const kcalAvg7d = series7.loggedDays > 0 ? safeNonNegKcal(series7.avgKcal) : null;

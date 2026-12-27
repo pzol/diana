@@ -1,13 +1,17 @@
 import {
-  MACRO_COMPLIANCE_BOUNDS,
+  computeMacroGramAdherence,
+  computePfcOverallGramCompliancePct,
   evaluateMacroComplianceStatus,
+  getTargetsForDate,
+  MACRO_COMPLIANCE_BOUNDS,
   shiftDateKey,
   type ComplianceStatus,
   type DailyTargets,
   type DailyTrendPoint,
   type DateKey,
-  type MacroMetricCompliance,
 } from "@diana/contracts";
+
+export { computeMacroGramAdherence, computePfcOverallGramCompliancePct };
 
 export type MacroKind = "protein" | "fat" | "carbs";
 export type MacroWindow = 7 | 30 | 90;
@@ -150,7 +154,6 @@ export function complianceTone(pct: number, denom: number): ComplianceTone {
   return "danger";
 }
 
-const MACRO_KINDS: readonly MacroKind[] = ["protein", "fat", "carbs"];
 const GRAM_WARNING_TOLERANCE_PCT = 15;
 
 /**
@@ -172,38 +175,6 @@ export function macroGramComplianceTone(
   }
   const distance = pctOfTarget < minPct ? minPct - pctOfTarget : pctOfTarget - maxPct;
   return distance <= GRAM_WARNING_TOLERANCE_PCT ? "warning" : "danger";
-}
-
-/**
- * Per-macro gram adherence score in `[0, 1]`.
- * Protein is floor-only (exceeding target is 100% adherent); fat and carbs are symmetric around 100%.
- */
-export function computeMacroGramAdherence(kind: MacroKind, pctOfTarget: number): number {
-  const ratio = Math.max(0, pctOfTarget) / 100;
-  if (kind === "protein") return Math.min(1, ratio);
-  return Math.max(0, 1 - Math.abs(ratio - 1));
-}
-
-/**
- * Overall P / F / C cumulative gram compliance percentage across active macro targets (`target > 0`).
- * Returns `null` when there are no logged days or no active targets.
- */
-export function computePfcOverallGramCompliancePct(
-  metrics: Readonly<Record<MacroKind, Pick<MacroMetricCompliance, "avgPctOfTarget" | "target">>>,
-  loggedDays: number,
-): number | null {
-  if (loggedDays <= 0) return null;
-  let sumAdherence = 0;
-  let activeCount = 0;
-  for (const kind of MACRO_KINDS) {
-    const metric = metrics[kind];
-    if (metric.target > 0) {
-      sumAdherence += computeMacroGramAdherence(kind, metric.avgPctOfTarget);
-      activeCount += 1;
-    }
-  }
-  if (activeCount === 0) return null;
-  return Math.round((sumAdherence / activeCount) * 100);
 }
 
 /**
@@ -274,16 +245,23 @@ export function buildWeeklyMacroBuckets(
     let sumP = 0;
     let sumF = 0;
     let sumC = 0;
+    let sumTargetP = 0;
+    let sumTargetF = 0;
+    let sumTargetC = 0;
 
     for (let i = cursor; i < end; i += 1) {
       const pt = points[i]!;
       if (loggedMask[i]) {
+        const dayTargets = getTargetsForDate(pt.dateKey, targets);
         loggedDays += 1;
         lastLoggedDateKey = pt.dateKey;
         sumK += pt.kcal;
         sumP += pt.protein;
         sumF += pt.fat;
         sumC += pt.carbs;
+        sumTargetP += dayTargets.protein;
+        sumTargetF += dayTargets.fat;
+        sumTargetC += dayTargets.carbs;
       }
     }
 
@@ -291,6 +269,9 @@ export function buildWeeklyMacroBuckets(
     const rawAvgProtein = loggedDays > 0 ? sumP / loggedDays : 0;
     const rawAvgFat = loggedDays > 0 ? sumF / loggedDays : 0;
     const rawAvgCarbs = loggedDays > 0 ? sumC / loggedDays : 0;
+    const avgTargetP = loggedDays > 0 ? sumTargetP / loggedDays : targets.protein;
+    const avgTargetF = loggedDays > 0 ? sumTargetF / loggedDays : targets.fat;
+    const avgTargetC = loggedDays > 0 ? sumTargetC / loggedDays : targets.carbs;
     const hasData = loggedDays > 0;
 
     buckets.push({
@@ -304,9 +285,9 @@ export function buildWeeklyMacroBuckets(
       avgFat: Math.round(rawAvgFat),
       avgCarbs: Math.round(rawAvgCarbs),
       status: {
-        protein: evaluateMacroStatus("protein", rawAvgProtein, targets.protein, hasData),
-        fat: evaluateMacroStatus("fat", rawAvgFat, targets.fat, hasData),
-        carbs: evaluateMacroStatus("carbs", rawAvgCarbs, targets.carbs, hasData),
+        protein: evaluateMacroStatus("protein", rawAvgProtein, avgTargetP, hasData),
+        fat: evaluateMacroStatus("fat", rawAvgFat, avgTargetF, hasData),
+        carbs: evaluateMacroStatus("carbs", rawAvgCarbs, avgTargetC, hasData),
       },
     });
 

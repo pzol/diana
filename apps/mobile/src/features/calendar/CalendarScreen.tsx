@@ -7,6 +7,7 @@ import {
   formatHour,
   formatKcal,
   getMonthGrid,
+  getTargetsForDate,
   parseDateKey,
   sumMacros,
   type CalorieAdherence,
@@ -171,6 +172,7 @@ export function CalendarScreen() {
   const grid = useMemo(() => getMonthGrid(viewYear, viewMonth), [viewYear, viewMonth]);
   const summary = useMemo(() => monthSummary(state, viewYear, viewMonth), [state, viewYear, viewMonth]);
   const pickedMacros = useMemo(() => dayMacros(state, pickedDate), [state, pickedDate]);
+  const pickedDayTargets = useMemo(() => getTargetsForDate(pickedDate, state.targets), [pickedDate, state.targets]);
   const pickedEatenByHour = useMemo(
     () =>
       Array.from(entriesByHour(state, pickedDate).entries())
@@ -269,7 +271,8 @@ export function CalendarScreen() {
             <View key={rowIdx} style={st.weekRow}>
               {week.map((cell) => {
                 const kcal = caloriesByDate[cell.dateKey] ?? 0;
-                const adherence = calorieAdherence(kcal, state.targets.kcal);
+                const dayTargetKcal = getTargetsForDate(cell.dateKey, state.targets).kcal;
+                const adherence = calorieAdherence(kcal, dayTargetKcal);
                 const isSelected = cell.dateKey === pickedDate;
                 const isToday = cell.dateKey === todayKey;
 
@@ -327,7 +330,7 @@ export function CalendarScreen() {
                 })}
               </Heading>
               <Text variant="small" color="textMuted" tabular>
-                {formatKcal(pickedMacros.kcal)} / {formatKcal(state.targets.kcal)} kcal
+                {formatKcal(pickedMacros.kcal)} / {formatKcal(pickedDayTargets.kcal)} kcal
               </Text>
             </View>
             <Badge

@@ -95,4 +95,25 @@ describe("findMacroGapSuggestions", () => {
     assert.equal(res.remaining.kcal, 0);
     assert.equal(res.remaining.protein, 20);
   });
+
+  test("resolves per-date shifted targets when dayBudgetSchedule is active", () => {
+    let state = updateTargets(createInitialFoodLogState(), {
+      kcal: 2100,
+      protein: 160,
+      fat: 70,
+      carbs: 208,
+      dayBudgetSchedule: { mode: "higher-weekends" },
+    });
+    // 2026-12-14 is Monday (1911 kcal), 2026-12-19 is Saturday (2352 kcal)
+    state = logQuickAdd(state, { date: "2026-12-14", hour: 12, kcal: 1000, protein: 80, fat: 30, carbs: 100 }).state;
+    state = logQuickAdd(state, { date: "2026-12-19", hour: 12, kcal: 1000, protein: 80, fat: 30, carbs: 100 }).state;
+
+    const mon = findMacroGapSuggestions({ state, date: "2026-12-14" });
+    const sat = findMacroGapSuggestions({ state, date: "2026-12-19" });
+
+    assert.equal(mon.remaining.kcal, 911);
+    assert.equal(mon.remaining.protein, 80);
+    assert.equal(sat.remaining.kcal, 1352);
+    assert.equal(sat.remaining.protein, 80);
+  });
 });

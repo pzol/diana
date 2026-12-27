@@ -3,10 +3,12 @@ import { ScrollView, View } from "react-native";
 import {
   calorieAdherence,
   formatKcal,
+  getTargetsForDate,
   parseDateKey,
   shiftDateKey,
   toDateKey,
   type CalorieAdherence,
+  type DailyTargets,
   type DateKey,
 } from "@diana/contracts";
 import { Tappable, Text, themedStyles, useColors, radius, space } from "@/ui";
@@ -78,14 +80,14 @@ export function DayScrollbar({
   todayDate,
   caloriesByDate,
   plannedCaloriesByDate,
-  targetKcal,
+  targets,
   onSelectDate,
 }: {
   selectedDate: DateKey;
   todayDate?: DateKey;
   caloriesByDate: Readonly<Record<DateKey, number>>;
   plannedCaloriesByDate?: Readonly<Record<DateKey, number>>;
-  targetKcal: number;
+  targets: DailyTargets;
   onSelectDate: (date: DateKey) => void;
 }) {
   const st = useSt();
@@ -132,12 +134,13 @@ export function DayScrollbar({
           const dayNum = d.getDate();
           const kcal = caloriesByDate[dateKey] ?? 0;
           const plannedKcal = plannedCaloriesByDate?.[dateKey] ?? 0;
+          const dayTargetKcal = getTargetsForDate(dateKey, targets).kcal;
           const isPlannedOnly = kcal === 0 && plannedKcal > 0;
-          const plannedRemaining = targetKcal - plannedKcal;
-          const isPlannedHardOver = isPlannedOnly && targetKcal > 0 && plannedKcal > targetKcal * 1.05;
+          const plannedRemaining = dayTargetKcal - plannedKcal;
+          const isPlannedHardOver = isPlannedOnly && dayTargetKcal > 0 && plannedKcal > dayTargetKcal * 1.05;
           const isSelected = dateKey === selectedDate;
           const isToday = dateKey === todayKey;
-          const adherence = calorieAdherence(kcal, targetKcal);
+          const adherence = calorieAdherence(kcal, dayTargetKcal);
           const valueText =
             kcal > 0
               ? formatKcal(kcal)

@@ -6,6 +6,7 @@ import {
   computeMacroCompliance,
   formatGrams,
   formatKcal,
+  getTargetsForDate,
   parseDateKey,
   type ComplianceStatus,
   type DailyTargets,
@@ -489,7 +490,7 @@ export function WeeklyMacrosChart({
         kind: "protein",
         label: "Protein",
         color: c.protein,
-        target: targets.protein,
+        target: compliance.protein.target,
         values: pVals,
         emaValues: windowDays === 30 ? computeMacroEmaSeries(pVals, slotLoggedMask, 7) : [],
         metric: compliance.protein,
@@ -498,7 +499,7 @@ export function WeeklyMacrosChart({
         kind: "fat",
         label: "Fat",
         color: c.fat,
-        target: targets.fat,
+        target: compliance.fat.target,
         values: fVals,
         emaValues: windowDays === 30 ? computeMacroEmaSeries(fVals, slotLoggedMask, 7) : [],
         metric: compliance.fat,
@@ -507,13 +508,13 @@ export function WeeklyMacrosChart({
         kind: "carbs",
         label: "Carbs",
         color: c.carbs,
-        target: targets.carbs,
+        target: compliance.carbs.target,
         values: cVals,
         emaValues: windowDays === 30 ? computeMacroEmaSeries(cVals, slotLoggedMask, 7) : [],
         metric: compliance.carbs,
       },
     ];
-  }, [c.protein, c.fat, c.carbs, targets.protein, targets.fat, targets.carbs, slots, windowDays, compliance]);
+  }, [c.protein, c.fat, c.carbs, slots, windowDays, compliance]);
 
   const handleSelectSlot = (idx: number) => {
     setSelection({ anchor: endDateKey, window: windowDays, idx });
@@ -688,7 +689,11 @@ export function WeeklyMacrosChart({
             <View style={st.kcalPill}>
               <Text variant="smallStrong" color="primaryText" tabular>
                 {windowDays === 90 ? "Avg " : ""}
-                {formatKcal(selectedSlot.kcal)} kcal
+                {formatKcal(selectedSlot.kcal)}
+                {windowDays !== 90 && targets.dayBudgetSchedule && targets.dayBudgetSchedule.mode !== "even"
+                  ? ` / ${formatKcal(getTargetsForDate(selectedSlot.dateKey, targets).kcal)}`
+                  : ""}{" "}
+                kcal
               </Text>
             </View>
           </View>

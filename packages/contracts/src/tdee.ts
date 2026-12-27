@@ -57,7 +57,7 @@ export type DynamicTdeeEstimate =
       reason: "need-weights" | "need-recent-weight-span" | "need-food-days";
     };
 
-type TrendPoint = {
+export type WeightTrendSeriesPoint = {
   date: DateKey;
   scaleKg: number;
   trendKg: number;
@@ -104,7 +104,11 @@ function recordedAtEpoch(iso: string): number {
  * Filters out invalid calendar dates and future weigh-ins (`> todayKey`), and collapses
  * same-day readings by epoch timestamp (`Date.parse`).
  */
-function buildWeightTrendSeries(weightEntries: readonly WeightEntry[], todayKey: DateKey, emaSpan = 7): TrendPoint[] {
+export function buildWeightTrendSeries(
+  weightEntries: readonly WeightEntry[],
+  todayKey: DateKey,
+  emaSpan = 7,
+): WeightTrendSeriesPoint[] {
   const byDate = new Map<DateKey, WeightEntry>();
   for (const entry of weightEntries) {
     if (!isValidCalendarDateKey(entry.date)) continue;
@@ -121,7 +125,7 @@ function buildWeightTrendSeries(weightEntries: readonly WeightEntry[], todayKey:
 
   const dailyAlpha = 2 / (Math.max(2, Math.floor(emaSpan)) + 1);
   let ema = sorted[0]!.weightKg;
-  const points: TrendPoint[] = [];
+  const points: WeightTrendSeriesPoint[] = [];
 
   for (let i = 0; i < sorted.length; i += 1) {
     const cur = sorted[i]!;
@@ -159,7 +163,7 @@ function buildDailyEatenKcal(entries: readonly FoodEntry[]): Map<DateKey, number
  * Unbiased from day 1 (avoids EMA warmup lag on early cut/bulk data) and minimum-variance under
  * daily scale noise.
  */
-function computeWindowSlopeKgPerDay(windowPoints: readonly TrendPoint[], startDate: DateKey): number {
+function computeWindowSlopeKgPerDay(windowPoints: readonly WeightTrendSeriesPoint[], startDate: DateKey): number {
   const n = windowPoints.length;
   if (n < 2) return 0;
   let sumX = 0;
@@ -209,7 +213,7 @@ function computeGoalDesiredPace(
  */
 function computeDynamicTdeeFromPrepared(input: {
   dailyKcal: ReadonlyMap<DateKey, number>;
-  trendSeries: readonly TrendPoint[];
+  trendSeries: readonly WeightTrendSeriesPoint[];
   todayKey: DateKey;
   goalPlan?: GoalPlan;
   dayFlags?: Readonly<Record<string, DayLogFlag>>;
@@ -252,7 +256,7 @@ function computeDynamicTdeeFromPrepared(input: {
 
   // Pick the start weight trend point closest to 14 days before endPt within [7, 30] days.
   // On equidistant ties (e.g., 13d vs 15d), prefer the longer span (>= 14d) for higher confidence.
-  let bestStart: TrendPoint | undefined;
+  let bestStart: WeightTrendSeriesPoint | undefined;
   let bestDistance = Number.POSITIVE_INFINITY;
   for (let i = 0; i < trendSeries.length - 1; i += 1) {
     const candidate = trendSeries[i]!;

@@ -56,6 +56,7 @@ import {
   createInitialFoodLogState,
   deleteEntries as engineDeleteEntries,
   deleteSavedMeal as engineDeleteSavedMeal,
+  dismissWeeklyReview as engineDismissWeeklyReview,
   hideFrequentMeal as engineHideFrequentMeal,
   importMacroFactorRows as engineImportMacroFactorRows,
   importSharedMeal as engineImportSharedMeal,
@@ -128,6 +129,7 @@ function parsePersistedStateDefensively(rawJson: unknown): FoodLogState | null {
   const startH = HourSchema.safeParse(obj.timelineStartHour);
   const endH = HourSchema.safeParse(obj.timelineEndHour);
   const lastSynced = z.string().min(1).safeParse(obj.healthConnectLastSyncedAt);
+  const lastDismissedReview = DateKeySchema.safeParse(obj.lastDismissedReviewWeekKey);
 
   return {
     ...base,
@@ -152,6 +154,7 @@ function parsePersistedStateDefensively(rawJson: unknown): FoodLogState | null {
     ...(lastSynced.success ? { healthConnectLastSyncedAt: lastSynced.data } : {}),
     liveActivityEnabled:
       typeof obj.liveActivityEnabled === "boolean" ? obj.liveActivityEnabled : base.liveActivityEnabled,
+    ...(lastDismissedReview.success ? { lastDismissedReviewWeekKey: lastDismissedReview.data } : {}),
   };
 }
 
@@ -475,6 +478,9 @@ export const foodLogActions = {
   },
   setDayFlag(date: DateKey, flag: DayLogFlag | null) {
     commit((prev) => engineSetDayFlag(prev, date, flag));
+  },
+  dismissWeeklyReview(weekKey: DateKey) {
+    commit((prev) => engineDismissWeeklyReview(prev, weekKey));
   },
   importCsvRows(rows: readonly ParsedMacroFactorRow[], mode: CsvImportClearMode): Omit<CsvImportResult, "state"> {
     let summary: Omit<CsvImportResult, "state"> = { importedCount: 0, importedDays: 0, clearedDays: 0 };

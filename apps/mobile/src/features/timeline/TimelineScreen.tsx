@@ -7,6 +7,7 @@ import {
   formatGrams,
   formatHour,
   formatKcal,
+  getTargetsForDate,
   parseDateKey,
   shiftDateKey,
   sumMacros,
@@ -324,6 +325,10 @@ export function TimelineScreen() {
   const st = useSt();
   const { state, selectedDate, todayDate: todayKey } = useFoodLog();
   const { entries, savedMeals, hiddenMealSignatures } = state;
+  const selectedDayTargets = useMemo(
+    () => getTargetsForDate(selectedDate, state.targets),
+    [selectedDate, state.targets],
+  );
   const currentHour = clampHour(new Date().getHours());
 
   const [editingEntry, setEditingEntry] = useState<FoodEntry | null>(null);
@@ -558,7 +563,7 @@ export function TimelineScreen() {
         todayDate={todayKey}
         caloriesByDate={caloriesByDate}
         plannedCaloriesByDate={plannedCaloriesByDate}
-        targetKcal={state.targets.kcal}
+        targets={state.targets}
         onSelectDate={switchToDate}
       />
 
@@ -575,7 +580,7 @@ export function TimelineScreen() {
               summaryHeightRef.current = e.nativeEvent.layout.height;
             }}
           >
-            <MacroSummaryCard totals={totals} planned={plannedTotals} targets={state.targets} />
+            <MacroSummaryCard totals={totals} planned={plannedTotals} targets={selectedDayTargets} />
           </View>
           {!hasEntriesToday && activeDayFlag !== "fasting" && repeatDayOptions.length > 0 ? (
             <RepeatDayCard options={repeatDayOptions} onRepeat={handleRepeatDay} />
@@ -884,7 +889,7 @@ export function TimelineScreen() {
             <MacroSummaryCard
               totals={totals}
               planned={plannedTotals}
-              targets={state.targets}
+              targets={selectedDayTargets}
               compact
               onPress={() => timelineScrollRef.current?.scrollTo({ y: 0, animated: true })}
             />
