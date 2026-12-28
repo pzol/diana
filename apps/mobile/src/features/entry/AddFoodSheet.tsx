@@ -1277,20 +1277,6 @@ function AddFoodSheetContent({ date, initialHour, initialOpenScanner }: AddFoodS
             </Text>
           </Card>
 
-          {foodHealth !== null ? (
-            <HealthInsightsSection
-              summary={foodHealth}
-              {...(plate.length === 0
-                ? {
-                    onOpenSettings: () => {
-                      closeAddFoodModal();
-                      router.push("/settings/health-profiles");
-                    },
-                  }
-                : {})}
-            />
-          ) : null}
-
           <View style={{ gap: space.xs }}>
             <Text variant="smallStrong" color="textMuted">
               SERVING UNIT
@@ -1349,6 +1335,20 @@ function AddFoodSheetContent({ date, initialHour, initialOpenScanner }: AddFoodS
               })}
             </View>
           </View>
+
+          {foodHealth !== null ? (
+            <HealthInsightsSection
+              summary={foodHealth}
+              {...(plate.length === 0
+                ? {
+                    onOpenSettings: () => {
+                      closeAddFoodModal();
+                      router.push("/settings/health-profiles");
+                    },
+                  }
+                : {})}
+            />
+          ) : null}
         </ScrollView>
       </Sheet>
     );

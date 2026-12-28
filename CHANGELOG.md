@@ -2,6 +2,7 @@
 
 ## Build 61 — unpushed
 
+- Moved the **Health & Allergies** section to the bottom of the **Meal Insights** sheet and the **Add Food** portion card so nutrition scores, glycemic breakdown, and serving/quantity controls stay at the top.
 - Updated the Diana app icon and web favicon to the new **Macro Ring D** design (a dimensional white stem paired with a three-segment emerald, amber, and coral macro arc on deep charcoal-slate).
 - Added six selectable **Color themes** (**Emerald** default, **Indigo & Blaze**, **Koiai & Ake**, **Wreath & Wood**, **Fir & Bonfire**, and **Obsidian & Koi**) under **More & Settings → Appearance**, each with dedicated WCAG-verified Light and Dark palettes, live instant switching, and local persistence alongside System / Light / Dark mode.
 - Added a post-snap photo preview and context step to **AI Food Photo** so snapping a photo (**Snap Photo**) or picking from **Gallery** shows the full uncropped photo and an **Optional context note** input before you tap **Ask AI (1 credit)**, with **Retake** / **Gallery** actions and preserved photo context on recoverable retries.

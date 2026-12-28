@@ -476,8 +476,6 @@ export function MealInsightsSheet({ visible, data, onClose }: MealInsightsSheetP
           </Card>
         ) : null}
 
-        {healthSummary ? <HealthInsightsSection summary={healthSummary} /> : null}
-
         {explanation ? (
           <View style={st.section}>
             <Text variant="smallStrong" color="textMuted">
@@ -706,6 +704,8 @@ export function MealInsightsSheet({ visible, data, onClose }: MealInsightsSheetP
             </View>
           </View>
         ) : null}
+
+        {healthSummary ? <HealthInsightsSection summary={healthSummary} /> : null}
       </ScrollView>
     </Sheet>
   );
