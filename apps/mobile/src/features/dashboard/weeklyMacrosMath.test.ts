@@ -16,12 +16,14 @@ import {
   computeMacroGramAdherence,
   computeMacroRowScale,
   computePfcOverallGramCompliancePct,
+  computeRawLoggedAverages,
   computeTargetBand,
   defaultSelectedIndex,
   evaluateMacroStatus,
   macroGramComplianceTone,
   resolveMacroWindowConfig,
 } from "./weeklyMacrosMath";
+import { evaluateCarbsEfsaBadge, evaluateFiberEfsaBadge } from "./euGuidelines";
 
 const TARGETS: DailyTargets = { kcal: 2170, protein: 187, fat: 60, carbs: 221 };
 
@@ -599,5 +601,56 @@ describe("weeklyMacrosMath", () => {
     for (let i = 0; i < 90; i += 1) {
       assert.equal(trend90.points[i]?.dateKey, compliance90.protein.days[i]?.dateKey);
     }
+  });
+
+  it("computes unrounded logged averages so EFSA badges do not false-pass on ceilMacro rounding", () => {
+    const points: DailyTrendPoint[] = [
+      {
+        dateKey: "2026-12-26",
+        kcal: 2000,
+        protein: 150,
+        fat: 60,
+        carbs: 222.1,
+        fiber: 24.1,
+        alcohol: 0,
+        emaKcal: 2000,
+        hasEntries: true,
+      },
+      {
+        dateKey: "2026-12-27",
+        kcal: 500,
+        protein: 40,
+        fat: 10,
+        carbs: 50,
+        fiber: 5,
+        alcohol: 0,
+        emaKcal: 2000,
+        hasEntries: true,
+      },
+    ];
+    // Second day is today (excluded from compliance mask)
+    const raw = computeRawLoggedAverages(points, [true, false]);
+    assert.equal(raw.loggedDays, 1);
+    assert.equal(raw.avgKcal, 2000);
+    assert.equal(raw.avgCarbs, 222.1);
+    assert.equal(raw.avgFiber, 24.1);
+
+    // 24.1g fiber is below EFSA 25g even though ceilMacro(24.1) === 25
+    assert.deepEqual(evaluateFiberEfsaBadge(raw.avgFiber, raw.loggedDays), {
+      label: "EU ≥25g",
+      tone: "warning",
+    });
+    // 222.1g carbs at 2000 kcal is 44.42% E% -> 44% (below 45%), even though ceilMacro(222.1) === 223 -> 45%
+    assert.deepEqual(evaluateCarbsEfsaBadge(raw.avgCarbs, raw.avgKcal, raw.loggedDays), {
+      label: "44% E%",
+      tone: "warning",
+    });
+
+    assert.deepEqual(computeRawLoggedAverages(points, [false, false]), {
+      loggedDays: 0,
+      avgKcal: 0,
+      avgCarbs: 0,
+      avgFiber: 0,
+    });
   });
 });

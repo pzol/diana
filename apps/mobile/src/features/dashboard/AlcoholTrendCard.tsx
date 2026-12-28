@@ -15,10 +15,16 @@ import {
   type FoodEntry,
   type StandardDrinkGrams,
 } from "@diana/contracts";
-import { Card, Heading, Icon, Tappable, Text, themedStyles, useColors, radius, space } from "@/ui";
+import { Badge, Card, Heading, Icon, Tappable, Text, themedStyles, useColors, radius, space } from "@/ui";
 import { AlcoholHeatmapSheet } from "./AlcoholHeatmapSheet";
 import { formatAlcoholGrams, formatDrinks, formatStreakDays } from "./alcoholHeatmap";
 import { formatStreakStartSubtitle } from "./alcoholStreakStartHelpers";
+import {
+  EU_ALCOHOL_LOW_RISK_MEN_G,
+  EU_ALCOHOL_LOW_RISK_WOMEN_G,
+  evaluateAlcoholAvgEuBadge,
+  evaluateAlcoholFreeDaysEuBadge,
+} from "./euGuidelines";
 import { topRoundedRectPath } from "./weeklyMacrosMath";
 
 type AlcoholWindow = 7 | 30 | 90;
@@ -112,6 +118,22 @@ const useSt = themedStyles((c) => ({
     paddingHorizontal: space.sm,
     paddingVertical: space.xs,
     gap: 2,
+  },
+  statHeaderRow: {
+    flexDirection: "row",
+    alignItems: "center",
+    justifyContent: "space-between",
+    flexWrap: "wrap",
+    columnGap: space.xs,
+    rowGap: 2,
+  },
+  euBadge: {
+    paddingHorizontal: 6,
+    paddingVertical: 1,
+  },
+  euFootnote: {
+    fontSize: 10,
+    lineHeight: 14,
   },
   statSubtitleRow: {
     flexDirection: "row",
@@ -231,6 +253,9 @@ export function AlcoholTrendCard({
   const totalDrinks = alcoholGramsToStandardDrinks(trend.totalAlcohol, standardDrinkGrams);
   const alcoholFreeDays = Math.max(0, trend.loggedDays - trend.alcoholDays);
   const avgAlcoholKcal = roundKcal(trend.avgAlcohol * ALCOHOL_KCAL_PER_GRAM);
+  const rawAvgAlcohol = trend.loggedDays > 0 ? trend.totalAlcohol / trend.loggedDays : 0;
+  const avgEuBadge = evaluateAlcoholAvgEuBadge(rawAvgAlcohol, trend.loggedDays);
+  const freeDaysEuBadge = evaluateAlcoholFreeDaysEuBadge(alcoholFreeDays, trend.loggedDays);
 
   const plotW = Math.max(120, chartWidth - PAD_LEFT - PAD_RIGHT);
   const plotH = CHART_HEIGHT - PAD_TOP - PAD_BOTTOM;
@@ -245,6 +270,9 @@ export function AlcoholTrendCard({
   const baseY = PAD_TOP + plotH;
   const yFor = (val: number) => PAD_TOP + plotH - (Math.max(0, Math.min(scale.maxY, val)) / scale.maxY) * plotH;
   const ticks = [0, scale.midY, scale.maxY];
+  const showDualEuLines = scale.maxY <= 60;
+  const euMenY = yFor(EU_ALCOHOL_LOW_RISK_MEN_G);
+  const euWomenY = yFor(EU_ALCOHOL_LOW_RISK_WOMEN_G);
 
   const handleSelectIdx = (idx: number) => {
     setSelection({ anchor: endDateKey, window: windowDays, idx });
@@ -319,6 +347,17 @@ export function AlcoholTrendCard({
               );
             })}
 
+            {showDualEuLines ? (
+              <Rect
+                x={PAD_LEFT}
+                y={euMenY}
+                width={plotW}
+                height={Math.max(0, euWomenY - euMenY)}
+                fill={c.warning}
+                fillOpacity={0.06}
+              />
+            ) : null}
+
             {trend.points.length > 0 ? (
               <Rect
                 x={PAD_LEFT + step * safeIdx + 1}
@@ -366,6 +405,72 @@ export function AlcoholTrendCard({
                 />
               );
             })}
+
+            {showDualEuLines ? (
+              <G>
+                <Line
+                  x1={PAD_LEFT}
+                  y1={euWomenY}
+                  x2={PAD_LEFT + plotW}
+                  y2={euWomenY}
+                  stroke={c.success}
+                  strokeOpacity={0.75}
+                  strokeWidth={1}
+                  strokeDasharray="3,3"
+                />
+                <Rect
+                  x={PAD_LEFT + plotW - 39}
+                  y={euWomenY - 12}
+                  width={38}
+                  height={11}
+                  rx={3}
+                  fill={c.page}
+                  fillOpacity={0.88}
+                />
+                <SvgText
+                  x={PAD_LEFT + plotW - 3}
+                  y={euWomenY - 3.5}
+                  fontSize={8.5}
+                  fontWeight="600"
+                  fill={c.success}
+                  textAnchor="end"
+                >
+                  10g (F)
+                </SvgText>
+              </G>
+            ) : null}
+
+            <G>
+              <Line
+                x1={PAD_LEFT}
+                y1={euMenY}
+                x2={PAD_LEFT + plotW}
+                y2={euMenY}
+                stroke={c.warning}
+                strokeOpacity={0.8}
+                strokeWidth={1}
+                strokeDasharray="4,3"
+              />
+              <Rect
+                x={PAD_LEFT + plotW - (showDualEuLines ? 41 : 45)}
+                y={Math.min(baseY - 13, euMenY - 12)}
+                width={showDualEuLines ? 40 : 44}
+                height={11}
+                rx={3}
+                fill={c.page}
+                fillOpacity={0.88}
+              />
+              <SvgText
+                x={PAD_LEFT + plotW - 3}
+                y={Math.min(baseY - 4.5, euMenY - 3.5)}
+                fontSize={8.5}
+                fontWeight="600"
+                fill={c.warning}
+                textAnchor="end"
+              >
+                {showDualEuLines ? "20g (M)" : "EU ≤20g"}
+              </SvgText>
+            </G>
           </Svg>
 
           <View
@@ -446,9 +551,12 @@ export function AlcoholTrendCard({
           </View>
 
           <View style={st.statBox}>
-            <Text variant="bodyStrong" tabular>
-              {formatAlcoholGrams(trend.avgAlcohol)} g/d
-            </Text>
+            <View style={st.statHeaderRow}>
+              <Text variant="bodyStrong" tabular>
+                {formatAlcoholGrams(trend.avgAlcohol)} g/d
+              </Text>
+              {avgEuBadge ? <Badge label={avgEuBadge.label} tone={avgEuBadge.tone} style={st.euBadge} /> : null}
+            </View>
             <Text variant="caption" color="textSubtle" numberOfLines={1} tabular>
               Avg ({formatKcal(avgAlcoholKcal)} kcal/d)
             </Text>
@@ -457,9 +565,14 @@ export function AlcoholTrendCard({
 
         <View style={st.statsRow}>
           <View style={st.statBox}>
-            <Text variant="bodyStrong" tabular>
-              {trend.loggedDays > 0 ? `${alcoholFreeDays} / ${trend.loggedDays}` : "—"}
-            </Text>
+            <View style={st.statHeaderRow}>
+              <Text variant="bodyStrong" tabular>
+                {trend.loggedDays > 0 ? `${alcoholFreeDays} / ${trend.loggedDays}` : "—"}
+              </Text>
+              {freeDaysEuBadge ? (
+                <Badge label={freeDaysEuBadge.label} tone={freeDaysEuBadge.tone} style={st.euBadge} />
+              ) : null}
+            </View>
             <Text variant="caption" color="textSubtle" numberOfLines={1}>
               Alcohol-free days ({windowDays}d)
             </Text>
@@ -484,6 +597,10 @@ export function AlcoholTrendCard({
           </Tappable>
         </View>
       </View>
+
+      <Text variant="caption" color="textSubtle" style={st.euFootnote}>
+        WHO/EU: no safe level (0 g ideal) · EU low-risk ≤10 g/d (F) / ≤20 g/d (M) · ≥2 alcohol-free d/wk
+      </Text>
 
       <AlcoholHeatmapSheet
         visible={heatmapOpen}

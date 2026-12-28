@@ -340,6 +340,38 @@ export function buildWeeklyMacroBuckets(
 }
 
 /**
+ * Averages raw (unrounded) daily kcal, carbs, and fiber across the compliance-counted logged days.
+ * Used for EFSA guideline evaluation so `ceilMacro` rounding on display averages does not create false passes.
+ */
+export function computeRawLoggedAverages(
+  points: readonly DailyTrendPoint[],
+  loggedMask: readonly boolean[],
+): { loggedDays: number; avgKcal: number; avgCarbs: number; avgFiber: number } {
+  let loggedDays = 0;
+  let sumKcal = 0;
+  let sumCarbs = 0;
+  let sumFiber = 0;
+  for (let i = 0; i < loggedMask.length; i += 1) {
+    if (!loggedMask[i]) continue;
+    const pt = points[i];
+    if (!pt) continue;
+    sumKcal += pt.kcal;
+    sumCarbs += pt.carbs;
+    sumFiber += pt.fiber;
+    loggedDays += 1;
+  }
+  if (loggedDays === 0) {
+    return { loggedDays: 0, avgKcal: 0, avgCarbs: 0, avgFiber: 0 };
+  }
+  return {
+    loggedDays,
+    avgKcal: sumKcal / loggedDays,
+    avgCarbs: sumCarbs / loggedDays,
+    avgFiber: sumFiber / loggedDays,
+  };
+}
+
+/**
  * Picks the most recent compliance-counted logged index so the inspector defaults to
  * completed data rather than an unlogged or in-progress day; falls back to the last index if empty.
  */
