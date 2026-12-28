@@ -31,6 +31,13 @@ export function formatSignedKg(delta: number | null, decimals: 1 | 2 = 1): strin
   return `${sign}${safe.toFixed(decimals)} kg`;
 }
 
+export function formatSignedPct(delta: number | null): string {
+  if (delta === null) return "—";
+  const safe = Math.abs(delta) < 0.05 ? 0 : delta;
+  const sign = safe > 0 ? "+" : "";
+  return `${sign}${safe.toFixed(1)}%`;
+}
+
 export function formatRelativeTime(iso: string | undefined, nowMs: number = Date.now()): string | null {
   if (!iso) return null;
   const ts = Date.parse(iso);

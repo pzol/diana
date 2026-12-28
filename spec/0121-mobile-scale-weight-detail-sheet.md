@@ -1,7 +1,7 @@
 ---
 id: 0121-mobile-scale-weight-detail-sheet
 title: Scale weight detail popout sheet on Dashboard
-status: spec
+status: built
 created: 2026-12-28
 updated: 2026-12-28
 owner: pzol
@@ -78,7 +78,7 @@ RECENT WEIGH-INS
   - `CURRENT`: latest scale weight (`tabular`) and short date.
   - `7D TREND`: latest 7-day EMA trend weight (`primary`, `tabular`) and `"EMA smoothed"`.
   - `7D DELTA`: 7-day trend delta (`formatSignedKg`, color-coded matching `WeightTrendCard`) and `"vs ~7d ago"` (or `"Need ~7d span"` when `null`).
-- **Range chart card (`30D` / `90D` / `ALL`, default `30D`):**
+- **Range chart card (`7D` / `30D` / `90D` / `ALL`, default `30D`):**
   - Filters `trend.points` to readings within `range` days of the latest reading (`daysBetweenDateKeys(pt.date, latestDate) <= range`), or all points for `ALL`.
   - Renders the SVG chart (`CHART_HEIGHT = 172`) with dashed min/max grid lines, `kg` axis labels, scale-reading dots (`c.textSubtle`), 7d EMA trend line (`c.primary`), highlighted latest trend dot, date labels, and legend.
   - When fewer than 2 readings exist in the selected range, shows a concise empty-chart hint (`"Need at least 2 scale weight readings on different days to plot a trend line."`).
@@ -110,12 +110,38 @@ RECENT WEIGH-INS
 
 ## Requirements
 
-_To be written in Stage 2 (`build`)._
+- **Pure trend detail helpers (`apps/mobile/src/features/dashboard/trendDetails.ts`):**
+  - Free of React Native imports so `tsx --test` runs directly in Node.
+  - `TrendRangeDays = 7 | 30 | 90 | 0` and `TREND_RANGE_OPTIONS` (`7D`, `30D`, `90D`, `ALL`).
+  - `filterTrendPointsByRange(points, range)` filters sorted trend points (`{ date: DateKey }`) to those within `range` calendar days of the latest point (`daysBetweenDateKeys(pt.date, latestDate) <= range`), or returns all points when `range === 0` or `points.length <= 1`.
+  - `computeTrendWindowStats(points, roundDelta)` returns `null` when `points` is empty; otherwise returns `low`, `high`, `avg` (rounded to 0.1), and `change` (`last - first` when `points.length >= 2`, else `null`).
+  - `buildRecentTrendHistory(allPoints, rangePoints, roundDelta, limit = 10)` returns up to `limit` newest-first items from `rangePoints`, computing `deltaFromPrev` against each item's immediately preceding reading in `allPoints` (so the oldest reading in a window still shows its true delta if an earlier reading exists, and the earliest reading overall has `deltaFromPrev: null`).
+  - `computeTrendChartGeometry(...)` computes SVG coordinates, trend path, axis bounds/labels, and bottom-axis visibility for both detail sheets.
+  - `formatWeightSourceLabel(source, isIos)` returns `"Apple Health"` / `"Health Connect"` for `"health-connect"` and `"Manual"` for `"manual"`, and `getSignedDeltaColor(delta)` maps signed deltas to semantic color tokens.
+  - Unit tests in `trendDetails.test.ts` and `formatters.test.ts` cover range filtering (`7D`, `30D`, `90D`, `ALL`, empty/single-point), window stats, recent history ordering, limit truncation, cross-window previous-reading deltas, chart geometry, delta colors, source labels, `formatSignedKg`, and `formatSignedPct`.
+- **Shared detail sections (`apps/mobile/src/features/dashboard/TrendDetailSections.tsx`):**
+  - `TrendRangeCard` renders the `7D / 30D / 90D / ALL` switcher, accessible `172px` SVG chart, legend, empty-chart hint, and `Low / High / Avg / Change` window stats strip.
+  - `TrendHistoryCard` renders up to 10 newest-first readings with proportional `flex` columns for date, value, delta, and source.
+- **`ScaleWeightTrendSheet` (`apps/mobile/src/features/dashboard/ScaleWeightTrendSheet.tsx`):**
+  - Uses `@/ui` `Sheet` (`variant="bottom"`), `Button`, `Text`, `themedStyles((c) => ...)` (no hard-coded hex colors), `TrendRangeCard`, and `TrendHistoryCard`.
+  - Skips computing trend and window derivations while `visible === false` and returns `null` when no valid readings exist.
+  - Displays header `"Scale Weight Over Time"` and reading-count subtitle, 3 summary tiles (`CURRENT`, `7D TREND`, `7D DELTA`), `7D / 30D / 90D / ALL` range chart + window stats, `RECENT WEIGH-INS` table, and `"Manage Weight & Health Sync"` secondary button that closes the sheet and invokes `onPressManage`.
+- **`WeightTrendCard` & `BodyFatTrendSheet` parity integration:**
+  - `SCALE WEIGHT` tile on `WeightTrendCard` is wrapped in `Tappable` with `[st.statTile, st.statTileInteractive]`, an accessible label announcing the latest scale weight and date, and top-right `↗` indicator matching `BODY FAT %`; pressing it opens `ScaleWeightTrendSheet`.
+  - `BodyFatTrendSheet` shares `TrendRangeCard` and `TrendHistoryCard` for matching layout (`ScrollView`, `7D / 30D / 90D / ALL`, `Low / High / Avg / Change`, `RECENT READINGS` table, and `"Manage Weight & Health Sync"` button) while preserving its `MUSCLE / LEAN BODY MASS` card and reachable empty state.
 
 ## Implementation plan
 
-_To be written in Stage 2 (`build`)._
+- [x] **Slice 1 — Shared trend window stats, history, chart geometry, and range-filter helpers with unit tests.**
+  - **Files:** `apps/mobile/src/features/dashboard/trendDetails.ts`, `apps/mobile/src/features/dashboard/trendDetails.test.ts`, `apps/mobile/src/features/dashboard/formatters.ts`, `apps/mobile/src/features/dashboard/formatters.test.ts`
+  - **Interfaces:** `TrendRangeDays`, `TREND_RANGE_OPTIONS`, `TrendSeriesPoint`, `TrendWindowStats`, `TrendHistoryItem`, `filterTrendPointsByRange`, `computeTrendWindowStats`, `buildRecentTrendHistory`, `computeTrendChartGeometry`, `getSignedDeltaColor`, `formatWeightSourceLabel`, `formatSignedPct`
+- [x] **Slice 2 — Shared `TrendDetailSections`, `ScaleWeightTrendSheet`, `WeightTrendCard` interactive `SCALE WEIGHT` tile, and `BodyFatTrendSheet` layout parity.**
+  - **Files:** `apps/mobile/src/features/dashboard/TrendDetailSections.tsx`, `apps/mobile/src/features/dashboard/ScaleWeightTrendSheet.tsx`, `apps/mobile/src/features/dashboard/WeightTrendCard.tsx`, `apps/mobile/src/features/dashboard/BodyFatTrendSheet.tsx`
+  - **Interfaces:** `TrendRangeCard`, `TrendHistoryCard`, `ScaleWeightTrendSheet` props (`visible`, `onClose`, `weightEntries`, `onPressManage`)
 
 ## Shipped
 
-_To be filled when moving to Stage 4 (`built`)._
+- Made the `SCALE WEIGHT` tile on `WeightTrendCard` interactive (`Tappable` with bordered interactive styling, `↗` indicator, and an accessible label announcing weight and date) to open `ScaleWeightTrendSheet`.
+- Built `ScaleWeightTrendSheet` with `CURRENT`, `7D TREND`, and `7D DELTA` summary tiles, a `7D / 30D / 90D / ALL` trend chart, a `LOW / HIGH / AVG / CHANGE` window summary strip, a newest-first `RECENT WEIGH-INS` table (up to 10 readings with cross-window previous-reading deltas and platform-aware source labels), and a `"Manage Weight & Health Sync"` button.
+- Extracted shared pure helpers in `trendDetails.ts` (`filterTrendPointsByRange`, `computeTrendWindowStats`, `buildRecentTrendHistory`, `computeTrendChartGeometry`, `getSignedDeltaColor`, `formatWeightSourceLabel`), `formatSignedPct` in `formatters.ts`, and shared UI sections in `TrendDetailSections.tsx` (`TrendRangeCard`, `TrendHistoryCard`), bringing `BodyFatTrendSheet` to the exact same `7D / 30D / 90D / ALL` chart, window summary, recent readings table, and manage-button layout while preserving its lean body mass card and empty state.
+- Added 24 unit tests across `trendDetails.test.ts` and `formatters.test.ts` covering range boundaries, window stats, cross-window deltas, chart geometry, semantic delta colors, source labels, and signed kg/% formatting.

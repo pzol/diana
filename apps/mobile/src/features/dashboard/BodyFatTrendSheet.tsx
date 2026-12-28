@@ -1,39 +1,25 @@
 import { useMemo, useState } from "react";
-import { View } from "react-native";
-import Svg, { Circle, Line, Path, Text as SvgText } from "react-native-svg";
-import { daysBetweenDateKeys, type BodyFatEntry, type LeanBodyMassEntry } from "@diana/contracts";
-import { computeBodyFatTrend, computeLeanBodyMassTrend } from "@/lib/bodyCompositionSync";
-import { Button, Sheet, Tappable, Text, themedStyles, useColors, radius, space } from "@/ui";
-import { formatShortDate, formatSignedKg } from "./formatters";
+import { ScrollView, View } from "react-native";
+import type { BodyFatEntry, LeanBodyMassEntry } from "@diana/contracts";
+import { computeBodyFatTrend, computeLeanBodyMassTrend, roundBodyFatPct } from "@/lib/bodyCompositionSync";
+import { Button, Sheet, Text, themedStyles, useColors, radius, space } from "@/ui";
+import { formatShortDate, formatSignedKg, formatSignedPct } from "./formatters";
+import { TrendHistoryCard, TrendRangeCard } from "./TrendDetailSections";
+import {
+  buildRecentTrendHistory,
+  computeTrendWindowStats,
+  filterTrendPointsByRange,
+  getSignedDeltaColor,
+  type TrendRangeDays,
+  type TrendSeriesPoint,
+} from "./trendDetails";
 
-type RangeDays = 30 | 90 | 0;
-
-const CHART_HEIGHT = 172;
-const PAD_TOP = 16;
-const PAD_BOTTOM = 24;
-const PAD_LEFT = 42;
-const PAD_RIGHT = 12;
+const formatPctValue = (pct: number) => `${pct.toFixed(1)}%`;
 
 const useSt = themedStyles((c) => ({
   content: {
     padding: space.lg,
     gap: space.md,
-  },
-  rangeRow: {
-    flexDirection: "row",
-    alignSelf: "flex-start",
-    backgroundColor: c.surfaceMuted,
-    borderRadius: radius.sm,
-    padding: 2,
-    gap: 2,
-  },
-  rangeBtn: {
-    paddingHorizontal: 10,
-    paddingVertical: 4,
-    borderRadius: radius.xs,
-  },
-  rangeBtnActive: {
-    backgroundColor: c.surface,
   },
   statsRow: {
     flexDirection: "row",
@@ -46,36 +32,6 @@ const useSt = themedStyles((c) => ({
     borderRadius: radius.md,
     backgroundColor: c.surfaceMuted,
     gap: 2,
-  },
-  chartCard: {
-    backgroundColor: c.surfaceMuted,
-    borderRadius: radius.md,
-    padding: space.sm,
-    gap: space.xs,
-  },
-  chartWrap: {
-    minHeight: CHART_HEIGHT,
-  },
-  legendRow: {
-    flexDirection: "row",
-    alignItems: "center",
-    gap: space.md,
-    paddingTop: 2,
-  },
-  legendItem: {
-    flexDirection: "row",
-    alignItems: "center",
-    gap: 6,
-  },
-  legendLine: {
-    width: 14,
-    height: 2.5,
-    borderRadius: 2,
-  },
-  legendDot: {
-    width: 7,
-    height: 7,
-    borderRadius: 4,
   },
   leanCard: {
     backgroundColor: c.surfaceMuted,
@@ -112,8 +68,7 @@ export function BodyFatTrendSheet({
 }) {
   const st = useSt();
   const c = useColors();
-  const [range, setRange] = useState<RangeDays>(30);
-  const [chartWidth, setChartWidth] = useState(0);
+  const [range, setRange] = useState<TrendRangeDays>(30);
 
   // Hidden on every Dashboard render, so skip the trend work until the sheet is open.
   const bfTrend = useMemo(() => computeBodyFatTrend(visible ? bodyFatEntries : []), [visible, bodyFatEntries]);
@@ -121,12 +76,22 @@ export function BodyFatTrendSheet({
     () => computeLeanBodyMassTrend(visible ? leanBodyMassEntries : []),
     [visible, leanBodyMassEntries],
   );
-
-  const chartPoints = useMemo(() => {
-    if (range === 0 || bfTrend.points.length <= 1) return bfTrend.points;
-    const latestDate = bfTrend.points[bfTrend.points.length - 1]!.date;
-    return bfTrend.points.filter((pt) => daysBetweenDateKeys(pt.date, latestDate) <= range);
-  }, [bfTrend.points, range]);
+  const allPoints = useMemo<TrendSeriesPoint[]>(
+    () =>
+      bfTrend.points.map((pt) => ({
+        date: pt.date,
+        value: pt.bodyFatPct,
+        trend: pt.trendPct,
+        source: pt.source,
+      })),
+    [bfTrend.points],
+  );
+  const chartPoints = useMemo(() => filterTrendPointsByRange(allPoints, range), [allPoints, range]);
+  const windowStats = useMemo(() => computeTrendWindowStats(chartPoints, roundBodyFatPct), [chartPoints]);
+  const recentHistory = useMemo(
+    () => buildRecentTrendHistory(allPoints, chartPoints, roundBodyFatPct, 10),
+    [allPoints, chartPoints],
+  );
 
   const safeDelta = bfTrend.delta7dPct !== null && Math.abs(bfTrend.delta7dPct) < 0.05 ? 0 : bfTrend.delta7dPct;
   const deltaText =
@@ -135,58 +100,24 @@ export function BodyFatTrendSheet({
       : safeDelta === 0
         ? "→ 0.0%"
         : `${safeDelta < 0 ? "↓" : "↑"} ${safeDelta > 0 ? "+" : ""}${safeDelta.toFixed(1)}%`;
-  const deltaColor = safeDelta === null || safeDelta === 0 ? "textMuted" : safeDelta < 0 ? "primary" : "warning";
-
-  const chartGeometry = (() => {
-    if (chartPoints.length < 2 || chartWidth <= PAD_LEFT + PAD_RIGHT + 20) return null;
-    const firstDate = chartPoints[0]!.date;
-    const lastDate = chartPoints[chartPoints.length - 1]!.date;
-    const totalDays = Math.max(1, daysBetweenDateKeys(firstDate, lastDate));
-
-    const allPcts = chartPoints.flatMap((pt) => [pt.bodyFatPct, pt.trendPct]);
-    const rawMin = Math.min(...allPcts);
-    const rawMax = Math.max(...allPcts);
-    const pad = Math.max(0.4, (rawMax - rawMin) * 0.18);
-    const minPct = Math.max(0, rawMin - pad);
-    const maxPct = rawMax + pad;
-    const spanPct = Math.max(0.5, maxPct - minPct);
-
-    const innerW = chartWidth - PAD_LEFT - PAD_RIGHT;
-    const innerH = CHART_HEIGHT - PAD_TOP - PAD_BOTTOM;
-
-    const toX = (date: string) => PAD_LEFT + (daysBetweenDateKeys(firstDate, date) / totalDays) * innerW;
-    const toY = (pct: number) => PAD_TOP + (1 - (pct - minPct) / spanPct) * innerH;
-
-    const coords = chartPoints.map((pt) => ({
-      date: pt.date,
-      x: toX(pt.date),
-      rawY: toY(pt.bodyFatPct),
-      trendY: toY(pt.trendPct),
-    }));
-
-    const trendPath = coords
-      .map((pt, idx) => `${idx === 0 ? "M" : "L"}${pt.x.toFixed(1)},${pt.trendY.toFixed(1)}`)
-      .join(" ");
-
-    const topY = toY(rawMax);
-    const bottomY = toY(rawMin);
-    const showBottomAxis = bottomY - topY >= 16;
-
-    return {
-      coords,
-      trendPath,
-      minLabel: `${rawMin.toFixed(1)}%`,
-      maxLabel: `${rawMax.toFixed(1)}%`,
-      topY,
-      bottomY,
-      showBottomAxis,
-      firstDateLabel: formatShortDate(firstDate),
-      lastDateLabel: formatShortDate(lastDate),
-    };
-  })();
+  const deltaColor = getSignedDeltaColor(bfTrend.delta7dPct);
 
   const lbmDelta = lbmTrend.delta7dKg !== null && Math.abs(lbmTrend.delta7dKg) < 0.05 ? 0 : lbmTrend.delta7dKg;
   const lbmDeltaText = lbmDelta === null ? "Need ~7d span" : `${formatSignedKg(lbmDelta)} (7d)`;
+
+  const firstPoint = chartPoints[0];
+  const lastPoint = chartPoints[chartPoints.length - 1];
+  const chartAccessibilityLabel =
+    firstPoint && lastPoint && bfTrend.latestTrendPct !== null
+      ? `Body fat percentage chart from ${formatShortDate(firstPoint.date)} to ${formatShortDate(
+          lastPoint.date,
+        )}, latest trend ${bfTrend.latestTrendPct.toFixed(1)} percent`
+      : "Body fat percentage chart";
+
+  const handlePressManage = () => {
+    onClose();
+    onPressManageHealthConnect();
+  };
 
   return (
     <Sheet
@@ -200,7 +131,7 @@ export function BodyFatTrendSheet({
       }
       variant="bottom"
     >
-      <View style={st.content}>
+      <ScrollView contentContainerStyle={st.content} showsVerticalScrollIndicator={false}>
         {bfTrend.latestPct !== null && bfTrend.latestTrendPct !== null && bfTrend.latestEntry ? (
           <>
             <View style={st.statsRow}>
@@ -209,7 +140,7 @@ export function BodyFatTrendSheet({
                   CURRENT
                 </Text>
                 <Text variant="bodyStrong" tabular>
-                  {bfTrend.latestPct.toFixed(1)}%
+                  {formatPctValue(bfTrend.latestPct)}
                 </Text>
                 <Text variant="caption" color="textSubtle">
                   {formatShortDate(bfTrend.latestEntry.date)}
@@ -221,7 +152,7 @@ export function BodyFatTrendSheet({
                   7D TREND
                 </Text>
                 <Text variant="bodyStrong" color="primary" tabular>
-                  {bfTrend.latestTrendPct.toFixed(1)}%
+                  {formatPctValue(bfTrend.latestTrendPct)}
                 </Text>
                 <Text variant="caption" color="textSubtle">
                   EMA smoothed
@@ -241,132 +172,20 @@ export function BodyFatTrendSheet({
               </View>
             </View>
 
-            <View style={st.chartCard}>
-              <View style={st.rangeRow}>
-                {(
-                  [
-                    { id: 30, label: "30D" },
-                    { id: 90, label: "90D" },
-                    { id: 0, label: "ALL" },
-                  ] as const
-                ).map((opt) => {
-                  const active = range === opt.id;
-                  return (
-                    <Tappable
-                      key={opt.id}
-                      label={`Show ${opt.label} body fat range`}
-                      selected={active}
-                      onPress={() => setRange(opt.id)}
-                      style={[st.rangeBtn, active ? st.rangeBtnActive : null]}
-                    >
-                      <Text variant="caption" color={active ? "primaryText" : "textMuted"}>
-                        {opt.label}
-                      </Text>
-                    </Tappable>
-                  );
-                })}
-              </View>
-
-              {chartPoints.length >= 2 ? (
-                <View
-                  style={st.chartWrap}
-                  onLayout={(e) => {
-                    const w = Math.round(e.nativeEvent.layout.width);
-                    if (w > 0 && w !== chartWidth) setChartWidth(w);
-                  }}
-                >
-                  {chartGeometry ? (
-                    <>
-                      <Svg width={chartWidth} height={CHART_HEIGHT}>
-                        <Line
-                          x1={PAD_LEFT}
-                          y1={chartGeometry.topY}
-                          x2={chartWidth - PAD_RIGHT}
-                          y2={chartGeometry.topY}
-                          stroke={c.border}
-                          strokeWidth={1}
-                          strokeDasharray="3 3"
-                        />
-                        <SvgText x={0} y={chartGeometry.topY + 4} fill={c.textSubtle} fontSize={10}>
-                          {chartGeometry.maxLabel}
-                        </SvgText>
-
-                        {chartGeometry.showBottomAxis ? (
-                          <>
-                            <Line
-                              x1={PAD_LEFT}
-                              y1={chartGeometry.bottomY}
-                              x2={chartWidth - PAD_RIGHT}
-                              y2={chartGeometry.bottomY}
-                              stroke={c.border}
-                              strokeWidth={1}
-                              strokeDasharray="3 3"
-                            />
-                            <SvgText x={0} y={chartGeometry.bottomY + 4} fill={c.textSubtle} fontSize={10}>
-                              {chartGeometry.minLabel}
-                            </SvgText>
-                          </>
-                        ) : null}
-
-                        {chartGeometry.coords.map((pt) => (
-                          <Circle key={pt.date} cx={pt.x} cy={pt.rawY} r={3} fill={c.textSubtle} opacity={0.7} />
-                        ))}
-
-                        <Path
-                          d={chartGeometry.trendPath}
-                          fill="none"
-                          stroke={c.fat}
-                          strokeWidth={2.5}
-                          strokeLinecap="round"
-                          strokeLinejoin="round"
-                        />
-
-                        <Circle
-                          cx={chartGeometry.coords[chartGeometry.coords.length - 1]!.x}
-                          cy={chartGeometry.coords[chartGeometry.coords.length - 1]!.trendY}
-                          r={4.5}
-                          fill={c.fat}
-                          stroke={c.surface}
-                          strokeWidth={1.5}
-                        />
-
-                        <SvgText x={PAD_LEFT} y={CHART_HEIGHT - 4} fill={c.textSubtle} fontSize={10}>
-                          {chartGeometry.firstDateLabel}
-                        </SvgText>
-                        <SvgText
-                          x={chartWidth - PAD_RIGHT}
-                          y={CHART_HEIGHT - 4}
-                          fill={c.textSubtle}
-                          fontSize={10}
-                          textAnchor="end"
-                        >
-                          {chartGeometry.lastDateLabel}
-                        </SvgText>
-                      </Svg>
-
-                      <View style={st.legendRow}>
-                        <View style={st.legendItem}>
-                          <View style={[st.legendLine, { backgroundColor: c.fat }]} />
-                          <Text variant="caption" color="textMuted">
-                            7d Trend (EMA)
-                          </Text>
-                        </View>
-                        <View style={st.legendItem}>
-                          <View style={[st.legendDot, { backgroundColor: c.textSubtle }]} />
-                          <Text variant="caption" color="textMuted">
-                            Scale reading
-                          </Text>
-                        </View>
-                      </View>
-                    </>
-                  ) : null}
-                </View>
-              ) : (
-                <Text variant="small" color="textMuted">
-                  Need at least 2 body fat readings on different days to plot a trend line.
-                </Text>
-              )}
-            </View>
+            <TrendRangeCard
+              range={range}
+              onSelectRange={setRange}
+              chartPoints={chartPoints}
+              windowStats={windowStats}
+              lineColor={c.fat}
+              padLeft={42}
+              clampMinZero
+              rangeLabelNoun="body fat"
+              emptyChartMessage="Need at least 2 body fat readings on different days to plot a trend line."
+              chartAccessibilityLabel={chartAccessibilityLabel}
+              formatValue={formatPctValue}
+              formatDelta={formatSignedPct}
+            />
           </>
         ) : (
           <View style={st.emptyBox}>
@@ -375,15 +194,7 @@ export function BodyFatTrendSheet({
               Grant Body Fat % & Lean Body Mass read permissions in Weight & Health Connect and sync your smart scale
               readings.
             </Text>
-            <Button
-              title="Open Health Connect Sync"
-              variant="secondary"
-              size="sm"
-              onPress={() => {
-                onClose();
-                onPressManageHealthConnect();
-              }}
-            />
+            <Button title="Open Health Connect Sync" variant="secondary" size="sm" onPress={handlePressManage} />
           </View>
         )}
 
@@ -411,7 +222,18 @@ export function BodyFatTrendSheet({
             </View>
           </View>
         ) : null}
-      </View>
+
+        <TrendHistoryCard
+          title="RECENT READINGS"
+          items={recentHistory}
+          formatValue={formatPctValue}
+          formatDelta={formatSignedPct}
+        />
+
+        {bfTrend.latestPct !== null ? (
+          <Button title="Manage Weight & Health Sync" variant="secondary" size="sm" onPress={handlePressManage} />
+        ) : null}
+      </ScrollView>
     </Sheet>
   );
 }
