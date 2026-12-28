@@ -2,6 +2,8 @@
 
 ## Build 59 — unpushed
 
+- Added opt-in **Health & Allergies** meal guidance under **More & Settings → Health & Allergies** with toggleable **Health Profiles** (**Hashimoto's**, **Insulin Resistance**, **IBS / Low-FODMAP**, **Hypertension / Heart**, and **Celiac**) and **10 Allergies & Sensitivities** (synced across devices, all off by default), compact roll-up suitability/allergen badges on logged meals (Food Log & Plan), instant offline rule-based drivers and swap/pairing recommendations inside the **Meal Insights** sheet (with a prominent non-medical disclaimer), and Open Food Facts `NOVA` / allergen / trace / ingredient classification alongside curated Polish staple tagging.
+
 - Added an interactive GitHub-style **Alcohol Calendar** heatmap popup when tapping the **Longest streak** tile on the Dashboard **Alcohol** card (`3M · 6M · 1Y · ALL` horizontally scrollable Mon–Sun grid with intensity tiers for drinking days, alcohol-free and unlogged indicators, monthly & yearly alcohol averages, tap-to-inspect day details with **Open Day**, and a shortcut to edit the streak start date).
 - Added an always-accessible **This Week's Focus** live progress card (for protein days, average steps, logged days, or fat-cap days) and a compact **Weekly Review · Open** re-entry card on the Dashboard so dismissing or claiming the weekly recap never strands you or hides your locked weekly focus, plus monotonic cross-device sync for weekly review claims, focuses, and dismissals.
 - Switched meal badges on the **Food Log** hourly headers and **Plan** meals from Glycemic Index (`GI`) to portion-scaled Glycemic Load (`GL`) when glycemic display is enabled, matching the daily `GL` summary pill while keeping both `GI` and `GL` inside the Meal Insights breakdown sheet.
