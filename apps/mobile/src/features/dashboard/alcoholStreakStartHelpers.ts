@@ -18,7 +18,7 @@ export function formatStreakStartDate(dateKey: DateKey, referenceDateKey?: DateK
 
 export function formatStreakStartSubtitle(effectiveStartDate: DateKey | null, endDateKey: DateKey): string {
   if (effectiveStartDate === null) {
-    return "Longest streak · tap to set start";
+    return "Longest streak · tap for calendar";
   }
   return `Longest streak · since ${formatStreakStartDate(effectiveStartDate, endDateKey)}`;
 }
