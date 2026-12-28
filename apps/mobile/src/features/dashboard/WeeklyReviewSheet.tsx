@@ -108,8 +108,8 @@ const useSt = themedStyles((c) => ({
     borderWidth: 1,
   },
   stampGold: {
-    backgroundColor: c.fatSoft,
-    borderColor: c.fat,
+    backgroundColor: c.alcoholSoft,
+    borderColor: c.alcohol,
   },
   stampSuccess: {
     backgroundColor: c.successBg,
@@ -516,7 +516,7 @@ export function WeeklyReviewSheet({
   const renderStampColor = (tone: WeeklyReviewStamp["tone"]) => {
     switch (tone) {
       case "gold":
-        return "fat" as const;
+        return "alcohol" as const;
       case "success":
         return "success" as const;
       case "primary":
@@ -561,7 +561,7 @@ export function WeeklyReviewSheet({
             <View style={st.heroTopRow}>
               {summary.streakAtEnd > 0 ? (
                 <View style={st.streakChip}>
-                  <Icon name="fire" size={14} color="fat" />
+                  <Icon name="fire" size={14} color="primary" />
                   <Text variant="caption" color="text" tabular>
                     {summary.streakAtEnd.toLocaleString("en-US")}d streak
                     {summary.streakDelta > 0 ? ` · +${summary.streakDelta}` : ""}

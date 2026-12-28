@@ -77,7 +77,7 @@ export function WeeklyReviewCard({
 
       <View style={st.metricsRow}>
         {summary.streakMilestone !== null ? (
-          <Badge label={`${summary.streakMilestone.toLocaleString("en-US")}d milestone`} tone="fat" />
+          <Badge label={`${summary.streakMilestone.toLocaleString("en-US")}d milestone`} tone="alcohol" />
         ) : summary.streakAtEnd >= 7 ? (
           <Badge label={`${summary.streakAtEnd.toLocaleString("en-US")}d streak`} tone="primary" />
         ) : null}

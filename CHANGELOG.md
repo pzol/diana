@@ -1,6 +1,6 @@
 # Changelog
 
-## Build 58 — unpushed
+## Build 58 — 2026-12-28
 
 - Upgraded **Weekly Review** into a full weekly reward & coaching recap with a Hero Payoff card celebrating logging streak milestones and claimable **Weekly Stamps**, target-line + tap-to-inspect 7-day calorie bars, a **"1 Lever for Next Week"** coaching card with top fat drivers, Week-over-Week deltas and **Personal Best / Goal Pace** callouts, a **"Next Week's Focus"** mini-quest loop graded next Monday, a dynamic Monday morning **Weekly Review** local notification deep-linking straight into the recap, and an opt-in **Global Consistency Board** ranked strictly by habits (**Streak**, **Weekly Macro %**, and **7/7 Weeks**) with server-confirmed opt-out and automatic account-deletion cleanup.
 - Combined the separate meal/day **Nutri-Score** and **Glycemic Index / Load** popups into one unified **Meal Insights** bottom sheet with plain-language **Why this score** drivers (what helps and what pulls the score down), practical explanations of how Low/Med/High Glycemic Load affects energy and hunger, directional target hints on every score pillar, consolidated data-confidence notes, and a single **Nutrition & GI settings** shortcut.

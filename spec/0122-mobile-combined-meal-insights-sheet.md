@@ -1,7 +1,8 @@
 ---
 id: 0122-mobile-combined-meal-insights-sheet
 title: Combined meal insights sheet with score explanations and GI/GL breakdown
-status: built
+status: release
+build: 58
 created: 2026-12-28
 updated: 2026-12-28
 owner: pzol

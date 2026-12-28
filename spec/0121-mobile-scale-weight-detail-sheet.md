@@ -1,7 +1,8 @@
 ---
 id: 0121-mobile-scale-weight-detail-sheet
 title: Scale weight detail popout sheet on Dashboard
-status: built
+status: release
+build: 58
 created: 2026-12-28
 updated: 2026-12-28
 owner: pzol

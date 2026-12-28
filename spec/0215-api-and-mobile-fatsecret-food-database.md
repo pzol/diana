@@ -1,9 +1,10 @@
 ---
 id: 0215-api-and-mobile-fatsecret-food-database
 title: Add opt-in FatSecret Platform API food database
-status: built
+status: release
+build: 58
 created: 2026-12-27
-updated: 2026-12-27
+updated: 2026-12-28
 owner: pzol
 tags: [api, mobile, contracts, food-database, fatsecret, oauth2, search, barcode, settings, sync]
 ---

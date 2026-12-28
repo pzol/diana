@@ -1,7 +1,8 @@
 ---
 id: 0123-mobile-weekly-review-rewards-and-leaderboard
 title: Weekly Review v2 — Actionable Coaching, Stamps, Focus Loop, Dynamic Notification & Global Consistency Board
-status: built
+status: release
+build: 58
 created: 2026-12-28
 updated: 2026-12-28
 owner: pzol
