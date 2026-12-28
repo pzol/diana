@@ -1,7 +1,8 @@
 ---
 id: 0130-mobile-individual-food-health-warnings-and-recommendations
 title: Health profile ratings, allergen warnings, and recommendations on individual food views
-status: built
+status: release
+build: 60
 created: 2026-12-28
 updated: 2026-12-28
 owner: pzol
