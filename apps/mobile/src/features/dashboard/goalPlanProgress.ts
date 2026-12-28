@@ -34,6 +34,7 @@ export type GoalPlanProgress = {
   statusTone: GoalPlanProgressTone;
   progressPct: number | null;
   expectedProgressPct: number | null;
+  expectedWeightKg: number | null;
   remainingKg: number | null;
   projectedDateKey: DateKey | null;
   projectedDeltaDays: number | null;
@@ -97,10 +98,13 @@ export function computeGoalPlanProgress(input: GoalPlanProgressInput): GoalPlanP
 
   const planStartDateKey = resolveGoalPlanStartDateKey(goalPlan, todayKey);
   const totalPlanDays = daysBetweenDateKeys(planStartDateKey, goalPlan.targetDate);
-  const expectedProgressPct =
+  const elapsedRatio =
     totalPlanDays > 0
-      ? Math.max(0, Math.min(100, Math.round((daysBetweenDateKeys(planStartDateKey, todayKey) / totalPlanDays) * 100)))
+      ? Math.max(0, Math.min(1, daysBetweenDateKeys(planStartDateKey, todayKey) / totalPlanDays))
       : null;
+  const expectedProgressPct = elapsedRatio !== null ? Math.round(elapsedRatio * 100) : null;
+  const expectedWeightKg =
+    elapsedRatio !== null ? Math.round((goalPlan.currentWeightKg + totalDeltaKg * elapsedRatio) * 10) / 10 : null;
 
   let progressPct: number | null = null;
   let rawRemainingKg: number | null = null;
@@ -265,6 +269,7 @@ export function computeGoalPlanProgress(input: GoalPlanProgressInput): GoalPlanP
     statusTone: meta.tone,
     progressPct,
     expectedProgressPct,
+    expectedWeightKg,
     remainingKg,
     projectedDateKey,
     projectedDeltaDays,

@@ -496,8 +496,15 @@ export function DashboardScreen() {
                         Start {goalPlan.currentWeightKg.toFixed(1)}
                       </Text>
                       {goalProgress.expectedProgressPct !== null ? (
-                        <Text variant="caption" color="textSubtle" tabular>
-                          Expected today ({goalProgress.expectedProgressPct}%)
+                        <Text
+                          variant="caption"
+                          color="textSubtle"
+                          tabular
+                          style={{ flexShrink: 1, textAlign: "center" }}
+                        >
+                          {goalProgress.expectedWeightKg !== null
+                            ? `Expected today ${goalProgress.expectedWeightKg.toFixed(1)} kg (${goalProgress.expectedProgressPct}%)`
+                            : `Expected today (${goalProgress.expectedProgressPct}%)`}
                         </Text>
                       ) : null}
                       <Text variant="caption" color="textSubtle" tabular>

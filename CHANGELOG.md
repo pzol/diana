@@ -2,6 +2,7 @@
 
 ## Build 58 — unpushed
 
+- Added the expected weight for today (e.g. `Expected today 85.6 kg (4%)`) to the Dashboard **Calorie & Weight Goal Plan** progress bar caption alongside the expected progress percentage.
 - Added an opt-in **FatSecret (online)** food database toggle (default off, synced across devices) under **More & Settings → Food Database**, backed by server-side FatSecret Platform API OAuth 2.0 `client_credentials` proxying, caching, rate limiting, and per-100g + household serving normalization across food search, meal editing, and barcode lookup.
 
 ## Build 57 — 2026-12-27

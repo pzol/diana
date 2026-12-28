@@ -393,4 +393,86 @@ describe("computeGoalPlanProgress", () => {
     assert.notEqual(staleAtTarget.status, "goal-reached");
     assert.equal(staleAtTarget.status, "on-track");
   });
+
+  it("computes expectedWeightKg linearly between start and target weights, clamped to the plan window", () => {
+    const cutPlan = makeCutPlan({
+      currentWeightKg: 85.7,
+      targetWeightKg: 84.0,
+      targetDate: "2027-02-20",
+      startDate: "2026-12-26",
+      updatedAt: "2026-12-26T08:00:00.000Z",
+    });
+
+    // 2 of 56 days elapsed (~3.57% -> 4%), 85.7 - 1.7 * (2/56) = 85.639 -> 85.6
+    const earlyCut = computeGoalPlanProgress({
+      goalPlan: cutPlan,
+      latestWeightKg: 85.6,
+      actualWeeklyRateKg: -0.76,
+      emaLatestKcal: 1943,
+      targetKcal: cutPlan.plannedTargets.kcal,
+      todayKey: "2026-12-28",
+    });
+    assert.equal(earlyCut.expectedProgressPct, 4);
+    assert.equal(earlyCut.expectedWeightKg, 85.6);
+
+    // Midpoint on a bulk plan (70 -> 76 over 60 days)
+    const bulkPlan = computeGoalPlan({
+      currentWeightKg: 70,
+      targetWeightKg: 76,
+      targetDate: "2027-02-28",
+      todayKey: "2026-12-30",
+      priority: "balanced",
+      activityLevel: "moderate",
+      updatedAt: "2026-12-30T08:00:00.000Z",
+    });
+    const midBulk = computeGoalPlanProgress({
+      goalPlan: bulkPlan,
+      latestWeightKg: 73.1,
+      actualWeeklyRateKg: 0.7,
+      emaLatestKcal: bulkPlan.plannedTargets.kcal,
+      targetKcal: bulkPlan.plannedTargets.kcal,
+      todayKey: "2027-01-29",
+    });
+    assert.equal(midBulk.expectedProgressPct, 50);
+    assert.equal(midBulk.expectedWeightKg, 73);
+
+    // Clamped before start date and after target date
+    const beforeStart = computeGoalPlanProgress({
+      goalPlan: cutPlan,
+      latestWeightKg: 85.7,
+      actualWeeklyRateKg: null,
+      emaLatestKcal: null,
+      targetKcal: cutPlan.plannedTargets.kcal,
+      todayKey: "2026-12-20",
+    });
+    assert.equal(beforeStart.expectedProgressPct, 0);
+    assert.equal(beforeStart.expectedWeightKg, 85.7);
+
+    const afterTarget = computeGoalPlanProgress({
+      goalPlan: cutPlan,
+      latestWeightKg: 84.2,
+      actualWeeklyRateKg: -0.2,
+      emaLatestKcal: null,
+      targetKcal: cutPlan.plannedTargets.kcal,
+      todayKey: "2027-03-10",
+    });
+    assert.equal(afterTarget.expectedProgressPct, 100);
+    assert.equal(afterTarget.expectedWeightKg, 84);
+
+    // Zero-day plan yields null
+    const zeroDayPlan = makeCutPlan({
+      startDate: "2027-02-20",
+      targetDate: "2027-02-20",
+    });
+    const zeroDay = computeGoalPlanProgress({
+      goalPlan: zeroDayPlan,
+      latestWeightKg: 84,
+      actualWeeklyRateKg: null,
+      emaLatestKcal: null,
+      targetKcal: zeroDayPlan.plannedTargets.kcal,
+      todayKey: "2027-02-20",
+    });
+    assert.equal(zeroDay.expectedProgressPct, null);
+    assert.equal(zeroDay.expectedWeightKg, null);
+  });
 });
