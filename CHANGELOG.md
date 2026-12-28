@@ -2,6 +2,7 @@
 
 ## Build 61 — unpushed
 
+- Added a post-snap photo preview and context step to **AI Food Photo** so snapping a photo (**Snap Photo**) or picking from **Gallery** shows the full uncropped photo and an **Optional context note** input before you tap **Ask AI (1 credit)**, with **Retake** / **Gallery** actions and preserved photo context on recoverable retries.
 - Redesigned the logged food editor (`EntryEditSheet`) into a compact, zero-scroll default layout with a pinned summary hero card, a wrapping row of tappable allergen and health signal chips, a two-tab split (**Edit Entry** and **Health & Allergies** with an attention counter), and a single compact row for optional Fiber, Alcohol, and GI inputs.
 
 ## Build 60 — 2026-12-28
