@@ -28,8 +28,12 @@ ADRs: [ADR-0001](./ADR-0001-monorepo-and-local-first-data.md)
 
 #### 2. GitHub-style alcohol contribution calendar (`AlcoholHeatmapSheet`)
 
-- **Range selector:** Segmented control at the top of the sheet for `3M` (13 weeks), `6M` (26 weeks), and `1Y` (52 weeks, default), ending at `endDateKey`.
-- **Summary strip:** Compact row showing **Current streak**, **Longest streak** (all-time from `computeAlcoholFreeStreak`), and **Alcohol days** / **Total drinks** in the selected range.
+- **Range selector:** Segmented control at the top of the sheet for `3M` (13 weeks), `6M` (26 weeks), `1Y` (52 weeks, default), and `ALL` (full history from the earliest logged entry or fasting day through `endDateKey`, showing year markers like `Jan '25`, `Jan '26`), ending at `endDateKey`.
+- **Summary strip (2×2 or compact stats grid):**
+  - **Current streak** & **Longest streak** (all-time from `computeAlcoholFreeStreak`),
+  - **Alcohol days** & **Total drinks** in the selected range,
+  - **Avg / month** (`g` and standard drinks per month across the selected range's elapsed span, `totalGrams / (spanDays / 30.4375)`),
+  - **Avg / year** (`g` and standard drinks per year across the selected range's elapsed span, `totalGrams / (spanDays / 365.25)`).
 - **GitHub-style week-column grid:**
   - **7 rows** (Monday top → Sunday bottom) with compact weekday labels (`M`, `W`, `F`) on the left, **columns = weeks** chronologically left → right, and **month labels** (`Jan`, `Feb`, …) aligned above the first week of each month.
   - Horizontally scrollable when wider than the viewport, auto-scrolled to the most recent week on the right.
@@ -45,11 +49,13 @@ ADRs: [ADR-0001](./ADR-0001-monorepo-and-local-first-data.md)
   - **Legend row** below the grid: `No log` · `Alcohol-free` · `Less [1][2][3][4] More`.
 
 ```text
-Alcohol Calendar                           3M · 6M · 1Y
-┌───────────────┬───────────────┬──────────────────────┐
-│ Current       │ Longest       │ Alcohol days (1Y)    │
-│ 17 days       │ 32 days       │ 24 days · 68 drinks  │
-└───────────────┴───────────────┴──────────────────────┘
+Alcohol Calendar                      3M · 6M · 1Y · ALL
+┌────────────────────────┬─────────────────────────────┐
+│ Current · 17 days      │ Longest · 32 days           │
+├────────────────────────┼─────────────────────────────┤
+│ Avg / month            │ Avg / year                  │
+│ 215 g · 21.5 drinks    │ 2 580 g · 258 drinks        │
+└────────────────────────┴─────────────────────────────┘
       Jul     Aug     Sep     Oct     Nov     Dec
   M   ░ ░ ░ ░ ░ ░ ░ ░ ░ ░ ░ ░ ░ ░ ░ ░ ▓ ░ ░ ░ ░ ░ ░ ░
   W   ░ ░ ░ ░ ▒ ░ ░ ░ ░ ░ ░ ░ ░ ░ ░ ░ ░ ░ ░ ░ ░ ░ ░ ░
@@ -66,7 +72,7 @@ Selected: Mon, 2 Nov · 117.5 g · 11.8 drinks · 823 kcal   [Open Day]
 
 #### 4. Pure heatmap builder & unit tests (`apps/mobile`)
 
-- Implement pure grid & summary builder `buildAlcoholHeatmap(entries, dayFlags, endDateKey, weeks, standardDrinkGrams)` in `apps/mobile/src/features/dashboard/alcoholHeatmap.ts` with unit tests in `alcoholHeatmap.test.ts` covering week alignment (Mon–Sun), month headers, intensity tier cutoffs, fasting/clean vs unlogged classification, and range totals.
+- Implement pure grid & summary builder `buildAlcoholHeatmap(entries, dayFlags, endDateKey, range, standardDrinkGrams)` in `apps/mobile/src/features/dashboard/alcoholHeatmap.ts` with unit tests in `alcoholHeatmap.test.ts` covering week alignment (Mon–Sun), `3M`/`6M`/`1Y`/`ALL` ranges, month/year headers, intensity tier cutoffs, fasting/clean vs unlogged classification, range totals, and monthly/yearly averages.
 - Respect `showAlcohol`: because `AlcoholTrendCard` is already hidden when `showAlcohol` is off, the sheet is never reachable when alcohol display is disabled.
 
 ### What it costs
