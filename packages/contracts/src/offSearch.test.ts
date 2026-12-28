@@ -212,6 +212,78 @@ describe("Open Food Facts multi-word + manufacturer/store search helpers", () =>
     assert.equal(invalidAlcohol.per100g.alcohol, undefined);
   });
 
+  it("extracts alcohol from nutriments.alcohol, respects alcohol_unit='g', and falls back to estimation", () => {
+    const fromAlcoholField = mapOffProductToFoodItem({
+      code: "5901234567896",
+      product_name: "Craft Lager",
+      nutriments: {
+        "energy-kcal_100g": 45,
+        proteins_100g: 0.4,
+        fat_100g: 0,
+        carbohydrates_100g: 3.5,
+        alcohol: 5,
+      },
+    });
+    assert.ok(fromAlcoholField);
+    assert.equal(fromAlcoholField.per100g.alcohol, 3.9);
+
+    const gramsUnit = mapOffProductToFoodItem({
+      code: "5901234567897",
+      product_name: "Dry Wine",
+      nutriments: {
+        "energy-kcal_100g": 82,
+        proteins_100g: 0.1,
+        fat_100g: 0,
+        carbohydrates_100g: 2.6,
+        alcohol_100g: 9.85,
+        alcohol_unit: "g",
+      },
+    });
+    assert.ok(gramsUnit);
+    assert.equal(gramsUnit.per100g.alcohol, 9.9);
+
+    const defenderIpa = mapOffProductToFoodItem({
+      code: "5901234567898",
+      product_name: "Defender IPA",
+      brands: "Brooklyn Brewery",
+      nutriments: {
+        "energy-kcal_100g": 46,
+        proteins_100g: 0.4,
+        fat_100g: 0.1,
+        carbohydrates_100g: 3.6,
+      },
+    });
+    assert.ok(defenderIpa);
+    assert.equal(defenderIpa.per100g.alcohol, 4.2);
+
+    const zeroBeerFallback = mapOffProductToFoodItem({
+      code: "5901234567899",
+      product_name_pl: "Łomża piwo bezalkoholowe",
+      brands: "Łomża",
+      nutriments: {
+        "energy-kcal_100g": 24,
+        proteins_100g: 0.3,
+        fat_100g: 0,
+        carbohydrates_100g: 5.5,
+      },
+    });
+    assert.ok(zeroBeerFallback);
+    assert.equal(zeroBeerFallback.per100g.alcohol, 0);
+
+    const vinegar = mapOffProductToFoodItem({
+      code: "5901234567900",
+      product_name: "Apple Cider Vinegar",
+      nutriments: {
+        "energy-kcal_100g": 21,
+        proteins_100g: 0,
+        fat_100g: 0,
+        carbohydrates_100g: 0.9,
+      },
+    });
+    assert.ok(vinegar);
+    assert.equal(vinegar.per100g.alcohol, undefined);
+  });
+
   it("accepts openfoodfacts-us in FoodSourceSchema", () => {
     assert.equal(FoodSourceSchema.parse("openfoodfacts-us"), "openfoodfacts-us");
     assert.equal(FoodSourceSchema.parse("openfoodfacts-pl"), "openfoodfacts-pl");

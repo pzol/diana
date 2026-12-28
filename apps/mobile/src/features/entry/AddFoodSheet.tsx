@@ -34,7 +34,7 @@ import {
   type RemoteSourceStatus,
 } from "@diana/contracts";
 import { track } from "@/features/analytics";
-import { formatExtendedNutrientsSummary } from "@/features/shared/extendedNutrientsHelpers";
+import { formatCompactAlcohol, formatExtendedNutrientsSummary } from "@/features/shared/extendedNutrientsHelpers";
 import { parseOptionalGlycemicIndex, resolveFoodItemGlycemic } from "@/features/shared/glycemicHelpers";
 import { GlycemicPill } from "@/features/shared/GlycemicPill";
 import {
@@ -362,12 +362,26 @@ function stagedItemLabel(item: StagedMealItem): { name: string; detail: string }
   };
 }
 
+function InlineAlcoholReadout({ alcohol, showAlcohol }: { alcohol?: number; showAlcohol: boolean }) {
+  const label = formatCompactAlcohol(alcohol, showAlcohol);
+  if (!label) return null;
+  return (
+    <>
+      {" · "}
+      <Text variant="caption" color="alcohol" tabular>
+        {label}
+      </Text>
+    </>
+  );
+}
+
 function FoodListRow({
   food,
   servingId,
   amount,
   recentBadge,
   stagedCount,
+  showAlcohol,
   onSelect,
   onQuickStage,
 }: {
@@ -376,6 +390,7 @@ function FoodListRow({
   amount?: number;
   recentBadge?: string;
   stagedCount: number;
+  showAlcohol: boolean;
   onSelect: () => void;
   onQuickStage: () => void;
 }) {
@@ -405,6 +420,7 @@ function FoodListRow({
         </Text>
         <Text variant="caption" color="textSubtle" tabular>
           P {formatGrams(nutrition.protein)}g · F {formatGrams(nutrition.fat)}g · C {formatGrams(nutrition.carbs)}g
+          <InlineAlcoholReadout alcohol={nutrition.alcohol} showAlcohol={showAlcohol} />
         </Text>
       </Tappable>
 
@@ -1346,6 +1362,7 @@ function AddFoodSheetContent({ date, initialHour, initialOpenScanner }: AddFoodS
                 <Text variant="caption" color="textSubtle" tabular>
                   P {formatGrams(nut.perServingMacros.protein)}g · F {formatGrams(nut.perServingMacros.fat)}g · C{" "}
                   {formatGrams(nut.perServingMacros.carbs)}g
+                  <InlineAlcoholReadout alcohol={nut.perServingMacros.alcohol} showAlcohol={showAlcohol} />
                 </Text>
               </Tappable>
               <Tappable
@@ -1524,6 +1541,7 @@ function AddFoodSheetContent({ date, initialHour, initialOpenScanner }: AddFoodS
                           <Text variant="caption" color="textSubtle" tabular>
                             {formatKcal(bundle.totals.kcal)} kcal · P {formatGrams(bundle.totals.protein)}g · F{" "}
                             {formatGrams(bundle.totals.fat)}g · C {formatGrams(bundle.totals.carbs)}g
+                            <InlineAlcoholReadout alcohol={bundle.totals.alcohol} showAlcohol={showAlcohol} />
                           </Text>
                         </View>
                         <Tappable
@@ -1564,6 +1582,7 @@ function AddFoodSheetContent({ date, initialHour, initialOpenScanner }: AddFoodS
                         amount={recent.lastAmount}
                         recentBadge={recent.useCount > 1 ? `${badgePrefix} · ${recent.useCount}×` : badgePrefix}
                         stagedCount={stagedCountsByFoodId.get(recent.food.id) ?? 0}
+                        showAlcohol={showAlcohol}
                         onSelect={() =>
                           setSelectedFood({
                             food: recent.food,
@@ -1603,6 +1622,7 @@ function AddFoodSheetContent({ date, initialHour, initialOpenScanner }: AddFoodS
                       key={food.id}
                       food={food}
                       stagedCount={stagedCountsByFoodId.get(food.id) ?? 0}
+                      showAlcohol={showAlcohol}
                       onSelect={() =>
                         setSelectedFood({
                           food,
@@ -1652,6 +1672,7 @@ function AddFoodSheetContent({ date, initialHour, initialOpenScanner }: AddFoodS
                       key={food.id}
                       food={food}
                       stagedCount={stagedCountsByFoodId.get(food.id) ?? 0}
+                      showAlcohol={showAlcohol}
                       onSelect={() =>
                         setSelectedFood({
                           food,
@@ -2013,6 +2034,7 @@ function AddFoodSheetContent({ date, initialHour, initialOpenScanner }: AddFoodS
                 <Text variant="caption" color="textMuted" tabular>
                   P {formatGrams(plateTotals.protein)}g · F {formatGrams(plateTotals.fat)}g · C{" "}
                   {formatGrams(plateTotals.carbs)}g
+                  <InlineAlcoholReadout alcohol={plateTotals.alcohol} showAlcohol={showAlcohol} />
                 </Text>
               </View>
               <Icon name="chevronDown" size={20} color="primary" />

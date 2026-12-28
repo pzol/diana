@@ -15,6 +15,14 @@ export type FormatExtendedNutrientsOptions = {
   showAlcohol?: boolean;
 };
 
+export function formatCompactAlcohol(alcohol: number | undefined, showAlcohol: boolean): string | null {
+  if (!showAlcohol || alcohol === undefined || !Number.isFinite(alcohol) || alcohol <= 0) {
+    return null;
+  }
+  const rounded = roundMacro(alcohol);
+  return rounded > 0 ? `Alc ${rounded}g` : null;
+}
+
 export function formatExtendedNutrientsSummary(
   nutrients: ExtendedNutrients,
   options?: FormatExtendedNutrientsOptions,

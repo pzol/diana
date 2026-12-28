@@ -343,4 +343,66 @@ describe("mapFatSecretFoodToFoodItem", () => {
     assert.equal(item.per100g.carbs, 20);
     assert.equal(mapFatSecretFoodToFoodItem(null as unknown as FatSecretFoodSummary), null);
   });
+
+  it("extracts explicit serving.alcohol and falls back to estimateAlcoholPer100g for drinks", () => {
+    const explicitDrink: FatSecretFoodDetail = {
+      food_id: "901",
+      food_name: "Draft Beer",
+      servings: {
+        serving: {
+          serving_id: "1",
+          serving_description: "1 glass (350 ml)",
+          metric_serving_amount: "350",
+          metric_serving_unit: "ml",
+          calories: "151",
+          protein: "2",
+          fat: "0",
+          carbohydrate: "12",
+          alcohol: "14",
+        },
+      },
+    };
+    const explicitItem = mapFatSecretFoodToFoodItem(explicitDrink);
+    assert.ok(explicitItem !== null);
+    assert.equal(explicitItem.per100g.alcohol, 4);
+
+    const fallbackDetail: FatSecretFoodDetail = {
+      food_id: "902",
+      food_name: "Negroni Cocktail",
+      servings: {
+        serving: {
+          serving_id: "1",
+          serving_description: "1 cocktail",
+          metric_serving_amount: "300",
+          metric_serving_unit: "ml",
+          calories: "567",
+          protein: "0",
+          fat: "0",
+          carbohydrate: "36",
+        },
+      },
+    };
+    const fallbackDetailItem = mapFatSecretFoodToFoodItem(fallbackDetail);
+    assert.ok(fallbackDetailItem !== null);
+    assert.equal(fallbackDetailItem.per100g.alcohol, 20.1);
+
+    const fallbackSummary: FatSecretFoodSummary = {
+      food_id: "903",
+      food_name: "Defender IPA",
+      brand_name: "Brooklyn Brewery",
+      food_description: "Per 100ml - Calories: 46kcal | Fat: 0.10g | Carbs: 3.60g | Protein: 0.40g",
+    };
+    const fallbackSummaryItem = mapFatSecretFoodToFoodItem(fallbackSummary);
+    assert.ok(fallbackSummaryItem !== null);
+    assert.equal(fallbackSummaryItem.per100g.alcohol, 4.2);
+
+    const nonAlcoholicFood: FatSecretFoodSummary = {
+      food_id: "904",
+      food_name: "Apple Cider Vinegar",
+      food_description: "Per 100ml - Calories: 21kcal | Fat: 0.00g | Carbs: 0.90g | Protein: 0.00g",
+    };
+    const nonAlcoholicItem = mapFatSecretFoodToFoodItem(nonAlcoholicFood);
+    assert.ok(nonAlcoholicItem !== null);
+    assert.equal(nonAlcoholicItem.per100g.alcohol, undefined);
+  });
 });

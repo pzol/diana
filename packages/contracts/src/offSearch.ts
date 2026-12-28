@@ -1,3 +1,4 @@
+import { estimateAlcoholPer100g } from "./alcoholEstimation";
 import { abvToAlcoholGramsPer100ml, roundKcal, roundMacro, roundSalt } from "./nutrition";
 import { normalizePolish } from "./polishText";
 import type { FoodItem, ServingOption } from "./schemas";
@@ -25,6 +26,8 @@ export type OffNutriments = {
   "salt_100g"?: unknown;
   "sodium_100g"?: unknown;
   "alcohol_100g"?: unknown;
+  "alcohol"?: unknown;
+  "alcohol_unit"?: unknown;
 };
 
 export type OffProduct = {
@@ -376,10 +379,21 @@ export function mapOffProductToFoodItem(product: OffProduct, region: OffRegion =
   const saltDirect = toNonNegativeNumber(nutriments["salt_100g"]);
   const sodium = toNonNegativeNumber(nutriments["sodium_100g"]);
   const salt = saltDirect !== null ? saltDirect : sodium !== null ? sodium * 2.5 : null;
-  const alcoholRaw = toNonNegativeNumber(nutriments["alcohol_100g"]);
-  const alcohol = alcoholRaw !== null && alcoholRaw <= 100 ? abvToAlcoholGramsPer100ml(alcoholRaw) : null;
   const code = typeof product.code === "string" && product.code.trim() ? product.code.trim() : undefined;
   const brand = extractOffBrandOrStore(product.brands, product.stores, rawName);
+  const alcoholRaw = toNonNegativeNumber(nutriments["alcohol_100g"]) ?? toNonNegativeNumber(nutriments["alcohol"]);
+  const alcoholUnit =
+    typeof nutriments["alcohol_unit"] === "string" ? nutriments["alcohol_unit"].trim().toLowerCase() : "";
+  const explicitAlcohol =
+    alcoholRaw !== null && alcoholRaw <= 100
+      ? alcoholUnit === "g"
+        ? roundMacro(alcoholRaw)
+        : abvToAlcoholGramsPer100ml(alcoholRaw)
+      : null;
+  const alcohol =
+    explicitAlcohol !== null
+      ? explicitAlcohol
+      : estimateAlcoholPer100g({ name: rawName, brand, kcal, protein, fat, carbs });
 
   const servingId = region === "us" ? "serving" : "porcja";
   const servings: ServingOption[] = [{ id: "g", label: "g", grams: 1 }];

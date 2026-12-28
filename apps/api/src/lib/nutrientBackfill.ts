@@ -3,7 +3,9 @@ import {
   EXTENDED_NUTRIENT_KEYS,
   LABEL_EXTENDED_NUTRIENT_KEYS,
   POLISH_FOOD_STAPLES,
+  estimateAlcoholPer100g,
   pickExtendedNutrients,
+  roundMacro,
   scaleExtendedNutrients,
   type ExtendedNutrients,
   type FoodItem,
@@ -20,7 +22,7 @@ const BARCODE_DIGITS_RE = /^\d{8,14}$/;
 const OFF_FOOD_ID_RE = /^off-(\d{8,14})$/;
 
 export type BackfillEntityType = "food_entry" | "saved_meal" | "custom_food";
-export type BackfillMatchSource = "staples" | "localSqlite" | "remoteOff";
+export type BackfillMatchSource = "staples" | "localSqlite" | "remoteOff" | "alcoholEstimate";
 
 export type RemoteBarcodeLookupResult =
   FoodItem | null | { item: FoodItem | null; remoteStatus: "ok" | "degraded" | "skipped" };
@@ -58,6 +60,7 @@ export interface BackfillSummary {
     staples: number;
     localSqlite: number;
     remoteOff: number;
+    alcoholEstimate: number;
   };
   ownersAffected: number;
   lastServerSeq: number;
@@ -150,6 +153,70 @@ export function parseBackfillArgs(argv: readonly string[]): BackfillArgs {
 
 function isPlainObject(value: unknown): value is Record<string, unknown> {
   return value !== null && typeof value === "object" && !Array.isArray(value);
+}
+
+function isFiniteNumber(value: unknown): value is number {
+  return typeof value === "number" && Number.isFinite(value);
+}
+
+function maybeEstimateAlcoholForMeasuredItem(item: Record<string, unknown>, totalGrams: number): boolean {
+  if (item.alcohol !== undefined || item.source === "quick-add") {
+    return false;
+  }
+  const name = typeof item.name === "string" ? item.name.trim() : "";
+  if (
+    !name ||
+    !isFiniteNumber(item.kcal) ||
+    !isFiniteNumber(item.protein) ||
+    !isFiniteNumber(item.fat) ||
+    !isFiniteNumber(item.carbs)
+  ) {
+    return false;
+  }
+  const factor = 100 / totalGrams;
+  const estPer100g = estimateAlcoholPer100g({
+    name,
+    brand: typeof item.brand === "string" ? item.brand : undefined,
+    kcal: item.kcal * factor,
+    protein: item.protein * factor,
+    fat: item.fat * factor,
+    carbs: item.carbs * factor,
+  });
+  if (estPer100g === null) {
+    return false;
+  }
+  item.alcohol = roundMacro(estPer100g * (totalGrams / 100));
+  return true;
+}
+
+function maybeEstimateAlcoholForCustomFood(parsed: Record<string, unknown>, per100g: Record<string, unknown>): boolean {
+  if (per100g.alcohol !== undefined) {
+    return false;
+  }
+  const name = typeof parsed.name === "string" ? parsed.name.trim() : "";
+  if (
+    !name ||
+    !isFiniteNumber(per100g.kcal) ||
+    !isFiniteNumber(per100g.protein) ||
+    !isFiniteNumber(per100g.fat) ||
+    !isFiniteNumber(per100g.carbs)
+  ) {
+    return false;
+  }
+  const estPer100g = estimateAlcoholPer100g({
+    name,
+    brand: typeof parsed.brand === "string" ? parsed.brand : undefined,
+    category: typeof parsed.category === "string" ? parsed.category : undefined,
+    kcal: per100g.kcal,
+    protein: per100g.protein,
+    fat: per100g.fat,
+    carbs: per100g.carbs,
+  });
+  if (estPer100g === null) {
+    return false;
+  }
+  per100g.alcohol = estPer100g;
+  return true;
 }
 
 function hasAnyExtendedNutrient(source: ExtendedNutrients | undefined): boolean {
@@ -343,15 +410,19 @@ export async function backfillExtendedNutrients(client: Client, options?: Backfi
     if (hasAllExtendedNutrients(item)) {
       return [];
     }
-    const foodId = typeof item.foodId === "string" ? item.foodId : undefined;
     const totalGrams =
       typeof item.totalGrams === "number" && Number.isFinite(item.totalGrams) && item.totalGrams > 0
         ? item.totalGrams
         : undefined;
-    if (!foodId || totalGrams === undefined) {
+    if (totalGrams === undefined) {
       return [];
     }
-    return applyExtendedNutrientsFromSources(item, totalGrams / 100, foodId);
+    const foodId = typeof item.foodId === "string" ? item.foodId : undefined;
+    const matchedSources = foodId ? await applyExtendedNutrientsFromSources(item, totalGrams / 100, foodId) : [];
+    if (maybeEstimateAlcoholForMeasuredItem(item, totalGrams)) {
+      matchedSources.push("alcoholEstimate");
+    }
+    return matchedSources;
   };
 
   const queryArgs: InValue[] = [];
@@ -420,6 +491,9 @@ export async function backfillExtendedNutrients(client: Client, options?: Backfi
       const foodId = typeof parsed.id === "string" ? parsed.id : undefined;
       const barcode = typeof parsed.barcode === "string" ? parsed.barcode : undefined;
       sources.push(...(await applyExtendedNutrientsFromSources(parsed.per100g, 1, foodId, barcode)));
+      if (maybeEstimateAlcoholForCustomFood(parsed, parsed.per100g)) {
+        sources.push("alcoholEstimate");
+      }
     }
 
     if (sources.length > 0) {
@@ -446,6 +520,7 @@ export async function backfillExtendedNutrients(client: Client, options?: Backfi
     staples: 0,
     localSqlite: 0,
     remoteOff: 0,
+    alcoholEstimate: 0,
   };
   const affectedOwners = new Set<string>();
   let updated = 0;
