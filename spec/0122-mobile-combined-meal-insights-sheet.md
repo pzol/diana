@@ -1,7 +1,7 @@
 ---
 id: 0122-mobile-combined-meal-insights-sheet
 title: Combined meal insights sheet with score explanations and GI/GL breakdown
-status: spec
+status: built
 created: 2026-12-28
 updated: 2026-12-28
 owner: pzol
@@ -109,9 +109,9 @@ Add a pure, local-first explanation builder in `packages/contracts` (zero networ
       - Med/High GI + Low GL → fast-digesting carbs, but small portion keeps overall load low (positive/nuanced).
       - Low GI + Med/High GL → slower carbs, but large carb portion raises overall load (negative).
       - Med/High GI + Med/High GL → fast carbs and larger portion produce a sharper blood-sugar spike (negative).
-    - **Why Glycemic Load matters (`glImpactNote`)**: Always includes a concise, practical plain-language explanation of how this meal's or day's GL band actually affects the user, plus a one-line GI-vs-GL framing (`"GI is how fast carbs raise blood sugar; GL factors in portion size to show the real impact."`) and the band scale (`Meal GL: Low < 10 · Med 10–19 · High ≥ 20` or `Daily GL: Low < 80 · Med 80–119 · High ≥ 120`):
-      - **Low GL** (`< 10` meal / `< 80` day): Gentle, steady blood-sugar rise — supports stable energy and helps prevent post-meal crashes or rebound cravings.
-      - **Medium GL** (`10–19` meal / `80–119` day): Moderate blood-sugar rise — steady for most people, especially around activity or with protein and fiber, though larger portions can bring hunger back sooner.
+    - **Why Glycemic Load matters (`glImpactNote`)**: Always includes a concise, practical plain-language explanation of how this meal's or day's GL band actually affects the user, plus a one-line GI-vs-GL framing (`"GI is how fast carbs raise blood sugar; GL factors in portion size to show the real impact."`) and the band scale (`Meal GL: Low ≤ 10 · Med 11–19 · High ≥ 20` or `Daily GL: Low < 80 · Med 80–119 · High ≥ 120`):
+      - **Low GL** (`≤ 10` meal / `< 80` day): Gentle, steady blood-sugar rise — supports stable energy and helps prevent post-meal crashes or rebound cravings.
+      - **Medium GL** (`11–19` meal / `80–119` day): Moderate blood-sugar rise — steady for most people, especially around activity or with protein and fiber, though larger portions can bring hunger back sooner.
       - **High GL** (`≥ 20` meal / `≥ 120` day): Sharper blood-sugar spike and insulin response — useful for quick energy around hard workouts, but at rest can cause an energy dip and earlier hunger; pairing with protein, fiber, or fat slows absorption.
     - In meal mode with 2+ carb-bearing items, calls out the top carb/GL contributor when it accounts for `>= 50%` of available carbs.
     - In daily mode, interprets Daily GL against the `< 80` Low / `80–119` Med / `>= 120` High thresholds.
@@ -142,12 +142,27 @@ For the logged `07:00 meal` containing 9 g of `Biscoff Europe's Favourite Cookie
 
 ## Requirements
 
-_To be filled in Stage 2 (`build`)._
+- **Combined sheet entry points**: Tapping either the Nutri-Score badge (`A`–`E`) or the GI/GL pill on a Timeline meal row, the Timeline `CONSUMED` daily summary card, or a Plan screen meal card opens a single combined `MealInsightsSheet` populated with all available nutrition score, macro summary, and glycemic data for that meal or day.
+- **Graceful partial-feature rendering**: When Nutri-Score is `"off"` (or unavailable for the meal/day), the sheet renders only the glycemic summary, glycemic explanations, and item/meal breakdown. When `showGlycemicIndex` is `false` (or no available carbs exist), the sheet renders only the nutrition score summary, score explanations, and pillar breakdown.
+- **Plain-language explanations (`@diana/contracts`)**:
+  - `explainMealInsights` produces a deterministic `headline`, up to 3 `positives` ("What helps"), up to 3 `negatives` ("What pulls it down" / "Watch-outs"), and (when glycemic data is present) a `glImpactNote` explaining how the meal or day's GL band affects energy, blood sugar, and hunger, plus a GI-vs-GL one-liner and band scale.
+  - Supports both `satiety` (Satiety / Macro-NRF) and `nutriscore-2023` (Nutri-Score 2023 EU, including the 11+ negative points protein cap), plus both meal and daily glycemic summaries (including top carb-driver callout when 2+ items and top item `>= 50%` share).
+  - `getNutriScorePillarHint` returns a concise directional target/meaning hint for every pillar key across both scoring systems.
+- **Consolidated data notes & settings navigation**: Missing-nutrient estimation warnings and GI coverage/estimation notes appear together in one `DATA NOTES` box at the bottom of the sheet; a single footer button `"Nutrition & GI settings"` closes the sheet and navigates to `/settings/food-database`.
+- **No superseded sheet duplication**: `NutriScoreBreakdownSheet.tsx` and `GlycemicBreakdownSheet.tsx` are removed once all callers use `MealInsightsSheet.tsx`.
+- **Quality gates**: `@diana/contracts` and `@diana/mobile` typecheck, lint, format, and unit tests pass cleanly with zero hard-coded hex colors in the new sheet.
 
 ## Implementation plan
 
-_To be filled in Stage 2 (`build`)._
+- [x] **Slice 1 — Deterministic meal insights explanation engine (`@diana/contracts`)**
+  - **Files**: `packages/contracts/src/mealInsights.ts`, `packages/contracts/src/mealInsights.test.ts`, `packages/contracts/src/index.ts`
+  - **Interfaces**: `MealInsightsDriver`, `MealInsightsExplanation`, `MealInsightsExplanationInput`, `explainMealInsights(input)`, `getNutriScorePillarHint(pillar, system)`, `getGlycemicLoadImpactNote(band, mode)`.
+- [x] **Slice 2 — Combined `MealInsightsSheet` component & screen wiring (`@diana/mobile`)**
+  - **Files**: `apps/mobile/src/features/shared/MealInsightsSheet.tsx`, `apps/mobile/src/features/timeline/TimelineScreen.tsx`, `apps/mobile/src/features/plan/PlanScreen.tsx`, delete `apps/mobile/src/features/shared/NutriScoreBreakdownSheet.tsx` and `apps/mobile/src/features/shared/GlycemicBreakdownSheet.tsx`.
+  - **Interfaces**: `MealInsightsSheet`, `MealInsightsSheetProps`, `MealInsightsData`, `MealInsightsMacroSummary`, `DailyGlycemicMealRow`.
 
 ## Shipped
 
-_To be filled in Stage 4 (`built`)._
+- Added deterministic meal & daily insight explanation engine (`explainMealInsights`, `getNutriScorePillarHint`, `getGlycemicLoadImpactNote`) in `packages/contracts/src/mealInsights.ts` with unit and regression tests in `packages/contracts/src/mealInsights.test.ts` covering both **Satiety / Macro-NRF** and **Nutri-Score 2023 (EU)** scoring systems, meal & daily glycemic index/load interactions, plain-language GL real-world impact notes, partial carb-coverage handling, and dominant carb-driver callouts.
+- Added the combined `MealInsightsSheet` component (`apps/mobile/src/features/shared/MealInsightsSheet.tsx`) displaying the unified Nutri-Score + GI/GL hero, plain-language **Why this score** drivers (`What helps` / `What pulls it down` or `Watch-outs`), nutrition pillar breakdown with directional target hints, glycemic impact & item/hourly meal breakdown, consolidated **Data notes**, and a single **Nutrition & GI settings** footer button.
+- Wired `TimelineScreen` (per-hour meal rows and the `CONSUMED` daily summary card) and `PlanScreen` (meal cards) so tapping either the Nutri-Score badge or GI/GL pill opens `MealInsightsSheet`, and removed the superseded `NutriScoreBreakdownSheet.tsx` and `GlycemicBreakdownSheet.tsx`.

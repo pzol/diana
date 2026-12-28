@@ -12,7 +12,6 @@ import {
   formatKcal,
   shiftDateKey,
   type DateKey,
-  type MealNutriScoreResult,
   type Recipe,
   type SavedMeal,
 } from "@diana/contracts";
@@ -27,11 +26,10 @@ import {
   formatRecipeSummaryLine,
   type RecipeKindFilter,
 } from "@/features/recipes/recipeHelpers";
-import { GlycemicBreakdownSheet, type GlycemicBreakdownData } from "@/features/shared/GlycemicBreakdownSheet";
 import { toGlycemicMealItems } from "@/features/shared/glycemicHelpers";
 import { GlycemicPill } from "@/features/shared/GlycemicPill";
+import { MealInsightsSheet, type MealInsightsData } from "@/features/shared/MealInsightsSheet";
 import { NutriScoreBadge } from "@/features/shared/NutriScoreBadge";
-import { NutriScoreBreakdownSheet } from "@/features/shared/NutriScoreBreakdownSheet";
 import { useTimedUndo } from "@/features/shared/useTimedUndo";
 import { SwipeToDeleteRow } from "@/features/timeline/SwipeToDeleteRow";
 import { shareMealBundle } from "@/lib/mealShare";
@@ -394,8 +392,7 @@ export function PlanScreen() {
   const [sharingBundleId, setSharingBundleId] = useState<string | null>(null);
   const [notice, setNotice] = useState<{ text: string; openDate: DateKey } | null>(null);
   const [editDraft, setEditDraft] = useState<EditMealDraft | null>(null);
-  const [nutriScoreSheet, setNutriScoreSheet] = useState<{ title: string; result: MealNutriScoreResult } | null>(null);
-  const [glycemicSheet, setGlycemicSheet] = useState<GlycemicBreakdownData | null>(null);
+  const [mealInsightsSheet, setMealInsightsSheet] = useState<MealInsightsData | null>(null);
   const { undoItem: undoAction, scheduleUndo, clearUndo } = useTimedUndo<UndoMealAction>();
 
   const selectedBundles = useMemo(() => getSelectedBundles(visibleMeals, selectedIds), [visibleMeals, selectedIds]);
@@ -943,6 +940,20 @@ export function PlanScreen() {
                 const mealGlycemic = state.showGlycemicIndex
                   ? computeMealGlycemicSummary(toGlycemicMealItems(bundle.items, state.recents, state.customFoods))
                   : null;
+                const openMealInsights = () =>
+                  setMealInsightsSheet({
+                    mode: "meal",
+                    title: bundle.title,
+                    macros: {
+                      kcal: bundle.totals.kcal,
+                      protein: bundle.totals.protein,
+                      fat: bundle.totals.fat,
+                      carbs: bundle.totals.carbs,
+                      ...(bundle.totals.fiber !== undefined ? { fiber: bundle.totals.fiber } : {}),
+                    },
+                    nutriScore,
+                    glycemic: mealGlycemic,
+                  });
 
                 const cardContent = (
                   <Card style={[st.mealCard, isChecked ? st.mealCardSelected : null]}>
@@ -962,11 +973,7 @@ export function PlanScreen() {
                               grade={nutriScore.grade}
                               isEstimated={nutriScore.isEstimated}
                               size="sm"
-                              onPress={
-                                selectionMode
-                                  ? undefined
-                                  : () => setNutriScoreSheet({ title: bundle.title, result: nutriScore })
-                              }
+                              onPress={selectionMode ? undefined : openMealInsights}
                             />
                           ) : null}
                           {mealGlycemic ? (
@@ -976,16 +983,7 @@ export function PlanScreen() {
                               band={mealGlycemic.giBand}
                               isEstimated={mealGlycemic.isEstimated}
                               size="sm"
-                              onPress={
-                                selectionMode
-                                  ? undefined
-                                  : () =>
-                                      setGlycemicSheet({
-                                        mode: "meal",
-                                        title: bundle.title,
-                                        summary: mealGlycemic,
-                                      })
-                              }
+                              onPress={selectionMode ? undefined : openMealInsights}
                             />
                           ) : null}
                           <Heading level={3}>
@@ -1184,17 +1182,10 @@ export function PlanScreen() {
         }}
       />
 
-      <NutriScoreBreakdownSheet
-        visible={nutriScoreSheet !== null}
-        title={nutriScoreSheet?.title ?? ""}
-        result={nutriScoreSheet?.result ?? null}
-        onClose={() => setNutriScoreSheet(null)}
-      />
-
-      <GlycemicBreakdownSheet
-        visible={glycemicSheet !== null}
-        data={glycemicSheet}
-        onClose={() => setGlycemicSheet(null)}
+      <MealInsightsSheet
+        visible={mealInsightsSheet !== null}
+        data={mealInsightsSheet}
+        onClose={() => setMealInsightsSheet(null)}
       />
 
       <Sheet
