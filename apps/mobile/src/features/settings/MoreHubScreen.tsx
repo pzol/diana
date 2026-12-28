@@ -15,11 +15,13 @@ import { useRemindersStore } from "@/store/remindersStore";
 import {
   Badge,
   Card,
+  DEFAULT_COLOR_THEME,
   Heading,
   Icon,
   Screen,
   Tappable,
   Text,
+  getColorTheme,
   radius,
   space,
   themedStyles,
@@ -124,7 +126,7 @@ export function MoreHubScreen() {
   const st = useSt();
   const { state } = useFoodLog();
   const { preferences: reminderPrefs } = useRemindersStore();
-  const { pref } = useAppearance();
+  const { pref, colorTheme } = useAppearance();
   const privacy = usePrivacyPrefs();
   const syncStatus = useSyncStatus();
   const auth = useAuthSession();
@@ -192,11 +194,12 @@ export function MoreHubScreen() {
   })();
 
   const appearanceSubtitle = (() => {
-    const themeLabel = pref === "system" ? "System" : pref === "light" ? "Light" : "Dark";
+    const modeLabel = pref === "system" ? "System" : pref === "light" ? "Light" : "Dark";
+    const colorThemePart = colorTheme !== DEFAULT_COLOR_THEME ? ` · ${getColorTheme(colorTheme).label}` : "";
     const hoursLabel = state.showAllHours ? "All 24h" : "06:00–23:00";
     const liveActivityPart =
       Platform.OS !== "web" ? (state.liveActivityEnabled ? " · Live Activity on" : " · Live Activity off") : "";
-    return `${themeLabel} · ${hoursLabel}${liveActivityPart}`;
+    return `${modeLabel}${colorThemePart} · ${hoursLabel}${liveActivityPart}`;
   })();
 
   const preferencesSubtitle = state.showAlcohol

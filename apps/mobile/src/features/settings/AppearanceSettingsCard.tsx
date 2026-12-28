@@ -2,6 +2,7 @@ import { useState } from "react";
 import { PermissionsAndroid, Platform, Switch, View } from "react-native";
 import { foodLogActions, useFoodLog } from "@/store/foodLogStore";
 import {
+  COLOR_THEMES,
   Card,
   Heading,
   Icon,
@@ -9,10 +10,12 @@ import {
   Text,
   radius,
   setAppearance,
+  setColorTheme,
   space,
   themedStyles,
   useAppearance,
   useColors,
+  useScheme,
   type AppearancePref,
 } from "@/ui";
 
@@ -45,6 +48,49 @@ const useSt = themedStyles((c) => ({
   segmentBtnActive: {
     backgroundColor: c.surface,
   },
+  themeSection: {
+    gap: space.sm,
+  },
+  themeGrid: {
+    flexDirection: "row",
+    flexWrap: "wrap",
+    gap: space.sm,
+  },
+  themeCard: {
+    flexBasis: "47%",
+    flexGrow: 1,
+    borderRadius: radius.md,
+    borderWidth: 1,
+    borderColor: c.border,
+    backgroundColor: c.surfaceMuted,
+    paddingHorizontal: space.md,
+    paddingVertical: space.sm,
+    gap: space.xs,
+  },
+  themeCardActive: {
+    borderColor: c.primary,
+    backgroundColor: c.primarySoft,
+  },
+  themeCardTop: {
+    flexDirection: "row",
+    alignItems: "center",
+    justifyContent: "space-between",
+    minHeight: 18,
+  },
+  swatchPair: {
+    flexDirection: "row",
+    alignItems: "center",
+  },
+  swatchDot: {
+    width: 16,
+    height: 16,
+    borderRadius: radius.pill,
+    borderWidth: 1,
+    borderColor: c.borderStrong,
+  },
+  swatchDotSecond: {
+    marginLeft: -5,
+  },
   divider: {
     height: 1,
     backgroundColor: c.border,
@@ -66,8 +112,9 @@ const APPEARANCE_OPTIONS = [
 export function AppearanceSettingsCard() {
   const st = useSt();
   const c = useColors();
+  const scheme = useScheme();
   const { state } = useFoodLog();
-  const { pref } = useAppearance();
+  const { pref, colorTheme } = useAppearance();
   const [liveActivityNotice, setLiveActivityNotice] = useState<string | null>(null);
   const [liveActivityBusy, setLiveActivityBusy] = useState(false);
 
@@ -119,6 +166,43 @@ export function AppearanceSettingsCard() {
           );
         })}
       </View>
+
+      <View style={st.themeSection}>
+        <Text variant="bodyStrong">Color theme</Text>
+        <View style={st.themeGrid}>
+          {COLOR_THEMES.map((theme) => {
+            const active = colorTheme === theme.id;
+            const [surfaceSwatch, accentSwatch] = theme.swatches[scheme];
+            return (
+              <Tappable
+                key={theme.id}
+                label={`Switch color theme to ${theme.label}`}
+                selected={active}
+                onPress={() => void setColorTheme(theme.id)}
+                style={[st.themeCard, active ? st.themeCardActive : null]}
+              >
+                <View style={st.themeCardTop}>
+                  <View style={st.swatchPair}>
+                    <View style={[st.swatchDot, { backgroundColor: surfaceSwatch }]} />
+                    <View style={[st.swatchDot, st.swatchDotSecond, { backgroundColor: accentSwatch }]} />
+                  </View>
+                  {active ? <Icon name="check" size={16} color="primary" /> : null}
+                </View>
+                <View>
+                  <Text variant="smallStrong" color={active ? "primary" : "text"} numberOfLines={1}>
+                    {theme.label}
+                  </Text>
+                  <Text variant="caption" color="textMuted" numberOfLines={1}>
+                    {theme.subtitle}
+                  </Text>
+                </View>
+              </Tappable>
+            );
+          })}
+        </View>
+      </View>
+
+      <View style={st.divider} />
 
       <View style={st.rowBetween}>
         <View style={{ flex: 1 }}>
