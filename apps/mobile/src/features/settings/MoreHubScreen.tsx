@@ -203,6 +203,16 @@ export function MoreHubScreen() {
     ? `Alcohol display on · ${state.standardDrinkGrams} g standard drink`
     : "Alcohol display off";
 
+  const healthProfilesSubtitle = (() => {
+    const profileCount = state.healthPreferences.enabledProfiles.length;
+    const allergenCount = state.healthPreferences.enabledAllergens.length;
+    if (profileCount === 0 && allergenCount === 0) return "Off";
+    const parts: string[] = [];
+    if (profileCount > 0) parts.push(`${profileCount} ${profileCount === 1 ? "profile" : "profiles"}`);
+    if (allergenCount > 0) parts.push(`${allergenCount} ${allergenCount === 1 ? "allergy" : "allergies"}`);
+    return parts.join(" · ");
+  })();
+
   const foodDbSubtitle = (() => {
     const activeSources = formatOnlineFoodSources(state);
     const onlinePart = activeSources ? `${activeSources} on` : "Offline only";
@@ -287,6 +297,13 @@ export function MoreHubScreen() {
               title="Preferences"
               subtitle={preferencesSubtitle}
               onPress={() => router.push("/settings/preferences")}
+            />
+            <View style={st.divider} />
+            <HubRow
+              icon="checkCircle"
+              title="Health & Allergies"
+              subtitle={healthProfilesSubtitle}
+              onPress={() => router.push("/settings/health-profiles")}
             />
             <View style={st.divider} />
             <HubRow

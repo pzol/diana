@@ -1,10 +1,11 @@
 import { estimateAlcoholPer100g } from "./alcoholEstimation";
+import { classifyOffHealthMetadata, pickFoodHealthMetadata } from "./healthProfiles";
 import { abvToAlcoholGramsPer100ml, roundKcal, roundMacro, roundSalt } from "./nutrition";
 import { normalizePolish } from "./polishText";
 import type { FoodItem, ServingOption } from "./schemas";
 
 export const OFF_SEARCH_FIELDS =
-  "code,product_name,product_name_pl,brands,stores,countries,lang,nutriments,serving_size,serving_quantity";
+  "code,product_name,product_name_pl,brands,stores,countries,lang,nutriments,serving_size,serving_quantity,nova_group,allergens_tags,traces_tags,ingredients_text_pl,ingredients_text";
 
 export const OFF_BARCODE_FIELDS = OFF_SEARCH_FIELDS;
 
@@ -41,6 +42,11 @@ export type OffProduct = {
   serving_size?: unknown;
   serving_quantity?: unknown;
   nutriments?: OffNutriments;
+  nova_group?: unknown;
+  allergens_tags?: unknown;
+  traces_tags?: unknown;
+  ingredients_text_pl?: unknown;
+  ingredients_text?: unknown;
 };
 
 export type OffSearchHitLike = {
@@ -406,6 +412,23 @@ export function mapOffProductToFoodItem(product: OffProduct, region: OffRegion =
     });
   }
 
+  const ingredientsText =
+    region === "us"
+      ? typeof product.ingredients_text === "string" && product.ingredients_text.trim().length > 0
+        ? product.ingredients_text
+        : product.ingredients_text_pl
+      : typeof product.ingredients_text_pl === "string" && product.ingredients_text_pl.trim().length > 0
+        ? product.ingredients_text_pl
+        : product.ingredients_text;
+
+  const healthMeta = classifyOffHealthMetadata({
+    novaGroup: product.nova_group,
+    allergensTags: product.allergens_tags,
+    tracesTags: product.traces_tags,
+    ingredientsText,
+    name: rawName,
+  });
+
   return {
     id: code ? `off-${code}` : `off-${rawName.toLowerCase().replace(/[^a-z0-9]+/g, "-")}`,
     name: rawName,
@@ -423,6 +446,7 @@ export function mapOffProductToFoodItem(product: OffProduct, region: OffRegion =
       ...(salt !== null ? { salt: roundSalt(salt) } : {}),
       ...(alcohol !== null ? { alcohol } : {}),
     },
+    ...pickFoodHealthMetadata(healthMeta),
     servings,
     defaultServingId: servingQty ? servingId : "g",
     defaultAmount: servingQty ? 1 : 100,

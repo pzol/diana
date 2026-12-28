@@ -6,16 +6,20 @@ import {
   formatHour,
   formatKcal,
   getNutriScorePillarHint,
+  HEALTH_GUIDANCE_DISCLAIMER,
   type DailyGlycemicSummary,
+  type HealthProfileStatus,
   type Hour,
   type MealGlycemicSummary,
+  type MealHealthSummary,
   type MealNutriScoreResult,
   type NutriScorePillar,
   type OptionalNutriScoreNutrient,
 } from "@diana/contracts";
-import { Badge, Button, Card, Sheet, Text, radius, space, themedStyles, useColors } from "@/ui";
+import { Badge, Button, Card, Sheet, Text, radius, space, themedStyles, useColors, type BadgeTone } from "@/ui";
 import { formatGlycemicLoad } from "./glycemicHelpers";
 import { GlycemicPill } from "./GlycemicPill";
+import { MealHealthPill } from "./MealHealthPill";
 import { NutriScoreBadge } from "./NutriScoreBadge";
 
 export type DailyGlycemicMealRow = {
@@ -41,6 +45,7 @@ export type MealInsightsData =
       macros?: MealInsightsMacroSummary;
       nutriScore?: MealNutriScoreResult | null;
       glycemic?: MealGlycemicSummary | null;
+      healthSummary?: MealHealthSummary | null;
     }
   | {
       mode: "daily";
@@ -114,6 +119,20 @@ function formatCoverageNote(carbCoveragePct: number, isEstimated: boolean, hasUn
     return "100% carb coverage · Values prefixed with ~ are estimated from food category & macros.";
   }
   return "100% carb coverage from curated or custom GI values.";
+}
+
+function toneForHealthProfileStatus(status: HealthProfileStatus): BadgeTone {
+  switch (status) {
+    case "supportive":
+    case "safe":
+      return "success";
+    case "moderate":
+    case "check-label":
+      return "warning";
+    case "limit":
+    case "avoid":
+      return "danger";
+  }
 }
 
 function buildSubtitle(data: MealInsightsData, showGlycemic: boolean): string | undefined {
@@ -284,6 +303,65 @@ const useSt = themedStyles((c) => ({
     borderWidth: 1,
     borderColor: c.border,
   },
+  healthHeroRow: {
+    flexDirection: "row",
+    alignItems: "center",
+    justifyContent: "space-between",
+    gap: space.sm,
+  },
+  allergenBannerDanger: {
+    gap: space.xs,
+    paddingHorizontal: space.md,
+    paddingVertical: space.sm,
+    borderRadius: radius.md,
+    backgroundColor: c.dangerBg,
+    borderWidth: 1,
+    borderColor: c.danger,
+  },
+  allergenBannerWarning: {
+    gap: space.xs,
+    paddingHorizontal: space.md,
+    paddingVertical: space.sm,
+    borderRadius: radius.md,
+    backgroundColor: c.warningBg,
+    borderWidth: 1,
+    borderColor: c.warning,
+  },
+  allergenGroup: {
+    gap: 2,
+  },
+  profileCard: {
+    gap: space.xs,
+    paddingHorizontal: space.md,
+    paddingVertical: space.sm,
+    borderRadius: radius.md,
+    backgroundColor: c.surface,
+    borderWidth: 1,
+    borderColor: c.border,
+  },
+  profileCardHeader: {
+    flexDirection: "row",
+    alignItems: "center",
+    justifyContent: "space-between",
+    gap: space.sm,
+  },
+  profileTipBox: {
+    gap: 2,
+    marginTop: 2,
+    paddingHorizontal: space.sm,
+    paddingVertical: space.xs,
+    borderRadius: radius.sm,
+    backgroundColor: c.primarySoft,
+    borderWidth: 1,
+    borderColor: c.primaryTint,
+  },
+  footerRow: {
+    flexDirection: "row",
+    gap: space.sm,
+  },
+  footerBtn: {
+    flex: 1,
+  },
 }));
 
 export function MealInsightsSheet({ visible, data, onClose }: MealInsightsSheetProps) {
@@ -294,23 +372,37 @@ export function MealInsightsSheet({ visible, data, onClose }: MealInsightsSheetP
 
   const nutriScore = data.nutriScore ?? null;
   const rawGlycemic = data.glycemic ?? null;
+  const healthSummary = data.mode === "meal" ? (data.healthSummary ?? null) : null;
   // Hide glycemic section on 0-carb meals/days when Nutri-Score is present
   const hideZeroCarbGlycemic = nutriScore !== null && rawGlycemic !== null && rawGlycemic.totalAvailableCarbs <= 0;
   const activeGlycemic = hideZeroCarbGlycemic ? null : rawGlycemic;
   const mealGlycemic = data.mode === "meal" && !hideZeroCarbGlycemic ? (data.glycemic ?? null) : null;
   const dailyGlycemic = data.mode === "daily" && !hideZeroCarbGlycemic ? (data.glycemic ?? null) : null;
+  const hasNutritionOrGlycemic = nutriScore !== null || activeGlycemic !== null;
 
-  const explanation = explainMealInsights({
-    mode: data.mode,
-    nutriScore,
-    mealGlycemic,
-    dailyGlycemic,
-  });
+  const explanation = hasNutritionOrGlycemic
+    ? explainMealInsights({
+        mode: data.mode,
+        nutriScore,
+        mealGlycemic,
+        dailyGlycemic,
+      })
+    : null;
 
   const handleOpenSettings = () => {
     onClose();
     router.push("/settings/food-database");
   };
+
+  const handleOpenHealthSettings = () => {
+    onClose();
+    router.push("/settings/health-profiles");
+  };
+
+  const containsAlerts = healthSummary?.allergenAlerts.filter((a) => a.status === "contains") ?? [];
+  const traceAlerts = healthSummary?.allergenAlerts.filter((a) => a.status === "traces") ?? [];
+  const unverifiedAlerts = healthSummary?.allergenAlerts.filter((a) => a.status === "unverified") ?? [];
+  const hasAnyAllergenBanner = containsAlerts.length > 0 || traceAlerts.length > 0 || unverifiedAlerts.length > 0;
 
   const isHighGradeWatchOuts = nutriScore !== null && (nutriScore.grade === "A" || nutriScore.grade === "B");
   const negativesHeading = isHighGradeWatchOuts ? "↓ WATCH-OUTS" : "↓ WHAT PULLS IT DOWN";
@@ -340,13 +432,40 @@ export function MealInsightsSheet({ visible, data, onClose }: MealInsightsSheetP
       title={data.title}
       subtitle={buildSubtitle(data, activeGlycemic !== null)}
       footer={
-        <Button
-          title="Nutrition & GI settings"
-          icon="settings"
-          variant="secondary"
-          fullWidth
-          onPress={handleOpenSettings}
-        />
+        healthSummary && hasNutritionOrGlycemic ? (
+          <View style={st.footerRow}>
+            <Button
+              title="Health & Allergies"
+              icon="checkCircle"
+              variant="secondary"
+              style={st.footerBtn}
+              onPress={handleOpenHealthSettings}
+            />
+            <Button
+              title="Nutrition & GI"
+              icon="settings"
+              variant="secondary"
+              style={st.footerBtn}
+              onPress={handleOpenSettings}
+            />
+          </View>
+        ) : healthSummary ? (
+          <Button
+            title="Health & Allergies settings"
+            icon="checkCircle"
+            variant="secondary"
+            fullWidth
+            onPress={handleOpenHealthSettings}
+          />
+        ) : (
+          <Button
+            title="Nutrition & GI settings"
+            icon="settings"
+            variant="secondary"
+            fullWidth
+            onPress={handleOpenSettings}
+          />
+        )
       }
     >
       <ScrollView contentContainerStyle={st.scrollContent}>
@@ -430,58 +549,167 @@ export function MealInsightsSheet({ visible, data, onClose }: MealInsightsSheetP
           </Card>
         ) : null}
 
-        <View style={st.section}>
-          <Text variant="smallStrong" color="textMuted">
-            WHY THIS SCORE
-          </Text>
-          <Card style={st.whyCard}>
-            <Text variant="body">{explanation.headline}</Text>
+        {healthSummary ? (
+          <View style={st.section}>
+            <View style={st.healthHeroRow}>
+              <Text variant="smallStrong" color="textMuted">
+                HEALTH &amp; ALLERGIES
+              </Text>
+              <MealHealthPill badge={healthSummary.badge} />
+            </View>
 
-            {explanation.positives.length > 0 ? (
-              <View style={st.driverGroup}>
-                <Text variant="caption" color="success">
-                  ↑ WHAT HELPS
-                </Text>
-                {explanation.positives.map((driver) => (
-                  <View key={driver.key} style={st.driverRow}>
-                    <Text variant="smallStrong" color="success">
-                      •
+            {hasAnyAllergenBanner ? (
+              <View style={containsAlerts.length > 0 ? st.allergenBannerDanger : st.allergenBannerWarning}>
+                {containsAlerts.length > 0 ? (
+                  <View style={st.allergenGroup}>
+                    <Text variant="caption" color="danger">
+                      CONTAINS
                     </Text>
-                    <Text variant="small" color="textMuted" style={st.driverText}>
-                      <Text variant="smallStrong" color="text">
-                        {driver.title}
+                    {containsAlerts.map((alert) => (
+                      <Text key={`contains-${alert.allergenId}`} variant="small" color="textBody">
+                        <Text variant="smallStrong" color="danger">
+                          {alert.label}:
+                        </Text>{" "}
+                        {alert.triggerItems.join(", ")}
                       </Text>
-                      {" — "}
-                      {driver.detail}
-                    </Text>
+                    ))}
                   </View>
-                ))}
+                ) : null}
+
+                {traceAlerts.length > 0 ? (
+                  <View style={st.allergenGroup}>
+                    <Text variant="caption" color="warning">
+                      MAY CONTAIN / TRACES
+                    </Text>
+                    {traceAlerts.map((alert) => (
+                      <Text key={`traces-${alert.allergenId}`} variant="small" color="textBody">
+                        <Text variant="smallStrong" color="warning">
+                          {alert.label}:
+                        </Text>{" "}
+                        {alert.triggerItems.join(", ")}
+                      </Text>
+                    ))}
+                  </View>
+                ) : null}
+
+                {unverifiedAlerts.length > 0 ? (
+                  <View style={st.allergenGroup}>
+                    <Text variant="caption" color="warning">
+                      UNVERIFIED — CHECK LABEL
+                    </Text>
+                    {unverifiedAlerts.map((alert) => (
+                      <Text key={`unverified-${alert.allergenId}`} variant="small" color="textBody">
+                        <Text variant="smallStrong" color="warning">
+                          {alert.label}:
+                        </Text>{" "}
+                        {alert.unverifiedItems.join(", ")}
+                      </Text>
+                    ))}
+                  </View>
+                ) : null}
               </View>
             ) : null}
 
-            {explanation.negatives.length > 0 ? (
-              <View style={st.driverGroup}>
-                <Text variant="caption" color={isHighGradeWatchOuts ? "warning" : "danger"}>
-                  {negativesHeading}
-                </Text>
-                {explanation.negatives.map((driver) => (
-                  <View key={driver.key} style={st.driverRow}>
-                    <Text variant="smallStrong" color={isHighGradeWatchOuts ? "warning" : "danger"}>
+            {healthSummary.profileRatings.map((rating) => (
+              <View key={rating.profileId} style={st.profileCard}>
+                <View style={st.profileCardHeader}>
+                  <Text variant="bodyStrong" style={{ flex: 1 }}>
+                    {rating.label}
+                  </Text>
+                  <Badge label={rating.statusLabel} tone={toneForHealthProfileStatus(rating.status)} />
+                </View>
+
+                {rating.drivers.slice(0, 3).map((driver, idx) => (
+                  <View key={idx} style={st.driverRow}>
+                    <Text variant="smallStrong" color="textMuted">
                       •
                     </Text>
                     <Text variant="small" color="textMuted" style={st.driverText}>
-                      <Text variant="smallStrong" color="text">
-                        {driver.title}
-                      </Text>
-                      {" — "}
-                      {driver.detail}
+                      {driver}
                     </Text>
                   </View>
                 ))}
+
+                {rating.recommendations.length > 0 ? (
+                  <View style={st.profileTipBox}>
+                    {rating.recommendations.slice(0, 2).map((tip, idx) => (
+                      <Text key={idx} variant="small" color="textBody">
+                        <Text variant="smallStrong" color="primary">
+                          Tip:{" "}
+                        </Text>
+                        {tip}
+                      </Text>
+                    ))}
+                  </View>
+                ) : null}
               </View>
-            ) : null}
-          </Card>
-        </View>
+            ))}
+
+            <View style={healthSummary.hasUnverifiedItems ? st.noteBoxWarning : st.noteBoxMuted}>
+              <Text variant="caption" color={healthSummary.hasUnverifiedItems ? "warning" : "textMuted"}>
+                {healthSummary.metadataSummary}
+              </Text>
+              <Text variant="caption" color="textMuted">
+                {HEALTH_GUIDANCE_DISCLAIMER}
+              </Text>
+            </View>
+          </View>
+        ) : null}
+
+        {explanation ? (
+          <View style={st.section}>
+            <Text variant="smallStrong" color="textMuted">
+              WHY THIS SCORE
+            </Text>
+            <Card style={st.whyCard}>
+              <Text variant="body">{explanation.headline}</Text>
+
+              {explanation.positives.length > 0 ? (
+                <View style={st.driverGroup}>
+                  <Text variant="caption" color="success">
+                    ↑ WHAT HELPS
+                  </Text>
+                  {explanation.positives.map((driver) => (
+                    <View key={driver.key} style={st.driverRow}>
+                      <Text variant="smallStrong" color="success">
+                        •
+                      </Text>
+                      <Text variant="small" color="textMuted" style={st.driverText}>
+                        <Text variant="smallStrong" color="text">
+                          {driver.title}
+                        </Text>
+                        {" — "}
+                        {driver.detail}
+                      </Text>
+                    </View>
+                  ))}
+                </View>
+              ) : null}
+
+              {explanation.negatives.length > 0 ? (
+                <View style={st.driverGroup}>
+                  <Text variant="caption" color={isHighGradeWatchOuts ? "warning" : "danger"}>
+                    {negativesHeading}
+                  </Text>
+                  {explanation.negatives.map((driver) => (
+                    <View key={driver.key} style={st.driverRow}>
+                      <Text variant="smallStrong" color={isHighGradeWatchOuts ? "warning" : "danger"}>
+                        •
+                      </Text>
+                      <Text variant="small" color="textMuted" style={st.driverText}>
+                        <Text variant="smallStrong" color="text">
+                          {driver.title}
+                        </Text>
+                        {" — "}
+                        {driver.detail}
+                      </Text>
+                    </View>
+                  ))}
+                </View>
+              ) : null}
+            </Card>
+          </View>
+        ) : null}
 
         {nutriScore ? (
           <View style={st.section}>
@@ -544,7 +772,7 @@ export function MealInsightsSheet({ visible, data, onClose }: MealInsightsSheetP
               GLYCEMIC IMPACT
             </Text>
 
-            {explanation.glImpactNote ? (
+            {explanation?.glImpactNote ? (
               <Card tone="muted" style={st.glInfoCard}>
                 <Text variant="small">{explanation.glImpactNote}</Text>
                 {explanation.giGlPrimer ? (

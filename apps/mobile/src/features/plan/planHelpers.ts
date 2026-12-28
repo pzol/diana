@@ -3,6 +3,7 @@ import {
   computeTotalGrams,
   normalizePolish,
   pickExtendedNutrients,
+  pickFoodHealthMetadata,
   resolveServing,
   roundKcal,
   roundMacro,
@@ -200,6 +201,7 @@ export function bundleItemsToSavedMealItems(items: readonly FrequentMealItemSnap
     carbs: item.carbs,
     ...pickExtendedNutrients(item),
     ...(item.glycemicIndex !== undefined ? { glycemicIndex: item.glycemicIndex } : {}),
+    ...pickFoodHealthMetadata(item),
   }));
 }
 
@@ -226,6 +228,7 @@ export function foodToSavedMealItem(food: FoodItem, servingId?: string, amountOv
     carbs: macros.carbs,
     ...pickExtendedNutrients(macros),
     ...(food.glycemicIndex !== undefined ? { glycemicIndex: food.glycemicIndex } : {}),
+    ...pickFoodHealthMetadata(food),
   };
 }
 

@@ -1,7 +1,13 @@
 import assert from "node:assert/strict";
 import { createRequire } from "node:module";
 import { describe, it } from "node:test";
-import { BAKERS_RECIPE_TEMPLATES, POLISH_FOOD_STAPLES, type FoodEntry, type StandardRecipe } from "@diana/contracts";
+import {
+  BAKERS_RECIPE_TEMPLATES,
+  POLISH_FOOD_STAPLES,
+  type FoodEntry,
+  type FoodItem,
+  type StandardRecipe,
+} from "@diana/contracts";
 import {
   claimWeeklyReview,
   createInitialFoodLogState,
@@ -16,6 +22,8 @@ import {
   setShowAlcohol,
   setStandardDrinkGrams,
   setAlcoholTrackingStartDate,
+  toggleAllergen,
+  toggleHealthProfile,
   updateEntry,
   updateTargets,
   type FoodLogState,
@@ -1173,6 +1181,59 @@ describe("foodLogSqliteCore", () => {
     assert.equal(reloaded.state.leaderboardOptIn, true);
     assert.equal(reloaded.state.leaderboardAlias, "pzol_1300");
     assert.equal(reloaded.state.leaderboardOwnerId, "owner-123");
+    db.close();
+  });
+
+  it("persists and reloads healthPreferences and entry health metadata in SQLite", async () => {
+    const db = new DatabaseSync(":memory:");
+    const { adapter, stats } = createNodeSqliteAdapter(db);
+    const legacy = makeLegacyBridge(null).bridge;
+    const store1 = createSqliteFoodLogPersistence(adapter, legacy);
+
+    const initialLoad = await store1.loadState();
+    assert.equal(initialLoad.status, "empty");
+
+    const food: FoodItem = {
+      id: "off-salmon-bowl",
+      name: "Łosoś pieczony",
+      source: "openfoodfacts-pl",
+      per100g: { kcal: 208, protein: 20, fat: 13, carbs: 0, salt: 0.3 },
+      novaGroup: 1,
+      allergens: ["fish"],
+      traces: ["sesame"],
+      dietaryTags: ["thyroid-omega3", "thyroid-selenium", "heart-whole-food"],
+      ingredientMetadataSource: "off-tags",
+      servings: [{ id: "g", label: "g", grams: 1 }],
+      defaultServingId: "g",
+      defaultAmount: 150,
+    };
+
+    let state = createInitialFoodLogState();
+    state = logFoodItem(state, { food, date: "2026-12-28", hour: 19, servingId: "g", amount: 150 }).state;
+    await store1.persistState(state);
+
+    // Metadata-only update for healthPreferences should not rewrite entries
+    stats.runs = 0;
+    state = toggleHealthProfile(state, "hashimoto");
+    state = toggleHealthProfile(state, "celiac");
+    state = toggleAllergen(state, "fish");
+    await store1.persistState(state);
+    assert.equal(stats.runs, 2); // 1 kv_meta upsert + 1 migrated flag
+
+    const store2 = createSqliteFoodLogPersistence(adapter, legacy);
+    const reloaded = await store2.loadState();
+    assert.equal(reloaded.status, "ok");
+    assert.deepEqual(reloaded.state.healthPreferences, {
+      enabledProfiles: ["hashimoto", "celiac"],
+      enabledAllergens: ["fish"],
+    });
+    assert.equal(reloaded.state.entries.length, 1);
+    const entry = reloaded.state.entries[0]!;
+    assert.equal(entry.novaGroup, 1);
+    assert.deepEqual(entry.allergens, ["fish"]);
+    assert.deepEqual(entry.traces, ["sesame"]);
+    assert.deepEqual(entry.dietaryTags, ["thyroid-omega3", "thyroid-selenium", "heart-whole-food"]);
+    assert.equal(entry.ingredientMetadataSource, "off-tags");
     db.close();
   });
 });

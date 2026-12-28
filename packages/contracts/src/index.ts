@@ -5,6 +5,7 @@ export * from "./nutrition";
 export * from "./alcoholEstimation";
 export * from "./nutriScore";
 export * from "./glycemicIndex";
+export * from "./healthProfiles";
 export * from "./mealInsights";
 export * from "./dayBudgets";
 export * from "./analytics";

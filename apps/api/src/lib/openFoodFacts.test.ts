@@ -1,3 +1,4 @@
+import { OFF_BARCODE_FIELDS, OFF_SEARCH_FIELDS } from "@diana/contracts";
 import { beforeEach, describe, expect, it } from "vitest";
 import { upsertCuratedFood } from "./curatedFoodsDb";
 import { clearFoodCaches, lookupPolishBarcode, mapOffProductToFoodItem, searchPolishFoods } from "./openFoodFacts";
@@ -1123,6 +1124,194 @@ describe("Open Food Facts Poland adapter", () => {
       });
       expect(res.sources.remoteStatus).toBe("degraded");
       expect(res.items.some((i) => i.id === "off-5900512320105")).toBe(true);
+    });
+  });
+
+  describe("Open Food Facts health metadata propagation", () => {
+    it("requests health fields and preserves classified health metadata in PL and US live search", async () => {
+      const requestedFields: string[] = [];
+      const stubFetch: typeof fetch = async (input) => {
+        const url = new URL(String(input));
+        requestedFields.push(url.searchParams.get("fields") ?? "");
+        const q = url.searchParams.get("q") ?? "";
+
+        if (q.includes('countries:"en:united-states"')) {
+          return new Response(
+            JSON.stringify({
+              hits: [
+                {
+                  code: "0894700099901",
+                  product_name: "US Protein Bar",
+                  brands: "Quest",
+                  countries: ["en:united-states"],
+                  nova_group: 3,
+                  allergens_tags: ["en:soybeans"],
+                  traces_tags: ["en:peanuts"],
+                  nutriments: {
+                    "energy-kcal_100g": 330,
+                    "proteins_100g": 33,
+                    "fat_100g": 12,
+                    "carbohydrates_100g": 28,
+                  },
+                },
+              ],
+            }),
+            { status: 200, headers: { "Content-Type": "application/json" } },
+          );
+        }
+
+        return new Response(
+          JSON.stringify({
+            hits: [
+              {
+                code: "5900512888801",
+                product_name_pl: "Sos pomidorowy z czosnkiem",
+                brands: "Pudliszki",
+                countries: ["en:poland"],
+                nova_group: 4,
+                allergens_tags: ["en:milk", "en:gluten"],
+                traces_tags: ["en:nuts"],
+                ingredients_text_pl: "Pomidory, mąka pszenna, mleko, czosnek, cebula",
+                nutriments: {
+                  "energy-kcal_100g": 82,
+                  "proteins_100g": 2.1,
+                  "fat_100g": 1.8,
+                  "carbohydrates_100g": 13.5,
+                },
+              },
+            ],
+          }),
+          { status: 200, headers: { "Content-Type": "application/json" } },
+        );
+      };
+
+      const res = await searchPolishFoods("xyzhealthsauce", {
+        fetchImpl: stubFetch,
+        now: 1000,
+        skipCurated: true,
+        includePl: true,
+        includeUs: true,
+      });
+
+      expect(res.sources.remoteStatus).toBe("ok");
+      expect(requestedFields).toHaveLength(2);
+      for (const fields of requestedFields) {
+        expect(fields).toBe(OFF_SEARCH_FIELDS);
+        expect(fields).toContain("nova_group");
+        expect(fields).toContain("allergens_tags");
+        expect(fields).toContain("traces_tags");
+        expect(fields).toContain("ingredients_text_pl");
+        expect(fields).toContain("ingredients_text");
+      }
+
+      const plItem = res.items.find((item) => item.id === "off-5900512888801");
+      expect(plItem).toBeDefined();
+      expect(plItem?.novaGroup).toBe(4);
+      expect(plItem?.allergens).toEqual(["gluten", "dairy", "lactose"]);
+      expect(plItem?.traces).toEqual(["tree-nuts"]);
+      expect(plItem?.dietaryTags).toEqual(
+        expect.arrayContaining(["fodmap-onion-garlic", "fodmap-wheat", "fodmap-lactose"]),
+      );
+      expect(plItem?.ingredientMetadataSource).toBe("off-tags");
+
+      const usItem = res.items.find((item) => item.id === "off-0894700099901");
+      expect(usItem).toBeDefined();
+      expect(usItem?.novaGroup).toBe(3);
+      expect(usItem?.allergens).toEqual(["soy"]);
+      expect(usItem?.traces).toEqual(["peanuts"]);
+      expect(usItem?.ingredientMetadataSource).toBe("off-tags");
+    });
+
+    it("requests health fields and preserves classified health metadata in PL and US barcode lookups", async () => {
+      const requestedFields: string[] = [];
+      const stubFetch: typeof fetch = async (input) => {
+        const url = new URL(String(input));
+        requestedFields.push(url.searchParams.get("fields") ?? "");
+
+        if (url.href.includes("/product/5900512888802.json")) {
+          return new Response(
+            JSON.stringify({
+              status: 1,
+              product: {
+                code: "5900512888802",
+                product_name_pl: "Makaron pszenny jajeczny",
+                brands: "Lubella",
+                countries: ["en:poland"],
+                nova_group: 3,
+                allergens_tags: ["en:gluten", "en:eggs"],
+                traces_tags: ["en:soybeans"],
+                ingredients_text_pl: "Mąka z pszenicy durum, jaja",
+                nutriments: {
+                  "energy-kcal_100g": 360,
+                  "proteins_100g": 13,
+                  "fat_100g": 2.5,
+                  "carbohydrates_100g": 70,
+                },
+              },
+            }),
+            { status: 200, headers: { "Content-Type": "application/json" } },
+          );
+        }
+
+        if (url.href.startsWith("https://pl.openfoodfacts.org/")) {
+          return new Response(JSON.stringify({ status: 0 }), {
+            status: 404,
+            headers: { "Content-Type": "application/json" },
+          });
+        }
+
+        return new Response(
+          JSON.stringify({
+            status: 1,
+            product: {
+              code: "0894700099902",
+              product_name: "US Almond Butter",
+              brands: "Justin's",
+              countries: ["en:united-states"],
+              nova_group: 3,
+              allergens_tags: ["en:almonds"],
+              traces_tags: ["en:peanuts"],
+              nutriments: {
+                "energy-kcal_100g": 625,
+                "proteins_100g": 21,
+                "fat_100g": 55,
+                "carbohydrates_100g": 19,
+              },
+            },
+          }),
+          { status: 200, headers: { "Content-Type": "application/json" } },
+        );
+      };
+
+      const plRes = await lookupPolishBarcode("5900512888802", {
+        fetchImpl: stubFetch,
+        now: 1000,
+        skipCurated: true,
+      });
+      expect(plRes.remoteStatus).toBe("ok");
+      expect(plRes.item?.novaGroup).toBe(3);
+      expect(plRes.item?.allergens).toEqual(["gluten", "eggs"]);
+      expect(plRes.item?.traces).toEqual(["soy"]);
+      expect(plRes.item?.dietaryTags).toContain("fodmap-wheat");
+      expect(plRes.item?.ingredientMetadataSource).toBe("off-tags");
+
+      const usRes = await lookupPolishBarcode("0894700099902", {
+        fetchImpl: stubFetch,
+        now: 1000,
+        skipCurated: true,
+        includeUs: true,
+      });
+      expect(usRes.remoteStatus).toBe("ok");
+      expect(usRes.item?.source).toBe("openfoodfacts-us");
+      expect(usRes.item?.novaGroup).toBe(3);
+      expect(usRes.item?.allergens).toEqual(["tree-nuts"]);
+      expect(usRes.item?.traces).toEqual(["peanuts"]);
+      expect(usRes.item?.ingredientMetadataSource).toBe("off-tags");
+
+      expect(requestedFields.length).toBeGreaterThanOrEqual(2);
+      for (const fields of requestedFields) {
+        expect(fields).toBe(OFF_BARCODE_FIELDS);
+      }
     });
   });
 });

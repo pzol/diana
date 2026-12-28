@@ -1,4 +1,5 @@
-import type { FoodItem, ServingOption } from "./schemas";
+import { inferFoodHealthMetadata, pickFoodHealthMetadata, type FoodHealthMetadata } from "./healthProfiles";
+import type { AllergenId, DietaryTag, FoodItem, NovaGroup, ServingOption } from "./schemas";
 
 type RawFood = {
   id: string;
@@ -21,10 +22,182 @@ type RawFood = {
   defaultAmount: number;
 };
 
+const CURATED_NOVA_4_IDS = new Set([
+  "bialko-wpc",
+  "szynka-indyk",
+  "szynka-wieprzowa",
+  "kabanosy",
+  "parowki-z-szynki",
+  "majonez",
+  "ketchup",
+  "czekolada-mleczna",
+  "baton-proteinowy",
+  "paczek",
+  "drozdzowka-ser",
+  "chipsy",
+  "cola-zero",
+  "cola-klasyczna",
+  "likier-ziolowy",
+  "baileys",
+  "nalewka",
+  "aperol-spritz",
+  "gin-tonic",
+  "margarita",
+  "mojito",
+  "negroni",
+  "old-fashioned",
+  "hard-seltzer",
+]);
+
+const CURATED_NOVA_2_IDS = new Set(["oliwa-z-oliwek", "olej-rzepakowy", "maslo-82", "miod-pszczeli", "sol"]);
+
+const CURATED_NOVA_3_IDS = new Set([
+  "serek-wiejski",
+  "serek-wiejski-lekki",
+  "ser-gouda",
+  "mozzarella",
+  "mozzarella-light",
+  "ser-feta",
+  "ser-almette",
+  "smietana-18",
+  "napoj-owsiany",
+  "losos-wedzony",
+  "tunczyk-sos-wlasny",
+  "makrela-wedzona",
+  "sledz-matjas",
+  "tofu-wedzone",
+  "chleb-zytni",
+  "chleb-pszenny",
+  "bulka-kajzerka",
+  "bulka-grahamka",
+  "tortilla-pszenna",
+  "wafle-ryzowe",
+  "pieczywo-wasa",
+  "ogorek-kiszony",
+  "kapusta-kiszona",
+  "fasola-czerwona",
+  "ciecierzyca",
+  "maslo-orzechowe",
+  "hummus",
+  "czekolada-gorzka",
+  "pierogi-ruskie",
+  "pierogi-z-miesem",
+  "zurek",
+  "rosol",
+  "pomidorowa",
+  "kotlet-schabowy",
+  "golabki",
+  "bigos",
+  "nalesniki-z-serem",
+  "placki-ziemniaczane",
+  "jajecznica",
+  "pizza-margherita",
+  "kebab-tortilla",
+  "kawa-latte",
+  "piwo-jasne",
+  "piwo-ipa",
+  "piwo-stout",
+  "piwo-pszeniczne",
+  "piwo-bezalkoholowe",
+  "wino-czerwone",
+  "wino-biale",
+  "wino-rozowe",
+  "wino-polslodkie",
+  "prosecco",
+  "cydr",
+  "wodka",
+  "tequila",
+  "whisky",
+  "gin",
+  "rum",
+  "brandy-koniak",
+  "zakwas-chlebowy",
+]);
+
+const CURATED_EXTRA_ALLERGENS: Readonly<Record<string, ReadonlyArray<AllergenId>>> = {
+  "platki-owsiane": ["gluten"],
+  "napoj-owsiany": ["gluten"],
+  "jajecznica": ["dairy", "lactose", "eggs"],
+  "pierogi-ruskie": ["gluten", "dairy", "lactose", "eggs"],
+  "pierogi-z-miesem": ["gluten", "eggs"],
+  "zurek": ["gluten", "eggs"],
+  "rosol": ["gluten"],
+  "kotlet-schabowy": ["gluten", "eggs"],
+  "nalesniki-z-serem": ["gluten", "dairy", "lactose", "eggs"],
+  "placki-ziemniaczane": ["gluten", "eggs"],
+  "pizza-margherita": ["gluten", "dairy", "lactose"],
+  "kebab-tortilla": ["gluten"],
+  "czekolada-mleczna": ["dairy", "lactose"],
+  "baton-proteinowy": ["dairy", "lactose"],
+  "paczek": ["gluten", "eggs"],
+  "drozdzowka-ser": ["gluten", "dairy", "lactose", "eggs"],
+  "hummus": ["sesame"],
+};
+
+const UNVERIFIED_COMPOSITE_STAPLE_IDS = new Set([
+  // Prepared dishes & variable composites whose exact allergen profile depends on the recipe/brand
+  "pierogi-ruskie",
+  "pierogi-z-miesem",
+  "zurek",
+  "rosol",
+  "pomidorowa",
+  "kotlet-schabowy",
+  "golabki",
+  "bigos",
+  "nalesniki-z-serem",
+  "placki-ziemniaczane",
+  "jajecznica",
+  "pizza-margherita",
+  "kebab-tortilla",
+  "czekolada-gorzka",
+  "hummus",
+  "maslo-orzechowe",
+  // All NOVA 4 packaged / processed staples
+  ...CURATED_NOVA_4_IDS,
+]);
+
+const CURATED_EXTRA_DIETARY_TAGS: Readonly<Record<string, ReadonlyArray<DietaryTag>>> = {
+  "pierogi-ruskie": ["fodmap-onion-garlic", "fodmap-wheat", "fodmap-lactose"],
+  "pierogi-z-miesem": ["fodmap-onion-garlic", "fodmap-wheat"],
+  "zurek": ["fodmap-wheat", "fodmap-onion-garlic", "processed-meat"],
+  "bigos": ["processed-meat", "fodmap-onion-garlic"],
+  "golabki": ["fodmap-onion-garlic"],
+  "kebab-tortilla": ["fodmap-wheat", "fodmap-onion-garlic"],
+  "hummus": ["fodmap-legumes", "fodmap-onion-garlic"],
+};
+
+function getCuratedNovaGroup(id: string): NovaGroup {
+  if (CURATED_NOVA_4_IDS.has(id)) return 4;
+  if (CURATED_NOVA_2_IDS.has(id)) return 2;
+  if (CURATED_NOVA_3_IDS.has(id)) return 3;
+  return 1;
+}
+
+function getCuratedHealthMetadata(raw: RawFood): FoodHealthMetadata {
+  const novaGroup = getCuratedNovaGroup(raw.id);
+  const extraAllergens = CURATED_EXTRA_ALLERGENS[raw.id];
+  const extraTags = CURATED_EXTRA_DIETARY_TAGS[raw.id];
+  const inferred = inferFoodHealthMetadata({
+    name: raw.name,
+    category: raw.category,
+    novaGroup,
+    ...(extraAllergens ? { allergens: extraAllergens } : {}),
+    ...(extraTags ? { dietaryTags: extraTags } : {}),
+  });
+
+  return pickFoodHealthMetadata({
+    novaGroup,
+    allergens: inferred.allergens,
+    dietaryTags: inferred.dietaryTags,
+    ingredientMetadataSource: UNVERIFIED_COMPOSITE_STAPLE_IDS.has(raw.id) ? "name-inferred" : "curated",
+  });
+}
+
 function makeFood(raw: RawFood): FoodItem {
   const baseGram: ServingOption = { id: "g", label: "g", grams: 1 };
   const extraServings: ServingOption[] = raw.servings ?? [];
   const servings = [baseGram, ...extraServings];
+  const healthMeta = getCuratedHealthMetadata(raw);
   return {
     id: `pl-${raw.id}`,
     name: raw.name,
@@ -44,6 +217,7 @@ function makeFood(raw: RawFood): FoodItem {
       ...(raw.alcohol !== undefined ? { alcohol: raw.alcohol } : {}),
     },
     glycemicIndex: raw.gi,
+    ...pickFoodHealthMetadata(healthMeta),
     servings,
     defaultServingId: raw.defaultServingId,
     defaultAmount: raw.defaultAmount,

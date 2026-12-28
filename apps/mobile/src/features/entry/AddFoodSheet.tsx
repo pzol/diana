@@ -15,6 +15,7 @@ import {
   mergeCuratedWithStaples,
   normalizePolish,
   pickExtendedNutrients,
+  pickFoodHealthMetadata,
   POLISH_FOOD_STAPLES,
   resolveServing,
   roundKcal,
@@ -459,10 +460,14 @@ function snapshotToStagedItem(
   }
   const known = knownFoods.get(snap.foodId);
   if (known) {
+    const food =
+      known.ingredientMetadataSource === undefined && snap.ingredientMetadataSource !== undefined
+        ? { ...known, ...pickFoodHealthMetadata(snap) }
+        : known;
     return {
       kind: "food",
       key: generateId("plate-bundle"),
-      food: known,
+      food,
       servingId: snap.servingId,
       amount: snap.amount,
     };
@@ -482,6 +487,7 @@ function snapshotToStagedItem(
       ...scaleExtendedNutrients(snap, per100Factor),
     },
     ...(snap.glycemicIndex !== undefined ? { glycemicIndex: snap.glycemicIndex } : {}),
+    ...pickFoodHealthMetadata(snap),
     servings:
       snap.servingId === "g"
         ? [{ id: "g", label: "g", grams: 1 }]

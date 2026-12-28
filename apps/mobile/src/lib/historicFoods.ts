@@ -1,5 +1,6 @@
 import {
   EXTENDED_NUTRIENT_KEYS,
+  pickFoodHealthMetadata,
   POLISH_FOOD_STAPLES,
   roundKcal,
   roundMacro,
@@ -56,13 +57,16 @@ function buildHistoricFoodItem(acc: HistoricAccumulator, knownFood: FoodItem | u
     const hasLatestServing = knownFood.servings.some((s) => s.id === latest.servingId);
     const shouldAddAiBadge = Boolean(latest.aiRecognized && !knownFood.aiRecognized);
     const shouldCopyGi = latest.glycemicIndex !== undefined && knownFood.glycemicIndex === undefined;
-    if (hasLatestServing && !shouldAddAiBadge && !shouldCopyGi) {
+    const shouldCopyHealth =
+      knownFood.ingredientMetadataSource === undefined && latest.ingredientMetadataSource !== undefined;
+    if (hasLatestServing && !shouldAddAiBadge && !shouldCopyGi && !shouldCopyHealth) {
       return knownFood;
     }
     return {
       ...knownFood,
       ...(shouldAddAiBadge ? { aiRecognized: true } : {}),
       ...(shouldCopyGi ? { glycemicIndex: latest.glycemicIndex } : {}),
+      ...(shouldCopyHealth ? pickFoodHealthMetadata(latest) : {}),
       ...(hasLatestServing
         ? {}
         : {
@@ -96,6 +100,7 @@ function buildHistoricFoodItem(acc: HistoricAccumulator, knownFood: FoodItem | u
     ...(latest.aiRecognized ? { aiRecognized: true } : {}),
     per100g: sanitizePer100g(latest),
     ...(latest.glycemicIndex !== undefined ? { glycemicIndex: latest.glycemicIndex } : {}),
+    ...pickFoodHealthMetadata(latest),
     servings,
     defaultServingId: latest.servingId,
     defaultAmount: safeAmount,

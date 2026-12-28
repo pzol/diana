@@ -1,14 +1,22 @@
 import {
+  AllergenIdSchema,
   DateKeySchema,
+  DEFAULT_HEALTH_PREFERENCES,
   DEFAULT_NUTRI_SCORE_SYSTEM,
   DEFAULT_SHOW_GLYCEMIC_INDEX,
   DEFAULT_STANDARD_DRINK_GRAMS,
+  DietaryTagSchema,
   EntryStatusSchema,
   FoodSourceSchema,
+  HealthPreferencesSchema,
+  IngredientMetadataSourceSchema,
   isValidCalendarDateKey,
   normalizeGlycemicIndex,
+  NovaGroupSchema,
   NutriScoreSystemSchema,
   StandardDrinkGramsSchema,
+  type AllergenId,
+  type DietaryTag,
   type FoodEntry,
   type Hour,
 } from "@diana/contracts";
@@ -72,6 +80,11 @@ type EntryRow = {
   salt: number | null;
   glycemic_index?: number | null;
   alcohol?: number | null;
+  nova_group?: number | null;
+  allergens?: string | null;
+  traces?: string | null;
+  dietary_tags?: string | null;
+  ingredient_metadata_source?: string | null;
   logged_at: string;
 };
 
@@ -94,6 +107,11 @@ const MIGRATED_ENTRY_COLUMNS = [
   { name: "salt", type: "REAL" },
   { name: "glycemic_index", type: "INTEGER" },
   { name: "alcohol", type: "REAL" },
+  { name: "nova_group", type: "INTEGER" },
+  { name: "allergens", type: "TEXT" },
+  { name: "traces", type: "TEXT" },
+  { name: "dietary_tags", type: "TEXT" },
+  { name: "ingredient_metadata_source", type: "TEXT" },
 ] as const;
 
 const SCHEMA_SQL = `
@@ -126,6 +144,11 @@ CREATE TABLE IF NOT EXISTS entries (
   salt REAL,
   glycemic_index INTEGER,
   alcohol REAL,
+  nova_group INTEGER,
+  allergens TEXT,
+  traces TEXT,
+  dietary_tags TEXT,
+  ingredient_metadata_source TEXT,
   logged_at TEXT NOT NULL
 );
 CREATE INDEX IF NOT EXISTS idx_entries_date ON entries(date);
@@ -140,8 +163,9 @@ const UPSERT_ENTRY_SQL = `
 INSERT INTO entries (
   id, date, hour, status, meal_id, meal_label, food_id, name, brand, source, ai_recognized,
   serving_id, serving_label, serving_grams, amount, total_grams,
-  kcal, protein, fat, carbs, fiber, sugars, saturated_fat, salt, glycemic_index, alcohol, logged_at
-) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+  kcal, protein, fat, carbs, fiber, sugars, saturated_fat, salt, glycemic_index, alcohol,
+  nova_group, allergens, traces, dietary_tags, ingredient_metadata_source, logged_at
+) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
 ON CONFLICT(id) DO UPDATE SET
   date = excluded.date,
   hour = excluded.hour,
@@ -168,6 +192,11 @@ ON CONFLICT(id) DO UPDATE SET
   salt = excluded.salt,
   glycemic_index = excluded.glycemic_index,
   alcohol = excluded.alcohol,
+  nova_group = excluded.nova_group,
+  allergens = excluded.allergens,
+  traces = excluded.traces,
+  dietary_tags = excluded.dietary_tags,
+  ingredient_metadata_source = excluded.ingredient_metadata_source,
   logged_at = excluded.logged_at
 `;
 
@@ -202,12 +231,37 @@ function entryToParams(e: FoodEntry): SqlBindValue[] {
     e.salt ?? null,
     e.glycemicIndex ?? null,
     e.alcohol ?? null,
+    e.novaGroup ?? null,
+    e.allergens && e.allergens.length > 0 ? JSON.stringify(e.allergens) : null,
+    e.traces && e.traces.length > 0 ? JSON.stringify(e.traces) : null,
+    e.dietaryTags && e.dietaryTags.length > 0 ? JSON.stringify(e.dietaryTags) : null,
+    e.ingredientMetadataSource ?? null,
     e.loggedAt,
   ];
 }
 
 function optionalNonNegNumber(value: number | null | undefined): number | undefined {
   return typeof value === "number" && Number.isFinite(value) && value >= 0 ? value : undefined;
+}
+
+function parseJsonStringArray<T>(
+  raw: string | null | undefined,
+  parseItem: (v: unknown) => { success: true; data: T } | { success: false },
+): T[] | undefined {
+  if (!raw) return undefined;
+  let decoded: unknown;
+  try {
+    decoded = JSON.parse(raw);
+  } catch {
+    return undefined;
+  }
+  if (!Array.isArray(decoded)) return undefined;
+  const out: T[] = [];
+  for (const item of decoded) {
+    const parsed = parseItem(item);
+    if (parsed.success) out.push(parsed.data);
+  }
+  return out.length > 0 ? out : undefined;
 }
 
 function rowToEntry(row: EntryRow): FoodEntry | null {
@@ -224,6 +278,14 @@ function rowToEntry(row: EntryRow): FoodEntry | null {
   const salt = optionalNonNegNumber(row.salt);
   const glycemicIndex = normalizeGlycemicIndex(row.glycemic_index);
   const alcohol = optionalNonNegNumber(row.alcohol);
+  const novaGroupParsed = row.nova_group != null ? NovaGroupSchema.safeParse(row.nova_group) : null;
+  const allergens = parseJsonStringArray<AllergenId>(row.allergens, (v) => AllergenIdSchema.safeParse(v));
+  const traces = parseJsonStringArray<AllergenId>(row.traces, (v) => AllergenIdSchema.safeParse(v));
+  const dietaryTags = parseJsonStringArray<DietaryTag>(row.dietary_tags, (v) => DietaryTagSchema.safeParse(v));
+  const metadataSourceParsed =
+    row.ingredient_metadata_source != null
+      ? IngredientMetadataSourceSchema.safeParse(row.ingredient_metadata_source)
+      : null;
 
   return {
     id: row.id,
@@ -252,6 +314,11 @@ function rowToEntry(row: EntryRow): FoodEntry | null {
     ...(salt !== undefined ? { salt } : {}),
     ...(glycemicIndex !== undefined ? { glycemicIndex } : {}),
     ...(alcohol !== undefined ? { alcohol } : {}),
+    ...(novaGroupParsed?.success ? { novaGroup: novaGroupParsed.data } : {}),
+    ...(allergens ? { allergens } : {}),
+    ...(traces ? { traces } : {}),
+    ...(dietaryTags ? { dietaryTags } : {}),
+    ...(metadataSourceParsed?.success ? { ingredientMetadataSource: metadataSourceParsed.data } : {}),
     loggedAt: row.logged_at,
   };
 }
@@ -280,6 +347,7 @@ function hasMetaChanged(prev: FoodLogState | null, next: FoodLogState): boolean 
     prev.fatSecretOnlineFoodDbEnabled !== next.fatSecretOnlineFoodDbEnabled ||
     prev.nutriScoreSystem !== next.nutriScoreSystem ||
     prev.showGlycemicIndex !== next.showGlycemicIndex ||
+    prev.healthPreferences !== next.healthPreferences ||
     prev.showAlcohol !== next.showAlcohol ||
     prev.standardDrinkGrams !== next.standardDrinkGrams ||
     prev.alcoholTrackingStartDate !== next.alcoholTrackingStartDate ||
@@ -472,6 +540,7 @@ export function createSqliteFoodLogPersistence(
       return { status: "corrupt" };
     }
     const parsedNutriScoreSystem = NutriScoreSystemSchema.safeParse(baseState.nutriScoreSystem);
+    const parsedHealthPreferences = HealthPreferencesSchema.safeParse(baseState.healthPreferences);
     const parsedStandardDrinkGrams = StandardDrinkGramsSchema.safeParse(baseState.standardDrinkGrams);
     const alcoholTrackingStartDate =
       typeof baseState.alcoholTrackingStartDate === "string" &&
@@ -491,6 +560,12 @@ export function createSqliteFoodLogPersistence(
       nutriScoreSystem: parsedNutriScoreSystem.success ? parsedNutriScoreSystem.data : DEFAULT_NUTRI_SCORE_SYSTEM,
       showGlycemicIndex:
         typeof baseState.showGlycemicIndex === "boolean" ? baseState.showGlycemicIndex : DEFAULT_SHOW_GLYCEMIC_INDEX,
+      healthPreferences: parsedHealthPreferences.success
+        ? parsedHealthPreferences.data
+        : {
+            enabledProfiles: [...DEFAULT_HEALTH_PREFERENCES.enabledProfiles],
+            enabledAllergens: [...DEFAULT_HEALTH_PREFERENCES.enabledAllergens],
+          },
       showAlcohol: typeof baseState.showAlcohol === "boolean" ? baseState.showAlcohol : true,
       standardDrinkGrams: parsedStandardDrinkGrams.success
         ? parsedStandardDrinkGrams.data
