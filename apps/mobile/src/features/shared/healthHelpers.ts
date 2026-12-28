@@ -1,12 +1,16 @@
 import {
+  ALLERGEN_META,
+  HEALTH_PROFILE_META,
   computeMealGlycemicSummary,
   evaluateMealHealth,
   pickFoodHealthMetadata,
   type FoodEntry,
   type FoodItem,
   type HealthPreferences,
+  type HealthProfileStatus,
   type Macros,
   type MealGlycemicSummary,
+  type MealHealthBadgeTone,
   type MealHealthEntryInput,
   type MealHealthSummary,
   type RecentFood,
@@ -159,4 +163,129 @@ export function evaluateFoodItemHealth(input: {
     entries: [entry],
     preferences: input.preferences,
   });
+}
+
+export type CompactHealthChip = {
+  key: string;
+  label: string;
+  tone: MealHealthBadgeTone;
+};
+
+export type CompactHealthSignals = {
+  chips: readonly CompactHealthChip[];
+  attentionCount: number;
+};
+
+const MAX_ALLERGENS_PER_CHIP = 3;
+
+function formatCappedAllergens(labels: readonly string[]): string {
+  if (labels.length <= MAX_ALLERGENS_PER_CHIP) {
+    return labels.join(", ");
+  }
+  const visible = labels.slice(0, MAX_ALLERGENS_PER_CHIP).join(", ");
+  return `${visible} +${labels.length - MAX_ALLERGENS_PER_CHIP}`;
+}
+
+function attentionForProfileStatus(status: HealthProfileStatus): { tone: "danger" | "warning"; word: string } | null {
+  switch (status) {
+    case "avoid":
+      return { tone: "danger", word: "Avoid" };
+    case "limit":
+      return { tone: "danger", word: "Limit" };
+    case "check-label":
+      return { tone: "warning", word: "Check" };
+    case "moderate":
+      return { tone: "warning", word: "Watch" };
+    case "supportive":
+    case "safe":
+      return null;
+  }
+}
+
+export function buildCompactHealthSignals(summary: MealHealthSummary): CompactHealthSignals {
+  const containsLabels: string[] = [];
+  const tracesLabels: string[] = [];
+  const unverifiedLabels: string[] = [];
+
+  for (const alert of summary.allergenAlerts) {
+    const shortLabel = ALLERGEN_META[alert.allergenId].shortLabel;
+    switch (alert.status) {
+      case "contains":
+        containsLabels.push(shortLabel);
+        break;
+      case "traces":
+        tracesLabels.push(shortLabel);
+        break;
+      case "unverified":
+        unverifiedLabels.push(shortLabel);
+        break;
+      case "clear":
+        break;
+    }
+  }
+
+  const allergenChips: CompactHealthChip[] = [];
+  if (containsLabels.length > 0) {
+    allergenChips.push({
+      key: "allergen-contains",
+      label: `! Contains: ${formatCappedAllergens(containsLabels)}`,
+      tone: "danger",
+    });
+  }
+  if (tracesLabels.length > 0) {
+    allergenChips.push({
+      key: "allergen-traces",
+      label: `Traces: ${formatCappedAllergens(tracesLabels)}`,
+      tone: "warning",
+    });
+  }
+  if (unverifiedLabels.length > 0) {
+    allergenChips.push({
+      key: "allergen-unverified",
+      label: `Check label: ${formatCappedAllergens(unverifiedLabels)}`,
+      tone: "warning",
+    });
+  }
+
+  const dangerProfileChips: CompactHealthChip[] = [];
+  const warningProfileChips: CompactHealthChip[] = [];
+  let okCount = 0;
+
+  for (const rating of summary.profileRatings) {
+    const attention = attentionForProfileStatus(rating.status);
+    if (!attention) {
+      okCount += 1;
+      continue;
+    }
+    const chip: CompactHealthChip = {
+      key: `profile-${rating.profileId}`,
+      label: `${HEALTH_PROFILE_META[rating.profileId].shortLabel}: ${attention.word}`,
+      tone: attention.tone,
+    };
+    if (attention.tone === "danger") {
+      dangerProfileChips.push(chip);
+    } else {
+      warningProfileChips.push(chip);
+    }
+  }
+
+  const chips: CompactHealthChip[] = [...allergenChips, ...dangerProfileChips, ...warningProfileChips];
+  if (okCount > 0) {
+    chips.push({
+      key: "supportive-ok",
+      label: `✓ ${okCount} OK`,
+      tone: "success",
+    });
+  } else if (chips.length === 0 && summary.allergenAlerts.length > 0) {
+    chips.push({
+      key: "allergens-clear",
+      label: "✓ Allergens clear",
+      tone: "success",
+    });
+  }
+
+  return {
+    chips,
+    attentionCount: allergenChips.length + dangerProfileChips.length + warningProfileChips.length,
+  };
 }
