@@ -851,6 +851,30 @@ function AddFoodSheetContent({ date, initialHour, initialOpenScanner }: AddFoodS
     closeAddFoodModal();
   };
 
+  const handleLogFoodDirectly = (
+    food: FoodItem,
+    servingId: string,
+    amount: number,
+    source: FoodEntrySource = "search",
+  ) => {
+    foodLogActions.logFoodItem({
+      food,
+      date,
+      hour: targetHour,
+      servingId,
+      amount,
+    });
+    track("food_entry_add", {
+      source,
+      item_count: 1,
+    });
+    if (plate.length > 0) {
+      setSelectedFood(null);
+      return;
+    }
+    closeAddFoodModal();
+  };
+
   const handleBarcodeLookup = async () => {
     if (!looksLikeBarcode) return;
     setBarcodeLoading(true);
@@ -1135,15 +1159,25 @@ function AddFoodSheetContent({ date, initialHour, initialOpenScanner }: AddFoodS
         subtitle={`${date} · ${formatHour(targetHour)}`}
         headerRight={<Button title="Back" variant="ghost" size="sm" onPress={() => setSelectedFood(null)} />}
         footer={
-          <Button
-            title={`Add to Meal Plate (${formatKcal(nutrition.kcal)} kcal)`}
-            icon="plus"
-            fullWidth
-            onPress={() => {
-              stageFoodItem(food, serving.id, amount, source);
-              setSelectedFood(null);
-            }}
-          />
+          <View style={{ flexDirection: "row", gap: space.sm }}>
+            <Button
+              title={`Add to Meal Plate (${formatKcal(nutrition.kcal)} kcal)`}
+              icon="plus"
+              style={{ flex: 1 }}
+              onPress={() => {
+                stageFoodItem(food, serving.id, amount, source);
+                setSelectedFood(null);
+              }}
+            />
+            <Button
+              title="Log"
+              icon="check"
+              variant="secondary"
+              accessibilityLabel={`Log ${food.name} directly (${formatKcal(nutrition.kcal)} kcal)`}
+              style={{ paddingHorizontal: space.md }}
+              onPress={() => handleLogFoodDirectly(food, serving.id, amount, source)}
+            />
+          </View>
         }
       >
         <ScrollView contentContainerStyle={st.scrollContent}>
