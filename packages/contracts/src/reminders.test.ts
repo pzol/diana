@@ -4,8 +4,10 @@ import * as fc from "fast-check";
 import { shiftDateKey } from "./nutrition";
 import {
   DEFAULT_REMINDER_PREFERENCES,
+  DEFAULT_WEEKLY_REVIEW_REMINDER,
   REMINDER_ID_PREFIX,
   ReminderPreferencesSchema,
+  buildWeeklyReviewNotificationCopy,
   findLastLoggedMealForWindow,
   inferUsualMealHours,
   isMinuteInQuietHours,
@@ -14,6 +16,7 @@ import {
   type ReminderQuietHours,
 } from "./reminders";
 import type { DateKey, Hour } from "./schemas";
+import { buildWeeklyReviewSummary } from "./weeklyReview";
 
 const TODAY: DateKey = "2026-12-27"; // Sunday
 
@@ -46,9 +49,16 @@ describe("ReminderPreferencesSchema", () => {
     assert.equal(parsed.quietHours.endHour, 7);
     assert.equal(parsed.weeklyCheckIn.weekday, 1);
     assert.equal(parsed.weeklyCheckIn.hour, 9);
+    assert.deepEqual(parsed.weeklyReview, DEFAULT_WEEKLY_REVIEW_REMINDER);
     assert.equal(parsed.mealNudge.enabled, false);
     assert.equal(parsed.eveningCloseOut.hour, 21);
     assert.equal(parsed.morningWeighIn.hour, 8);
+  });
+
+  it("backfills default weeklyReview when parsing legacy saved preferences without it", () => {
+    const { weeklyReview: _omitted, ...legacy } = DEFAULT_REMINDER_PREFERENCES;
+    const parsed = ReminderPreferencesSchema.parse(legacy);
+    assert.deepEqual(parsed.weeklyReview, { enabled: true, weekday: 1, hour: 8, minute: 30 });
   });
 
   it("rejects out-of-range weekday, hour, minute, or too many manual hours", () => {
@@ -181,6 +191,7 @@ describe("planLocalReminders", () => {
     const now = new Date(2026, 11, 27, 15, 0, 0, 0);
     const prefs = enabledPrefs({
       weeklyCheckIn: { ...DEFAULT_REMINDER_PREFERENCES.weeklyCheckIn, enabled: false },
+      weeklyReview: { ...DEFAULT_REMINDER_PREFERENCES.weeklyReview, enabled: false },
       mealNudge: { ...DEFAULT_REMINDER_PREFERENCES.mealNudge, enabled: false },
       morningWeighIn: { ...DEFAULT_REMINDER_PREFERENCES.morningWeighIn, enabled: false },
       eveningCloseOut: { enabled: true, hour: 21, minute: 0 },
@@ -247,6 +258,7 @@ describe("planLocalReminders", () => {
     const now = new Date(2026, 11, 27, 7, 0, 0, 0);
     const prefs = enabledPrefs({
       weeklyCheckIn: { ...DEFAULT_REMINDER_PREFERENCES.weeklyCheckIn, enabled: false },
+      weeklyReview: { ...DEFAULT_REMINDER_PREFERENCES.weeklyReview, enabled: false },
       eveningCloseOut: { ...DEFAULT_REMINDER_PREFERENCES.eveningCloseOut, enabled: false },
       morningWeighIn: { ...DEFAULT_REMINDER_PREFERENCES.morningWeighIn, enabled: false },
       mealNudge: { enabled: true, mode: "manual", manualHours: [12, 19] },
@@ -284,6 +296,7 @@ describe("planLocalReminders", () => {
     const now = new Date(2026, 11, 27, 7, 0, 0, 0);
     const prefs = enabledPrefs({
       weeklyCheckIn: { ...DEFAULT_REMINDER_PREFERENCES.weeklyCheckIn, enabled: false },
+      weeklyReview: { ...DEFAULT_REMINDER_PREFERENCES.weeklyReview, enabled: false },
       mealNudge: { ...DEFAULT_REMINDER_PREFERENCES.mealNudge, enabled: false },
       eveningCloseOut: { ...DEFAULT_REMINDER_PREFERENCES.eveningCloseOut, enabled: false },
       morningWeighIn: { enabled: true, hour: 8, minute: 0 },
@@ -308,6 +321,7 @@ describe("planLocalReminders", () => {
     const mondayMorning = new Date(2026, 11, 28, 7, 0, 0, 0);
     const prefs = enabledPrefs({
       weeklyCheckIn: { enabled: true, weekday: 1, hour: 9, minute: 0 },
+      weeklyReview: { ...DEFAULT_REMINDER_PREFERENCES.weeklyReview, enabled: false },
       mealNudge: { ...DEFAULT_REMINDER_PREFERENCES.mealNudge, enabled: false },
       eveningCloseOut: { ...DEFAULT_REMINDER_PREFERENCES.eveningCloseOut, enabled: false },
       morningWeighIn: { ...DEFAULT_REMINDER_PREFERENCES.morningWeighIn, enabled: false },
@@ -429,6 +443,313 @@ describe("planLocalReminders", () => {
     assert.equal(planned.length, 1);
     assert.match(planned[0]!.body, /log "Owsianka ze skyrem" \(520 kcal\), quick-log, or repeat yesterday\?/);
   });
+
+  it("schedules Weekly Review with dynamic copy, skips claimed or <3-day weeks, and shifts +60m near Weekly Check-In", () => {
+    // 2026-12-28 is Monday; its completed week is 2026-12-21..2026-12-27
+    const mondayMorning = new Date(2026, 11, 28, 7, 0, 0, 0);
+    const weekStart: DateKey = "2026-12-21";
+    const fullWeekSummary = buildWeeklyReviewSummary({
+      entries: Array.from({ length: 7 }, (_, i) => ({
+        id: `f-${i}`,
+        date: shiftDateKey(weekStart, i),
+        hour: 12 as Hour,
+        status: "eaten" as const,
+        source: "polish-staples" as const,
+        foodId: "bowl",
+        name: "Bowl",
+        servingId: "g",
+        servingLabel: "g",
+        servingGrams: 1,
+        amount: 100,
+        totalGrams: 100,
+        kcal: 2000,
+        protein: 160,
+        fat: 65,
+        carbs: 195,
+        loggedAt: `${shiftDateKey(weekStart, i)}T12:00:00.000Z`,
+      })),
+      baseTargets: { kcal: 2000, protein: 160, fat: 65, carbs: 195 },
+      weekStartDate: weekStart,
+    });
+
+    const prefs = enabledPrefs({
+      weeklyCheckIn: { enabled: true, weekday: 1, hour: 9, minute: 0 },
+      weeklyReview: { enabled: true, weekday: 1, hour: 8, minute: 30 },
+      mealNudge: { ...DEFAULT_REMINDER_PREFERENCES.mealNudge, enabled: false },
+      eveningCloseOut: { ...DEFAULT_REMINDER_PREFERENCES.eveningCloseOut, enabled: false },
+      morningWeighIn: { ...DEFAULT_REMINDER_PREFERENCES.morningWeighIn, enabled: false },
+    });
+
+    // Without weeklyCheckInDue, weekly-review stays at 08:30 with streak milestone (7d) copy
+    const scheduled = planLocalReminders({
+      now: mondayMorning,
+      preferences: prefs,
+      entries: [],
+      dayFlags: {},
+      targetKcal: 2000,
+      weightEntries: [],
+      horizonDays: 7,
+      weeklyReviewSummary: fullWeekSummary,
+    });
+    assert.equal(scheduled.length, 1);
+    assert.equal(scheduled[0]?.kind, "weekly-review");
+    assert.equal(scheduled[0]?.route, "/?openWeeklyReview=1");
+    assert.equal(new Date(scheduled[0]!.triggerAtIso).getHours(), 8);
+    assert.equal(new Date(scheduled[0]!.triggerAtIso).getMinutes(), 30);
+    assert.match(scheduled[0]!.title, /7-day streak/i);
+
+    // When weeklyCheckInDue is true (09:00 is within 60 min of 08:30), weekly-review shifts to checkIn + 60m (10:00)
+    const spaced = planLocalReminders({
+      now: mondayMorning,
+      preferences: prefs,
+      entries: [],
+      dayFlags: {},
+      targetKcal: 2000,
+      weightEntries: [],
+      horizonDays: 7,
+      weeklyCheckInDue: true,
+      weeklyCheckInCompletedThisWeek: false,
+      weeklyReviewSummary: fullWeekSummary,
+    });
+    assert.equal(spaced.length, 2);
+    const reviewItem = spaced.find((r) => r.kind === "weekly-review");
+    assert.ok(reviewItem);
+    assert.equal(new Date(reviewItem.triggerAtIso).getHours(), 10);
+    assert.equal(new Date(reviewItem.triggerAtIso).getMinutes(), 0);
+
+    // Already claimed week skips weekly-review
+    const claimed = planLocalReminders({
+      now: mondayMorning,
+      preferences: prefs,
+      entries: [],
+      dayFlags: {},
+      targetKcal: 2000,
+      weightEntries: [],
+      horizonDays: 7,
+      weeklyReviewSummary: fullWeekSummary,
+      weeklyReviewCompletedWeekKey: weekStart,
+    });
+    assert.equal(claimed.length, 0);
+
+    // Fewer than 3 logged days skips weekly-review
+    const sparseSummary = { ...fullWeekSummary, loggedDays: 2 };
+    const skippedSparse = planLocalReminders({
+      now: mondayMorning,
+      preferences: prefs,
+      entries: [],
+      dayFlags: {},
+      targetKcal: 2000,
+      weightEntries: [],
+      horizonDays: 7,
+      weeklyReviewSummary: sparseSummary,
+    });
+    assert.equal(skippedSparse.length, 0);
+  });
+
+  it("uses weeklyReviewSummaries on Sunday evening for Monday morning copy and skips 0-logged-day weeks (H1)", () => {
+    const sundayEvening = new Date(2026, 11, 27, 20, 0, 0, 0);
+    const weekStart: DateKey = "2026-12-21";
+    const fullWeekSummary = buildWeeklyReviewSummary({
+      entries: Array.from({ length: 7 }, (_, i) => ({
+        id: `s-${i}`,
+        date: shiftDateKey(weekStart, i),
+        hour: 12 as Hour,
+        status: "eaten" as const,
+        source: "polish-staples" as const,
+        foodId: "bowl",
+        name: "Bowl",
+        servingId: "g",
+        servingLabel: "g",
+        servingGrams: 1,
+        amount: 100,
+        totalGrams: 100,
+        kcal: 2000,
+        protein: 160,
+        fat: 65,
+        carbs: 195,
+        loggedAt: `${shiftDateKey(weekStart, i)}T12:00:00.000Z`,
+      })),
+      baseTargets: { kcal: 2000, protein: 160, fat: 65, carbs: 195 },
+      weekStartDate: weekStart,
+    });
+
+    const prefs = enabledPrefs({
+      weeklyCheckIn: { ...DEFAULT_REMINDER_PREFERENCES.weeklyCheckIn, enabled: false },
+      weeklyReview: { enabled: true, weekday: 1, hour: 8, minute: 30 },
+      mealNudge: { ...DEFAULT_REMINDER_PREFERENCES.mealNudge, enabled: false },
+      eveningCloseOut: { ...DEFAULT_REMINDER_PREFERENCES.eveningCloseOut, enabled: false },
+      morningWeighIn: { ...DEFAULT_REMINDER_PREFERENCES.morningWeighIn, enabled: false },
+    });
+
+    const scheduled = planLocalReminders({
+      now: sundayEvening,
+      preferences: prefs,
+      entries: [],
+      dayFlags: {},
+      targetKcal: 2000,
+      weightEntries: [],
+      horizonDays: 7,
+      weeklyReviewSummaries: { [weekStart]: fullWeekSummary },
+    });
+    assert.equal(scheduled.length, 1);
+    assert.equal(scheduled[0]?.id, `${REMINDER_ID_PREFIX}weekly-review.2026-12-28`);
+    assert.equal(new Date(scheduled[0]!.triggerAtIso).getHours(), 8);
+    assert.equal(new Date(scheduled[0]!.triggerAtIso).getMinutes(), 30);
+    assert.match(scheduled[0]!.title, /7-day streak/i);
+    assert.doesNotMatch(scheduled[0]!.title, /Weekly Recap is ready/i);
+
+    // 0 logged days (summary with 0 days or missing from provided map) -> no notification scheduled
+    const emptySummary = buildWeeklyReviewSummary({
+      entries: [],
+      baseTargets: { kcal: 2000, protein: 160, fat: 65, carbs: 195 },
+      weekStartDate: weekStart,
+    });
+    assert.equal(
+      planLocalReminders({
+        now: sundayEvening,
+        preferences: prefs,
+        entries: [],
+        dayFlags: {},
+        targetKcal: 2000,
+        weightEntries: [],
+        horizonDays: 7,
+        weeklyReviewSummaries: { [weekStart]: emptySummary },
+      }).length,
+      0,
+    );
+    assert.equal(
+      planLocalReminders({
+        now: sundayEvening,
+        preferences: prefs,
+        entries: [],
+        dayFlags: {},
+        targetKcal: 2000,
+        weightEntries: [],
+        horizonDays: 7,
+        weeklyReviewSummaries: {},
+      }).length,
+      0,
+    );
+  });
+
+  it("spaces weekly-review to checkIn + 60m when within 60m and falls back if shifted time hits quiet hours (M5)", () => {
+    const mondayMorning = new Date(2026, 11, 28, 7, 0, 0, 0);
+    const prefs = enabledPrefs({
+      weeklyCheckIn: { enabled: true, weekday: 1, hour: 9, minute: 0 },
+      weeklyReview: { enabled: true, weekday: 1, hour: 8, minute: 15 },
+      mealNudge: { ...DEFAULT_REMINDER_PREFERENCES.mealNudge, enabled: false },
+      eveningCloseOut: { ...DEFAULT_REMINDER_PREFERENCES.eveningCloseOut, enabled: false },
+      morningWeighIn: { ...DEFAULT_REMINDER_PREFERENCES.morningWeighIn, enabled: false },
+    });
+
+    const spaced = planLocalReminders({
+      now: mondayMorning,
+      preferences: prefs,
+      entries: [],
+      dayFlags: {},
+      targetKcal: 2000,
+      weightEntries: [],
+      horizonDays: 1,
+      weeklyCheckInDue: true,
+      weeklyCheckInCompletedThisWeek: false,
+    });
+    const checkIn = spaced.find((r) => r.kind === "weekly-checkin");
+    const review = spaced.find((r) => r.kind === "weekly-review");
+    assert.ok(checkIn && review);
+    assert.equal(new Date(checkIn.triggerAtIso).getHours(), 9);
+    assert.equal(new Date(checkIn.triggerAtIso).getMinutes(), 0);
+    assert.equal(new Date(review.triggerAtIso).getHours(), 10);
+    assert.equal(new Date(review.triggerAtIso).getMinutes(), 0);
+
+    // If checkIn + 60m lands in quiet hours (22:00–07:00), keep original review time instead of dropping
+    const quietFallback = planLocalReminders({
+      now: mondayMorning,
+      preferences: enabledPrefs({
+        quietHours: { startHour: 22, startMinute: 0, endHour: 7, endMinute: 0 },
+        weeklyCheckIn: { enabled: true, weekday: 1, hour: 21, minute: 15 },
+        weeklyReview: { enabled: true, weekday: 1, hour: 20, minute: 45 },
+        mealNudge: { ...DEFAULT_REMINDER_PREFERENCES.mealNudge, enabled: false },
+        eveningCloseOut: { ...DEFAULT_REMINDER_PREFERENCES.eveningCloseOut, enabled: false },
+        morningWeighIn: { ...DEFAULT_REMINDER_PREFERENCES.morningWeighIn, enabled: false },
+      }),
+      entries: [],
+      dayFlags: {},
+      targetKcal: 2000,
+      weightEntries: [],
+      horizonDays: 1,
+      weeklyCheckInDue: true,
+      weeklyCheckInCompletedThisWeek: false,
+    });
+    const keptReview = quietFallback.find((r) => r.kind === "weekly-review");
+    assert.ok(keptReview);
+    assert.equal(new Date(keptReview.triggerAtIso).getHours(), 20);
+    assert.equal(new Date(keptReview.triggerAtIso).getMinutes(), 45);
+  });
+
+  it("buildWeeklyReviewNotificationCopy follows 5-tier priority ranking", () => {
+    const fallback = buildWeeklyReviewNotificationCopy(null);
+    assert.match(fallback.title, /Weekly Recap is ready/i);
+
+    const base = buildWeeklyReviewSummary({
+      entries: Array.from({ length: 5 }, (_, i) => ({
+        id: `b-${i}`,
+        date: shiftDateKey("2026-12-21", i),
+        hour: 12 as Hour,
+        status: "eaten" as const,
+        source: "polish-staples" as const,
+        foodId: "bowl",
+        name: "Bowl",
+        servingId: "g",
+        servingLabel: "g",
+        servingGrams: 1,
+        amount: 100,
+        totalGrams: 100,
+        kcal: 2000,
+        protein: 160,
+        fat: 65,
+        carbs: 195,
+        loggedAt: `${shiftDateKey("2026-12-21", i)}T12:00:00.000Z`,
+      })),
+      baseTargets: { kcal: 2000, protein: 160, fat: 65, carbs: 195 },
+      weekStartDate: "2026-12-21",
+    });
+
+    // Tier 4: Solid week (5/7)
+    const solid = buildWeeklyReviewNotificationCopy({
+      ...base,
+      streakMilestone: null,
+      focusResult: null,
+      personalBests: [],
+    });
+    assert.match(solid.title, /5\/7 days/);
+
+    // Tier 3: Perfect 7/7 week (>= 80% macros)
+    const perfect = buildWeeklyReviewNotificationCopy({
+      ...base,
+      isFullWeekCounted: true,
+      overallMacroCompliancePct: 88,
+      streakMilestone: null,
+      focusResult: null,
+      personalBests: [],
+    });
+    assert.match(perfect.title, /Perfect 7\/7 week · 88% macros/);
+
+    // Tier 2: Focus won / personal best
+    const best = buildWeeklyReviewNotificationCopy({
+      ...base,
+      streakMilestone: null,
+      personalBests: [{ kind: "weight-90d-low", label: "90D Low" }],
+    });
+    assert.match(best.title, /90D Low/);
+
+    // Tier 1: Streak milestone beats everything else
+    const milestone = buildWeeklyReviewNotificationCopy({
+      ...base,
+      streakMilestone: 1300,
+      personalBests: [{ kind: "weight-90d-low", label: "90D Low" }],
+    });
+    assert.match(milestone.title, /1,300-day streak/);
+  });
 });
 
 describe("property invariants", () => {
@@ -445,6 +766,12 @@ describe("property invariants", () => {
       endMinute: minuteArb,
     }),
     weeklyCheckIn: fc.record({
+      enabled: fc.boolean(),
+      weekday: weekdayArb,
+      hour: hourArb,
+      minute: minuteArb,
+    }),
+    weeklyReview: fc.record({
       enabled: fc.boolean(),
       weekday: weekdayArb,
       hour: hourArb,
@@ -577,6 +904,9 @@ describe("property invariants", () => {
             const datePart = item.id.slice(REMINDER_ID_PREFIX.length).split(".")[1] as DateKey;
             if (item.kind === "weekly-checkin") {
               assert.equal(weeklyCheckInDue && !weeklyCheckInCompletedThisWeek, true);
+            } else if (item.kind === "weekly-review") {
+              assert.equal(preferences.weeklyReview.enabled, true);
+              assert.equal(item.route, "/?openWeeklyReview=1");
             } else if (item.kind === "meal-nudge") {
               assert.notEqual(dayFlags[datePart], "fasting");
               const mealHour = Number(item.id.split(".").at(-1));

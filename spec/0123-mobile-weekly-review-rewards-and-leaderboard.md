@@ -1,7 +1,7 @@
 ---
 id: 0123-mobile-weekly-review-rewards-and-leaderboard
 title: Weekly Review v2 — Actionable Coaching, Stamps, Focus Loop, Dynamic Notification & Global Consistency Board
-status: spec
+status: built
 created: 2026-12-28
 updated: 2026-12-28
 owner: pzol
@@ -50,7 +50,7 @@ Related specs: [0109-mobile-smart-local-reminders.md](./0109-mobile-smart-local-
 
 - **4. "Next Week's Focus" Mini-Quest Loop:**
   - At the bottom of the sheet, proposes **2 auto-tailored, winnable quests** for the upcoming Mon–Sun week (e.g., *"Hit ≥90% protein on 5+ days"*, *"Average 5,000+ steps/day"*, *"Log all 7 days"*, *"Keep fat ≤105% on 5+ days"*).
-  - The user selects one and locks it in (persisted locally and synced via `user_settings` / metadata). The following Monday's Weekly Review automatically grades the locked focus at the top of the Hero card.
+  - The user selects one and locks it in (persisted locally in `FoodLogState` alongside `lastDismissedReviewWeekKey`). The following Monday's Weekly Review automatically grades the locked focus at the top of the Hero card.
 
 - **5. Dynamic "Wow" Monday Notification (extends `0109-mobile-smart-local-reminders`):**
   - Adds a `weekly-review` reminder kind to `ReminderPreferences` (default **enabled** when reminders are on, **Monday 08:30**, respecting quiet hours) and a deep-link route (`/?openWeeklyReview=1`) that opens `WeeklyReviewSheet` directly on tap.
@@ -110,12 +110,42 @@ Related specs: [0109-mobile-smart-local-reminders.md](./0109-mobile-smart-local-
 
 ## Requirements
 
-TBD in Stage 2.
+1. **Weekly Review v2 Contracts (`@diana/contracts`):**
+   - `buildWeeklyReviewSummary` extends each day with `protein`, `fat`, `carbs`, and `compliancePct`, and extends `WeeklyReviewSummary` with optional/derived `streakAtEnd`, `streakMilestone` (`7, 14, 30, 50, 100, 200, 365, 500, 750, 1000`, then every `+100`), deterministic `stamps[]` (`streak-milestone`, `perfect-week`, `on-pace`, `protein-anchor`, `clean-week`, `personal-best`), `wowDeltas` (macro compliance, avg protein, avg steps vs. previous week), `personalBests` (90-day low 7d EMA on a cut, 8-week compliance/steps highs), `goalPace` (when `goalPlan` is provided), `lever` (single highest-impact macro gap with 2 weakest days and food-anchored tip using the user's top foods, plus `topFatDrivers` when fat > 105%), `focusResult` (grading a locked focus from the reviewed week), and `suggestedFocuses` (2 tailored quests for next week).
+   - `LeaderboardBoardSchema` (`"streak" | "compliance" | "weeks"`), `LeaderboardUpsertRequestSchema`, and `LeaderboardResponseSchema` validate alias rules (`2–24` chars, alphanumeric/underscore/hyphen), aggregate-only payload bounds, and response shapes.
+   - `ReminderKindSchema` adds `"weekly-review"`, `ReminderRouteSchema` adds `"/?openWeeklyReview=1"`, `ReminderPreferencesSchema` adds backward-compatible optional `weeklyReview` (defaulting to Monday `08:30`, enabled), and `planReminders` schedules the Monday Weekly Review notification with priority-ranked dynamic copy when ≥3 days are logged and the week has not already been claimed/dismissed, spacing away from `weekly-checkin` if both land on the same Monday morning.
+2. **Global Consistency Leaderboard API (`apps/api`):**
+   - Idempotent `leaderboard_entries` table storing `owner_id`, `alias`, `week_key`, `current_streak`, `weekly_compliance_pct`, `logged_days`, `perfect_weeks_streak`, `updated_at` (no raw food logs or weight).
+   - Authenticated `PUT /api/leaderboard/me` validates and upserts the caller's aggregate weekly stats; `DELETE /api/leaderboard/me` purges the caller's row on opt-out.
+   - Authenticated `GET /api/leaderboard?weekKey=YYYY-MM-DD&board=streak|compliance|weeks` returns total active participants, caller's rank + percentile, and a compact window (`#1` leader + caller ± 1 neighbor), requiring `logged_days >= 5` to rank on the `compliance` board.
+   - `deleteAccountByOwnerId` atomically removes any `leaderboard_entries` row for the deleted `owner_id`.
+3. **Mobile Persistence, Sync & Notification Plumbing (`apps/mobile`):**
+   - `FoodLogState` persists `weeklyReviewClaims` (claimed week keys + stamp IDs), `weeklyReviewFocuses` (locked focus per `weekKey`), `leaderboardOptIn`, and `leaderboardAlias` across both AsyncStorage and SQLite metadata round-trips.
+   - `leaderboardClient` handles authenticated `PUT`/`DELETE`/`GET` with graceful offline fallback (never blocks local Weekly Review).
+   - `reminderReconciler` passes completed-week summary + streak + focus verdict into `planReminders`, and tapping a `weekly-review` notification opens `DashboardScreen` with `WeeklyReviewSheet` open.
+   - `RemindersSettingsCard` exposes a toggle + time/day controls for the Weekly Review notification.
+4. **Mobile Weekly Review v2 UI (`apps/mobile`):**
+   - `WeeklyReviewSheet` renders the Hero Payoff card (streak chip, focus verdict chip, narrative headline/body, 4-column stamps grid), interactive 7-day calorie bars with target reference line and tap-to-inspect daily breakdown, "1 Lever for Next Week" coaching card, Progress & Goal Pace card (WoW deltas + PR pills), opt-in `LeaderboardCard` (with 3 tabs and inline opt-in/alias setup or opt-out), and Next Week's Focus quest selector with a "Lock Focus & Claim N Stamps" CTA.
+   - `WeeklyReviewCard` on Dashboard surfaces earned stamps / streak milestone preview and opens `WeeklyReviewSheet`.
 
 ## Implementation plan
 
-TBD in Stage 2.
+- [x] **Slice 1 — Contracts: Weekly Review v2 engine, Leaderboard schemas, and Dynamic Weekly Review Reminder**
+  - Files: `packages/contracts/src/weeklyReview.ts`, `packages/contracts/src/weeklyReview.test.ts`, `packages/contracts/src/leaderboard.ts`, `packages/contracts/src/leaderboard.test.ts`, `packages/contracts/src/reminders.ts`, `packages/contracts/src/reminders.test.ts`, `packages/contracts/src/index.ts`
+  - Interfaces: `WeeklyReviewStamp`, `WeeklyReviewLever`, `WeeklyReviewFocusOption`, `WeeklyReviewFocusRecord`, `WeeklyReviewFocusResult`, `WeeklyReviewSummary` extensions, `getStreakMilestoneCrossed`, `countConsecutivePerfectWeeks`, `LeaderboardBoardSchema`, `LeaderboardUpsertRequestSchema`, `LeaderboardResponseSchema`, `ReminderKindSchema` (`"weekly-review"`), `ReminderRouteSchema` (`"/?openWeeklyReview=1"`), `ReminderPreferences.weeklyReview`, `buildWeeklyReviewNotificationCopy`
+- [x] **Slice 2 — API: Opt-in Global Consistency Leaderboard table, routes, and account-deletion purge**
+  - Files: `apps/api/src/lib/leaderboardDb.ts`, `apps/api/src/lib/leaderboardDb.test.ts`, `apps/api/src/app/api/leaderboard/route.ts`, `apps/api/src/app/api/leaderboard/me/route.ts`, `apps/api/src/app/api/leaderboard/route.test.ts`, `apps/api/src/lib/authDb.ts`, `apps/api/src/lib/authDb.test.ts`
+  - Interfaces: `ensureLeaderboardSchema`, `upsertLeaderboardEntry`, `deleteLeaderboardEntry`, `getLeaderboardSnapshot`, `GET /api/leaderboard`, `PUT /api/leaderboard/me`, `DELETE /api/leaderboard/me`, `leaderboard_entries` in `deleteAccountByOwnerId`
+- [x] **Slice 3 — Mobile Store, Leaderboard Client, and Reminder Reconciler / Deep-Link Plumbing**
+  - Files: `apps/mobile/src/store/foodLogEngine.ts`, `apps/mobile/src/store/foodLogEngine.test.ts`, `apps/mobile/src/store/foodLogStore.ts`, `apps/mobile/src/store/foodLogSqliteCore.ts`, `apps/mobile/src/store/foodLogSqliteCore.test.ts`, `apps/mobile/src/lib/leaderboardClient.ts`, `apps/mobile/src/lib/leaderboardClient.test.ts`, `apps/mobile/src/lib/reminderReconciler.ts`, `apps/mobile/src/lib/localRemindersCore.ts`, `apps/mobile/src/lib/localRemindersCore.test.ts`, `apps/mobile/src/app/_layout.tsx`, `apps/mobile/src/features/settings/RemindersSettingsCard.tsx`
+  - Interfaces: `FoodLogState.weeklyReviewClaims`, `FoodLogState.weeklyReviewFocuses`, `FoodLogState.leaderboardOptIn`, `FoodLogState.leaderboardAlias`, `claimWeeklyReview`, `setLeaderboardSettings`, `fetchLeaderboard`, `syncLeaderboardMe`, `optOutLeaderboard`, `weekly-review` scheduling + `/?openWeeklyReview=1` deep-link + Reminders Settings control
+- [x] **Slice 4 — Mobile UI: WeeklyReviewSheet v2, LeaderboardCard, WeeklyReviewCard & Dashboard wiring**
+  - Files: `apps/mobile/src/features/dashboard/WeeklyReviewSheet.tsx`, `apps/mobile/src/features/dashboard/LeaderboardCard.tsx`, `apps/mobile/src/features/dashboard/WeeklyReviewCard.tsx`, `apps/mobile/src/features/dashboard/DashboardScreen.tsx`
+  - Interfaces: Hero Payoff + Stamps, target-line & tap-to-inspect calorie bars, 1-Lever coaching card, Progress & Goal Pace card, `LeaderboardCard` with 3 tabs & opt-in/alias flow, Next Week's Focus selector + claim CTA, `openWeeklyReview` param handling on `DashboardScreen`
 
 ## Shipped
 
-TBD in Stage 4.
+- Extended `packages/contracts/src/weeklyReview.ts` with per-day macros/compliance, streak milestone detection (`7, 14, 30, 50, 100, 200, 365, 500, 750, 1000`, then every `+100`), unbounded consecutive 7/7 week counting, deterministic Weekly Stamps, Week-over-Week deltas, Personal Bests (`90D LOW`, `8W High`), Goal Pace + ETA, "1 Lever for Next Week" coaching with `topFatDrivers`, and Focus quest grading/suggestions.
+- Added habit-only Global Consistency Leaderboard contracts (`packages/contracts/src/leaderboard.ts`) and Turso/SQLite API endpoints (`GET /api/leaderboard`, `PUT /api/leaderboard/me`, `DELETE /api/leaderboard/me`) in `apps/api/src/lib/leaderboardDb.ts` with monotonic `week_key` upsert protection, 14-day active-window filtering on `streak`/`weeks` boards, `logged_days >= 5` compliance gating, percentile gating (`>= 5` participants), rate/body limits, and atomic cleanup in `deleteAccountByOwnerId`.
+- Added the `"weekly-review"` local reminder kind (`/?openWeeklyReview=1` deep-link), 5-tier priority dynamic copy (`buildWeeklyReviewNotificationCopy`), Sunday-evening target-week summary resolution (`reminderReconcilerCore.ts`), `+60m` spacing from `weekly-checkin`, and Reminders Settings controls.
+- Upgraded `WeeklyReviewSheet.tsx`, `WeeklyReviewCard.tsx`, `DashboardScreen.tsx`, and added `LeaderboardCard.tsx` with Hero Payoff + Stamps, target-line + tap-to-inspect 7-day calorie bars, 1-Lever coaching + top fat drivers, Progress & Goal Pace with WoW deltas/PRs, owner-scoped opt-in Global Consistency Board (gated to `weekOffset === 0` with strict server-confirmed opt-out and sign-out clearing), and the Next Week's Focus quest loop persisted across AsyncStorage and SQLite.

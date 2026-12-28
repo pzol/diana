@@ -3,12 +3,14 @@ import { createRequire } from "node:module";
 import { describe, it } from "node:test";
 import { BAKERS_RECIPE_TEMPLATES, POLISH_FOOD_STAPLES, type FoodEntry, type StandardRecipe } from "@diana/contracts";
 import {
+  claimWeeklyReview,
   createInitialFoodLogState,
   deleteEntries,
   deleteRecipe,
   dismissWeeklyReview,
   logFoodItem,
   saveRecipe,
+  setLeaderboardSettings,
   setNutriScoreSystem,
   setShowGlycemicIndex,
   setShowAlcohol,
@@ -1082,6 +1084,63 @@ describe("foodLogSqliteCore", () => {
     assert.equal(reloaded.state.standardDrinkGrams, 14);
     const wineEntry = reloaded.state.entries.find((e) => e.id === "e-wine");
     assert.equal(wineEntry?.alcohol, 15.5);
+    db.close();
+  });
+
+  it("persists and reloads weeklyReviewClaims, weeklyReviewFocuses, leaderboardOptIn, and leaderboardAlias via metadata-only updates", async () => {
+    const db = new DatabaseSync(":memory:");
+    const { adapter, stats } = createNodeSqliteAdapter(db);
+    const legacy = makeLegacyBridge(null).bridge;
+    const store1 = createSqliteFoodLogPersistence(adapter, legacy);
+
+    const initialLoad = await store1.loadState();
+    assert.equal(initialLoad.status, "empty");
+
+    let state = createInitialFoodLogState();
+    await store1.persistState(state);
+
+    // Metadata-only update for weeklyReviewClaims + weeklyReviewFocuses
+    stats.runs = 0;
+    state = claimWeeklyReview(state, {
+      weekKey: "2026-12-21",
+      stampIds: ["perfect-week", "protein-anchor"],
+      claimedAt: "2026-12-28T08:30:00.000Z",
+      nextWeekFocus: {
+        weekKey: "2026-12-28",
+        kind: "steps-avg",
+        targetValue: 5000,
+        title: "Average 5,000+ steps/day",
+        lockedAt: "2026-12-28T08:30:00.000Z",
+      },
+    });
+    await store1.persistState(state);
+    assert.equal(stats.runs, 2); // 1 kv_meta upsert + 1 migrated flag (0 entry writes)
+
+    // Metadata-only update for leaderboard settings
+    stats.runs = 0;
+    state = setLeaderboardSettings(state, { optIn: true, alias: "pzol_1300", ownerId: "owner-123" });
+    await store1.persistState(state);
+    assert.equal(stats.runs, 2);
+
+    const store2 = createSqliteFoodLogPersistence(adapter, legacy);
+    const reloaded = await store2.loadState();
+    assert.equal(reloaded.status, "ok");
+    assert.equal(reloaded.state.lastDismissedReviewWeekKey, "2026-12-21");
+    assert.deepEqual(reloaded.state.weeklyReviewClaims?.["2026-12-21"], {
+      weekKey: "2026-12-21",
+      claimedAt: "2026-12-28T08:30:00.000Z",
+      stampIds: ["perfect-week", "protein-anchor"],
+    });
+    assert.deepEqual(reloaded.state.weeklyReviewFocuses?.["2026-12-28"], {
+      weekKey: "2026-12-28",
+      kind: "steps-avg",
+      targetValue: 5000,
+      title: "Average 5,000+ steps/day",
+      lockedAt: "2026-12-28T08:30:00.000Z",
+    });
+    assert.equal(reloaded.state.leaderboardOptIn, true);
+    assert.equal(reloaded.state.leaderboardAlias, "pzol_1300");
+    assert.equal(reloaded.state.leaderboardOwnerId, "owner-123");
     db.close();
   });
 });

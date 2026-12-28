@@ -558,6 +558,66 @@ export function RemindersSettingsCard() {
       <Card style={st.card}>
         <View style={st.rowBetween}>
           <View style={st.rowText}>
+            <Heading level={3}>Weekly Review Recap</Heading>
+            <Text variant="small" color="textMuted">
+              Notifies you when your weekly recap, stamps, and next week&apos;s focus are ready; skipped once claimed.
+            </Text>
+          </View>
+          <Switch
+            value={preferences.weeklyReview.enabled}
+            onValueChange={(enabled) =>
+              void commitPreferences((prev) => ({
+                ...prev,
+                weeklyReview: { ...prev.weeklyReview, enabled },
+              }))
+            }
+            trackColor={{ false: c.borderStrong, true: c.primary }}
+          />
+        </View>
+
+        {preferences.weeklyReview.enabled ? (
+          <>
+            <View style={st.weekdayRow}>
+              {WEEKDAYS.map((day) => {
+                const active = preferences.weeklyReview.weekday === day.value;
+                return (
+                  <Tappable
+                    key={day.value}
+                    label={`Set weekly review day to ${day.label}`}
+                    selected={active}
+                    onPress={() =>
+                      void commitPreferences((prev) => ({
+                        ...prev,
+                        weeklyReview: { ...prev.weeklyReview, weekday: day.value },
+                      }))
+                    }
+                    style={[st.weekdayPill, active ? st.weekdayPillActive : null]}
+                  >
+                    <Text variant="caption" color={active ? "primary" : "textMuted"}>
+                      {day.label}
+                    </Text>
+                  </Tappable>
+                );
+              })}
+            </View>
+            <HourStepper
+              label="Recap time"
+              hour={preferences.weeklyReview.hour}
+              minute={preferences.weeklyReview.minute}
+              onStep={(hour) =>
+                void commitPreferences((prev) => ({
+                  ...prev,
+                  weeklyReview: { ...prev.weeklyReview, hour },
+                }))
+              }
+            />
+          </>
+        ) : null}
+      </Card>
+
+      <Card style={st.card}>
+        <View style={st.rowBetween}>
+          <View style={st.rowText}>
             <Heading level={3}>Usual-Hour Meal Nudge</Heading>
             <Text variant="small" color="textMuted">
               Quiet nudge 30 min after your usual meal hours if nothing is logged in that window.

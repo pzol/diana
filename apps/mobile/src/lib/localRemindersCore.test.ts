@@ -282,6 +282,17 @@ describe("extractReminderTap", () => {
     assert.equal(first?.route, "/food-log");
     assert.equal(second?.route, "/food-log");
     assert.notEqual(first?.dedupeKey, second?.dedupeKey);
+
+    const weeklyReviewTap = extractReminderTap({
+      identifier: `${REMINDER_ID_PREFIX}weekly-review.2026-12-28`,
+      actionIdentifier: "default",
+      date: 1700007200,
+      data: { dianaReminder: true, kind: "weekly-review", route: "/?openWeeklyReview=1" },
+    });
+    assert.deepEqual(weeklyReviewTap, {
+      route: "/?openWeeklyReview=1",
+      dedupeKey: `${REMINDER_ID_PREFIX}weekly-review.2026-12-28:default:1700007200`,
+    });
   });
 
   it("rejects non-Diana notifications and unknown routes", () => {

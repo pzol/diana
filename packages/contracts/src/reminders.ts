@@ -1,6 +1,8 @@
 import { z } from "zod";
+import { WEEKDAY_SHORT_LABELS, weekdayIndexFromDateKey } from "./dayBudgets";
 import { formatKcal, parseDateKey, shiftDateKey, toDateKey } from "./nutrition";
 import { HourSchema, type DateKey, type DayLogFlag, type FoodEntry, type Hour, type WeightEntry } from "./schemas";
+import { getCompletedWeekRange, type WeeklyReviewSummary } from "./weeklyReview";
 
 export const REMINDER_ID_PREFIX = "diana.reminder.";
 
@@ -27,13 +29,26 @@ export const ReminderQuietHoursSchema = z.object({
 });
 export type ReminderQuietHours = z.infer<typeof ReminderQuietHoursSchema>;
 
-export const WeeklyCheckInReminderSchema = z.object({
+export const WeeklyScheduleReminderSchema = z.object({
   enabled: z.boolean(),
   weekday: WeekdaySchema,
   hour: HourSchema,
   minute: MinuteSchema,
 });
-export type WeeklyCheckInReminder = z.infer<typeof WeeklyCheckInReminderSchema>;
+export type WeeklyScheduleReminder = z.infer<typeof WeeklyScheduleReminderSchema>;
+
+export const WeeklyCheckInReminderSchema = WeeklyScheduleReminderSchema;
+export type WeeklyCheckInReminder = WeeklyScheduleReminder;
+
+export const WeeklyReviewReminderSchema = WeeklyScheduleReminderSchema;
+export type WeeklyReviewReminder = WeeklyScheduleReminder;
+
+export const DEFAULT_WEEKLY_REVIEW_REMINDER: WeeklyReviewReminder = {
+  enabled: true,
+  weekday: 1,
+  hour: 8,
+  minute: 30,
+};
 
 export const MealNudgeModeSchema = z.enum(["auto", "manual"]);
 export type MealNudgeMode = z.infer<typeof MealNudgeModeSchema>;
@@ -63,6 +78,7 @@ export const ReminderPreferencesSchema = z.object({
   enabled: z.boolean(),
   quietHours: ReminderQuietHoursSchema,
   weeklyCheckIn: WeeklyCheckInReminderSchema,
+  weeklyReview: WeeklyReviewReminderSchema.default(DEFAULT_WEEKLY_REVIEW_REMINDER),
   mealNudge: MealNudgeReminderSchema,
   eveningCloseOut: EveningCloseOutReminderSchema,
   morningWeighIn: MorningWeighInReminderSchema,
@@ -83,6 +99,7 @@ export const DEFAULT_REMINDER_PREFERENCES: ReminderPreferences = {
     hour: 9,
     minute: 0,
   },
+  weeklyReview: DEFAULT_WEEKLY_REVIEW_REMINDER,
   mealNudge: {
     enabled: false,
     mode: "auto",
@@ -100,10 +117,16 @@ export const DEFAULT_REMINDER_PREFERENCES: ReminderPreferences = {
   },
 };
 
-export const ReminderKindSchema = z.enum(["weekly-checkin", "meal-nudge", "evening-closeout", "morning-weighin"]);
+export const ReminderKindSchema = z.enum([
+  "weekly-checkin",
+  "weekly-review",
+  "meal-nudge",
+  "evening-closeout",
+  "morning-weighin",
+]);
 export type ReminderKind = z.infer<typeof ReminderKindSchema>;
 
-export const ReminderRouteSchema = z.enum(["/", "/food-log"]);
+export const ReminderRouteSchema = z.enum(["/", "/food-log", "/?openWeeklyReview=1"]);
 export type ReminderRoute = z.infer<typeof ReminderRouteSchema>;
 
 export const PlannedReminderSchema = z.object({
@@ -136,7 +159,87 @@ export type PlanLocalRemindersInput = {
   horizonDays?: number;
   weeklyCheckInDue?: boolean;
   weeklyCheckInCompletedThisWeek?: boolean;
+  weeklyReviewSummary?: WeeklyReviewSummary | null;
+  weeklyReviewSummaries?: Readonly<Record<DateKey, WeeklyReviewSummary>>;
+  weeklyReviewCompletedWeekKey?: DateKey | null;
 };
+
+/**
+ * Builds priority-ranked, real-data notification copy for the Monday Weekly Review reminder:
+ * 1. Streak milestone crossed
+ * 2. Focus won or personal best
+ * 3. Perfect 7/7 week (>= 80% macros)
+ * 4. Solid week (3–6 days logged)
+ * 5. Fallback teaser when `summary` is null or < 3 days logged
+ */
+export function buildWeeklyReviewNotificationCopy(summary: WeeklyReviewSummary | null): {
+  title: string;
+  body: string;
+} {
+  if (!summary || summary.loggedDays < 3) {
+    return {
+      title: "📊 Your Weekly Recap is ready",
+      body: "See your earned stamps, weekly balance, and pick next week's focus.",
+    };
+  }
+
+  const stampCount = summary.stamps.length;
+  const stampLabel = stampCount === 1 ? "stamp" : "stamps";
+
+  // 1. Streak milestone crossed
+  if (summary.streakMilestone !== null) {
+    const milestoneFormatted = summary.streakMilestone.toLocaleString("en-US");
+    const weightNote =
+      summary.weightTrendDeltaKg !== null
+        ? ` and ${summary.weightTrendDeltaKg > 0 ? "+" : ""}${summary.weightTrendDeltaKg.toFixed(1)} kg on 7d EMA`
+        : "";
+    return {
+      title: `🏆 ${milestoneFormatted}-day streak${stampCount > 0 ? ` + ${stampCount} ${stampLabel} unlocked!` : " unlocked!"}`,
+      body: `${summary.countedDays}/7 logged${weightNote}. Tap to claim your milestone stamp.`,
+    };
+  }
+
+  // 2. Focus won or personal best
+  const focusWon = summary.focusResult?.achieved === true;
+  const topBest = summary.personalBests[0] ?? null;
+  if (focusWon || topBest) {
+    const title =
+      focusWon && topBest
+        ? `✨ Focus won & new ${topBest.label.toLowerCase()}!`
+        : focusWon
+          ? "✨ Last week's focus won!"
+          : `✨ New personal best: ${topBest!.label}!`;
+    const macroPart =
+      summary.overallMacroCompliancePct !== null ? `hit ${summary.overallMacroCompliancePct}% macros, ` : "";
+    const stampPart = stampCount > 0 ? `and earned ${stampCount} ${stampLabel}.` : "and your recap is ready.";
+    const lead = focusWon ? "You beat last week's focus, " : "Standout week — ";
+    return {
+      title,
+      body: `${lead}${macroPart}${stampPart}`,
+    };
+  }
+
+  // 3. Perfect 7/7 week (>= 80% macros)
+  if (
+    summary.isFullWeekCounted &&
+    summary.overallMacroCompliancePct !== null &&
+    summary.overallMacroCompliancePct >= 80
+  ) {
+    return {
+      title: `🔥 Perfect 7/7 week · ${summary.overallMacroCompliancePct}% macros`,
+      body: `${stampCount > 0 ? `${stampCount} weekly ${stampLabel}` : "Your weekly recap"} ready to claim. See your #1 lever for next week →`,
+    };
+  }
+
+  // 4. Solid week (3–6 days logged, or 7/7 with < 80% macros)
+  const bestDayPart = summary.bestDay
+    ? `Best day: ${WEEKDAY_SHORT_LABELS[weekdayIndexFromDateKey(summary.bestDay.dateKey)] ?? summary.bestDay.dateKey} (${summary.bestDay.compliancePct}%). `
+    : "";
+  return {
+    title: `Your Weekly Recap is ready (${summary.loggedDays}/7 days)`,
+    body: `${bestDayPart}Claim your stamps & set next week's focus.`,
+  };
+}
 
 export function isMinuteInQuietHours(hour: number, minute: number, quietHours: ReminderQuietHours): boolean {
   const t = hour * 60 + minute;
@@ -411,12 +514,14 @@ export function planLocalReminders(input: PlanLocalRemindersInput): PlannedRemin
     const dayOfWeek = buildLocalTriggerDate(dateKey, 12, 0).getDay();
 
     // 1. Weekly Check-In (only when explicitly due and not yet completed this week)
+    let scheduledCheckInMinutes: number | null = null;
     if (
       preferences.weeklyCheckIn.enabled &&
       input.weeklyCheckInDue === true &&
       !input.weeklyCheckInCompletedThisWeek &&
       dayOfWeek === preferences.weeklyCheckIn.weekday
     ) {
+      const beforeCount = planned.length;
       maybePush(dateKey, preferences.weeklyCheckIn.hour, preferences.weeklyCheckIn.minute, {
         id: `${REMINDER_ID_PREFIX}weekly-checkin.${dateKey}`,
         kind: "weekly-checkin",
@@ -424,6 +529,45 @@ export function planLocalReminders(input: PlanLocalRemindersInput): PlannedRemin
         body: "Review your weight trend and update this week's calorie and macro targets.",
         route: "/",
       });
+      if (planned.length > beforeCount) {
+        scheduledCheckInMinutes = preferences.weeklyCheckIn.hour * 60 + preferences.weeklyCheckIn.minute;
+      }
+    }
+
+    // 1b. Weekly Review Recap (scheduled on configured weekday, e.g. Monday 08:30)
+    const weeklyReviewPref = preferences.weeklyReview;
+    if (weeklyReviewPref.enabled && dayOfWeek === weeklyReviewPref.weekday) {
+      const targetWeek = getCompletedWeekRange(dateKey, 0);
+      const alreadyClaimed = input.weeklyReviewCompletedWeekKey === targetWeek.weekKey;
+      const summaryForDate =
+        input.weeklyReviewSummaries?.[targetWeek.weekKey] ??
+        (input.weeklyReviewSummary?.weekKey === targetWeek.weekKey ? input.weeklyReviewSummary : null);
+      const hasTooFewDays = summaryForDate !== null && summaryForDate.loggedDays < 3;
+      const missingFromSummariesMap = input.weeklyReviewSummaries !== undefined && summaryForDate === null;
+
+      if (!alreadyClaimed && !hasTooFewDays && !missingFromSummariesMap) {
+        const origMinutes = weeklyReviewPref.hour * 60 + weeklyReviewPref.minute;
+        let reviewMinutes = origMinutes;
+        if (scheduledCheckInMinutes !== null && Math.abs(origMinutes - scheduledCheckInMinutes) < 60) {
+          const shiftedMinutes = scheduledCheckInMinutes + 60;
+          if (
+            shiftedMinutes < 24 * 60 &&
+            !isMinuteInQuietHours(Math.floor(shiftedMinutes / 60), shiftedMinutes % 60, preferences.quietHours)
+          ) {
+            reviewMinutes = shiftedMinutes;
+          }
+        }
+        const reviewHour = Math.floor(reviewMinutes / 60);
+        const reviewMinute = reviewMinutes % 60;
+        const copy = buildWeeklyReviewNotificationCopy(summaryForDate);
+        maybePush(dateKey, reviewHour, reviewMinute, {
+          id: `${REMINDER_ID_PREFIX}weekly-review.${dateKey}`,
+          kind: "weekly-review",
+          title: copy.title,
+          body: copy.body,
+          route: "/?openWeeklyReview=1",
+        });
+      }
     }
 
     // 2. Usual-Hour Meal Nudge (suppressed on fasting days or when eaten entry exists in [hour - 1, hour + 1])

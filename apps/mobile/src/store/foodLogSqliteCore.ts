@@ -287,7 +287,13 @@ function hasMetaChanged(prev: FoodLogState | null, next: FoodLogState): boolean 
     prev.healthConnectEnabled !== next.healthConnectEnabled ||
     prev.healthConnectLastSyncedAt !== next.healthConnectLastSyncedAt ||
     prev.liveActivityEnabled !== next.liveActivityEnabled ||
-    prev.lastDismissedReviewWeekKey !== next.lastDismissedReviewWeekKey
+    prev.weeklyCheckIn !== next.weeklyCheckIn ||
+    prev.lastDismissedReviewWeekKey !== next.lastDismissedReviewWeekKey ||
+    prev.weeklyReviewClaims !== next.weeklyReviewClaims ||
+    prev.weeklyReviewFocuses !== next.weeklyReviewFocuses ||
+    prev.leaderboardOptIn !== next.leaderboardOptIn ||
+    prev.leaderboardAlias !== next.leaderboardAlias ||
+    prev.leaderboardOwnerId !== next.leaderboardOwnerId
   );
 }
 

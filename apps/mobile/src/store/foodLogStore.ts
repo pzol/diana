@@ -9,6 +9,7 @@ import {
   FoodItemSchema,
   GoalPlanSchema,
   HourSchema,
+  LeaderboardAliasSchema,
   LeanBodyMassEntrySchema,
   NutriScoreSystemSchema,
   RecentFoodSchema,
@@ -17,6 +18,8 @@ import {
   StandardDrinkGramsSchema,
   toDateKey,
   WeeklyCheckInPreferencesSchema,
+  WeeklyReviewClaimRecordSchema,
+  WeeklyReviewFocusRecordSchema,
   WeightEntrySchema,
   type BodyFatEntry,
   type DailyTargets,
@@ -34,6 +37,9 @@ import {
   type SharedMealPayload,
   type StandardDrinkGrams,
   type SyncServerRecord,
+  type WeeklyReviewClaimRecord,
+  type WeeklyReviewFocusRecord,
+  type WeeklyReviewStampId,
   type WeightEntry,
 } from "@diana/contracts";
 import { z } from "zod";
@@ -56,6 +62,7 @@ import { setWeeklyCheckInLocalChangeHandler, weeklyCheckInStoreActions } from ".
 import {
   applyGoalPlan as engineApplyGoalPlan,
   applyPreparedMacroFactorImport as engineApplyPreparedMacroFactorImport,
+  claimWeeklyReview as engineClaimWeeklyReview,
   confirmEntriesEaten as engineConfirmEntriesEaten,
   confirmHourEaten as engineConfirmHourEaten,
   copyDayWithIds as engineCopyDayWithIds,
@@ -92,6 +99,7 @@ import {
   saveRecipes as engineSaveRecipes,
   setDayFlag as engineSetDayFlag,
   setHealthConnectEnabled as engineSetHealthConnectEnabled,
+  setLeaderboardSettings as engineSetLeaderboardSettings,
   setLiveActivityEnabled as engineSetLiveActivityEnabled,
   setNutriScoreSystem as engineSetNutriScoreSystem,
   setShowGlycemicIndex as engineSetShowGlycemicIndex,
@@ -136,6 +144,21 @@ function filterValidDayFlags(raw: unknown): Record<DateKey, DayLogFlag> {
   return valid;
 }
 
+function filterValidDateKeyRecord<T>(raw: unknown, schema: z.ZodType<T>): Record<DateKey, T> | undefined {
+  if (!raw || typeof raw !== "object" || Array.isArray(raw)) return undefined;
+  const valid: Record<DateKey, T> = {};
+  let count = 0;
+  for (const [k, v] of Object.entries(raw)) {
+    const parsedKey = DateKeySchema.safeParse(k);
+    const parsedVal = schema.safeParse(v);
+    if (parsedKey.success && parsedVal.success) {
+      valid[parsedKey.data] = parsedVal.data;
+      count += 1;
+    }
+  }
+  return count > 0 ? valid : undefined;
+}
+
 function parsePersistedStateDefensively(rawJson: unknown): FoodLogState | null {
   if (!rawJson || typeof rawJson !== "object" || Array.isArray(rawJson)) {
     return null;
@@ -151,6 +174,16 @@ function parsePersistedStateDefensively(rawJson: unknown): FoodLogState | null {
   const lastSynced = z.string().min(1).safeParse(obj.healthConnectLastSyncedAt);
   const parsedWeeklyCheckIn = WeeklyCheckInPreferencesSchema.safeParse(obj.weeklyCheckIn);
   const lastDismissedReview = DateKeySchema.safeParse(obj.lastDismissedReviewWeekKey);
+  const weeklyReviewClaims = filterValidDateKeyRecord<WeeklyReviewClaimRecord>(
+    obj.weeklyReviewClaims,
+    WeeklyReviewClaimRecordSchema,
+  );
+  const weeklyReviewFocuses = filterValidDateKeyRecord<WeeklyReviewFocusRecord>(
+    obj.weeklyReviewFocuses,
+    WeeklyReviewFocusRecordSchema,
+  );
+  const parsedLeaderboardAlias = LeaderboardAliasSchema.safeParse(obj.leaderboardAlias);
+  const parsedLeaderboardOwnerId = z.string().trim().min(1).safeParse(obj.leaderboardOwnerId);
 
   return {
     ...base,
@@ -188,6 +221,11 @@ function parsePersistedStateDefensively(rawJson: unknown): FoodLogState | null {
       typeof obj.liveActivityEnabled === "boolean" ? obj.liveActivityEnabled : base.liveActivityEnabled,
     ...(parsedWeeklyCheckIn.success ? { weeklyCheckIn: parsedWeeklyCheckIn.data } : {}),
     ...(lastDismissedReview.success ? { lastDismissedReviewWeekKey: lastDismissedReview.data } : {}),
+    ...(weeklyReviewClaims ? { weeklyReviewClaims } : {}),
+    ...(weeklyReviewFocuses ? { weeklyReviewFocuses } : {}),
+    ...(typeof obj.leaderboardOptIn === "boolean" ? { leaderboardOptIn: obj.leaderboardOptIn } : {}),
+    ...(parsedLeaderboardAlias.success ? { leaderboardAlias: parsedLeaderboardAlias.data } : {}),
+    ...(parsedLeaderboardOwnerId.success ? { leaderboardOwnerId: parsedLeaderboardOwnerId.data } : {}),
   };
 }
 
@@ -281,6 +319,25 @@ function hasWidgetRelevantChange(prev: FoodLogState, next: FoodLogState): boolea
   );
 }
 
+function hasReminderRelevantChange(prev: FoodLogState, next: FoodLogState): boolean {
+  return (
+    prev.entries !== next.entries ||
+    prev.targets !== next.targets ||
+    prev.weightEntries !== next.weightEntries ||
+    prev.goalPlan !== next.goalPlan ||
+    prev.dayFlags !== next.dayFlags ||
+    prev.weeklyCheckIn !== next.weeklyCheckIn ||
+    prev.showAlcohol !== next.showAlcohol ||
+    prev.weeklyReviewClaims !== next.weeklyReviewClaims ||
+    prev.weeklyReviewFocuses !== next.weeklyReviewFocuses ||
+    prev.lastDismissedReviewWeekKey !== next.lastDismissedReviewWeekKey
+  );
+}
+
+function hasWidgetOrReminderRelevantChange(prev: FoodLogState, next: FoodLogState): boolean {
+  return hasWidgetRelevantChange(prev, next) || hasReminderRelevantChange(prev, next);
+}
+
 const runtime = createFoodLogRuntime<FoodLogState, SyncServerRecord>({
   ...(nativePersistence
     ? {
@@ -295,7 +352,7 @@ const runtime = createFoodLogRuntime<FoodLogState, SyncServerRecord>({
   createInitialState: createInitialFoodLogState,
   applyServerSyncRecords,
   syncWidget,
-  shouldSyncWidget: hasWidgetRelevantChange,
+  shouldSyncWidget: hasWidgetOrReminderRelevantChange,
   enqueueStateDiff,
   getState: () => snapshot.state,
   setState: (state, options) => {
@@ -569,6 +626,17 @@ export const foodLogActions = {
   },
   dismissWeeklyReview(weekKey: DateKey) {
     commit((prev) => engineDismissWeeklyReview(prev, weekKey));
+  },
+  claimWeeklyReview(input: {
+    weekKey: DateKey;
+    stampIds: readonly WeeklyReviewStampId[];
+    claimedAt: string;
+    nextWeekFocus?: WeeklyReviewFocusRecord | null;
+  }) {
+    commit((prev) => engineClaimWeeklyReview(prev, input));
+  },
+  setLeaderboardSettings(input: { optIn: boolean; alias?: string; ownerId?: string; clearAlias?: boolean }) {
+    commit((prev) => engineSetLeaderboardSettings(prev, input));
   },
   importCsvRows(rows: readonly ParsedMacroFactorRow[], mode: CsvImportClearMode): Omit<CsvImportResult, "state"> {
     let summary: Omit<CsvImportResult, "state"> = { importedCount: 0, importedDays: 0, clearedDays: 0 };

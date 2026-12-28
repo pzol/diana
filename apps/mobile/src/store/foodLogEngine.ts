@@ -49,6 +49,9 @@ import {
   type ServingOption,
   type StandardDrinkGrams,
   type WeeklyCheckInPreferences,
+  type WeeklyReviewClaimRecord,
+  type WeeklyReviewFocusRecord,
+  type WeeklyReviewStampId,
   type WeightEntry,
 } from "@diana/contracts";
 import { mergeBodyFatEntries, mergeLeanBodyMassEntries } from "../lib/bodyCompositionSync";
@@ -82,6 +85,11 @@ export type FoodLogState = {
   liveActivityEnabled: boolean;
   weeklyCheckIn?: WeeklyCheckInPreferences;
   lastDismissedReviewWeekKey?: DateKey;
+  weeklyReviewClaims?: Record<DateKey, WeeklyReviewClaimRecord>;
+  weeklyReviewFocuses?: Record<DateKey, WeeklyReviewFocusRecord>;
+  leaderboardOptIn?: boolean;
+  leaderboardAlias?: string;
+  leaderboardOwnerId?: string;
 };
 
 type EntriesSlice = Pick<FoodLogState, "entries">;
@@ -2542,6 +2550,93 @@ export function dismissWeeklyReview(state: FoodLogState, weekKey: DateKey): Food
     ...state,
     lastDismissedReviewWeekKey: weekKey,
   };
+}
+
+export function claimWeeklyReview(
+  state: FoodLogState,
+  input: {
+    weekKey: DateKey;
+    stampIds: readonly WeeklyReviewStampId[];
+    claimedAt: string;
+    nextWeekFocus?: WeeklyReviewFocusRecord | null;
+  },
+): FoodLogState {
+  const uniqueStampIds = Array.from(new Set(input.stampIds));
+  const nextClaim: WeeklyReviewClaimRecord = {
+    weekKey: input.weekKey,
+    claimedAt: input.claimedAt,
+    stampIds: uniqueStampIds,
+  };
+  const nextClaims: Record<DateKey, WeeklyReviewClaimRecord> = {
+    ...(state.weeklyReviewClaims ?? {}),
+    [input.weekKey]: nextClaim,
+  };
+  const nextFocuses = input.nextWeekFocus
+    ? {
+        ...(state.weeklyReviewFocuses ?? {}),
+        [input.nextWeekFocus.weekKey]: input.nextWeekFocus,
+      }
+    : state.weeklyReviewFocuses;
+
+  return {
+    ...state,
+    weeklyReviewClaims: nextClaims,
+    ...(nextFocuses ? { weeklyReviewFocuses: nextFocuses } : {}),
+    lastDismissedReviewWeekKey: input.weekKey,
+  };
+}
+
+export function setLeaderboardSettings(
+  state: FoodLogState,
+  input: { optIn: boolean; alias?: string; ownerId?: string; clearAlias?: boolean },
+): FoodLogState {
+  const nextOptIn = input.optIn;
+  const trimmedAlias = input.alias !== undefined ? input.alias.trim() : undefined;
+  let nextAlias: string | undefined;
+  if (!nextOptIn && input.clearAlias) {
+    nextAlias = undefined;
+  } else if (trimmedAlias !== undefined) {
+    nextAlias = trimmedAlias.length > 0 ? trimmedAlias : undefined;
+  } else {
+    nextAlias = state.leaderboardAlias;
+  }
+
+  let nextOwnerId: string | undefined;
+  if (nextOptIn) {
+    const trimmedOwnerId = input.ownerId !== undefined ? input.ownerId.trim() : undefined;
+    nextOwnerId =
+      trimmedOwnerId !== undefined
+        ? trimmedOwnerId.length > 0
+          ? trimmedOwnerId
+          : undefined
+        : state.leaderboardOwnerId;
+  } else {
+    nextOwnerId = undefined;
+  }
+
+  if (
+    state.leaderboardOptIn === nextOptIn &&
+    state.leaderboardAlias === nextAlias &&
+    state.leaderboardOwnerId === nextOwnerId
+  ) {
+    return state;
+  }
+
+  const next: FoodLogState = {
+    ...state,
+    leaderboardOptIn: nextOptIn,
+  };
+  if (nextAlias !== undefined) {
+    next.leaderboardAlias = nextAlias;
+  } else {
+    delete next.leaderboardAlias;
+  }
+  if (nextOwnerId !== undefined) {
+    next.leaderboardOwnerId = nextOwnerId;
+  } else {
+    delete next.leaderboardOwnerId;
+  }
+  return next;
 }
 
 export function syncWeightToGoalPlan(state: FoodLogState, weightKg: number, todayKey: DateKey): FoodLogState {

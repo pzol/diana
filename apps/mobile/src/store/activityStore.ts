@@ -11,6 +11,10 @@ export function useActivityStore(): ActivityStoreSnapshot {
   return useSyncExternalStore(store.subscribe, store.getSnapshot, store.getSnapshot);
 }
 
+export function getActivitySnapshot(): ActivityStoreSnapshot {
+  return store.getSnapshot();
+}
+
 export const activityStoreActions = {
   hydrate: store.hydrate,
   mergeSyncedActivity: store.mergeSyncedActivity,
