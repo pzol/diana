@@ -21,6 +21,7 @@
 0119-mobile-glycemic-index	Glycemic Index (GI) and Glycemic Load (GL) on foods, meals, and daily summary	[mobile, api, contracts, glycemic-index, nutrition, food-log, plan, settings, sync, ai]	0119-mobile-glycemic-index.md
 0120-mobile-recipes-and-bakers-mode	Custom Recipes with Yield Scaling and Baker's Mode (Pizza & Bread with Poolish, Biga, and Sourdough)	[mobile, api, contracts, recipes, scaling, baking, pizza, bread, poolish, food-log, plan, sync]	0120-mobile-recipes-and-bakers-mode.md
 0121-mobile-scale-weight-detail-sheet	Scale weight detail popout sheet on Dashboard	[mobile, dashboard, weight, trend, ux]	0121-mobile-scale-weight-detail-sheet.md
+0122-mobile-combined-meal-insights-sheet	Combined meal insights sheet with score explanations and GI/GL breakdown	[mobile, timeline, plan, nutri-score, glycemic-index, ux]	0122-mobile-combined-meal-insights-sheet.md
 0201-api-and-mobile-record-sync	Idempotent record-level sync backend (Turso / SQLite) and Xenia-style mobile sync queue	[api, mobile, contracts, sync, turso, sqlite, tailscale]	0201-api-and-mobile-record-sync.md
 0202-google-auth-and-owner-binding	Google Sign-In authentication and binding ownerId to Google accounts	[api, mobile, contracts, auth, google, sync]	0202-google-auth-and-owner-binding.md
 0203-apple-auth-and-owner-binding	Sign in with Apple authentication and ownerId binding alongside Google Sign-In	[api, mobile, contracts, auth, apple, ios, sync]	0203-apple-auth-and-owner-binding.md
