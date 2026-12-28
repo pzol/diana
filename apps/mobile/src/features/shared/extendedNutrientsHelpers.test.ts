@@ -1,7 +1,11 @@
 import { describe, it } from "node:test";
 import assert from "node:assert/strict";
 import type { FoodEntry, FoodItem, RecentFood } from "@diana/contracts";
-import { formatExtendedNutrientsSummary, resolveEntryExtendedNutrients } from "./extendedNutrientsHelpers";
+import {
+  formatCompactAlcohol,
+  formatExtendedNutrientsSummary,
+  resolveEntryExtendedNutrients,
+} from "./extendedNutrientsHelpers";
 
 function makeEntry(overrides: Partial<FoodEntry> = {}): FoodEntry {
   return {
@@ -350,5 +354,21 @@ describe("resolveEntryExtendedNutrients", () => {
     assert.deepEqual(resolveEntryExtendedNutrients(wineEntry, 150, [], [wineFood]), {
       alcohol: 15.5,
     });
+  });
+});
+
+describe("formatCompactAlcohol", () => {
+  it("formats positive alcohol when showAlcohol is true", () => {
+    assert.equal(formatCompactAlcohol(21.5, true), "Alc 21.5g");
+    assert.equal(formatCompactAlcohol(14.28, true), "Alc 14.3g");
+    assert.equal(formatCompactAlcohol(14, true), "Alc 14g");
+  });
+
+  it("returns null when showAlcohol is false or alcohol is zero/missing", () => {
+    assert.equal(formatCompactAlcohol(21.5, false), null);
+    assert.equal(formatCompactAlcohol(0, true), null);
+    assert.equal(formatCompactAlcohol(undefined, true), null);
+    assert.equal(formatCompactAlcohol(-2, true), null);
+    assert.equal(formatCompactAlcohol(Number.NaN, true), null);
   });
 });

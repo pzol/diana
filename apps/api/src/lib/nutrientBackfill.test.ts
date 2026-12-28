@@ -225,6 +225,7 @@ describe("backfillExtendedNutrients", () => {
         staples: 3,
         localSqlite: 0,
         remoteOff: 0,
+        alcoholEstimate: 0,
       },
       ownersAffected: 1,
       lastServerSeq: beforeSeq + 3,
@@ -409,6 +410,7 @@ describe("backfillExtendedNutrients", () => {
       staples: 0,
       localSqlite: 1,
       remoteOff: 5,
+      alcoholEstimate: 0,
     });
     expect(lookupLocalBarcode).toHaveBeenCalledTimes(2);
     expect(lookupRemoteBarcode).toHaveBeenCalledTimes(1);
@@ -468,6 +470,7 @@ describe("backfillExtendedNutrients", () => {
       staples: 0,
       localSqlite: 1,
       remoteOff: 1,
+      alcoholEstimate: 0,
     });
 
     const pulled = await pullSyncRecords(client, { ownerId: "owner-a", sinceSeq: 1 });
@@ -1139,7 +1142,7 @@ describe("backfillExtendedNutrients", () => {
 
     expect(summary.updated).toBe(1);
     expect(summary.unchanged).toBe(1);
-    expect(summary.bySource).toEqual({ staples: 1, localSqlite: 0, remoteOff: 0 });
+    expect(summary.bySource).toEqual({ staples: 1, localSqlite: 0, remoteOff: 0, alcoholEstimate: 0 });
     expect(lookupRemoteBarcode).not.toHaveBeenCalled();
 
     const pulled = await pullSyncRecords(client, { ownerId: "owner-beer", sinceSeq: 2 });
@@ -1152,5 +1155,551 @@ describe("backfillExtendedNutrients", () => {
       salt: 0.05,
       alcohol: 19.5,
     });
+  });
+
+  it("estimates and backfills alcohol on MacroFactor alcoholic food_entry records and entries without foodId idempotently", async () => {
+    const pushRes = await applySyncPush(
+      client,
+      makePushRequest("owner-mf", [
+        {
+          mutationId: "m-mf-ipa",
+          ownerId: "owner-mf",
+          entityType: "food_entry",
+          recordId: "entry-mf-ipa",
+          op: "upsert",
+          updatedAt: "2026-12-20T20:00:00.000Z",
+          dateKey: "2026-12-20",
+          payload: {
+            id: "entry-mf-ipa",
+            date: "2026-12-20",
+            hour: 20,
+            foodId: "mf-ipa",
+            name: "Ipa",
+            source: "custom",
+            servingId: "g",
+            servingLabel: "g",
+            servingGrams: 1,
+            amount: 1000,
+            totalGrams: 1000,
+            kcal: 430,
+            protein: 5,
+            fat: 0,
+            carbs: 36,
+            loggedAt: "2026-12-20T20:00:00.000Z",
+          },
+        },
+        {
+          mutationId: "m-mf-negroni",
+          ownerId: "owner-mf",
+          entityType: "food_entry",
+          recordId: "entry-mf-negroni",
+          op: "upsert",
+          updatedAt: "2026-12-20T21:00:00.000Z",
+          dateKey: "2026-12-20",
+          payload: {
+            id: "entry-mf-negroni",
+            date: "2026-12-20",
+            hour: 21,
+            foodId: "mf-negroni-cocktail",
+            name: "Negroni Cocktail",
+            source: "custom",
+            servingId: "g",
+            servingLabel: "g",
+            servingGrams: 1,
+            amount: 300,
+            totalGrams: 300,
+            kcal: 567,
+            protein: 0,
+            fat: 0,
+            carbs: 36,
+            loggedAt: "2026-12-20T21:00:00.000Z",
+          },
+        },
+        {
+          mutationId: "m-mf-sambuca",
+          ownerId: "owner-mf",
+          entityType: "food_entry",
+          recordId: "entry-mf-sambuca",
+          op: "upsert",
+          updatedAt: "2026-12-20T22:00:00.000Z",
+          dateKey: "2026-12-20",
+          payload: {
+            id: "entry-mf-sambuca",
+            date: "2026-12-20",
+            hour: 22,
+            foodId: "mf-sambuca",
+            name: "Sambuca",
+            source: "custom",
+            servingId: "g",
+            servingLabel: "g",
+            servingGrams: 1,
+            amount: 90.9,
+            totalGrams: 90.9,
+            kcal: 300,
+            protein: 0,
+            fat: 0,
+            carbs: 30,
+            loggedAt: "2026-12-20T22:00:00.000Z",
+          },
+        },
+        {
+          mutationId: "m-mf-beer",
+          ownerId: "owner-mf",
+          entityType: "food_entry",
+          recordId: "entry-mf-beer",
+          op: "upsert",
+          updatedAt: "2026-12-20T22:30:00.000Z",
+          dateKey: "2026-12-20",
+          payload: {
+            id: "entry-mf-beer",
+            date: "2026-12-20",
+            hour: 22,
+            foodId: "mf-beer",
+            name: "Beer",
+            source: "custom",
+            servingId: "g",
+            servingLabel: "g",
+            servingGrams: 1,
+            amount: 350,
+            totalGrams: 350,
+            kcal: 151,
+            protein: 2,
+            fat: 0,
+            carbs: 12,
+            loggedAt: "2026-12-20T22:30:00.000Z",
+          },
+        },
+        {
+          mutationId: "m-quick-wine",
+          ownerId: "owner-mf",
+          entityType: "food_entry",
+          recordId: "entry-quick-wine",
+          op: "upsert",
+          updatedAt: "2026-12-20T23:00:00.000Z",
+          dateKey: "2026-12-20",
+          payload: {
+            id: "entry-quick-wine",
+            date: "2026-12-20",
+            hour: 23,
+            name: "Red Wine",
+            totalGrams: 150,
+            kcal: 128,
+            protein: 0.1,
+            fat: 0,
+            carbs: 3.9,
+            loggedAt: "2026-12-20T23:00:00.000Z",
+          },
+        },
+      ]),
+    );
+
+    const beforeSeq = pushRes.serverSeq;
+    const nowIso = "2026-12-28T10:00:00.000Z";
+    const summary = await backfillExtendedNutrients(client, {
+      apply: true,
+      nowIso,
+      lookupLocalBarcode: () => null,
+    });
+
+    expect(summary).toEqual({
+      apply: true,
+      scanned: 5,
+      updated: 5,
+      unchanged: 0,
+      skippedInvalid: 0,
+      skippedConflict: 0,
+      remoteFailed: 0,
+      byEntityType: {
+        food_entry: 5,
+        saved_meal: 0,
+        custom_food: 0,
+      },
+      bySource: {
+        staples: 0,
+        localSqlite: 0,
+        remoteOff: 0,
+        alcoholEstimate: 5,
+      },
+      ownersAffected: 1,
+      lastServerSeq: beforeSeq + 5,
+    });
+
+    const pulled = await pullSyncRecords(client, { ownerId: "owner-mf", sinceSeq: beforeSeq });
+    expect(pulled.records).toHaveLength(5);
+    const byId = new Map(pulled.records.map((r) => [r.recordId, r]));
+
+    expect(byId.get("entry-mf-ipa")?.deviceId).toBe(BACKFILL_DEVICE_ID);
+    expect(byId.get("entry-mf-ipa")?.clientUpdatedAt).toBe("2026-12-20T20:00:00.001Z");
+    expect(byId.get("entry-mf-ipa")?.payload?.alcohol).toBe(38);
+
+    expect(byId.get("entry-mf-negroni")?.payload?.alcohol).toBe(60.3);
+    expect(byId.get("entry-mf-sambuca")?.payload?.alcohol).toBe(25.7);
+    expect(byId.get("entry-mf-beer")?.payload?.alcohol).toBe(13.7);
+    expect(byId.get("entry-quick-wine")?.payload?.alcohol).toBe(16);
+
+    const secondRun = await backfillExtendedNutrients(client, {
+      apply: true,
+      nowIso: "2026-12-28T10:05:00.000Z",
+      lookupLocalBarcode: () => null,
+    });
+    expect(secondRun.updated).toBe(0);
+    expect(secondRun.unchanged).toBe(5);
+    expect(secondRun.lastServerSeq).toBe(beforeSeq + 5);
+  });
+
+  it("estimates alcohol on alcoholic saved_meal items and custom_food records including 0% non-alcoholic beer", async () => {
+    const pushRes = await applySyncPush(
+      client,
+      makePushRequest("owner-alc-entities", [
+        {
+          mutationId: "m-alc-meal",
+          ownerId: "owner-alc-entities",
+          entityType: "saved_meal",
+          recordId: "meal-friday",
+          op: "upsert",
+          updatedAt: "2026-12-20T19:00:00.000Z",
+          payload: {
+            id: "meal-friday",
+            title: "Piątkowy wieczór",
+            typicalHour: 20,
+            updatedAt: "2026-12-20T19:00:00.000Z",
+            items: [
+              {
+                id: "item-ipa",
+                foodId: "custom-defender-ipa",
+                name: "Defender IPA",
+                brand: "Brooklyn Brewery",
+                totalGrams: 330,
+                kcal: 151.8,
+                protein: 1.32,
+                fat: 0.33,
+                carbs: 11.88,
+              },
+              {
+                id: "item-zero",
+                foodId: "custom-lomza-0",
+                name: "Łomża piwo bezalkoholowe 0%",
+                totalGrams: 500,
+                kcal: 115,
+                protein: 1.5,
+                fat: 0,
+                carbs: 26,
+              },
+            ],
+          },
+        },
+        {
+          mutationId: "m-alc-custom",
+          ownerId: "owner-alc-entities",
+          entityType: "custom_food",
+          recordId: "custom-negroni",
+          op: "upsert",
+          updatedAt: "2026-12-20T19:05:00.000Z",
+          payload: {
+            id: "custom-negroni",
+            name: "Negroni Cocktail",
+            source: "custom",
+            per100g: {
+              kcal: 189,
+              protein: 0,
+              fat: 0,
+              carbs: 12,
+            },
+            servings: [{ id: "g", label: "g", grams: 1 }],
+            defaultServingId: "g",
+            defaultAmount: 100,
+          },
+        },
+      ]),
+    );
+
+    const summary = await backfillExtendedNutrients(client, {
+      apply: true,
+      nowIso: "2026-12-28T10:00:00.000Z",
+      lookupLocalBarcode: () => null,
+    });
+
+    expect(summary.updated).toBe(2);
+    expect(summary.byEntityType).toEqual({
+      food_entry: 0,
+      saved_meal: 1,
+      custom_food: 1,
+    });
+    expect(summary.bySource).toEqual({
+      staples: 0,
+      localSqlite: 0,
+      remoteOff: 0,
+      alcoholEstimate: 3,
+    });
+
+    const pulled = await pullSyncRecords(client, { ownerId: "owner-alc-entities", sinceSeq: pushRes.serverSeq });
+    expect(pulled.records).toHaveLength(2);
+    const byId = new Map(pulled.records.map((r) => [r.recordId, r]));
+
+    const mealItems = (byId.get("meal-friday")?.payload?.items ?? []) as Array<Record<string, unknown>>;
+    expect(mealItems[0]?.alcohol).toBe(13.9);
+    expect(mealItems[1]?.alcohol).toBe(0);
+
+    expect(byId.get("custom-negroni")?.payload?.per100g).toMatchObject({
+      alcohol: 20.1,
+    });
+
+    const secondRun = await backfillExtendedNutrients(client, {
+      apply: true,
+      nowIso: "2026-12-28T10:05:00.000Z",
+      lookupLocalBarcode: () => null,
+    });
+    expect(secondRun.updated).toBe(0);
+    expect(secondRun.unchanged).toBe(2);
+  });
+
+  it("never overwrites existing alcohol values including 0 across food_entry, saved_meal, and custom_food", async () => {
+    const pushRes = await applySyncPush(
+      client,
+      makePushRequest("owner-preserve-alc", [
+        {
+          mutationId: "m-zero-alc-entry",
+          ownerId: "owner-preserve-alc",
+          entityType: "food_entry",
+          recordId: "entry-zero-alc",
+          op: "upsert",
+          updatedAt: "2026-12-20T20:00:00.000Z",
+          dateKey: "2026-12-20",
+          payload: {
+            id: "entry-zero-alc",
+            foodId: "mf-ipa",
+            name: "Ipa",
+            totalGrams: 500,
+            kcal: 215,
+            protein: 2.5,
+            fat: 0,
+            carbs: 18,
+            alcohol: 0,
+          },
+        },
+        {
+          mutationId: "m-pos-alc-entry",
+          ownerId: "owner-preserve-alc",
+          entityType: "food_entry",
+          recordId: "entry-pos-alc",
+          op: "upsert",
+          updatedAt: "2026-12-20T20:05:00.000Z",
+          dateKey: "2026-12-20",
+          payload: {
+            id: "entry-pos-alc",
+            foodId: "mf-negroni-cocktail",
+            name: "Negroni Cocktail",
+            totalGrams: 300,
+            kcal: 567,
+            protein: 0,
+            fat: 0,
+            carbs: 36,
+            alcohol: 42.5,
+          },
+        },
+        {
+          mutationId: "m-existing-alc-custom",
+          ownerId: "owner-preserve-alc",
+          entityType: "custom_food",
+          recordId: "custom-existing-alc",
+          op: "upsert",
+          updatedAt: "2026-12-20T20:10:00.000Z",
+          payload: {
+            id: "custom-existing-alc",
+            name: "Negroni Cocktail",
+            source: "custom",
+            per100g: {
+              kcal: 189,
+              protein: 0,
+              fat: 0,
+              carbs: 12,
+              alcohol: 15.5,
+            },
+            servings: [{ id: "g", label: "g", grams: 1 }],
+            defaultServingId: "g",
+            defaultAmount: 100,
+          },
+        },
+      ]),
+    );
+
+    const summary = await backfillExtendedNutrients(client, {
+      apply: true,
+      nowIso: "2026-12-28T10:00:00.000Z",
+      lookupLocalBarcode: () => null,
+    });
+
+    expect(summary.updated).toBe(0);
+    expect(summary.unchanged).toBe(3);
+    expect(summary.bySource.alcoholEstimate).toBe(0);
+    expect(summary.lastServerSeq).toBe(pushRes.serverSeq);
+
+    const pulled = await pullSyncRecords(client, { ownerId: "owner-preserve-alc", sinceSeq: 0 });
+    const byId = new Map(pulled.records.map((r) => [r.recordId, r]));
+    expect(byId.get("entry-zero-alc")?.payload?.alcohol).toBe(0);
+    expect(byId.get("entry-pos-alc")?.payload?.alcohol).toBe(42.5);
+    expect(byId.get("custom-existing-alc")?.payload?.per100g).toMatchObject({ alcohol: 15.5 });
+  });
+
+  it("does not estimate alcohol for non-alcoholic foods", async () => {
+    const pushRes = await applySyncPush(
+      client,
+      makePushRequest("owner-nonalc", [
+        {
+          mutationId: "m-psyllium",
+          ownerId: "owner-nonalc",
+          entityType: "food_entry",
+          recordId: "entry-psyllium",
+          op: "upsert",
+          updatedAt: "2026-12-20T08:00:00.000Z",
+          dateKey: "2026-12-20",
+          payload: {
+            id: "entry-psyllium",
+            foodId: "mf-psyllium",
+            name: "Łuski psyllium",
+            totalGrams: 10,
+            kcal: 20,
+            protein: 0.2,
+            fat: 0,
+            carbs: 0.5,
+          },
+        },
+        {
+          mutationId: "m-olive-oil",
+          ownerId: "owner-nonalc",
+          entityType: "food_entry",
+          recordId: "entry-olive-oil",
+          op: "upsert",
+          updatedAt: "2026-12-20T12:00:00.000Z",
+          dateKey: "2026-12-20",
+          payload: {
+            id: "entry-olive-oil",
+            foodId: "mf-olive-oil",
+            name: "Oliwa z oliwek",
+            totalGrams: 15,
+            kcal: 135,
+            protein: 0,
+            fat: 15,
+            carbs: 0,
+          },
+        },
+        {
+          mutationId: "m-patatas",
+          ownerId: "owner-nonalc",
+          entityType: "food_entry",
+          recordId: "entry-patatas",
+          op: "upsert",
+          updatedAt: "2026-12-20T18:00:00.000Z",
+          dateKey: "2026-12-20",
+          payload: {
+            id: "entry-patatas",
+            foodId: "mf-patatas",
+            name: "Tapas patatas bravas",
+            totalGrams: 200,
+            kcal: 360,
+            protein: 6,
+            fat: 14,
+            carbs: 40,
+          },
+        },
+        {
+          mutationId: "m-vinegar",
+          ownerId: "owner-nonalc",
+          entityType: "food_entry",
+          recordId: "entry-vinegar",
+          op: "upsert",
+          updatedAt: "2026-12-20T19:00:00.000Z",
+          dateKey: "2026-12-20",
+          payload: {
+            id: "entry-vinegar",
+            foodId: "mf-vinegar",
+            name: "Apple cider vinegar",
+            totalGrams: 100,
+            kcal: 22,
+            protein: 0,
+            fat: 0,
+            carbs: 0.9,
+          },
+        },
+      ]),
+    );
+
+    const summary = await backfillExtendedNutrients(client, {
+      apply: true,
+      nowIso: "2026-12-28T10:00:00.000Z",
+      lookupLocalBarcode: () => null,
+    });
+
+    expect(summary.updated).toBe(0);
+    expect(summary.unchanged).toBe(4);
+    expect(summary.bySource.alcoholEstimate).toBe(0);
+    expect(summary.lastServerSeq).toBe(pushRes.serverSeq);
+
+    const pulled = await pullSyncRecords(client, { ownerId: "owner-nonalc", sinceSeq: 0 });
+    for (const record of pulled.records) {
+      expect(record.payload?.alcohol).toBeUndefined();
+    }
+  });
+
+  it("skips quick-add entries with synthetic placeholder weights (100g app / 1g MCP)", async () => {
+    const pushRes = await applySyncPush(
+      client,
+      makePushRequest("owner-quickadd", [
+        {
+          mutationId: "m-qa-wine",
+          ownerId: "owner-quickadd",
+          entityType: "food_entry",
+          recordId: "entry-qa-wine",
+          op: "upsert",
+          updatedAt: "2026-12-20T20:00:00.000Z",
+          dateKey: "2026-12-20",
+          payload: {
+            id: "entry-qa-wine",
+            name: "Wino 2 kieliszki",
+            source: "quick-add",
+            totalGrams: 100,
+            kcal: 250,
+            protein: 0,
+            fat: 0,
+            carbs: 5,
+          },
+        },
+        {
+          mutationId: "m-qa-mcp-beer",
+          ownerId: "owner-quickadd",
+          entityType: "food_entry",
+          recordId: "entry-qa-mcp-beer",
+          op: "upsert",
+          updatedAt: "2026-12-20T21:00:00.000Z",
+          dateKey: "2026-12-20",
+          payload: {
+            id: "entry-qa-mcp-beer",
+            name: "Beer",
+            source: "quick-add",
+            totalGrams: 1,
+            kcal: 150,
+            protein: 1,
+            fat: 0,
+            carbs: 12,
+          },
+        },
+      ]),
+    );
+
+    const summary = await backfillExtendedNutrients(client, {
+      apply: true,
+      nowIso: "2026-12-28T10:00:00.000Z",
+      lookupLocalBarcode: () => null,
+    });
+
+    expect(summary.updated).toBe(0);
+    expect(summary.unchanged).toBe(2);
+    expect(summary.bySource.alcoholEstimate).toBe(0);
+    expect(summary.lastServerSeq).toBe(pushRes.serverSeq);
+
+    const pulled = await pullSyncRecords(client, { ownerId: "owner-quickadd", sinceSeq: 0 });
+    for (const record of pulled.records) {
+      expect(record.payload?.alcohol).toBeUndefined();
+    }
   });
 });

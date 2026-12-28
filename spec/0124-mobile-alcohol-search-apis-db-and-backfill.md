@@ -1,7 +1,7 @@
 ---
 id: 0124-mobile-alcohol-search-apis-db-and-backfill
 title: Alcohol display in food search, API alcohol extraction, offline DB coverage, and user log backfill
-status: spec
+status: built
 created: 2026-12-28
 updated: 2026-12-28
 owner: pzol
@@ -77,12 +77,43 @@ P 3g · F 0g · C 21g · Alc 21.5g
 
 ## Requirements
 
-<!-- Filled in during Stage 2 (build) before writing code. -->
+- **Search & Meal Plate display (`apps/mobile`):**
+  - `FoodListRow` in `AddFoodSheet.tsx` renders `· Alc Xg` (colored with the `alcohol` token) inline on the macro line whenever `showAlcohol` is enabled and scaled `nutrition.alcohol > 0`, and omits it when `showAlcohol` is false or alcohol is `0`/absent.
+  - The `Meal Plate` summary line in `AddFoodSheet.tsx` appends `· Alc Xg` when `showAlcohol` is enabled and `plateTotals.alcohol > 0`.
+- **Shared alcohol classifier & estimator (`@diana/contracts`):**
+  - Export `estimateAlcoholPer100g(input)` from `@diana/contracts` covering beer, IPA/APA/stout/porter, radler/shandy, cider/seltzer, wine/prosecco/champagne, cocktails, liqueurs, spirits, and major breweries/brands while excluding condiments, vinegars, sweets, berries, snacks, and non-alcoholic foods.
+  - Explicit non-alcoholic beverages (`0%`, `bezalkoholowe`, `non-alcoholic`, `alcohol-free`, `zero`, `free!`) return `0`.
+  - Explicit ABV% in product name returns `abvToAlcoholGramsPer100ml(abv)` bounded by drink-class ceiling.
+  - Otherwise derives `(kcal - (4 * protein + 9 * fat + 4 * carbs)) / 7` when residual kcal `>= 10 kcal/100 g` (subtracting `14 kcal` estimated beer carbs when `P = F = C = 0` on beers/radlers), clamped to drink-class ceiling.
+- **API alcohol extraction (`@diana/contracts`):**
+  - `mapOffProductToFoodItem` reads `nutriments["alcohol_100g"] ?? nutriments["alcohol"]` (treating unit `"g"` as grams/100 g and `% vol`/omitted as ABV converted via `abvToAlcoholGramsPer100ml`), and falls back to `estimateAlcoholPer100g` when OFF omits alcohol on a recognized alcoholic drink.
+  - `mapFatSecretFoodToFoodItem` parses `serving.alcohol` when present (scaled to per-100 g) and falls back to `estimateAlcoholPer100g` when FatSecret omits alcohol on a recognized alcoholic drink.
+  - All alcoholic beverages in `POLISH_FOOD_STAPLES` have accurate `alcohol` values.
+- **Offline SQLite database (`apps/api`, `apps/mobile`):**
+  - `apps/api/scripts/backfill-off-alcohol.py` classifies IPAs, stouts, porters, cocktails, liqueurs, ciders, wines, spirits, and major breweries/brands even when `category` is `NULL`, without false-positiving non-alcoholic foods.
+  - Rebuilt `apps/mobile/assets/data/foods-pl.db` populates `alcohol_100g` across these drinks and `apps/mobile/src/lib/localSqliteFoods.ts` bumps `DB_NAME` to `diana-foods-pl-b58.db`.
+- **User log backfill (`apps/api`):**
+  - `backfillExtendedNutrients` fills missing `alcohol` on recognized alcoholic `food_entry`, `saved_meal.items[]`, and `custom_food` records using `estimateAlcoholPer100g` (scaled by `totalGrams / 100` for entries/items) when staples/SQLite/remote OFF did not already populate it.
+  - Never overwrites existing `alcohol` values (including `0`) and preserves existing `server_seq` + `client_updated_at + 1ms` resync stamping and idempotency.
 
 ## Implementation plan
 
-<!-- Filled in during Stage 2 (build) before writing code. -->
+- [x] **Slice 1: Shared alcohol estimator and OFF/FatSecret API extraction**
+  - **Files:** `packages/contracts/src/alcoholEstimation.ts`, `packages/contracts/src/alcoholEstimation.test.ts`, `packages/contracts/src/offSearch.ts`, `packages/contracts/src/offSearch.test.ts`, `packages/contracts/src/fatSecret.ts`, `packages/contracts/src/fatSecret.test.ts`, `packages/contracts/src/index.ts`
+  - **Interfaces:** Export `estimateAlcoholPer100g(input)` from `@diana/contracts`; wire explicit + fallback alcohol extraction into `mapOffProductToFoodItem` and `mapFatSecretFoodToFoodItem`; audit `POLISH_FOOD_STAPLES`.
+- [x] **Slice 2: Show alcohol in `AddFoodSheet` search rows and Meal Plate**
+  - **Files:** `apps/mobile/src/features/entry/AddFoodSheet.tsx`, `apps/mobile/src/features/entry/AddFoodSheet.test.ts` (or existing mobile entry test)
+  - **Interfaces:** Pass `showAlcohol` to `FoodListRow`, render `Alc Xg` inline with `alcohol` color when `showAlcohol && (nutrition.alcohol ?? 0) > 0`, and append `Alc Xg` on the Meal Plate totals line when `showAlcohol && (plateTotals.alcohol ?? 0) > 0`.
+- [x] **Slice 3: Expand offline SQLite alcohol backfill and rebuild bundled `foods-pl.db`**
+  - **Files:** `apps/api/scripts/backfill-off-alcohol.py`, `apps/mobile/assets/data/foods-pl.db`, `apps/mobile/src/lib/localSqliteFoods.ts`
+  - **Interfaces:** Expand drink/brewery classification in `backfill-off-alcohol.py`, run against `openfoodfacts-pl.sqlite`, export `apps/mobile/assets/data/foods-pl.db` via `scripts/export-web-sqlite.mjs`, and bump `DB_NAME` to `diana-foods-pl-b58.db`.
+- [x] **Slice 4: Extend user-log nutrient backfill with alcoholic drink estimation**
+  - **Files:** `apps/api/src/lib/nutrientBackfill.ts`, `apps/api/src/lib/nutrientBackfill.test.ts`
+  - **Interfaces:** Add `"alcoholEstimate"` source (or fallback estimation step) in `backfillExtendedNutrients` for `food_entry`, `saved_meal.items[]`, and `custom_food` when `alcohol === undefined`, with Vitest coverage for MacroFactor `mf-*` drinks, non-alcoholic exclusions, non-destructive preservation of `0`/existing values, and idempotency.
 
 ## Shipped
 
-<!-- Filled in during Stage 4 (built / WRAPUP). -->
+- Added `formatCompactAlcohol` in `apps/mobile/src/features/shared/extendedNutrientsHelpers.ts` (with unit tests) and rendered `Alc Xg` via `InlineAlcoholReadout` across `FoodListRow`, recipes, frequent bundles, and the `Meal Plate` summary in `apps/mobile/src/features/entry/AddFoodSheet.tsx` whenever `showAlcohol` is enabled and alcohol is positive.
+- Implemented `estimateAlcoholPer100g` in `packages/contracts/src/alcoholEstimation.ts` (with unit tests in `alcoholEstimation.test.ts`) featuring liquid macro sanity guards, explicit ABV% and non-alcoholic (`0%`, `0,00%`, `bezalkoholowe`, `virgin`) detection, guards against `5,0%`/`12.0%`, `0% cukru`/`0% sugar`, `Zero Sugar` spirit RTDs, and solid-food false positives, and wired explicit + fallback alcohol extraction into both `packages/contracts/src/offSearch.ts` (`alcohol_100g ?? alcohol`, `alcohol_unit: "g"`) and `packages/contracts/src/fatSecret.ts` (`serving.alcohol`).
+- Expanded `apps/api/scripts/backfill-off-alcohol.py` to cover IPAs, stouts, porters, cocktails, liqueurs, wines, ciders, spirits, and major breweries/brands even when `category` is `NULL`, rebuilt `apps/mobile/assets/data/foods-pl.db` (223 rows populated: 104 alcoholic `> 0`, 119 explicit `0%`, 0 diffs against script), and bumped `DB_NAME` to `diana-foods-pl-b58.db` in `apps/mobile/src/lib/localSqliteFoods.ts`.
+- Extended `backfillExtendedNutrients` in `apps/api/src/lib/nutrientBackfill.ts` (with Vitest coverage in `nutrientBackfill.test.ts`) to estimate missing `alcohol` on alcoholic `food_entry`, `saved_meal.items[]`, and `custom_food` records via `"alcoholEstimate"` while skipping `quick-add` placeholder weights, preserving existing `0`/positive values, and maintaining monotonic `server_seq` + `client_updated_at + 1ms` resync stamping.

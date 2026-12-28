@@ -1,3 +1,4 @@
+import { estimateAlcoholPer100g } from "./alcoholEstimation";
 import { roundKcal, roundMacro, roundSalt } from "./nutrition";
 import { toNonNegativeNumber } from "./offSearch";
 import { FoodItemSchema, type FoodItem, type ServingOption } from "./schemas";
@@ -26,6 +27,7 @@ export type FatSecretServing = {
   fiber?: string | number;
   sugar?: string | number;
   sodium?: string | number;
+  alcohol?: string | number;
 };
 
 export type FatSecretFoodDetail = FatSecretFoodSummary & {
@@ -103,6 +105,7 @@ type ValidMetricServing = {
   sugars: number | null;
   saturatedFat: number | null;
   saltGrams: number | null;
+  alcohol: number | null;
 };
 
 function parseValidMetricServing(serving: FatSecretServing): ValidMetricServing | null {
@@ -125,6 +128,7 @@ function parseValidMetricServing(serving: FatSecretServing): ValidMetricServing 
   const saturatedFat = toNonNegativeNumber(serving.saturated_fat);
   const sodiumMg = toNonNegativeNumber(serving.sodium);
   const saltGrams = sodiumMg !== null ? (sodiumMg * 2.5) / 1000 : null;
+  const alcohol = toNonNegativeNumber(serving.alcohol);
 
   return {
     serving,
@@ -137,6 +141,7 @@ function parseValidMetricServing(serving: FatSecretServing): ValidMetricServing 
     sugars,
     saturatedFat,
     saltGrams,
+    alcohol,
   };
 }
 
@@ -203,15 +208,24 @@ export function mapFatSecretFoodToFoodItem(
     if (!baseServing) return null;
 
     const factor = 100 / baseServing.grams;
+    const kcal = roundKcal(baseServing.kcal * factor);
+    const protein = roundMacro(baseServing.protein * factor);
+    const fat = roundMacro(baseServing.fat * factor);
+    const carbs = roundMacro(baseServing.carbs * factor);
+    const alcohol =
+      baseServing.alcohol !== null
+        ? roundMacro(baseServing.alcohol * factor)
+        : estimateAlcoholPer100g({ name, brand, kcal, protein, fat, carbs });
     per100g = {
-      kcal: roundKcal(baseServing.kcal * factor),
-      protein: roundMacro(baseServing.protein * factor),
-      fat: roundMacro(baseServing.fat * factor),
-      carbs: roundMacro(baseServing.carbs * factor),
+      kcal,
+      protein,
+      fat,
+      carbs,
       ...(baseServing.fiber !== null ? { fiber: roundMacro(baseServing.fiber * factor) } : {}),
       ...(baseServing.sugars !== null ? { sugars: roundMacro(baseServing.sugars * factor) } : {}),
       ...(baseServing.saturatedFat !== null ? { saturatedFat: roundMacro(baseServing.saturatedFat * factor) } : {}),
       ...(baseServing.saltGrams !== null ? { salt: roundSalt(baseServing.saltGrams * factor) } : {}),
+      ...(alcohol !== null ? { alcohol } : {}),
     };
 
     const seenIds = new Set<string>(["g", "g100"]);
@@ -242,11 +256,17 @@ export function mapFatSecretFoodToFoodItem(
     if (!parsedDesc) return null;
 
     const factor = 100 / parsedDesc.grams;
+    const kcal = roundKcal(parsedDesc.kcal * factor);
+    const protein = roundMacro(parsedDesc.protein * factor);
+    const fat = roundMacro(parsedDesc.fat * factor);
+    const carbs = roundMacro(parsedDesc.carbs * factor);
+    const alcohol = estimateAlcoholPer100g({ name, brand, kcal, protein, fat, carbs });
     per100g = {
-      kcal: roundKcal(parsedDesc.kcal * factor),
-      protein: roundMacro(parsedDesc.protein * factor),
-      fat: roundMacro(parsedDesc.fat * factor),
-      carbs: roundMacro(parsedDesc.carbs * factor),
+      kcal,
+      protein,
+      fat,
+      carbs,
+      ...(alcohol !== null ? { alcohol } : {}),
     };
   }
 

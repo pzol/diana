@@ -13,7 +13,7 @@ import bundledFoodsDbAsset from "../../assets/data/foods-pl.db";
 
 // Bump filename suffix whenever the bundled Polish SQLite catalog is rebuilt so upgrading
 // users automatically copy the fresh catalog instead of keeping an older DB file.
-const DB_NAME = "diana-foods-pl-b57.db";
+const DB_NAME = "diana-foods-pl-b58.db";
 
 export type LocalSqliteFoodStats = {
   available: boolean;

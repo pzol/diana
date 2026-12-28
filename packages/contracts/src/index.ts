@@ -2,6 +2,7 @@ export * from "./auth";
 export * from "./schemas";
 export * from "./sync";
 export * from "./nutrition";
+export * from "./alcoholEstimation";
 export * from "./nutriScore";
 export * from "./glycemicIndex";
 export * from "./mealInsights";
