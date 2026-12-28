@@ -26,6 +26,14 @@ export type LoggingStreakSummary = {
   recent7Days: LoggingStreakRecentDay[];
 };
 
+export type AlcoholFreeStreakSummary = {
+  currentStreak: number;
+  longestStreak: number;
+  longestStreakStart: DateKey | null;
+  longestStreakEnd: DateKey | null;
+  hasLoggedHistory: boolean;
+};
+
 const WEEKDAY_LABELS = ["S", "M", "T", "W", "T", "F", "S"] as const;
 const MAX_RECOVERABLE_GAP_AGE_DAYS = 7;
 const MIN_PRIOR_STREAK_FOR_RECOVERY = 2;
@@ -127,5 +135,117 @@ export function computeLoggingStreak(
     todayLogged,
     recoverableGap,
     recent7Days,
+  };
+}
+
+/**
+ * Computes all-time alcohol-free streaks up to `endDateKey` (inclusive).
+ *
+ * Rules aligned with `computeDailySeriesWithEma` and `computeLoggingStreak`:
+ * - Only eaten entries with `date <= endDateKey` are considered.
+ * - Any day with summed `alcohol > 0` breaks the streak (even if flagged `partial` or `fasting`).
+ * - A day with `alcohol === 0` counts toward the streak when `flag === "fasting"` or when it has
+ *   eaten entries with `kcal > 0` and is not flagged `partial`.
+ * - A `partial` day with `alcohol === 0` bridges adjacent alcohol-free days without inflating the count.
+ * - Unlogged gaps break the streak; for `currentStreak`, if `endDateKey` is unlogged (no entries/flags),
+ *   the walk starts from yesterday (today grace rule).
+ */
+export function computeAlcoholFreeStreak(
+  entries: readonly FoodEntry[],
+  dayLogFlags: Readonly<DayLogFlagsMap> | undefined,
+  endDateKey: DateKey,
+): AlcoholFreeStreakSummary {
+  const totalsByDate = new Map<DateKey, { kcal: number; alcohol: number }>();
+  for (const entry of entries) {
+    if (entry.status === "planned") continue;
+    if (entry.date > endDateKey) continue;
+    const prev = totalsByDate.get(entry.date);
+    const alcohol = entry.alcohol ?? 0;
+    if (prev) {
+      prev.kcal += entry.kcal;
+      prev.alcohol += alcohol;
+    } else {
+      totalsByDate.set(entry.date, { kcal: entry.kcal, alcohol });
+    }
+  }
+
+  const candidateDates = new Set<DateKey>(totalsByDate.keys());
+  if (dayLogFlags) {
+    for (const [date, flag] of Object.entries(dayLogFlags)) {
+      if (date <= endDateKey && flag !== undefined) {
+        candidateDates.add(date);
+      }
+    }
+  }
+
+  const alcoholFreeDates = new Set<DateKey>();
+  const exemptDates = new Set<DateKey>();
+  let hasLoggedHistory = false;
+
+  for (const date of candidateDates) {
+    const totals = totalsByDate.get(date);
+    const flag = dayLogFlags?.[date];
+    const alcohol = totals?.alcohol ?? 0;
+    const kcal = totals?.kcal ?? 0;
+
+    if (alcohol > 0) {
+      hasLoggedHistory = true;
+      continue;
+    }
+
+    if (flag === "fasting" || (flag !== "partial" && kcal > 0)) {
+      alcoholFreeDates.add(date);
+      hasLoggedHistory = true;
+    } else if (flag === "partial") {
+      exemptDates.add(date);
+    }
+  }
+
+  // All-time longest streak across active dates <= endDateKey.
+  const activeDates = Array.from(new Set<DateKey>([...alcoholFreeDates, ...exemptDates])).sort();
+  let longestStreak = 0;
+  let longestStreakStart: DateKey | null = null;
+  let longestStreakEnd: DateKey | null = null;
+  let run = 0;
+  let runStart: DateKey | null = null;
+  let prevDate: DateKey | null = null;
+
+  for (const date of activeDates) {
+    if (prevDate !== null && shiftDateKey(prevDate, 1) !== date) {
+      run = 0;
+      runStart = null;
+    }
+    if (alcoholFreeDates.has(date)) {
+      if (run === 0) runStart = date;
+      run += 1;
+      if (run >= longestStreak) {
+        longestStreak = run;
+        longestStreakStart = runStart;
+        longestStreakEnd = date;
+      }
+    }
+    prevDate = date;
+  }
+
+  // Current streak walking backward from endDateKey (with today grace rule when today is unlogged).
+  const todayHasAlcohol = (totalsByDate.get(endDateKey)?.alcohol ?? 0) > 0;
+  let currentStreak = 0;
+  if (!todayHasAlcohol) {
+    const todayIsPending = !alcoholFreeDates.has(endDateKey) && !exemptDates.has(endDateKey);
+    let cursor = todayIsPending ? shiftDateKey(endDateKey, -1) : endDateKey;
+    while (alcoholFreeDates.has(cursor) || exemptDates.has(cursor)) {
+      if (alcoholFreeDates.has(cursor)) {
+        currentStreak += 1;
+      }
+      cursor = shiftDateKey(cursor, -1);
+    }
+  }
+
+  return {
+    currentStreak,
+    longestStreak,
+    longestStreakStart,
+    longestStreakEnd,
+    hasLoggedHistory,
   };
 }

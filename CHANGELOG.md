@@ -1,5 +1,9 @@
 # Changelog
 
+## Build 59 — unpushed
+
+- Added the all-time **Longest alcohol-free streak** tile to the Dashboard **Alcohol** card (in a 2×2 summary grid alongside window total, daily average, and window alcohol-free days).
+
 ## Build 58 — 2026-12-28
 
 - Upgraded **Weekly Review** into a full weekly reward & coaching recap with a Hero Payoff card celebrating logging streak milestones and claimable **Weekly Stamps**, target-line + tap-to-inspect 7-day calorie bars, a **"1 Lever for Next Week"** coaching card with top fat drivers, Week-over-Week deltas and **Personal Best / Goal Pace** callouts, a **"Next Week's Focus"** mini-quest loop graded next Monday, a dynamic Monday morning **Weekly Review** local notification deep-linking straight into the recap, and an opt-in **Global Consistency Board** ranked strictly by habits (**Streak**, **Weekly Macro %**, and **7/7 Weeks**) with server-confirmed opt-out and automatic account-deletion cleanup.

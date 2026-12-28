@@ -4,6 +4,7 @@ import Svg, { G, Line, Path, Rect, Text as SvgText } from "react-native-svg";
 import {
   ALCOHOL_KCAL_PER_GRAM,
   alcoholGramsToStandardDrinks,
+  computeAlcoholFreeStreak,
   computeDailySeriesWithEma,
   DEFAULT_STANDARD_DRINK_GRAMS,
   formatKcal,
@@ -95,6 +96,9 @@ const useSt = themedStyles((c) => ({
     alignItems: "center",
     justifyContent: "space-between",
   },
+  statsGrid: {
+    gap: space.xs,
+  },
   statsRow: {
     flexDirection: "row",
     gap: space.xs,
@@ -117,6 +121,10 @@ function formatAlcoholGrams(grams: number): string {
 function formatDrinks(drinks: number): string {
   const label = drinks === 1 ? "drink" : "drinks";
   return `${drinks} ${label}`;
+}
+
+function formatStreakDays(days: number): string {
+  return days === 1 ? "1 day" : `${days} days`;
 }
 
 function formatInspectorDate(dateKey: DateKey, windowDays: AlcoholWindow): string {
@@ -157,6 +165,11 @@ export function AlcoholTrendCard({
   const trend = useMemo(
     () => computeDailySeriesWithEma(entries, endDateKey, windowDays, 7, dayFlags),
     [entries, endDateKey, windowDays, dayFlags],
+  );
+
+  const alcoholStreak = useMemo(
+    () => computeAlcoholFreeStreak(entries, dayFlags, endDateKey),
+    [entries, dayFlags, endDateKey],
   );
 
   const fallbackIdx = useMemo(() => {
@@ -420,32 +433,45 @@ export function AlcoholTrendCard({
         )}
       </View>
 
-      <View style={st.statsRow}>
-        <View style={st.statBox}>
-          <Text variant="bodyStrong" color={trend.totalAlcohol > 0 ? "alcohol" : "text"} tabular>
-            {formatAlcoholGrams(trend.totalAlcohol)} g
-          </Text>
-          <Text variant="caption" color="textSubtle" numberOfLines={1} tabular>
-            {formatDrinks(totalDrinks)} ({windowDays}d)
-          </Text>
+      <View style={st.statsGrid}>
+        <View style={st.statsRow}>
+          <View style={st.statBox}>
+            <Text variant="bodyStrong" color={trend.totalAlcohol > 0 ? "alcohol" : "text"} tabular>
+              {formatAlcoholGrams(trend.totalAlcohol)} g
+            </Text>
+            <Text variant="caption" color="textSubtle" numberOfLines={1} tabular>
+              {formatDrinks(totalDrinks)} ({windowDays}d)
+            </Text>
+          </View>
+
+          <View style={st.statBox}>
+            <Text variant="bodyStrong" tabular>
+              {formatAlcoholGrams(trend.avgAlcohol)} g/d
+            </Text>
+            <Text variant="caption" color="textSubtle" numberOfLines={1} tabular>
+              Avg ({formatKcal(avgAlcoholKcal)} kcal/d)
+            </Text>
+          </View>
         </View>
 
-        <View style={st.statBox}>
-          <Text variant="bodyStrong" tabular>
-            {trend.loggedDays > 0 ? `${alcoholFreeDays} / ${trend.loggedDays}` : "—"}
-          </Text>
-          <Text variant="caption" color="textSubtle" numberOfLines={1}>
-            Alcohol-free days
-          </Text>
-        </View>
+        <View style={st.statsRow}>
+          <View style={st.statBox}>
+            <Text variant="bodyStrong" tabular>
+              {trend.loggedDays > 0 ? `${alcoholFreeDays} / ${trend.loggedDays}` : "—"}
+            </Text>
+            <Text variant="caption" color="textSubtle" numberOfLines={1}>
+              Alcohol-free days ({windowDays}d)
+            </Text>
+          </View>
 
-        <View style={st.statBox}>
-          <Text variant="bodyStrong" tabular>
-            {formatAlcoholGrams(trend.avgAlcohol)} g/d
-          </Text>
-          <Text variant="caption" color="textSubtle" numberOfLines={1} tabular>
-            Avg ({formatKcal(avgAlcoholKcal)} kcal/d)
-          </Text>
+          <View style={st.statBox}>
+            <Text variant="bodyStrong" tabular>
+              {alcoholStreak.hasLoggedHistory ? formatStreakDays(alcoholStreak.longestStreak) : "—"}
+            </Text>
+            <Text variant="caption" color="textSubtle" numberOfLines={1}>
+              Longest alcohol-free streak
+            </Text>
+          </View>
         </View>
       </View>
     </Card>
