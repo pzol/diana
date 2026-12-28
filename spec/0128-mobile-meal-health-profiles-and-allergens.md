@@ -1,7 +1,8 @@
 ---
 id: 0128-mobile-meal-health-profiles-and-allergens
 title: Meal health profile ratings, allergen alerts, and instant rule-based recommendations
-status: built
+status: release
+build: 59
 created: 2026-12-28
 updated: 2026-12-28
 owner: pzol

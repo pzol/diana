@@ -1,7 +1,8 @@
 ---
 id: 0124-mobile-alcohol-search-apis-db-and-backfill
 title: Alcohol display in food search, API alcohol extraction, offline DB coverage, and user log backfill
-status: built
+status: release
+build: 59
 created: 2026-12-28
 updated: 2026-12-28
 owner: pzol

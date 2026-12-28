@@ -1,6 +1,6 @@
 # Changelog
 
-## Build 59 — unpushed
+## Build 59 — 2026-12-28
 
 - Added official EU / WHO Europe and EFSA nutrition reference indicators to the Dashboard: the **Alcohol** card now shows dashed EU low-risk reference line(s) (`≤10 g/d` women / `≤20 g/d` men) on the bar chart, status badges on the **Avg** and **Alcohol-free days** tiles (`≥2 alcohol-free d/wk`), and a WHO/EU no-safe-level footnote, while the **Macro Compliance** chart adds EFSA **Carbs (`45–60% E%`)** and **Fiber (`≥25 g/d`)** comparison pills, a secondary `25 g` EFSA reference line on Fiber when personal targets differ, and EFSA legend notes.
 - Added opt-in **Health & Allergies** meal guidance under **More & Settings → Health & Allergies** with toggleable **Health Profiles** (**Hashimoto's**, **Insulin Resistance**, **IBS / Low-FODMAP**, **Hypertension / Heart**, and **Celiac**) and **10 Allergies & Sensitivities** (synced across devices, all off by default), compact roll-up suitability/allergen badges on logged meals (Food Log & Plan), instant offline rule-based drivers and swap/pairing recommendations inside the **Meal Insights** sheet (with a prominent non-medical disclaimer), and Open Food Facts `NOVA` / allergen / trace / ingredient classification alongside curated Polish staple tagging.

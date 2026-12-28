@@ -1,7 +1,8 @@
 ---
 id: 0126-mobile-weekly-review-reentry-and-active-focus
 title: Weekly Review Re-Entry & Active Weekly Focus Card on Dashboard
-status: built
+status: release
+build: 59
 created: 2026-12-28
 updated: 2026-12-28
 owner: pzol

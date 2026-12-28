@@ -1,7 +1,8 @@
 ---
 id: 0129-mobile-dashboard-eu-recommendations
 title: Official EU nutrition & alcohol recommendations on Dashboard charts
-status: built
+status: release
+build: 59
 created: 2026-12-28
 updated: 2026-12-28
 owner: pzol

@@ -1,7 +1,8 @@
 ---
 id: 0125-mobile-alcohol-streak-start-date
 title: Alcohol-free streak start date (auto from first drink + optional custom override)
-status: built
+status: release
+build: 59
 created: 2026-12-28
 updated: 2026-12-28
 owner: pzol
