@@ -109,6 +109,10 @@ Add a pure, local-first explanation builder in `packages/contracts` (zero networ
       - Med/High GI + Low GL → fast-digesting carbs, but small portion keeps overall load low (positive/nuanced).
       - Low GI + Med/High GL → slower carbs, but large carb portion raises overall load (negative).
       - Med/High GI + Med/High GL → fast carbs and larger portion produce a sharper blood-sugar spike (negative).
+    - **Why Glycemic Load matters (`glImpactNote`)**: Always includes a concise, practical plain-language explanation of how this meal's or day's GL band actually affects the user, plus a one-line GI-vs-GL framing (`"GI is how fast carbs raise blood sugar; GL factors in portion size to show the real impact."`) and the band scale (`Meal GL: Low < 10 · Med 10–19 · High ≥ 20` or `Daily GL: Low < 80 · Med 80–119 · High ≥ 120`):
+      - **Low GL** (`< 10` meal / `< 80` day): Gentle, steady blood-sugar rise — supports stable energy and helps prevent post-meal crashes or rebound cravings.
+      - **Medium GL** (`10–19` meal / `80–119` day): Moderate blood-sugar rise — steady for most people, especially around activity or with protein and fiber, though larger portions can bring hunger back sooner.
+      - **High GL** (`≥ 20` meal / `≥ 120` day): Sharper blood-sugar spike and insulin response — useful for quick energy around hard workouts, but at rest can cause an energy dip and earlier hunger; pairing with protein, fiber, or fat slows absorption.
     - In meal mode with 2+ carb-bearing items, calls out the top carb/GL contributor when it accounts for `>= 50%` of available carbs.
     - In daily mode, interprets Daily GL against the `< 80` Low / `80–119` Med / `>= 120` High thresholds.
 - **Pillar direction hints**: Each nutrition pillar card also shows a brief directional hint (e.g., `Target ≥ 8 g/100 kcal`, `Lower kcal/100 g scores higher`, or `Adds penalty points` / `Subtracts penalty points` for Nutri-Score 2023).
