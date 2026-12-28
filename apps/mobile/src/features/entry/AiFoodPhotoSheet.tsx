@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useRef, useState, type ComponentRef } from "react";
-import { ActivityIndicator, Platform, ScrollView, View } from "react-native";
+import { ActivityIndicator, Image, Platform, ScrollView, View } from "react-native";
 import { CameraView, useCameraPermissions } from "expo-camera";
 import { File, Paths } from "expo-file-system";
 import * as ImagePicker from "expo-image-picker";
@@ -114,6 +114,30 @@ const useSt = themedStyles((c) => ({
     justifyContent: "center",
     gap: space.sm,
   },
+  previewBox: {
+    height: 240,
+    borderRadius: radius.xl,
+    overflow: "hidden",
+    backgroundColor: c.surfaceMuted,
+    borderWidth: 1,
+    borderColor: c.borderStrong,
+    position: "relative",
+    alignItems: "center",
+    justifyContent: "center",
+  },
+  previewImage: {
+    width: "100%",
+    height: "100%",
+  },
+  previewBadge: {
+    position: "absolute",
+    top: space.sm,
+    left: space.sm,
+    paddingHorizontal: space.md,
+    paddingVertical: 5,
+    borderRadius: radius.pill,
+    backgroundColor: c.overlay,
+  },
   centerCard: {
     flex: 1,
     justifyContent: "center",
@@ -178,8 +202,9 @@ const useSt = themedStyles((c) => ({
 
 type ViewState =
   | { kind: "camera" }
+  | { kind: "preview"; imageBase64: string }
   | { kind: "analyzing" }
-  | { kind: "retry"; message: string; isEmpty?: boolean }
+  | { kind: "retry"; message: string; isEmpty?: boolean; imageBase64?: string }
   | { kind: "out_of_credits" }
   | { kind: "review"; mealTitle: string; warnings: string[]; items: EditableAiFoodItem[] };
 
@@ -228,6 +253,7 @@ function AiFoodPhotoSheetContent({
   const autoRequestedPermRef = useRef(false);
   const activeRef = useRef(visible);
   const trackedAuthGateRef = useRef(false);
+  const submittingRef = useRef(false);
 
   useEffect(() => {
     activeRef.current = visible;
@@ -253,6 +279,13 @@ function AiFoodPhotoSheetContent({
 
   const resolvedView = resolveAiSheetView(viewState.kind, Boolean(sessionToken), creditsRemaining);
 
+  const activePreparedImageBase64: string | null =
+    (resolvedView === "preview" || resolvedView === "retry") &&
+    (viewState.kind === "preview" || viewState.kind === "retry") &&
+    viewState.imageBase64
+      ? viewState.imageBase64
+      : null;
+
   const handleCameraReady = () => {
     try {
       const getSizes = cameraRef.current?.getAvailablePictureSizesAsync;
@@ -272,20 +305,19 @@ function AiFoodPhotoSheetContent({
     }
   };
 
-  const processAndRecognizePhoto = async ({
+  const preparePhotoToPreview = async ({
     uri,
     width,
     height,
     source,
+    fallbackImageBase64,
   }: {
     uri: string;
     width?: number | null;
     height?: number | null;
     source: AiPhotoSource;
+    fallbackImageBase64?: string;
   }) => {
-    if (!sessionToken) return;
-
-    let imageBase64: string;
     try {
       let prepared;
       try {
@@ -309,26 +341,40 @@ function AiFoodPhotoSheetContent({
             prepared.reason === "too_large"
               ? "Photo is too large to upload. Try moving slightly back or choosing a smaller photo."
               : "Could not process photo. Please try again.",
+          ...(fallbackImageBase64 ? { imageBase64: fallbackImageBase64 } : {}),
         });
         return;
       }
 
-      imageBase64 = prepared.base64;
+      if (!activeRef.current) return;
+      setViewState({
+        kind: "preview",
+        imageBase64: prepared.base64,
+      });
     } catch (err) {
       if (!activeRef.current) return;
       track("ai_photo_scan", { result: "error" });
       setViewState({
         kind: "retry",
         message: err instanceof Error ? err.message : "Could not process photo. Please try again.",
+        ...(fallbackImageBase64 ? { imageBase64: fallbackImageBase64 } : {}),
       });
-      return;
     } finally {
       if (activeRef.current) {
         setCapturing(false);
       }
     }
+  };
 
-    if (!activeRef.current) return;
+  const submitPreparedPhotoForAi = async (imageBase64: string) => {
+    if (!sessionToken || capturing || submittingRef.current || viewState.kind === "analyzing") return;
+    if (creditsRemaining === 0) {
+      track("ai_photo_scan", { result: "insufficient_credits" });
+      setViewState({ kind: "out_of_credits" });
+      return;
+    }
+
+    submittingRef.current = true;
     setViewState({ kind: "analyzing" });
 
     try {
@@ -351,6 +397,7 @@ function AiFoodPhotoSheetContent({
           kind: "retry",
           isEmpty: true,
           message: "No recognizable food items were found. Try better lighting or a closer top-down photo.",
+          imageBase64,
         });
         return;
       }
@@ -381,14 +428,21 @@ function AiFoodPhotoSheetContent({
           return;
         }
         track("ai_photo_scan", { result: "error" });
-        setViewState({ kind: "retry", message: err.message });
+        setViewState({
+          kind: "retry",
+          message: err.message,
+          ...(err.code !== "PAYLOAD_TOO_LARGE" ? { imageBase64 } : {}),
+        });
         return;
       }
       track("ai_photo_scan", { result: "error" });
       setViewState({
         kind: "retry",
         message: err instanceof Error ? err.message : "Could not analyze food photo. Please try again.",
+        imageBase64,
       });
+    } finally {
+      submittingRef.current = false;
     }
   };
 
@@ -428,7 +482,7 @@ function AiFoodPhotoSheetContent({
       return;
     }
 
-    await processAndRecognizePhoto({
+    await preparePhotoToPreview({
       uri: photo.uri,
       width: photo.width,
       height: photo.height,
@@ -437,13 +491,14 @@ function AiFoodPhotoSheetContent({
   };
 
   const handlePickFromGallery = async () => {
-    if (!sessionToken || capturing || viewState.kind === "analyzing") return;
+    if (!sessionToken || capturing || submittingRef.current || viewState.kind === "analyzing") return;
     if (creditsRemaining === 0) {
       track("ai_photo_scan", { result: "insufficient_credits" });
       setViewState({ kind: "out_of_credits" });
       return;
     }
 
+    const fallbackImageBase64 = activePreparedImageBase64 ?? undefined;
     setCapturing(true);
     let result: ImagePicker.ImagePickerResult;
     try {
@@ -459,6 +514,7 @@ function AiFoodPhotoSheetContent({
         setViewState({
           kind: "retry",
           message: err instanceof Error ? err.message : "Could not open photo library. Please try again.",
+          ...(fallbackImageBase64 ? { imageBase64: fallbackImageBase64 } : {}),
         });
       }
       return;
@@ -472,11 +528,12 @@ function AiFoodPhotoSheetContent({
       return;
     }
 
-    await processAndRecognizePhoto({
+    await preparePhotoToPreview({
       uri: asset.uri,
       width: asset.width,
       height: asset.height,
       source: "gallery",
+      ...(fallbackImageBase64 ? { fallbackImageBase64 } : {}),
     });
   };
 
@@ -500,6 +557,9 @@ function AiFoodPhotoSheetContent({
       track("ai_photo_scan", { result: "insufficient_credits" });
       setViewState({ kind: "out_of_credits" });
       return;
+    }
+    if (viewState.kind === "review") {
+      setNote("");
     }
     setViewState({ kind: "camera" });
   };
@@ -580,6 +640,15 @@ function AiFoodPhotoSheetContent({
       </View>
     ) : undefined;
 
+  const processingOverlay = capturing ? (
+    <View style={st.capturingOverlay}>
+      <ActivityIndicator size="large" color={c.onPrimary} />
+      <Text variant="smallStrong" color="onPrimary">
+        Processing photo...
+      </Text>
+    </View>
+  ) : null;
+
   return (
     <Sheet
       visible={visible}
@@ -589,7 +658,9 @@ function AiFoodPhotoSheetContent({
       subtitle={
         resolvedView === "review"
           ? "Review & adjust portions before logging"
-          : "Snap your plate for an itemized macro estimate"
+          : activePreparedImageBase64
+            ? "Add optional context before asking AI"
+            : "Snap your plate, then add optional context"
       }
       headerRight={headerRight}
       footer={reviewFooter}
@@ -911,6 +982,73 @@ function AiFoodPhotoSheetContent({
             );
           })}
         </ScrollView>
+      ) : activePreparedImageBase64 ? (
+        <ScrollView contentContainerStyle={st.scrollContent} keyboardShouldPersistTaps="handled">
+          <View style={st.previewBox}>
+            <Image
+              source={{ uri: `data:image/jpeg;base64,${activePreparedImageBase64}` }}
+              style={st.previewImage}
+              resizeMode="contain"
+            />
+            {viewState.kind === "preview" ? (
+              <View style={st.previewBadge}>
+                <Text variant="caption" color="onPrimary">
+                  Photo ready
+                </Text>
+              </View>
+            ) : null}
+            {processingOverlay}
+          </View>
+
+          {viewState.kind === "retry" ? (
+            <Card style={{ gap: space.sm }}>
+              <Badge label={viewState.isEmpty ? "No Food Detected" : "Try Again"} tone="warning" />
+              <Text variant="small" color="textBody">
+                {viewState.message}
+              </Text>
+            </Card>
+          ) : null}
+
+          <TextField
+            label="Optional context note"
+            value={note}
+            onChangeText={(next) => setNote(next.slice(0, AI_PHOTO_MAX_NOTE_LENGTH))}
+            placeholder="e.g. cooked in olive oil, no sugar"
+            clearable
+            returnKeyType="done"
+          />
+
+          <View style={st.footerRow}>
+            <Button
+              title="Retake"
+              icon="camera"
+              variant="outline"
+              style={{ flex: 1 }}
+              disabled={capturing}
+              onPress={handleRetake}
+            />
+            <Button
+              title="Gallery"
+              icon="image"
+              variant="outline"
+              style={{ flex: 1 }}
+              disabled={capturing || creditsRemaining === 0}
+              onPress={() => void handlePickFromGallery()}
+            />
+          </View>
+
+          <Button
+            title="Ask AI (1 credit)"
+            icon="sparkle"
+            fullWidth
+            disabled={capturing || creditsRemaining === 0}
+            onPress={() => void submitPreparedPhotoForAi(activePreparedImageBase64)}
+          />
+
+          <Text variant="caption" color="textMuted" align="center">
+            {PRIVACY_DISCLOSURE}
+          </Text>
+        </ScrollView>
       ) : (
         <View style={st.body}>
           {!permission ? (
@@ -936,14 +1074,7 @@ function AiFoodPhotoSheetContent({
                   onPress={() => void handlePickFromGallery()}
                 />
               </View>
-              {capturing ? (
-                <View style={st.capturingOverlay}>
-                  <ActivityIndicator size="large" color={c.onPrimary} />
-                  <Text variant="smallStrong" color="onPrimary">
-                    Processing photo...
-                  </Text>
-                </View>
-              ) : null}
+              {processingOverlay}
             </View>
           ) : (
             <View style={st.cameraBox}>
@@ -961,14 +1092,7 @@ function AiFoodPhotoSheetContent({
                   Center your plate in good lighting
                 </Text>
               </View>
-              {capturing ? (
-                <View style={st.capturingOverlay}>
-                  <ActivityIndicator size="large" color={c.onPrimary} />
-                  <Text variant="smallStrong" color="onPrimary">
-                    Processing photo...
-                  </Text>
-                </View>
-              ) : null}
+              {processingOverlay}
             </View>
           )}
 
@@ -997,13 +1121,6 @@ function AiFoodPhotoSheetContent({
             </Card>
           ) : permission?.granted ? (
             <View style={{ gap: space.sm }}>
-              <TextField
-                label="Optional context note"
-                value={note}
-                onChangeText={(next) => setNote(next.slice(0, AI_PHOTO_MAX_NOTE_LENGTH))}
-                placeholder="e.g. cooked in olive oil, no sugar"
-                clearable
-              />
               <View style={st.footerRow}>
                 <Button
                   title="Gallery"
@@ -1013,15 +1130,15 @@ function AiFoodPhotoSheetContent({
                   onPress={() => void handlePickFromGallery()}
                 />
                 <Button
-                  title={capturing ? "Processing..." : "Snap & Analyze (1 credit)"}
-                  icon="sparkle"
+                  title={capturing ? "Processing..." : "Snap Photo"}
+                  icon="camera"
                   style={{ flex: 1 }}
                   disabled={capturing || creditsRemaining === 0}
                   onPress={() => void handleCapture()}
                 />
               </View>
               <Text variant="caption" color="textMuted" align="center">
-                You can edit weights and macros before logging. {PRIVACY_DISCLOSURE}
+                Review the photo and add optional context before asking AI.
               </Text>
             </View>
           ) : null}

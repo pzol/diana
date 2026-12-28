@@ -38,12 +38,17 @@ describe("aiFoodHelpers", () => {
       assert.equal(resolveAiSheetView("analyzing", true, 0), "analyzing");
     });
 
-    it("gates camera and retry on 0 credits, and requires sign-in first", () => {
+    it("gates camera, preview, and retry on 0 credits, and requires sign-in first", () => {
       assert.equal(resolveAiSheetView("camera", true, 0), "out_of_credits");
+      assert.equal(resolveAiSheetView("preview", true, 0), "out_of_credits");
       assert.equal(resolveAiSheetView("retry", true, 0), "out_of_credits");
       assert.equal(resolveAiSheetView("camera", true, 5), "camera");
+      assert.equal(resolveAiSheetView("preview", true, 5), "preview");
+      assert.equal(resolveAiSheetView("preview", true, null), "preview");
       assert.equal(resolveAiSheetView("retry", true, 5), "retry");
       assert.equal(resolveAiSheetView("review", false, 10), "auth_gate");
+      assert.equal(resolveAiSheetView("preview", false, 5), "auth_gate");
+      assert.equal(resolveAiSheetView("preview", false, 0), "auth_gate");
       assert.equal(resolveAiSheetView("camera", false, 0), "auth_gate");
     });
   });

@@ -1,7 +1,7 @@
 ---
 id: 0132-mobile-ai-photo-post-snap-context
 title: Post-snap photo preview and context step with Ask AI button
-status: spec
+status: built
 created: 2026-12-28
 updated: 2026-12-28
 owner: pzol
@@ -78,12 +78,33 @@ Split AI food photo capture and analysis in `AiFoodPhotoSheet` (`apps/mobile`) i
 
 ## Requirements
 
-_To be written in Stage 2 (`build`)._
+- **View state machine (`aiFoodHelpers.ts`):**
+  - Adds `"preview"` to `AiSheetStep` and `AiSheetView`.
+  - `resolveAiSheetView("preview", isSignedIn, creditsRemaining)` returns `"auth_gate"` when signed out, `"out_of_credits"` when `creditsRemaining === 0`, and `"preview"` otherwise.
+  - Unit tests in `aiFoodHelpers.test.ts` cover `"preview"` across signed-out, 0-credit, and positive-credit states.
+- **Capture step (`AiFoodPhotoSheet.tsx`):**
+  - Removes the `Optional context note` `TextField` from the live camera capture bar.
+  - Labels the camera shutter button **`Snap Photo`** (with `camera` icon, or `Processing...` while preparing).
+  - Both camera capture and Gallery selection run `preparePhotoForAiUpload` (cleaning up temporary camera/gallery cache files immediately) and transition to `{ kind: "preview", imageBase64, source }` without calling `recognizeFoodPhoto` or spending a credit.
+- **Post-snap preview & context step (`AiFoodPhotoSheet.tsx`):**
+  - Renders the captured JPEG preview (`data:image/jpeg;base64,${imageBase64}`, `resizeMode="contain"` so portrait shots are not cropped) inside a bounded preview container, plus a clear `"Photo ready"` indicator.
+  - Renders the **`Optional context note`** `TextField` (capped at `AI_PHOTO_MAX_NOTE_LENGTH`, clearable, keyboard-safe inside a `ScrollView` with `keyboardShouldPersistTaps="handled"`).
+  - Renders **`Retake`** (returns to live camera and clears the captured photo), **`Gallery`** (replaces the preview with a picked photo), and a primary full-width **`Ask AI (1 credit)`** CTA (disabled when `creditsRemaining === 0` or while capturing).
+  - Tapping **`Ask AI (1 credit)`** calls `recognizeFoodPhoto` with the prepared `imageBase64` and trimmed `note`, transitioning through `analyzing` → `review`.
+  - Updates the sheet subtitle to `"Add optional context before asking AI"` when on the `preview` step and hides the camera `Flash` button outside `camera`.
+- **Retry recovery (`AiFoodPhotoSheet.tsx`):**
+  - When `recognizeFoodPhoto` fails with a recoverable error or returns 0 items, `retry` preserves the prepared `imageBase64` (when present) and allows either editing the context note + tapping **`Ask AI (1 credit)`** again, or tapping **`Retake`** / **`Gallery`** to choose a new photo.
+  - Preserves existing auth gating, `out_of_credits` handling, privacy disclosure, and analytics events.
 
 ## Implementation plan
 
-_To be written in Stage 2 (`build`)._
+### Slice 1: Post-snap preview & context step (`@diana/mobile`)
+**Files:** `apps/mobile/src/features/entry/aiFoodHelpers.ts`, `apps/mobile/src/features/entry/aiFoodHelpers.test.ts`, `apps/mobile/src/features/entry/AiFoodPhotoSheet.tsx`
+**Interfaces:** `AiSheetStep`, `AiSheetView`, `resolveAiSheetView`, `AiFoodPhotoSheet` (`preparePhotoToPreview`, `submitPreparedPhotoForAi`, `preview` view + retry-with-context)
+- [x] Add `"preview"` step to `aiFoodHelpers.ts` (with unit tests in `aiFoodHelpers.test.ts`), split capture/gallery preparation from AI submission in `AiFoodPhotoSheet.tsx`, render the post-snap photo preview + context note + **Retake** / **Gallery** / **Ask AI (1 credit)** controls, and preserve the prepared photo on recoverable retry.
 
 ## Shipped
 
-_To be written in Stage 4 (`built`)._
+- Added `"preview"` to `AiSheetStep` and `AiSheetView` in `apps/mobile/src/features/entry/aiFoodHelpers.ts` (gated on sign-in and `creditsRemaining === 0`), with unit tests in `apps/mobile/src/features/entry/aiFoodHelpers.test.ts`.
+- Split photo preparation (`preparePhotoToPreview`) from AI submission (`submitPreparedPhotoForAi`) in `apps/mobile/src/features/entry/AiFoodPhotoSheet.tsx` so camera snaps (**Snap Photo**) and **Gallery** picks prepare the `≤ 768 px` JPEG and clean up temp files without spending a credit.
+- Added the post-snap **Preview & Context** view (`resizeMode="contain"` photo preview, keyboard-safe **Optional context note** input, **Retake** / **Gallery** actions, synchronous double-submit guard, and primary **Ask AI (1 credit)** CTA), and preserved the prepared photo on recoverable retry errors (and failed replacement picks) while clearing stale notes when retaking from `review`.
