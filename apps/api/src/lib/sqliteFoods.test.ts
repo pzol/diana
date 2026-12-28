@@ -73,6 +73,11 @@ describe("SQLite FTS5 Polish food search", () => {
     expect(res.items[0]?.per100g.saturatedFat).toBeUndefined();
     expect(res.items[0]?.per100g.salt).toBeUndefined();
     expect(res.items[0]?.per100g.alcohol).toBeUndefined();
+    expect(res.items[0]?.novaGroup).toBeUndefined();
+    expect(res.items[0]?.allergens).toBeUndefined();
+    expect(res.items[0]?.traces).toBeUndefined();
+    expect(res.items[0]?.dietaryTags).toBeUndefined();
+    expect(res.items[0]?.ingredientMetadataSource).toBeUndefined();
   });
 
   it("resolves exact Polish EAN barcode from SQLite on legacy schema", () => {
@@ -83,6 +88,11 @@ describe("SQLite FTS5 Polish food search", () => {
     expect(res.item?.defaultServingId).toBe("porcja");
     expect(res.item?.per100g.fiber).toBeUndefined();
     expect(res.item?.per100g.salt).toBeUndefined();
+    expect(res.item?.novaGroup).toBeUndefined();
+    expect(res.item?.allergens).toBeUndefined();
+    expect(res.item?.traces).toBeUndefined();
+    expect(res.item?.dietaryTags).toBeUndefined();
+    expect(res.item?.ingredientMetadataSource).toBeUndefined();
   });
 
   it("matches equivalent 12-digit UPC-A and 0-prefixed 13-digit EAN-13 barcodes", () => {
@@ -222,6 +232,101 @@ describe("SQLite FTS5 Polish food search", () => {
     } finally {
       closeSqliteCaches();
       rmSync(extDir, { recursive: true, force: true });
+    }
+  });
+
+  it("reads optional health metadata columns when present in SQLite schema and leaves unpopulated rows unset", () => {
+    const healthDir = mkdtempSync(path.join(os.tmpdir(), "diana-off-health-test-"));
+    const healthDbPath = path.join(healthDir, "openfoodfacts-pl.sqlite");
+    const db = new DatabaseSync(healthDbPath);
+    db.exec(`
+      CREATE TABLE meta (key TEXT PRIMARY KEY, value TEXT NOT NULL);
+      CREATE TABLE foods (
+        rowid INTEGER PRIMARY KEY,
+        code TEXT NOT NULL UNIQUE,
+        name TEXT NOT NULL,
+        brand TEXT,
+        category TEXT,
+        name_norm TEXT NOT NULL,
+        brand_norm TEXT NOT NULL,
+        kcal_100g REAL NOT NULL,
+        protein_100g REAL NOT NULL,
+        fat_100g REAL NOT NULL,
+        carbs_100g REAL NOT NULL,
+        nova_group INTEGER,
+        allergens_tags TEXT,
+        traces_tags TEXT,
+        ingredients_text_pl TEXT,
+        ingredients_text TEXT,
+        serving_grams REAL,
+        serving_label TEXT,
+        scans_n INTEGER NOT NULL DEFAULT 0,
+        completeness REAL NOT NULL DEFAULT 0
+      );
+      CREATE VIRTUAL TABLE foods_fts USING fts5(
+        name_norm, brand_norm, code, content='foods', content_rowid='rowid', tokenize='unicode61'
+      );
+      INSERT INTO foods (
+        code, name, brand, category, name_norm, brand_norm,
+        kcal_100g, protein_100g, fat_100g, carbs_100g,
+        nova_group, allergens_tags, traces_tags, ingredients_text_pl, ingredients_text,
+        serving_grams, serving_label, scans_n
+      ) VALUES
+        (
+          '5904444444441', 'Sos pomidorowy z czosnkiem', 'Pudliszki', 'Sosy',
+          'sos pomidorowy z czosnkiem', 'pudliszki',
+          80, 2, 1.5, 13,
+          4, 'en:gluten,en:milk', '["en:nuts"]', 'Pomidory, mąka pszenna, mleko, czosnek', NULL,
+          120, 'porcja (120 g)', 300
+        ),
+        (
+          '5904444444442', 'Baton sojowy', 'Sante', 'Przekąski',
+          'baton sojowy', 'sante',
+          410, 20, 14, 48,
+          3, '["en:soybeans"]', 'en:sesame-seeds', NULL, NULL,
+          45, 'porcja (45 g)', 120
+        ),
+        (
+          '5904444444443', 'Chleb pszenny bez metadanych', 'Piekarnia', 'Pieczywo',
+          'chleb pszenny bez metadanych', 'piekarnia',
+          250, 8, 1.5, 50,
+          NULL, NULL, NULL, NULL, NULL,
+          35, 'kromka (35 g)', 50
+        );
+      INSERT INTO foods_fts(foods_fts) VALUES('rebuild');
+    `);
+    db.close();
+
+    try {
+      const searchRes = searchSqliteFoods("sos pomidorowy", 10, healthDbPath);
+      expect(searchRes.available).toBe(true);
+      expect(searchRes.items).toHaveLength(1);
+      expect(searchRes.items[0]?.novaGroup).toBe(4);
+      expect(searchRes.items[0]?.allergens).toEqual(["gluten", "dairy", "lactose"]);
+      expect(searchRes.items[0]?.traces).toEqual(["tree-nuts"]);
+      expect(searchRes.items[0]?.dietaryTags).toEqual(
+        expect.arrayContaining(["fodmap-onion-garlic", "fodmap-wheat", "fodmap-lactose"]),
+      );
+      expect(searchRes.items[0]?.ingredientMetadataSource).toBe("off-tags");
+
+      const tagsOnlyRes = lookupSqliteBarcode("5904444444442", healthDbPath);
+      expect(tagsOnlyRes.available).toBe(true);
+      expect(tagsOnlyRes.item?.novaGroup).toBe(3);
+      expect(tagsOnlyRes.item?.allergens).toEqual(["soy"]);
+      expect(tagsOnlyRes.item?.traces).toEqual(["sesame"]);
+      expect(tagsOnlyRes.item?.ingredientMetadataSource).toBe("off-tags");
+
+      const unpopulatedRes = lookupSqliteBarcode("5904444444443", healthDbPath);
+      expect(unpopulatedRes.available).toBe(true);
+      expect(unpopulatedRes.item?.name).toBe("Chleb pszenny bez metadanych");
+      expect(unpopulatedRes.item?.novaGroup).toBeUndefined();
+      expect(unpopulatedRes.item?.allergens).toBeUndefined();
+      expect(unpopulatedRes.item?.traces).toBeUndefined();
+      expect(unpopulatedRes.item?.dietaryTags).toBeUndefined();
+      expect(unpopulatedRes.item?.ingredientMetadataSource).toBeUndefined();
+    } finally {
+      closeSqliteCaches();
+      rmSync(healthDir, { recursive: true, force: true });
     }
   });
 });

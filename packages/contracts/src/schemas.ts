@@ -34,6 +34,57 @@ export const GlycemicIndexSchema = z.number().int().min(0).max(100);
 
 export const DEFAULT_SHOW_GLYCEMIC_INDEX = true;
 
+export const HealthProfileIdSchema = z.enum(["hashimoto", "insulin-resistance", "ibs", "hypertension", "celiac"]);
+export type HealthProfileId = z.infer<typeof HealthProfileIdSchema>;
+
+export const AllergenIdSchema = z.enum([
+  "gluten",
+  "dairy",
+  "lactose",
+  "eggs",
+  "soy",
+  "peanuts",
+  "tree-nuts",
+  "fish",
+  "shellfish",
+  "sesame",
+]);
+export type AllergenId = z.infer<typeof AllergenIdSchema>;
+
+export const NovaGroupSchema = z.union([z.literal(1), z.literal(2), z.literal(3), z.literal(4)]);
+export type NovaGroup = z.infer<typeof NovaGroupSchema>;
+
+export const DietaryTagSchema = z.enum([
+  "fodmap-onion-garlic",
+  "fodmap-wheat",
+  "fodmap-legumes",
+  "fodmap-fructose",
+  "fodmap-polyols",
+  "fodmap-lactose",
+  "thyroid-omega3",
+  "thyroid-selenium",
+  "thyroid-zinc",
+  "heart-whole-food",
+  "refined-grain",
+  "processed-meat",
+  "fried",
+]);
+export type DietaryTag = z.infer<typeof DietaryTagSchema>;
+
+export const IngredientMetadataSourceSchema = z.enum(["curated", "off-tags", "off-ingredients", "name-inferred"]);
+export type IngredientMetadataSource = z.infer<typeof IngredientMetadataSourceSchema>;
+
+export const HealthPreferencesSchema = z.object({
+  enabledProfiles: z.array(HealthProfileIdSchema).default([]),
+  enabledAllergens: z.array(AllergenIdSchema).default([]),
+});
+export type HealthPreferences = z.infer<typeof HealthPreferencesSchema>;
+
+export const DEFAULT_HEALTH_PREFERENCES: HealthPreferences = {
+  enabledProfiles: [],
+  enabledAllergens: [],
+};
+
 export const StandardDrinkGramsSchema = z.union([z.literal(8), z.literal(10), z.literal(14)]);
 export type StandardDrinkGrams = z.infer<typeof StandardDrinkGramsSchema>;
 
@@ -74,6 +125,11 @@ export const FoodItemSchema = z.object({
   aliases: z.array(z.string()).optional(),
   per100g: MacrosSchema,
   glycemicIndex: GlycemicIndexSchema.optional(),
+  novaGroup: NovaGroupSchema.optional(),
+  allergens: z.array(AllergenIdSchema).optional(),
+  traces: z.array(AllergenIdSchema).optional(),
+  dietaryTags: z.array(DietaryTagSchema).optional(),
+  ingredientMetadataSource: IngredientMetadataSourceSchema.optional(),
   servings: z.array(ServingOptionSchema).min(1),
   defaultServingId: z.string().min(1),
   defaultAmount: z.number().positive(),
@@ -107,6 +163,11 @@ export const FoodEntrySchema = z.object({
   salt: z.number().min(0).optional(),
   alcohol: z.number().min(0).optional(),
   glycemicIndex: GlycemicIndexSchema.optional(),
+  novaGroup: NovaGroupSchema.optional(),
+  allergens: z.array(AllergenIdSchema).optional(),
+  traces: z.array(AllergenIdSchema).optional(),
+  dietaryTags: z.array(DietaryTagSchema).optional(),
+  ingredientMetadataSource: IngredientMetadataSourceSchema.optional(),
   loggedAt: z.string().min(1),
 });
 export type FoodEntry = z.infer<typeof FoodEntrySchema>;
@@ -142,6 +203,11 @@ export const SavedMealItemSchema = z.object({
   salt: z.number().min(0).optional(),
   alcohol: z.number().min(0).optional(),
   glycemicIndex: GlycemicIndexSchema.optional(),
+  novaGroup: NovaGroupSchema.optional(),
+  allergens: z.array(AllergenIdSchema).optional(),
+  traces: z.array(AllergenIdSchema).optional(),
+  dietaryTags: z.array(DietaryTagSchema).optional(),
+  ingredientMetadataSource: IngredientMetadataSourceSchema.optional(),
 });
 export type SavedMealItem = z.infer<typeof SavedMealItemSchema>;
 

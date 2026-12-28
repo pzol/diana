@@ -1,7 +1,7 @@
 ---
 id: 0128-mobile-meal-health-profiles-and-allergens
 title: Meal health profile ratings, allergen alerts, and instant rule-based recommendations
-status: spec
+status: built
 created: 2026-12-28
 updated: 2026-12-28
 owner: pzol
@@ -36,7 +36,7 @@ All toggles default to **OFF** so the existing experience is unchanged until opt
   5. **Celiac (Gluten-free)** — strict gluten safety check (hard alert rather than a soft score; automatically aligns with the Gluten allergen toggle).
 - **Allergies & Sensitivities** (multi-select toggles):
   - **Gluten / Wheat**, **Dairy / Milk**, **Lactose**, **Eggs**, **Soy**, **Peanuts**, **Tree Nuts**, **Fish**, **Shellfish**, **Sesame**.
-- **Non-medical disclaimer:** Shown concisely in Settings when enabling any profile or allergy (*"Dietary guidance based on general nutrition patterns and product metadata—not medical advice. Always verify packaging for severe allergies or celiac disease."*).
+- **Non-medical disclaimer:** Shown prominently in `Settings → Health & Allergies` AND as a compact footer note inside the `MealInsightsSheet` Health & Allergies section: *"This is general dietary guidance, NOT medical advice. Always consult a doctor or qualified healthcare professional for medical conditions, and always verify product packaging for severe allergies or celiac disease."*
 
 ```text
 ← Health & Allergies
@@ -123,15 +123,44 @@ All ratings and recommendations are pure, synchronous functions in `packages/con
 
 - **Negligible runtime and storage cost.** Rule evaluation is pure TypeScript in `@diana/contracts` with zero LLM or API latency per meal. Adding compact optional fields (`novaGroup`, `allergens`, `traces`, `dietaryTags`, `ingredientMetadataSource`) adds ~40–120 bytes per food item/entry when present and is backward-compatible with existing synced records (older entries simply evaluate via nutrient + name-inferred rules).
 - **Maintenance:** Curated Polish staples and PL/EN keyword dictionaries need clean test coverage so allergen/FODMAP matching stays accurate without false confidence on unverified custom entries.
+- **Pre-built SQLite snapshots (planned follow-up):** Extending `apps/api/scripts/import-off-sqlite.py`, `apps/mobile/src/lib/localSqliteFoods.ts`, and `apps/mobile/src/lib/curatedFoodsDb.ts` to populate `nova_group`, `allergens_tags`, `traces_tags`, and `ingredients_text` in pre-built SQLite snapshots is a planned follow-up. Until those snapshots are rebuilt, `apps/api/src/lib/sqliteFoods.ts` gracefully reads the optional columns when present and otherwise leaves metadata unset so the engine honestly marks unannotated packaged foods as `Unverified`.
 
 ## Requirements
 
-_To be written in Stage 2 (`build`)._
+- **Opt-in Health Profiles & Allergies preferences (`@diana/contracts`, `@diana/mobile`)**:
+  - `HealthPreferences` supports toggling any combination of 5 health profiles (`hashimoto`, `insulin-resistance`, `ibs`, `hypertension`, `celiac`) and 10 allergies/sensitivities (`gluten`, `dairy`, `lactose`, `eggs`, `soy`, `peanuts`, `tree-nuts`, `fish`, `shellfish`, `sesame`). All default to disabled (`[]`).
+  - Preferences persist locally, sync via the existing `preferences` sync record, and are configurable in a dedicated `Settings → Health & Allergies` subscreen with a prominent non-medical disclaimer (*not medical advice; always consult a doctor or qualified healthcare professional; always verify product labels*).
+- **Compact food health metadata & OFF enrichment (`@diana/contracts`, `@diana/api`)**:
+  - `FoodItem`, `FoodEntry`, and `SavedMealItem` accept optional backward-compatible fields: `novaGroup` (`1`–`4`), `allergens`, `traces`, `dietaryTags`, and `ingredientMetadataSource` (`"curated" | "off-tags" | "off-ingredients" | "name-inferred"`).
+  - Open Food Facts PL & US search/barcode requests include `nova_group,allergens_tags,traces_tags,ingredients_text_pl,ingredients_text` and normalize them at fetch time into compact arrays without storing raw ingredient text on entries.
+  - Curated Polish staples (`polishFoods.ts`) are tagged with deterministic `novaGroup`, `allergens`, and `dietaryTags`.
+  - Entries logged from foods carry their compact health metadata into `FoodEntry` / `SavedMealItem`.
+- **Deterministic meal evaluation & instant recommendations (`@diana/contracts`)**:
+  - `evaluateMealHealth` is pure, synchronous, offline-first, and evaluates active health profiles and allergies/sensitivities for a logged meal (using macros, GI/GL, compact metadata, and PL/EN name fallback).
+  - Each active allergy (and `celiac` for gluten) reports `contains`, `traces`, `unverified` (when no ingredient/curated metadata exists on any item), or `clear`, naming the triggering items.
+  - Each active health profile produces a rating (`supportive` | `moderate` | `limit`, or `safe` | `check-label` | `avoid` for celiac), up to 3 concrete meal-specific drivers, and 1–2 instant rule-based swap/pairing recommendations.
+  - A compact roll-up badge summary (`MealHealthBadgeSummary`) selects the highest-priority single pill for meal rows (`! <Allergen>` / `! N alerts` → `? <Allergen>` → `N Limit` / `N Watch` → `✓ Fit`).
+- **Logged meal UI & `MealInsightsSheet` integration (`@diana/mobile`)**:
+  - When no health profiles or allergies are enabled, logged meal rows and `MealInsightsSheet` remain completely unchanged.
+  - When at least one profile or allergy is enabled, Timeline and Plan logged meal rows display `MealHealthPill` alongside Nutri-Score and GI/GL; tapping it opens `MealInsightsSheet`.
+  - `MealInsightsSheet` renders the new **Health & Allergies** section (allergen/celiac alert banner + per-profile suitability cards with drivers and instant tips + metadata source note + non-medical disclaimer reminding the user to always consult a doctor + navigation to `/settings/health-profiles`).
+- **Quality gates**: `@diana/contracts`, `@diana/api`, and `@diana/mobile` typecheck, lint, format, and unit tests pass cleanly with zero hard-coded hex colors in new mobile components.
 
 ## Implementation plan
 
-_To be written in Stage 2 (`build`)._
+- [x] **Slice 1 — Contracts schemas, OFF/staple metadata classifier, and deterministic meal health engine (`@diana/contracts`)**
+  - **Files**: `packages/contracts/src/schemas.ts`, `packages/contracts/src/healthProfiles.ts`, `packages/contracts/src/healthProfiles.test.ts`, `packages/contracts/src/offSearch.ts`, `packages/contracts/src/offSearch.test.ts`, `packages/contracts/src/polishFoods.ts`, `packages/contracts/src/index.ts`.
+  - **Interfaces**: `HealthProfileId`, `AllergenId`, `DietaryTag`, `NovaGroup`, `IngredientMetadataSource`, `HealthPreferences`, `DEFAULT_HEALTH_PREFERENCES`, `FoodHealthMetadata`, `AllergenMatchStatus`, `MealAllergenAlert`, `MealHealthProfileRating`, `MealHealthBadgeSummary`, `MealHealthSummary`, `classifyOffHealthMetadata`, `inferFoodHealthMetadata`, `evaluateMealHealth`.
+- [x] **Slice 2 — API Open Food Facts metadata propagation (`@diana/api`)**
+  - **Files**: `apps/api/src/lib/openFoodFacts.ts`, `apps/api/src/lib/openFoodFacts.test.ts`, `apps/api/src/lib/sqliteFoods.ts`, `apps/api/src/lib/sqliteFoods.test.ts`.
+  - **Interfaces**: `OFF_SEARCH_FIELDS` / `OFF_BARCODE_FIELDS` propagation in live OFF search & barcode lookups, plus safe optional `novaGroup` / `allergens` / `traces` / `dietaryTags` / `ingredientMetadataSource` hydration on mapped `FoodItem`s.
+- [x] **Slice 3 — Mobile preferences sync, `Settings → Health & Allergies`, `MealHealthPill`, and `MealInsightsSheet` section (`@diana/mobile`)**
+  - **Files**: `apps/mobile/src/store/foodLogEngine.ts`, `apps/mobile/src/store/foodLogStore.ts`, `apps/mobile/src/store/foodLogRuntime.ts`, `apps/mobile/src/store/foodLogSqliteCore.ts`, `apps/mobile/src/features/settings/HealthProfilesSettingsCard.tsx`, `apps/mobile/src/features/settings/MoreHubScreen.tsx`, `apps/mobile/src/app/settings/health-profiles.tsx`, `apps/mobile/src/features/shared/MealHealthPill.tsx`, `apps/mobile/src/features/shared/MealInsightsSheet.tsx`, `apps/mobile/src/features/timeline/TimelineScreen.tsx`, `apps/mobile/src/features/plan/PlanScreen.tsx`.
+  - **Interfaces**: `healthPreferences` state & sync persistence, `toggleHealthProfile`, `toggleAllergen`, `HealthProfilesSettingsCard`, `MealHealthPill`, `MealInsightsData.healthSummary`.
 
 ## Shipped
 
-_To be filled in Stage 4 (`built`)._
+- Added opt-in **Health Profiles** (`hashimoto`, `insulin-resistance`, `ibs`, `hypertension`, `celiac`) and **Allergies & Sensitivities** (`gluten`, `dairy`, `lactose`, `eggs`, `soy`, `peanuts`, `tree-nuts`, `fish`, `shellfish`, `sesame`) schemas, compact optional food health metadata (`novaGroup`, `allergens`, `traces`, `dietaryTags`, `ingredientMetadataSource`), and the deterministic offline meal evaluation engine (`classifyOffHealthMetadata`, `inferFoodHealthMetadata`, `evaluateMealHealth`, `pickFoodHealthMetadata`, `HEALTH_GUIDANCE_DISCLAIMER`) in `packages/contracts/src/healthProfiles.ts` with unit and `fast-check` monotonicity property tests.
+- Extended Open Food Facts search & barcode field extraction (`packages/contracts/src/offSearch.ts`), curated Polish staple tagging (`packages/contracts/src/polishFoods.ts`), and API SQLite optional column hydration (`apps/api/src/lib/sqliteFoods.ts`) while keeping variable composites, NOVA 4 staples, and unannotated foods honestly marked as `name-inferred` / `unverified`.
+- Persisted and synced `healthPreferences` and atomic entry health metadata across `foodLogEngine`, `foodLogStore`, `foodLogSqliteCore`, `syncDiff`, `syncPull`, `planHelpers`, `AddFoodSheet`, and `historicFoods`.
+- Added **More & Settings → Health & Allergies** (`HealthProfilesSettingsCard`, `/settings/health-profiles`), the compact `MealHealthPill` on Timeline and Plan logged meal rows, and the new **Health & Allergies** section in `MealInsightsSheet` featuring allergen/celiac alert banners, per-profile suitability cards with drivers and instant rule-based swap/pairing tips, and a prominent non-medical disclaimer (*NOT medical advice; always consult a doctor or qualified healthcare professional*).

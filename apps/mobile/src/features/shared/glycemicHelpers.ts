@@ -29,20 +29,30 @@ export interface FoodPortionGlycemic {
   isEstimated: boolean;
 }
 
+export function findCandidateFoods(
+  foodId: string,
+  recents: readonly RecentFood[],
+  customFoods: readonly FoodItem[],
+): FoodItem[] {
+  const candidates: FoodItem[] = [];
+  const custom = customFoods.find((f) => f.id === foodId);
+  if (custom) candidates.push(custom);
+  const recent = recents.find((r) => r.food.id === foodId)?.food;
+  if (recent) candidates.push(recent);
+  const staple = POLISH_FOOD_STAPLES.find((f) => f.id === foodId);
+  if (staple) candidates.push(staple);
+  return candidates;
+}
+
 function findCandidateMetadata(
   foodId: string,
   recents: readonly RecentFood[],
   customFoods: readonly FoodItem[],
 ): { gi?: number; category?: string } {
-  const candidates = [
-    customFoods.find((f) => f.id === foodId),
-    recents.find((r) => r.food.id === foodId)?.food,
-    POLISH_FOOD_STAPLES.find((f) => f.id === foodId),
-  ];
+  const candidates = findCandidateFoods(foodId, recents, customFoods);
 
   let category: string | undefined;
   for (const candidate of candidates) {
-    if (!candidate) continue;
     if (!category && candidate.category) category = candidate.category;
     const gi = normalizeGlycemicIndex(candidate.glycemicIndex);
     if (gi !== undefined) {

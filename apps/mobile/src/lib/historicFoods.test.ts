@@ -389,4 +389,82 @@ describe("historicFoods", () => {
     // Does not mutate the original recent food object
     assert.equal(legacyRecent.food.per100g.alcohol, undefined);
   });
+
+  test("preserves health metadata on reconstructed historic foods and enriches unannotated known foods atomically", () => {
+    const unannotatedCustom: FoodItem = {
+      id: "custom-sauce",
+      name: "Sos czosnkowy",
+      source: "custom",
+      per100g: { kcal: 120, protein: 2, fat: 8, carbs: 10 },
+      servings: [{ id: "g", label: "g", grams: 1 }],
+      defaultServingId: "g",
+      defaultAmount: 50,
+    };
+
+    const annotatedCustom: FoodItem = {
+      id: "custom-clean",
+      name: "Ryż czysty",
+      source: "custom",
+      per100g: { kcal: 130, protein: 3, fat: 0.3, carbs: 28 },
+      novaGroup: 1,
+      ingredientMetadataSource: "curated",
+      servings: [{ id: "g", label: "g", grams: 1 }],
+      defaultServingId: "g",
+      defaultAmount: 100,
+    };
+
+    const entries: FoodEntry[] = [
+      makeEntry({
+        id: "e-unknown",
+        foodId: "off-bar-999",
+        name: "Baton proteinowy",
+        source: "openfoodfacts-pl",
+        novaGroup: 4,
+        allergens: ["dairy", "soy"],
+        traces: ["peanuts"],
+        dietaryTags: ["fodmap-lactose"],
+        ingredientMetadataSource: "off-ingredients",
+        loggedAt: "2026-11-10T12:00:00.000Z",
+      }),
+      makeEntry({
+        id: "e-custom-sauce",
+        foodId: "custom-sauce",
+        name: "Sos czosnkowy",
+        novaGroup: 3,
+        allergens: ["eggs"],
+        dietaryTags: ["fodmap-onion-garlic"],
+        ingredientMetadataSource: "off-tags",
+        loggedAt: "2026-11-10T13:00:00.000Z",
+      }),
+      makeEntry({
+        id: "e-custom-clean",
+        foodId: "custom-clean",
+        name: "Ryż czysty",
+        novaGroup: 4,
+        allergens: ["gluten"],
+        ingredientMetadataSource: "off-tags",
+        loggedAt: "2026-11-10T14:00:00.000Z",
+      }),
+    ];
+
+    const catalog = buildLoggedFoodCatalog([], entries, [unannotatedCustom, annotatedCustom]);
+    const unknownFood = catalog.find((r) => r.food.id === "off-bar-999")?.food;
+    assert.equal(unknownFood?.novaGroup, 4);
+    assert.deepEqual(unknownFood?.allergens, ["dairy", "soy"]);
+    assert.deepEqual(unknownFood?.traces, ["peanuts"]);
+    assert.deepEqual(unknownFood?.dietaryTags, ["fodmap-lactose"]);
+    assert.equal(unknownFood?.ingredientMetadataSource, "off-ingredients");
+
+    const enrichedCustom = catalog.find((r) => r.food.id === "custom-sauce")?.food;
+    assert.equal(enrichedCustom?.novaGroup, 3);
+    assert.deepEqual(enrichedCustom?.allergens, ["eggs"]);
+    assert.deepEqual(enrichedCustom?.dietaryTags, ["fodmap-onion-garlic"]);
+    assert.equal(enrichedCustom?.ingredientMetadataSource, "off-tags");
+
+    // Known food that already has ingredientMetadataSource must NOT be overwritten or mixed
+    const preservedClean = catalog.find((r) => r.food.id === "custom-clean")?.food;
+    assert.equal(preservedClean?.ingredientMetadataSource, "curated");
+    assert.equal(preservedClean?.novaGroup, 1);
+    assert.equal(preservedClean?.allergens, undefined);
+  });
 });

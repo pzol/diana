@@ -20,6 +20,7 @@ type SyncPreferencesPayload = {
   fatSecretOnlineFoodDbEnabled: boolean;
   nutriScoreSystem: FoodLogState["nutriScoreSystem"];
   showGlycemicIndex: boolean;
+  healthPreferences: FoodLogState["healthPreferences"];
   showAlcohol: boolean;
   standardDrinkGrams: FoodLogState["standardDrinkGrams"];
   alcoholTrackingStartDate: DateKey | null;
@@ -66,6 +67,10 @@ function extractPreferences(state: FoodLogState): SyncPreferencesPayload {
     fatSecretOnlineFoodDbEnabled: state.fatSecretOnlineFoodDbEnabled,
     nutriScoreSystem: state.nutriScoreSystem,
     showGlycemicIndex: state.showGlycemicIndex,
+    healthPreferences: {
+      enabledProfiles: [...state.healthPreferences.enabledProfiles],
+      enabledAllergens: [...state.healthPreferences.enabledAllergens],
+    },
     showAlcohol: state.showAlcohol,
     standardDrinkGrams: state.standardDrinkGrams,
     alcoholTrackingStartDate: state.alcoholTrackingStartDate,

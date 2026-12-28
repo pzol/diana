@@ -26,6 +26,8 @@ import { track } from "@/features/analytics";
 import { EditMealSheet, type EditMealDraft } from "@/features/plan/EditMealSheet";
 import { toGlycemicMealItems } from "@/features/shared/glycemicHelpers";
 import { GlycemicPill } from "@/features/shared/GlycemicPill";
+import { evaluateMealHealthForItems, hasActiveHealthPreferences } from "@/features/shared/healthHelpers";
+import { MealHealthPill } from "@/features/shared/MealHealthPill";
 import {
   MealInsightsSheet,
   type DailyGlycemicMealRow,
@@ -732,9 +734,21 @@ export function TimelineScreen() {
               items.length > 0 && state.nutriScoreSystem !== "off"
                 ? computeMealNutriScore(aggregateMealNutriScoreInput(items), state.nutriScoreSystem)
                 : null;
-            const hourGlycemic =
-              items.length > 0 && state.showGlycemicIndex
+            const hasHealthProfilesActive = hasActiveHealthPreferences(state.healthPreferences);
+            const computedHourGlycemic =
+              items.length > 0 && (state.showGlycemicIndex || hasHealthProfilesActive)
                 ? computeMealGlycemicSummary(toGlycemicMealItems(items, state.recents, state.customFoods))
+                : null;
+            const hourGlycemic = state.showGlycemicIndex ? computedHourGlycemic : null;
+            const hourHealthSummary =
+              items.length > 0 && hasHealthProfilesActive
+                ? evaluateMealHealthForItems({
+                    items,
+                    preferences: state.healthPreferences,
+                    mealGlycemic: computedHourGlycemic,
+                    recents: state.recents,
+                    customFoods: state.customFoods,
+                  })
                 : null;
             const hourMealLabel = items.find((e) => e.mealLabel)?.mealLabel;
             const hourScoreTitle = hourMealLabel
@@ -757,6 +771,7 @@ export function TimelineScreen() {
                   : {}),
                 nutriScore: hourNutriScore,
                 glycemic: hourGlycemic,
+                healthSummary: hourHealthSummary,
               });
             const plannedInHour = items.filter((e) => e.status === "planned");
             const isCurrentHour = selectedDate === todayKey && hour === currentHour;
@@ -825,6 +840,12 @@ export function TimelineScreen() {
                               band={hourGlycemic.glBand}
                               isEstimated={hourGlycemic.isEstimated}
                               size="sm"
+                              onPress={selectionMode ? undefined : openHourInsights}
+                            />
+                          ) : null}
+                          {hourHealthSummary ? (
+                            <MealHealthPill
+                              badge={hourHealthSummary.badge}
                               onPress={selectionMode ? undefined : openHourInsights}
                             />
                           ) : null}

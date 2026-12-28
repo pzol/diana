@@ -405,4 +405,36 @@ describe("Open Food Facts multi-word + manufacturer/store search helpers", () =>
     assert.equal(fallbackName.defaultServingId, "g");
     assert.equal(fallbackName.defaultAmount, 100);
   });
+
+  it("includes health metadata fields in OFF_BARCODE_FIELDS and extracts nova_group, allergens, traces, and ingredients", () => {
+    assert.ok(OFF_BARCODE_FIELDS.includes("nova_group"));
+    assert.ok(OFF_BARCODE_FIELDS.includes("allergens_tags"));
+    assert.ok(OFF_BARCODE_FIELDS.includes("traces_tags"));
+    assert.ok(OFF_BARCODE_FIELDS.includes("ingredients_text_pl"));
+    assert.ok(OFF_BARCODE_FIELDS.includes("ingredients_text"));
+
+    const mapped = mapOffProductToFoodItem({
+      code: "5901234567999",
+      product_name_pl: "Sos pomidorowy z czosnkiem i śmietanką",
+      nova_group: 4,
+      allergens_tags: ["en:milk"],
+      traces_tags: ["en:gluten", "en:sesame-seeds"],
+      ingredients_text_pl: "pomidory, woda, śmietanka (mleko), cebula, czosnek, cukier, sól",
+      nutriments: {
+        "energy-kcal_100g": 82,
+        proteins_100g: 1.5,
+        fat_100g: 3.2,
+        carbohydrates_100g: 11,
+        sugars_100g: 9.2,
+        salt_100g: 2.0,
+      },
+    });
+    assert.ok(mapped);
+    assert.equal(mapped.novaGroup, 4);
+    assert.deepEqual(mapped.allergens, ["dairy", "lactose"]);
+    assert.deepEqual(mapped.traces, ["gluten", "sesame"]);
+    assert.ok(mapped.dietaryTags?.includes("fodmap-onion-garlic"));
+    assert.ok(mapped.dietaryTags?.includes("fodmap-lactose"));
+    assert.equal(mapped.ingredientMetadataSource, "off-tags");
+  });
 });

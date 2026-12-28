@@ -1,4 +1,5 @@
 import {
+  ALLERGEN_IDS,
   BAKERS_DEFAULT_OIL_PER_100G,
   BAKERS_DEFAULT_SALT_PER_100G,
   BAKERS_DEFAULT_SUGAR_PER_100G,
@@ -8,11 +9,13 @@ import {
   computeGoalPlan,
   computeRecipeNutrition,
   computeTotalGrams,
-  DateKeySchema,
   DEFAULT_DAILY_TARGETS,
+  DEFAULT_HEALTH_PREFERENCES,
   DEFAULT_NUTRI_SCORE_SYSTEM,
   DEFAULT_SHOW_GLYCEMIC_INDEX,
   DEFAULT_STANDARD_DRINK_GRAMS,
+  HEALTH_PROFILE_IDS,
+  HealthPreferencesSchema,
   inferUsualMealHours,
   isValidCalendarDateKey,
   normalizeGlycemicIndex,
@@ -20,6 +23,7 @@ import {
   NutriScoreSystemSchema,
   parseDateKey,
   pickExtendedNutrients,
+  pickFoodHealthMetadata,
   recipeToFoodItem,
   resolveGoalPlanMacroMode,
   resolveServing,
@@ -30,17 +34,23 @@ import {
   StandardDrinkGramsSchema,
   sumMacros,
   toDateKey,
+  type AllergenId,
   type BodyFatEntry,
   type DailyTargets,
   type DateKey,
   type DayLogFlag,
+  type DietaryTag,
   type EntryStatus,
   type FoodEntry,
   type FoodItem,
   type GoalPlan,
+  type HealthPreferences,
+  type HealthProfileId,
   type Hour,
+  type IngredientMetadataSource,
   type LeanBodyMassEntry,
   type Macros,
+  type NovaGroup,
   type NutriScoreSystem,
   type ParsedMacroFactorRow,
   type RecentFood,
@@ -77,6 +87,7 @@ export type FoodLogState = {
   fatSecretOnlineFoodDbEnabled: boolean;
   nutriScoreSystem: NutriScoreSystem;
   showGlycemicIndex: boolean;
+  healthPreferences: HealthPreferences;
   showAlcohol: boolean;
   standardDrinkGrams: StandardDrinkGrams;
   alcoholTrackingStartDate: DateKey | null;
@@ -117,6 +128,10 @@ export function createInitialFoodLogState(): FoodLogState {
     fatSecretOnlineFoodDbEnabled: false,
     nutriScoreSystem: DEFAULT_NUTRI_SCORE_SYSTEM,
     showGlycemicIndex: DEFAULT_SHOW_GLYCEMIC_INDEX,
+    healthPreferences: {
+      enabledProfiles: [...DEFAULT_HEALTH_PREFERENCES.enabledProfiles],
+      enabledAllergens: [...DEFAULT_HEALTH_PREFERENCES.enabledAllergens],
+    },
     showAlcohol: true,
     standardDrinkGrams: DEFAULT_STANDARD_DRINK_GRAMS,
     alcoholTrackingStartDate: null,
@@ -248,6 +263,7 @@ export function logFoodItem(
     carbs: macros.carbs,
     ...pickExtendedNutrients(macros),
     ...(glycemicIndex !== undefined ? { glycemicIndex } : {}),
+    ...pickFoodHealthMetadata(input.food),
     loggedAt: nowIso,
   };
 
@@ -509,6 +525,16 @@ export function updateEntry(state: FoodLogState, entryId: string, patch: EntryUp
                 carbs: patch.carbs !== undefined ? roundMacro(patch.carbs) : macros.carbs,
                 ...pickExtendedNutrients(macros),
                 ...(inheritedGi !== undefined ? { glycemicIndex: inheritedGi } : {}),
+                ...(entry.ingredientMetadataSource === undefined
+                  ? {
+                      novaGroup: undefined,
+                      allergens: undefined,
+                      traces: undefined,
+                      dietaryTags: undefined,
+                      ingredientMetadataSource: undefined,
+                      ...pickFoodHealthMetadata(patch.food),
+                    }
+                  : {}),
               },
               patch.fiber,
             ),
@@ -1471,6 +1497,7 @@ export function stagedItemsToSavedMealItems(items: readonly StagedMealItem[]): S
       carbs: macros.carbs,
       ...pickExtendedNutrients(macros),
       ...(glycemicIndex !== undefined ? { glycemicIndex } : {}),
+      ...pickFoodHealthMetadata(item.food),
     };
   });
 }
@@ -1542,6 +1569,53 @@ export function setShowGlycemicIndex(state: FoodLogState, enabled: boolean): Foo
     ...state,
     showGlycemicIndex: enabled,
   };
+}
+
+function normalizeHealthPreferences(prefs: HealthPreferences): HealthPreferences {
+  const profileSet = new Set(prefs.enabledProfiles);
+  const allergenSet = new Set(prefs.enabledAllergens);
+  return {
+    enabledProfiles: HEALTH_PROFILE_IDS.filter((id) => profileSet.has(id)),
+    enabledAllergens: ALLERGEN_IDS.filter((id) => allergenSet.has(id)),
+  };
+}
+
+function healthPreferencesEqual(a: HealthPreferences, b: HealthPreferences): boolean {
+  return (
+    a.enabledProfiles.length === b.enabledProfiles.length &&
+    a.enabledAllergens.length === b.enabledAllergens.length &&
+    a.enabledProfiles.every((id, idx) => b.enabledProfiles[idx] === id) &&
+    a.enabledAllergens.every((id, idx) => b.enabledAllergens[idx] === id)
+  );
+}
+
+export function setHealthPreferences(state: FoodLogState, prefs: HealthPreferences): FoodLogState {
+  const parsed = HealthPreferencesSchema.safeParse(prefs);
+  if (!parsed.success) return state;
+  const normalized = normalizeHealthPreferences(parsed.data);
+  if (healthPreferencesEqual(state.healthPreferences, normalized)) return state;
+  return {
+    ...state,
+    healthPreferences: normalized,
+  };
+}
+
+export function toggleHealthProfile(state: FoodLogState, profile: HealthProfileId): FoodLogState {
+  const current = state.healthPreferences.enabledProfiles;
+  const nextProfiles = current.includes(profile) ? current.filter((p) => p !== profile) : [...current, profile];
+  return setHealthPreferences(state, {
+    enabledProfiles: nextProfiles,
+    enabledAllergens: state.healthPreferences.enabledAllergens,
+  });
+}
+
+export function toggleAllergen(state: FoodLogState, allergen: AllergenId): FoodLogState {
+  const current = state.healthPreferences.enabledAllergens;
+  const nextAllergens = current.includes(allergen) ? current.filter((a) => a !== allergen) : [...current, allergen];
+  return setHealthPreferences(state, {
+    enabledProfiles: state.healthPreferences.enabledProfiles,
+    enabledAllergens: nextAllergens,
+  });
 }
 
 export function setShowAlcohol(state: FoodLogState, enabled: boolean): FoodLogState {
@@ -1735,6 +1809,11 @@ export type FrequentMealItemSnapshot = {
   salt?: number;
   glycemicIndex?: number;
   alcohol?: number;
+  novaGroup?: NovaGroup;
+  allergens?: AllergenId[];
+  traces?: AllergenId[];
+  dietaryTags?: DietaryTag[];
+  ingredientMetadataSource?: IngredientMetadataSource;
 };
 
 export type FrequentMealBundle = {
@@ -1779,6 +1858,7 @@ function toMealItemSnapshot(item: FrequentMealItemSnapshot): FrequentMealItemSna
     carbs: item.carbs,
     ...pickExtendedNutrients(item),
     ...(item.glycemicIndex !== undefined ? { glycemicIndex: item.glycemicIndex } : {}),
+    ...pickFoodHealthMetadata(item),
   };
 }
 
@@ -1992,6 +2072,7 @@ export function planMealBundle(
     carbs: item.carbs,
     ...pickExtendedNutrients(item),
     ...(item.glycemicIndex !== undefined ? { glycemicIndex: item.glycemicIndex } : {}),
+    ...pickFoodHealthMetadata(item),
     loggedAt: new Date(baseMs + idx).toISOString(),
   }));
 

@@ -435,5 +435,51 @@ describe("planHelpers", () => {
       assert.equal(cycledMinimal.fiber, undefined);
       assert.equal(cycledMinimal.salt, undefined);
     });
+
+    it("preserves food health metadata in bundleItemsToSavedMealItems and foodToSavedMealItem", () => {
+      const annotatedFood: FoodItem = {
+        ...richFood,
+        novaGroup: 4,
+        allergens: ["gluten", "dairy"],
+        traces: ["sesame"],
+        dietaryTags: ["fodmap-wheat"],
+        ingredientMetadataSource: "off-ingredients",
+      };
+
+      const fromFood = foodToSavedMealItem(annotatedFood);
+      assert.equal(fromFood.novaGroup, 4);
+      assert.deepEqual(fromFood.allergens, ["gluten", "dairy"]);
+      assert.deepEqual(fromFood.traces, ["sesame"]);
+      assert.deepEqual(fromFood.dietaryTags, ["fodmap-wheat"]);
+      assert.equal(fromFood.ingredientMetadataSource, "off-ingredients");
+
+      const fromBundle = bundleItemsToSavedMealItems([
+        {
+          foodId: annotatedFood.id,
+          name: annotatedFood.name,
+          source: annotatedFood.source,
+          servingId: "g",
+          servingLabel: "g",
+          servingGrams: 1,
+          amount: 80,
+          totalGrams: 80,
+          kcal: 192,
+          protein: 6.4,
+          fat: 1.6,
+          carbs: 36,
+          novaGroup: 4,
+          allergens: ["gluten", "dairy"],
+          traces: ["sesame"],
+          dietaryTags: ["fodmap-wheat"],
+          ingredientMetadataSource: "off-ingredients",
+        },
+      ]);
+      const saved = fromBundle[0]!;
+      assert.equal(saved.novaGroup, 4);
+      assert.deepEqual(saved.allergens, ["gluten", "dairy"]);
+      assert.deepEqual(saved.traces, ["sesame"]);
+      assert.deepEqual(saved.dietaryTags, ["fodmap-wheat"]);
+      assert.equal(saved.ingredientMetadataSource, "off-ingredients");
+    });
   });
 });

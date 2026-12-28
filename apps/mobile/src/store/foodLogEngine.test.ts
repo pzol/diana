@@ -6,6 +6,7 @@ import {
   BAKERS_RECIPE_TEMPLATES,
   computeGoalPlan,
   computeRecipeNutrition,
+  DEFAULT_HEALTH_PREFERENCES,
   DEFAULT_NUTRI_SCORE_SYSTEM,
   DEFAULT_SHOW_GLYCEMIC_INDEX,
   DEFAULT_STANDARD_DRINK_GRAMS,
@@ -19,7 +20,10 @@ import {
   type FoodItem,
   type Hour,
   type StandardRecipe,
+  type SyncServerRecord,
 } from "@diana/contracts";
+import { diffFoodLogState } from "../lib/sync/syncDiff";
+import { applyServerSyncRecords } from "../lib/sync/syncPull";
 import {
   applyGoalPlan,
   applyPreparedMacroFactorImport,
@@ -72,6 +76,7 @@ import {
   saveRecipe,
   saveRecipes,
   setDayFlag,
+  setHealthPreferences,
   setLeaderboardSettings,
   setNutriScoreSystem,
   setShowGlycemicIndex,
@@ -80,6 +85,8 @@ import {
   setAlcoholTrackingStartDate,
   stagedItemsToSavedMealItems,
   syncWeightToGoalPlan,
+  toggleAllergen,
+  toggleHealthProfile,
   unhideFrequentMeal,
   updateEntry,
   updateTargets,
@@ -2347,5 +2354,186 @@ describe("foodLogEngine", () => {
     assert.equal(clearedFlag.leaderboardOptIn, false);
     assert.equal(clearedFlag.leaderboardAlias, undefined);
     assert.equal(clearedFlag.leaderboardOwnerId, undefined);
+  });
+
+  test("healthPreferences default to off, toggle cleanly, and round-trip through preferences sync", () => {
+    const initial = createInitialFoodLogState();
+    assert.deepEqual(initial.healthPreferences, DEFAULT_HEALTH_PREFERENCES);
+
+    const s1 = toggleHealthProfile(initial, "ibs");
+    const s2 = toggleHealthProfile(s1, "hashimoto");
+    const s3 = toggleAllergen(s2, "lactose");
+    const s4 = toggleAllergen(s3, "dairy");
+
+    // Canonical ordering preserved regardless of toggle order
+    assert.deepEqual(s4.healthPreferences, {
+      enabledProfiles: ["hashimoto", "ibs"],
+      enabledAllergens: ["dairy", "lactose"],
+    });
+
+    // No-op setHealthPreferences returns identical reference
+    const same = setHealthPreferences(s4, {
+      enabledProfiles: ["ibs", "hashimoto", "ibs"],
+      enabledAllergens: ["lactose", "dairy"],
+    });
+    assert.equal(same, s4);
+
+    // Toggling off removes item
+    const s5 = toggleHealthProfile(s4, "hashimoto");
+    assert.deepEqual(s5.healthPreferences.enabledProfiles, ["ibs"]);
+    const s6 = toggleAllergen(s5, "lactose");
+    assert.deepEqual(s6.healthPreferences.enabledAllergens, ["dairy"]);
+
+    // Sync diff emits a preferences record containing healthPreferences, and syncPull applies it
+    const diffRecords = diffFoodLogState(initial, s6, "owner-1", "2026-12-28T10:00:00.000Z", () => "mut-1");
+    const prefRecord = diffRecords.find((r) => r.entityType === "preferences");
+    assert.ok(prefRecord?.payload);
+
+    const serverRec: SyncServerRecord = {
+      ownerId: "owner-1",
+      entityType: "preferences",
+      recordId: "singleton",
+      op: "upsert",
+      dateKey: null,
+      payload: prefRecord.payload,
+      clientUpdatedAt: "2026-12-28T10:00:00.000Z",
+      serverSeq: 1,
+      deviceId: "dev-a",
+      updatedAt: "2026-12-28T10:00:00.000Z",
+    };
+    const pulled = applyServerSyncRecords(initial, [serverRec]);
+    assert.equal(pulled.appliedCount, 1);
+    assert.deepEqual(pulled.state.healthPreferences, {
+      enabledProfiles: ["ibs"],
+      enabledAllergens: ["dairy"],
+    });
+  });
+
+  test("logFoodItem, updateEntry, stagedItemsToSavedMealItems, and planMealBundle preserve food health metadata", () => {
+    const food: FoodItem = {
+      id: "off-garlic-pasta-sauce",
+      name: "Sos pomidorowy z czosnkiem",
+      brand: "TestBrand",
+      source: "openfoodfacts-pl",
+      per100g: { kcal: 95, protein: 2.2, fat: 3.1, carbs: 14, fiber: 2, sugars: 9.5, saturatedFat: 0.5, salt: 2.0 },
+      novaGroup: 4,
+      allergens: ["dairy", "lactose"],
+      traces: ["gluten", "soy"],
+      dietaryTags: ["fodmap-onion-garlic", "fodmap-lactose"],
+      ingredientMetadataSource: "off-ingredients",
+      servings: [{ id: "g", label: "g", grams: 1 }],
+      defaultServingId: "g",
+      defaultAmount: 120,
+    };
+
+    const initial = createInitialFoodLogState();
+    const { state: loggedState, entry } = logFoodItem(initial, {
+      food,
+      date: "2026-12-28",
+      hour: 13,
+      servingId: "g",
+      amount: 120,
+    });
+
+    assert.equal(entry.novaGroup, 4);
+    assert.deepEqual(entry.allergens, ["dairy", "lactose"]);
+    assert.deepEqual(entry.traces, ["gluten", "soy"]);
+    assert.deepEqual(entry.dietaryTags, ["fodmap-onion-garlic", "fodmap-lactose"]);
+    assert.equal(entry.ingredientMetadataSource, "off-ingredients");
+
+    const updated = updateEntry(loggedState, entry.id, { food, amount: 150 });
+    const updatedEntry = updated.entries[0]!;
+    assert.equal(updatedEntry.novaGroup, 4);
+    assert.deepEqual(updatedEntry.allergens, ["dairy", "lactose"]);
+    assert.deepEqual(updatedEntry.traces, ["gluten", "soy"]);
+    assert.deepEqual(updatedEntry.dietaryTags, ["fodmap-onion-garlic", "fodmap-lactose"]);
+    assert.equal(updatedEntry.ingredientMetadataSource, "off-ingredients");
+
+    const savedItems = stagedItemsToSavedMealItems([{ kind: "food", key: "k1", food, servingId: "g", amount: 120 }]);
+    const savedItem = savedItems[0]!;
+    assert.equal(savedItem.novaGroup, 4);
+    assert.deepEqual(savedItem.allergens, ["dairy", "lactose"]);
+    assert.deepEqual(savedItem.traces, ["gluten", "soy"]);
+    assert.deepEqual(savedItem.dietaryTags, ["fodmap-onion-garlic", "fodmap-lactose"]);
+    assert.equal(savedItem.ingredientMetadataSource, "off-ingredients");
+
+    const bundle = buildMealBundleFromEntries([updatedEntry], "2026-12-28", 13);
+    const { entries: plannedEntries } = planMealBundle(updated, { date: "2026-12-29", bundle, hour: 13 });
+    const plannedEntry = plannedEntries[0]!;
+    assert.equal(plannedEntry.novaGroup, 4);
+    assert.deepEqual(plannedEntry.allergens, ["dairy", "lactose"]);
+    assert.deepEqual(plannedEntry.traces, ["gluten", "soy"]);
+    assert.deepEqual(plannedEntry.dietaryTags, ["fodmap-onion-garlic", "fodmap-lactose"]);
+    assert.equal(plannedEntry.ingredientMetadataSource, "off-ingredients");
+  });
+
+  test("updateEntry treats food health metadata atomically (never mixes fields across sources)", () => {
+    const cleanFood: FoodItem = {
+      id: "food-oat-milk",
+      name: "Napój owsiany",
+      source: "openfoodfacts-pl",
+      per100g: { kcal: 45, protein: 1, fat: 1.5, carbs: 7 },
+      novaGroup: 2,
+      dietaryTags: ["heart-whole-food"],
+      ingredientMetadataSource: "curated",
+      servings: [{ id: "g", label: "g", grams: 1 }],
+      defaultServingId: "g",
+      defaultAmount: 200,
+    };
+
+    const mismatchedCandidateFood: FoodItem = {
+      ...cleanFood,
+      novaGroup: 4,
+      allergens: ["dairy", "lactose"],
+      traces: ["soy"],
+      dietaryTags: ["fodmap-lactose"],
+      ingredientMetadataSource: "off-tags",
+    };
+
+    const { state: loggedState, entry } = logFoodItem(createInitialFoodLogState(), {
+      food: cleanFood,
+      date: "2026-12-28",
+      hour: 8,
+      servingId: "g",
+      amount: 200,
+    });
+
+    // Entry already has ingredientMetadataSource: "curated" with no allergens -> must NOT inherit allergens/traces from patch.food
+    const updated = updateEntry(loggedState, entry.id, { food: mismatchedCandidateFood, amount: 250 });
+    const updatedEntry = updated.entries[0]!;
+    assert.equal(updatedEntry.ingredientMetadataSource, "curated");
+    assert.equal(updatedEntry.novaGroup, 2);
+    assert.equal(updatedEntry.allergens, undefined);
+    assert.equal(updatedEntry.traces, undefined);
+    assert.deepEqual(updatedEntry.dietaryTags, ["heart-whole-food"]);
+
+    // Legacy entry with ingredientMetadataSource === undefined -> inherits full metadata unit from patch.food
+    const legacyFood: FoodItem = {
+      id: "legacy-bar",
+      name: "Baton zbożowy",
+      source: "openfoodfacts-pl",
+      per100g: { kcal: 400, protein: 8, fat: 12, carbs: 64 },
+      servings: [{ id: "g", label: "g", grams: 1 }],
+      defaultServingId: "g",
+      defaultAmount: 40,
+    };
+    const { state: legacyState, entry: legacyEntry } = logFoodItem(createInitialFoodLogState(), {
+      food: legacyFood,
+      date: "2026-12-28",
+      hour: 11,
+      servingId: "g",
+      amount: 40,
+    });
+    const enrichedFood: FoodItem = {
+      ...legacyFood,
+      novaGroup: 4,
+      allergens: ["gluten"],
+      ingredientMetadataSource: "off-tags",
+    };
+    const enriched = updateEntry(legacyState, legacyEntry.id, { food: enrichedFood, amount: 50 });
+    const enrichedEntry = enriched.entries[0]!;
+    assert.equal(enrichedEntry.ingredientMetadataSource, "off-tags");
+    assert.equal(enrichedEntry.novaGroup, 4);
+    assert.deepEqual(enrichedEntry.allergens, ["gluten"]);
   });
 });

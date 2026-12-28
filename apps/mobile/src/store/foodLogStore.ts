@@ -8,6 +8,7 @@ import {
   FoodEntrySchema,
   FoodItemSchema,
   GoalPlanSchema,
+  HealthPreferencesSchema,
   HourSchema,
   isValidCalendarDateKey,
   LeaderboardAliasSchema,
@@ -22,6 +23,7 @@ import {
   WeeklyReviewClaimRecordSchema,
   WeeklyReviewFocusRecordSchema,
   WeightEntrySchema,
+  type AllergenId,
   type BodyFatEntry,
   type DailyTargets,
   type DateKey,
@@ -29,6 +31,7 @@ import {
   type FoodEntry,
   type FoodItem,
   type GoalPlan,
+  type HealthProfileId,
   type Hour,
   type LeanBodyMassEntry,
   type NutriScoreSystem,
@@ -109,6 +112,8 @@ import {
   setAlcoholTrackingStartDate as engineSetAlcoholTrackingStartDate,
   setWeeklyCheckInPreferences as engineSetWeeklyCheckInPreferences,
   syncWeightToGoalPlan as engineSyncWeightToGoalPlan,
+  toggleAllergen as engineToggleAllergen,
+  toggleHealthProfile as engineToggleHealthProfile,
   updateEntry as engineUpdateEntry,
   updateTargets as engineUpdateTargets,
   updateTimelinePrefs as engineUpdateTimelinePrefs,
@@ -157,6 +162,7 @@ function parsePersistedStateDefensively(rawJson: unknown): FoodLogState | null {
   const startH = HourSchema.safeParse(obj.timelineStartHour);
   const endH = HourSchema.safeParse(obj.timelineEndHour);
   const parsedNutriScoreSystem = NutriScoreSystemSchema.safeParse(obj.nutriScoreSystem);
+  const parsedHealthPreferences = HealthPreferencesSchema.safeParse(obj.healthPreferences);
   const parsedStandardDrinkGrams = StandardDrinkGramsSchema.safeParse(obj.standardDrinkGrams);
   const alcoholTrackingStartDate =
     typeof obj.alcoholTrackingStartDate === "string" && isValidCalendarDateKey(obj.alcoholTrackingStartDate)
@@ -202,6 +208,7 @@ function parsePersistedStateDefensively(rawJson: unknown): FoodLogState | null {
         : base.fatSecretOnlineFoodDbEnabled,
     nutriScoreSystem: parsedNutriScoreSystem.success ? parsedNutriScoreSystem.data : base.nutriScoreSystem,
     showGlycemicIndex: typeof obj.showGlycemicIndex === "boolean" ? obj.showGlycemicIndex : base.showGlycemicIndex,
+    healthPreferences: parsedHealthPreferences.success ? parsedHealthPreferences.data : base.healthPreferences,
     showAlcohol: typeof obj.showAlcohol === "boolean" ? obj.showAlcohol : base.showAlcohol,
     standardDrinkGrams: parsedStandardDrinkGrams.success ? parsedStandardDrinkGrams.data : base.standardDrinkGrams,
     alcoholTrackingStartDate,
@@ -605,6 +612,12 @@ export const foodLogActions = {
   },
   setShowGlycemicIndex(enabled: boolean) {
     commit((prev) => engineSetShowGlycemicIndex(prev, enabled));
+  },
+  toggleHealthProfile(profile: HealthProfileId) {
+    commit((prev) => engineToggleHealthProfile(prev, profile));
+  },
+  toggleAllergen(allergen: AllergenId) {
+    commit((prev) => engineToggleAllergen(prev, allergen));
   },
   setShowAlcohol(enabled: boolean) {
     commit((prev) => engineSetShowAlcohol(prev, enabled));

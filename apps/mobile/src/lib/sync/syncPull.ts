@@ -1,11 +1,11 @@
 import {
   BodyFatEntrySchema,
   DailyTargetsSchema,
-  DateKeySchema,
   DayLogFlagsMapSchema,
   FoodEntrySchema,
   FoodItemSchema,
   GoalPlanSchema,
+  HealthPreferencesSchema,
   isValidCalendarDateKey,
   LeanBodyMassEntrySchema,
   NutriScoreSystemSchema,
@@ -42,6 +42,7 @@ const PreferencesPayloadSchema = z.object({
   fatSecretOnlineFoodDbEnabled: z.boolean().optional(),
   nutriScoreSystem: z.unknown().optional(),
   showGlycemicIndex: z.boolean().optional(),
+  healthPreferences: z.unknown().optional(),
   showAlcohol: z.boolean().optional(),
   standardDrinkGrams: z.unknown().optional(),
   alcoholTrackingStartDate: z.unknown().optional(),
@@ -154,6 +155,7 @@ export function applyServerSyncRecords(
   let fatSecretOnlineFoodDbEnabled = prev.fatSecretOnlineFoodDbEnabled;
   let nutriScoreSystem = prev.nutriScoreSystem;
   let showGlycemicIndex = prev.showGlycemicIndex;
+  let healthPreferences = prev.healthPreferences;
   let showAlcohol = prev.showAlcohol;
   let standardDrinkGrams = prev.standardDrinkGrams;
   let alcoholTrackingStartDate = prev.alcoholTrackingStartDate;
@@ -316,6 +318,12 @@ export function applyServerSyncRecords(
             if (parsed.data.showGlycemicIndex !== undefined) {
               showGlycemicIndex = parsed.data.showGlycemicIndex;
             }
+            if (parsed.data.healthPreferences !== undefined) {
+              const parsedHealth = HealthPreferencesSchema.safeParse(parsed.data.healthPreferences);
+              if (parsedHealth.success) {
+                healthPreferences = parsedHealth.data;
+              }
+            }
             if (parsed.data.showAlcohol !== undefined) {
               showAlcohol = parsed.data.showAlcohol;
             }
@@ -411,6 +419,7 @@ export function applyServerSyncRecords(
     fatSecretOnlineFoodDbEnabled,
     nutriScoreSystem,
     showGlycemicIndex,
+    healthPreferences,
     showAlcohol,
     standardDrinkGrams,
     alcoholTrackingStartDate,

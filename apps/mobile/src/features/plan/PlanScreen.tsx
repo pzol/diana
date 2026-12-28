@@ -28,6 +28,8 @@ import {
 } from "@/features/recipes/recipeHelpers";
 import { toGlycemicMealItems } from "@/features/shared/glycemicHelpers";
 import { GlycemicPill } from "@/features/shared/GlycemicPill";
+import { evaluateMealHealthForItems, hasActiveHealthPreferences } from "@/features/shared/healthHelpers";
+import { MealHealthPill } from "@/features/shared/MealHealthPill";
 import { MealInsightsSheet, type MealInsightsData } from "@/features/shared/MealInsightsSheet";
 import { NutriScoreBadge } from "@/features/shared/NutriScoreBadge";
 import { useTimedUndo } from "@/features/shared/useTimedUndo";
@@ -937,8 +939,20 @@ export function PlanScreen() {
                   state.nutriScoreSystem !== "off"
                     ? computeMealNutriScore(aggregateMealNutriScoreInput(bundle.items), state.nutriScoreSystem)
                     : null;
-                const mealGlycemic = state.showGlycemicIndex
-                  ? computeMealGlycemicSummary(toGlycemicMealItems(bundle.items, state.recents, state.customFoods))
+                const hasHealthProfilesActive = hasActiveHealthPreferences(state.healthPreferences);
+                const computedMealGlycemic =
+                  state.showGlycemicIndex || hasHealthProfilesActive
+                    ? computeMealGlycemicSummary(toGlycemicMealItems(bundle.items, state.recents, state.customFoods))
+                    : null;
+                const mealGlycemic = state.showGlycemicIndex ? computedMealGlycemic : null;
+                const mealHealthSummary = hasHealthProfilesActive
+                  ? evaluateMealHealthForItems({
+                      items: bundle.items,
+                      preferences: state.healthPreferences,
+                      mealGlycemic: computedMealGlycemic,
+                      recents: state.recents,
+                      customFoods: state.customFoods,
+                    })
                   : null;
                 const openMealInsights = () =>
                   setMealInsightsSheet({
@@ -953,6 +967,7 @@ export function PlanScreen() {
                     },
                     nutriScore,
                     glycemic: mealGlycemic,
+                    healthSummary: mealHealthSummary,
                   });
 
                 const cardContent = (
@@ -983,6 +998,12 @@ export function PlanScreen() {
                               band={mealGlycemic.glBand}
                               isEstimated={mealGlycemic.isEstimated}
                               size="sm"
+                              onPress={selectionMode ? undefined : openMealInsights}
+                            />
+                          ) : null}
+                          {mealHealthSummary ? (
+                            <MealHealthPill
+                              badge={mealHealthSummary.badge}
                               onPress={selectionMode ? undefined : openMealInsights}
                             />
                           ) : null}

@@ -2,8 +2,10 @@ import { existsSync } from "node:fs";
 import path from "node:path";
 import { DatabaseSync, type StatementSync } from "node:sqlite";
 import {
+  classifyOffHealthMetadata,
   getBarcodeLookupCandidates,
   normalizePolish,
+  pickFoodHealthMetadata,
   roundKcal,
   roundMacro,
   roundSalt,
@@ -25,6 +27,11 @@ type SqliteFoodRow = {
   saturated_fat_100g: number | null;
   salt_100g: number | null;
   alcohol_100g: number | null;
+  nova_group: number | string | null;
+  allergens_tags: string | null;
+  traces_tags: string | null;
+  ingredients_text_pl: string | null;
+  ingredients_text: string | null;
   serving_grams: number | null;
   serving_label: string | null;
 };
@@ -47,7 +54,18 @@ type CachedDb = {
 const openDbs = new Map<string, CachedDb>();
 
 function buildExtendedColumnsSql(columns: ReadonlySet<string>, prefix = ""): string {
-  const cols = ["fiber_100g", "sugars_100g", "saturated_fat_100g", "salt_100g", "alcohol_100g"] as const;
+  const cols = [
+    "fiber_100g",
+    "sugars_100g",
+    "saturated_fat_100g",
+    "salt_100g",
+    "alcohol_100g",
+    "nova_group",
+    "allergens_tags",
+    "traces_tags",
+    "ingredients_text_pl",
+    "ingredients_text",
+  ] as const;
   return cols.map((col) => (columns.has(col) ? `${prefix}${col}` : `NULL AS ${col}`)).join(",\n    ");
 }
 
@@ -144,6 +162,23 @@ function optionalNutrient(value: number | null | undefined, roundFn: (v: number)
   return typeof value === "number" && Number.isFinite(value) && value >= 0 ? roundFn(value) : undefined;
 }
 
+function parseOptionalTagColumn(raw: string | null | undefined): string | string[] | undefined {
+  if (typeof raw !== "string") return undefined;
+  const trimmed = raw.trim();
+  if (!trimmed) return undefined;
+  if (trimmed.startsWith("[")) {
+    try {
+      const parsed: unknown = JSON.parse(trimmed);
+      if (Array.isArray(parsed)) {
+        return parsed.filter((item): item is string => typeof item === "string");
+      }
+    } catch {
+      // Fall through to comma-separated string parsing in classifyOffHealthMetadata.
+    }
+  }
+  return trimmed;
+}
+
 function rowToFoodItem(row: SqliteFoodRow): FoodItem {
   const servings: ServingOption[] = [{ id: "g", label: "g", grams: 1 }];
   if (row.serving_grams && row.serving_grams >= 5 && row.serving_grams <= 1500) {
@@ -160,6 +195,32 @@ function rowToFoodItem(row: SqliteFoodRow): FoodItem {
   const saturatedFat = optionalNutrient(row.saturated_fat_100g, roundMacro);
   const salt = optionalNutrient(row.salt_100g, roundSalt);
   const alcohol = optionalNutrient(row.alcohol_100g, roundMacro);
+
+  const ingredientsText =
+    typeof row.ingredients_text_pl === "string" && row.ingredients_text_pl.trim().length > 0
+      ? row.ingredients_text_pl
+      : typeof row.ingredients_text === "string" && row.ingredients_text.trim().length > 0
+        ? row.ingredients_text
+        : undefined;
+  const allergensTags = parseOptionalTagColumn(row.allergens_tags);
+  const tracesTags = parseOptionalTagColumn(row.traces_tags);
+  const hasNovaGroup =
+    typeof row.nova_group === "number"
+      ? Number.isFinite(row.nova_group)
+      : typeof row.nova_group === "string" && row.nova_group.trim().length > 0;
+  const hasHealthColumns =
+    hasNovaGroup || allergensTags !== undefined || tracesTags !== undefined || ingredientsText !== undefined;
+
+  const healthMeta = hasHealthColumns
+    ? classifyOffHealthMetadata({
+        novaGroup: row.nova_group,
+        allergensTags,
+        tracesTags,
+        ingredientsText,
+        name: row.name,
+        ...(row.category ? { category: row.category } : {}),
+      })
+    : undefined;
 
   return {
     id: `off-${row.code}`,
@@ -179,6 +240,7 @@ function rowToFoodItem(row: SqliteFoodRow): FoodItem {
       ...(salt !== undefined ? { salt } : {}),
       ...(alcohol !== undefined ? { alcohol } : {}),
     },
+    ...pickFoodHealthMetadata(healthMeta),
     servings,
     defaultServingId: servings.length > 1 ? "porcja" : "g",
     defaultAmount: servings.length > 1 ? 1 : 100,
