@@ -16,7 +16,8 @@ import {
   type FoodEntry,
   type StandardDrinkGrams,
 } from "@diana/contracts";
-import { Card, Heading, Tappable, Text, themedStyles, useColors, radius, space } from "@/ui";
+import { Card, Heading, Icon, Tappable, Text, themedStyles, useColors, radius, space } from "@/ui";
+import { formatStreakStartSubtitle } from "./alcoholStreakStartHelpers";
 import { topRoundedRectPath } from "./weeklyMacrosMath";
 
 type AlcoholWindow = 7 | 30 | 90;
@@ -111,6 +112,14 @@ const useSt = themedStyles((c) => ({
     paddingVertical: space.xs,
     gap: 2,
   },
+  statSubtitleRow: {
+    flexDirection: "row",
+    alignItems: "center",
+    gap: 4,
+  },
+  statSubtitleText: {
+    flex: 1,
+  },
 }));
 
 function formatAlcoholGrams(grams: number): string {
@@ -148,13 +157,17 @@ export function AlcoholTrendCard({
   endDateKey,
   dayFlags,
   standardDrinkGrams = DEFAULT_STANDARD_DRINK_GRAMS,
+  alcoholTrackingStartDate,
   onSelectDate,
+  onPressStreakStart,
 }: {
   entries: readonly FoodEntry[];
   endDateKey: DateKey;
   dayFlags?: Readonly<Record<string, DayLogFlag>>;
   standardDrinkGrams?: StandardDrinkGrams;
+  alcoholTrackingStartDate?: DateKey | null;
   onSelectDate?: (date: DateKey) => void;
+  onPressStreakStart: () => void;
 }) {
   const st = useSt();
   const c = useColors();
@@ -168,8 +181,8 @@ export function AlcoholTrendCard({
   );
 
   const alcoholStreak = useMemo(
-    () => computeAlcoholFreeStreak(entries, dayFlags, endDateKey),
-    [entries, dayFlags, endDateKey],
+    () => computeAlcoholFreeStreak(entries, dayFlags, endDateKey, alcoholTrackingStartDate),
+    [entries, dayFlags, endDateKey, alcoholTrackingStartDate],
   );
 
   const fallbackIdx = useMemo(() => {
@@ -464,14 +477,23 @@ export function AlcoholTrendCard({
             </Text>
           </View>
 
-          <View style={st.statBox}>
+          <Tappable
+            label={`${
+              alcoholStreak.effectiveStartDate !== null ? formatStreakDays(alcoholStreak.longestStreak) : "No streak"
+            }. ${formatStreakStartSubtitle(alcoholStreak.effectiveStartDate, endDateKey)}. Tap to change start date`}
+            onPress={onPressStreakStart}
+            style={st.statBox}
+          >
             <Text variant="bodyStrong" tabular>
-              {alcoholStreak.hasLoggedHistory ? formatStreakDays(alcoholStreak.longestStreak) : "—"}
+              {alcoholStreak.effectiveStartDate !== null ? formatStreakDays(alcoholStreak.longestStreak) : "—"}
             </Text>
-            <Text variant="caption" color="textSubtle" numberOfLines={1}>
-              Longest alcohol-free streak
-            </Text>
-          </View>
+            <View style={st.statSubtitleRow}>
+              <Text variant="caption" color="textSubtle" numberOfLines={2} style={st.statSubtitleText}>
+                {formatStreakStartSubtitle(alcoholStreak.effectiveStartDate, endDateKey)}
+              </Text>
+              <Icon name="pencil" size={12} color="textSubtle" />
+            </View>
+          </Tappable>
         </View>
       </View>
     </Card>

@@ -1,10 +1,12 @@
 import {
   BodyFatEntrySchema,
   DailyTargetsSchema,
+  DateKeySchema,
   DayLogFlagsMapSchema,
   FoodEntrySchema,
   FoodItemSchema,
   GoalPlanSchema,
+  isValidCalendarDateKey,
   LeanBodyMassEntrySchema,
   NutriScoreSystemSchema,
   RecipeSchema,
@@ -37,6 +39,7 @@ const PreferencesPayloadSchema = z.object({
   showGlycemicIndex: z.boolean().optional(),
   showAlcohol: z.boolean().optional(),
   standardDrinkGrams: z.unknown().optional(),
+  alcoholTrackingStartDate: z.unknown().optional(),
   hiddenMealSignatures: z.array(z.string()).optional(),
   dayFlags: DayLogFlagsMapSchema.optional(),
   weeklyCheckIn: WeeklyCheckInPreferencesSchema.optional(),
@@ -111,6 +114,7 @@ export function applyServerSyncRecords(
   let showGlycemicIndex = prev.showGlycemicIndex;
   let showAlcohol = prev.showAlcohol;
   let standardDrinkGrams = prev.standardDrinkGrams;
+  let alcoholTrackingStartDate = prev.alcoholTrackingStartDate;
   let hiddenMealSignatures = prev.hiddenMealSignatures;
   let dayFlags = prev.dayFlags;
   let weeklyCheckIn: WeeklyCheckInPreferences | undefined = prev.weeklyCheckIn;
@@ -276,6 +280,16 @@ export function applyServerSyncRecords(
                 standardDrinkGrams = parsedDrinkGrams.data;
               }
             }
+            if (parsed.data.alcoholTrackingStartDate !== undefined) {
+              if (parsed.data.alcoholTrackingStartDate === null) {
+                alcoholTrackingStartDate = null;
+              } else if (
+                typeof parsed.data.alcoholTrackingStartDate === "string" &&
+                isValidCalendarDateKey(parsed.data.alcoholTrackingStartDate)
+              ) {
+                alcoholTrackingStartDate = parsed.data.alcoholTrackingStartDate;
+              }
+            }
             if (parsed.data.hiddenMealSignatures !== undefined) {
               hiddenMealSignatures = parsed.data.hiddenMealSignatures;
             }
@@ -317,6 +331,7 @@ export function applyServerSyncRecords(
     showGlycemicIndex,
     showAlcohol,
     standardDrinkGrams,
+    alcoholTrackingStartDate,
     hiddenMealSignatures,
     dayFlags,
   };

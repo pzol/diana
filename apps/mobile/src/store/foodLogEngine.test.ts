@@ -77,6 +77,7 @@ import {
   setShowGlycemicIndex,
   setShowAlcohol,
   setStandardDrinkGrams,
+  setAlcoholTrackingStartDate,
   stagedItemsToSavedMealItems,
   syncWeightToGoalPlan,
   unhideFrequentMeal,
@@ -2186,6 +2187,33 @@ describe("foodLogEngine", () => {
 
     // Invalid drink size is ignored
     assert.equal(setStandardDrinkGrams(ukDrink, 12 as unknown as 10), ukDrink);
+  });
+
+  test("defaults, updates, clears, and validates alcoholTrackingStartDate", () => {
+    const initial = createInitialFoodLogState();
+    assert.equal(initial.alcoholTrackingStartDate, null);
+
+    // Clearing when already null is a no-op returning identical reference
+    assert.equal(setAlcoholTrackingStartDate(initial, null), initial);
+
+    // Setting a valid DateKey updates state
+    const withDate = setAlcoholTrackingStartDate(initial, "2026-12-01");
+    assert.equal(withDate.alcoholTrackingStartDate, "2026-12-01");
+
+    // Setting the same DateKey is a no-op returning identical reference
+    assert.equal(setAlcoholTrackingStartDate(withDate, "2026-12-01"), withDate);
+
+    // Invalid and impossible calendar date strings are ignored without mutating state
+    assert.equal(setAlcoholTrackingStartDate(withDate, "2026-12-1" as DateKey), withDate);
+    assert.equal(setAlcoholTrackingStartDate(withDate, "2026-02-31"), withDate);
+    assert.equal(setAlcoholTrackingStartDate(withDate, "0000-00-00"), withDate);
+    assert.equal(setAlcoholTrackingStartDate(withDate, "not-a-date" as DateKey), withDate);
+    assert.equal(setAlcoholTrackingStartDate(withDate, "" as DateKey), withDate);
+
+    // Clearing to null resets back to auto mode
+    const cleared = setAlcoholTrackingStartDate(withDate, null);
+    assert.equal(cleared.alcoholTrackingStartDate, null);
+    assert.equal(setAlcoholTrackingStartDate(cleared, null), cleared);
   });
 
   test("updateEntry sets, scales, and clears alcohol cleanly", () => {

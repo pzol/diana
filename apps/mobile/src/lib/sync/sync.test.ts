@@ -17,7 +17,7 @@ import {
   type WeightEntry,
   type SyncServerRecord,
 } from "@diana/contracts";
-import { createInitialFoodLogState, type FoodLogState } from "../../store/foodLogEngine";
+import { createInitialFoodLogState, setAlcoholTrackingStartDate, type FoodLogState } from "../../store/foodLogEngine";
 import { diffFoodLogState, hasSyncableUserData, snapshotAllSyncRecords } from "./syncDiff";
 import { applyServerSyncRecords } from "./syncPull";
 import {
@@ -608,6 +608,64 @@ describe("applyServerSyncRecords", () => {
     assert.equal(legacyPull.appliedCount, 1);
     assert.equal(legacyPull.state.showAllHours, true);
     assert.equal(legacyPull.state.fatSecretOnlineFoodDbEnabled, true);
+  });
+
+  it("diffs and pulls alcoholTrackingStartDate when set, cleared, omitted, or malformed", () => {
+    const initial = createInitialFoodLogState();
+    const withStart = setAlcoholTrackingStartDate(initial, "2026-12-01");
+
+    const setRecords = diffFoodLogState(
+      initial,
+      withStart,
+      "owner-1",
+      "2026-12-28T08:00:00.000Z",
+      makeCounterId("alc-set"),
+    );
+    const setPrefRec = setRecords.find((r) => r.entityType === "preferences");
+    assert.ok(setPrefRec && setPrefRec.op === "upsert" && setPrefRec.payload);
+    assert.equal(SyncRecordEnvelopeSchema.safeParse(setPrefRec).success, true);
+    assert.equal(setPrefRec.payload.alcoholTrackingStartDate, "2026-12-01");
+
+    const pulledSet = applyServerSyncRecords(initial, [
+      serverUpsert("preferences", setPrefRec.payload, setPrefRec.recordId),
+    ]);
+    assert.equal(pulledSet.appliedCount, 1);
+    assert.equal(pulledSet.state.alcoholTrackingStartDate, "2026-12-01");
+
+    // Legacy preferences payload omitting alcoholTrackingStartDate leaves local value intact
+    const pulledLegacy = applyServerSyncRecords(pulledSet.state, [
+      serverUpsert("preferences", { showAlcohol: false }, "singleton"),
+    ]);
+    assert.equal(pulledLegacy.appliedCount, 1);
+    assert.equal(pulledLegacy.state.showAlcohol, false);
+    assert.equal(pulledLegacy.state.alcoholTrackingStartDate, "2026-12-01");
+
+    // Malformed / impossible calendar date keeps previous value without dropping other prefs
+    const pulledMalformed = applyServerSyncRecords(pulledLegacy.state, [
+      serverUpsert("preferences", { showAlcohol: true, alcoholTrackingStartDate: "2026-02-31" }, "singleton"),
+    ]);
+    assert.equal(pulledMalformed.appliedCount, 1);
+    assert.equal(pulledMalformed.state.showAlcohol, true);
+    assert.equal(pulledMalformed.state.alcoholTrackingStartDate, "2026-12-01");
+
+    // Diff detects clearing alcoholTrackingStartDate back to null and pull clears it
+    const cleared = setAlcoholTrackingStartDate(withStart, null);
+    const clearRecords = diffFoodLogState(
+      withStart,
+      cleared,
+      "owner-1",
+      "2026-12-28T08:05:00.000Z",
+      makeCounterId("alc-clear"),
+    );
+    const clearPrefRec = clearRecords.find((r) => r.entityType === "preferences");
+    assert.ok(clearPrefRec && clearPrefRec.op === "upsert" && clearPrefRec.payload);
+    assert.equal(clearPrefRec.payload.alcoholTrackingStartDate, null);
+
+    const pulledClear = applyServerSyncRecords(pulledSet.state, [
+      serverUpsert("preferences", clearPrefRec.payload, clearPrefRec.recordId),
+    ]);
+    assert.equal(pulledClear.appliedCount, 1);
+    assert.equal(pulledClear.state.alcoholTrackingStartDate, null);
   });
 });
 

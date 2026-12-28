@@ -10,6 +10,7 @@ import {
   computeLoggingStreak,
   daysBetweenDateKeys,
   evaluateWeeklyCheckIn,
+  findFirstAlcoholDate,
   findSevenDayReferencePoint,
   formatKcal,
   getCompletedWeekRange,
@@ -41,6 +42,7 @@ import {
   space,
 } from "@/ui";
 import { ActivityCard } from "./ActivityCard";
+import { AlcoholStreakStartSheet } from "./AlcoholStreakStartSheet";
 import { AlcoholTrendCard } from "./AlcoholTrendCard";
 import { CalorieEmaChart } from "./CalorieEmaChart";
 import { DynamicTdeeCard } from "./DynamicTdeeCard";
@@ -157,6 +159,8 @@ export function DashboardScreen() {
   const [prevCheckInDue, setPrevCheckInDue] = useState(false);
   const [weeklyReviewOpen, setWeeklyReviewOpen] = useState(false);
   const [streakSheetOpen, setStreakSheetOpen] = useState(false);
+  const [alcoholStartSheetOpen, setAlcoholStartSheetOpen] = useState(false);
+  const firstAlcoholDate = useMemo(() => findFirstAlcoholDate(state.entries, todayKey), [state.entries, todayKey]);
   const todayTargets = useMemo(() => getTargetsForDate(todayKey, state.targets), [todayKey, state.targets]);
   const loggingStreak = useMemo(
     () => computeLoggingStreak(state.entries, state.dayFlags, todayKey),
@@ -659,7 +663,9 @@ export function DashboardScreen() {
             endDateKey={todayKey}
             dayFlags={state.dayFlags}
             standardDrinkGrams={state.standardDrinkGrams}
+            alcoholTrackingStartDate={state.alcoholTrackingStartDate}
             onSelectDate={openFoodLogFor}
+            onPressStreakStart={() => setAlcoholStartSheetOpen(true)}
           />
         ) : null}
       </ScrollView>
@@ -704,6 +710,15 @@ export function DashboardScreen() {
         streak={loggingStreak}
         onClose={() => setStreakSheetOpen(false)}
         onOpenDate={openFoodLogFor}
+      />
+
+      <AlcoholStreakStartSheet
+        visible={alcoholStartSheetOpen}
+        todayKey={todayKey}
+        customStartDate={state.alcoholTrackingStartDate}
+        firstAlcoholDate={firstAlcoholDate}
+        onSelectDate={foodLogActions.setAlcoholTrackingStartDate}
+        onClose={() => setAlcoholStartSheetOpen(false)}
       />
     </Screen>
   );

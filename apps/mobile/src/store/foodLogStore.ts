@@ -9,6 +9,7 @@ import {
   FoodItemSchema,
   GoalPlanSchema,
   HourSchema,
+  isValidCalendarDateKey,
   LeaderboardAliasSchema,
   LeanBodyMassEntrySchema,
   NutriScoreSystemSchema,
@@ -105,6 +106,7 @@ import {
   setShowGlycemicIndex as engineSetShowGlycemicIndex,
   setShowAlcohol as engineSetShowAlcohol,
   setStandardDrinkGrams as engineSetStandardDrinkGrams,
+  setAlcoholTrackingStartDate as engineSetAlcoholTrackingStartDate,
   setWeeklyCheckInPreferences as engineSetWeeklyCheckInPreferences,
   syncWeightToGoalPlan as engineSyncWeightToGoalPlan,
   updateEntry as engineUpdateEntry,
@@ -171,6 +173,10 @@ function parsePersistedStateDefensively(rawJson: unknown): FoodLogState | null {
   const endH = HourSchema.safeParse(obj.timelineEndHour);
   const parsedNutriScoreSystem = NutriScoreSystemSchema.safeParse(obj.nutriScoreSystem);
   const parsedStandardDrinkGrams = StandardDrinkGramsSchema.safeParse(obj.standardDrinkGrams);
+  const alcoholTrackingStartDate =
+    typeof obj.alcoholTrackingStartDate === "string" && isValidCalendarDateKey(obj.alcoholTrackingStartDate)
+      ? obj.alcoholTrackingStartDate
+      : null;
   const lastSynced = z.string().min(1).safeParse(obj.healthConnectLastSyncedAt);
   const parsedWeeklyCheckIn = WeeklyCheckInPreferencesSchema.safeParse(obj.weeklyCheckIn);
   const lastDismissedReview = DateKeySchema.safeParse(obj.lastDismissedReviewWeekKey);
@@ -211,6 +217,7 @@ function parsePersistedStateDefensively(rawJson: unknown): FoodLogState | null {
     showGlycemicIndex: typeof obj.showGlycemicIndex === "boolean" ? obj.showGlycemicIndex : base.showGlycemicIndex,
     showAlcohol: typeof obj.showAlcohol === "boolean" ? obj.showAlcohol : base.showAlcohol,
     standardDrinkGrams: parsedStandardDrinkGrams.success ? parsedStandardDrinkGrams.data : base.standardDrinkGrams,
+    alcoholTrackingStartDate,
     weightEntries: filterValidItems(obj.weightEntries, WeightEntrySchema),
     bodyFatEntries: filterValidItems(obj.bodyFatEntries, BodyFatEntrySchema),
     leanBodyMassEntries: filterValidItems(obj.leanBodyMassEntries, LeanBodyMassEntrySchema),
@@ -617,6 +624,9 @@ export const foodLogActions = {
   },
   setStandardDrinkGrams(grams: StandardDrinkGrams) {
     commit((prev) => engineSetStandardDrinkGrams(prev, grams));
+  },
+  setAlcoholTrackingStartDate(date: DateKey | null) {
+    commit((prev) => engineSetAlcoholTrackingStartDate(prev, date));
   },
   clearAllLogs() {
     commit((prev) => ({ ...prev, entries: [], recents: [], hiddenMealSignatures: [], dayFlags: {} }));

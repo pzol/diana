@@ -1,7 +1,10 @@
+import { useMemo, useState } from "react";
 import { Switch, View } from "react-native";
-import type { StandardDrinkGrams } from "@diana/contracts";
+import { findFirstAlcoholDate, type StandardDrinkGrams } from "@diana/contracts";
+import { formatSettingsStreakStartValue } from "@/features/dashboard/alcoholStreakStartHelpers";
+import { AlcoholStreakStartSheet } from "@/features/dashboard/AlcoholStreakStartSheet";
 import { foodLogActions, useFoodLog } from "@/store/foodLogStore";
-import { Card, Heading, Tappable, Text, radius, space, themedStyles, useColors } from "@/ui";
+import { Card, Heading, Icon, Tappable, Text, radius, space, themedStyles, useColors } from "@/ui";
 
 const useSt = themedStyles((c) => ({
   sectionCard: {
@@ -43,6 +46,24 @@ const useSt = themedStyles((c) => ({
   segmentBtnActive: {
     backgroundColor: c.surface,
   },
+  dateRow: {
+    flexDirection: "row",
+    alignItems: "center",
+    justifyContent: "space-between",
+    gap: space.sm,
+    paddingHorizontal: space.md,
+    paddingVertical: space.sm,
+    borderRadius: radius.md,
+    borderWidth: 1,
+    borderColor: c.border,
+    backgroundColor: c.surfaceMuted,
+  },
+  dateRowLeft: {
+    flexDirection: "row",
+    alignItems: "center",
+    gap: space.xs,
+    flex: 1,
+  },
 }));
 
 const STANDARD_DRINK_OPTIONS = [
@@ -54,7 +75,11 @@ const STANDARD_DRINK_OPTIONS = [
 export function PreferencesSettingsCard() {
   const st = useSt();
   const c = useColors();
-  const { state } = useFoodLog();
+  const { state, todayDate: todayKey } = useFoodLog();
+  const [streakStartSheetOpen, setStreakStartSheetOpen] = useState(false);
+
+  const firstAlcoholDate = useMemo(() => findFirstAlcoholDate(state.entries, todayKey), [state.entries, todayKey]);
+  const streakStartValue = formatSettingsStreakStartValue(state.alcoholTrackingStartDate, firstAlcoholDate, todayKey);
 
   return (
     <Card style={st.sectionCard}>
@@ -105,6 +130,43 @@ export function PreferencesSettingsCard() {
           })}
         </View>
       </View>
+
+      <View style={st.divider} />
+
+      <View style={[st.drinkBlock, !state.showAlcohol ? st.drinkBlockDimmed : null]}>
+        <Text variant="bodyStrong">Alcohol streak start date</Text>
+        <Text variant="small" color="textMuted">
+          Starts from your first recorded drink unless you set a custom date.
+        </Text>
+        <Tappable
+          label={`Change alcohol streak start date, currently ${streakStartValue}`}
+          disabled={!state.showAlcohol}
+          onPress={() => setStreakStartSheetOpen(true)}
+          style={st.dateRow}
+        >
+          <View style={st.dateRowLeft}>
+            <Icon name="calendar" size={16} color={state.alcoholTrackingStartDate ? "alcohol" : "textMuted"} />
+            <Text
+              variant="smallStrong"
+              color={state.alcoholTrackingStartDate ? "alcohol" : "text"}
+              numberOfLines={1}
+              tabular
+            >
+              {streakStartValue}
+            </Text>
+          </View>
+          <Icon name="chevronRight" size={18} color="textSubtle" />
+        </Tappable>
+      </View>
+
+      <AlcoholStreakStartSheet
+        visible={streakStartSheetOpen}
+        todayKey={todayKey}
+        customStartDate={state.alcoholTrackingStartDate}
+        firstAlcoholDate={firstAlcoholDate}
+        onSelectDate={foodLogActions.setAlcoholTrackingStartDate}
+        onClose={() => setStreakStartSheetOpen(false)}
+      />
     </Card>
   );
 }

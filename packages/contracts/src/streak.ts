@@ -1,6 +1,7 @@
 import { daysBetweenDateKeys } from "./goalPlanner";
 import { parseDateKey, shiftDateKey } from "./nutrition";
 import type { DateKey, DayLogFlagsMap, FoodEntry } from "./schemas";
+import { isValidCalendarDateKey } from "./tdee";
 
 export type LoggingStreakDayStatus = "logged" | "exempt" | "pending" | "missed";
 export type LoggingStreakTodayStatus = "logged" | "exempt" | "pending";
@@ -26,13 +27,32 @@ export type LoggingStreakSummary = {
   recent7Days: LoggingStreakRecentDay[];
 };
 
+export type AlcoholFreeStreakStartSource = "custom" | "first-alcohol" | "none";
+
 export type AlcoholFreeStreakSummary = {
   currentStreak: number;
   longestStreak: number;
   longestStreakStart: DateKey | null;
   longestStreakEnd: DateKey | null;
-  hasLoggedHistory: boolean;
+  effectiveStartDate: DateKey | null;
+  startDateSource: AlcoholFreeStreakStartSource;
 };
+
+/**
+ * Returns the earliest eaten entry date with `alcohol > 0` on or before `endDateKey`, or `null`.
+ */
+export function findFirstAlcoholDate(entries: readonly FoodEntry[], endDateKey: DateKey): DateKey | null {
+  let earliest: DateKey | null = null;
+  for (const entry of entries) {
+    if (entry.status === "planned") continue;
+    if (entry.date > endDateKey) continue;
+    if ((entry.alcohol ?? 0) <= 0) continue;
+    if (earliest === null || entry.date < earliest) {
+      earliest = entry.date;
+    }
+  }
+  return earliest;
+}
 
 const WEEKDAY_LABELS = ["S", "M", "T", "W", "T", "F", "S"] as const;
 const MAX_RECOVERABLE_GAP_AGE_DAYS = 7;
@@ -139,10 +159,15 @@ export function computeLoggingStreak(
 }
 
 /**
- * Computes all-time alcohol-free streaks up to `endDateKey` (inclusive).
+ * Computes alcohol-free streaks within `[effectiveStartDate, endDateKey]` (inclusive).
  *
- * Rules aligned with `computeDailySeriesWithEma` and `computeLoggingStreak`:
- * - Only eaten entries with `date <= endDateKey` are considered.
+ * Effective start date resolution:
+ * 1. If `startDateKey` is a valid `DateKey` with `startDateKey <= endDateKey`, use it (`"custom"`).
+ * 2. Otherwise, use the earliest eaten entry with `alcohol > 0` and `date <= endDateKey` (`"first-alcohol"`).
+ * 3. Otherwise, return a zeroed summary with `effectiveStartDate: null` and `startDateSource: "none"`.
+ *
+ * Rules within `[effectiveStartDate, endDateKey]` aligned with `computeDailySeriesWithEma` and `computeLoggingStreak`:
+ * - Only eaten entries within the range are considered.
  * - Any day with summed `alcohol > 0` breaks the streak (even if flagged `partial` or `fasting`).
  * - A day with `alcohol === 0` counts toward the streak when `flag === "fasting"` or when it has
  *   eaten entries with `kcal > 0` and is not flagged `partial`.
@@ -154,11 +179,37 @@ export function computeAlcoholFreeStreak(
   entries: readonly FoodEntry[],
   dayLogFlags: Readonly<DayLogFlagsMap> | undefined,
   endDateKey: DateKey,
+  startDateKey?: DateKey | null,
 ): AlcoholFreeStreakSummary {
+  let effectiveStartDate: DateKey | null = null;
+  let startDateSource: AlcoholFreeStreakStartSource = "none";
+
+  if (typeof startDateKey === "string" && isValidCalendarDateKey(startDateKey) && startDateKey <= endDateKey) {
+    effectiveStartDate = startDateKey;
+    startDateSource = "custom";
+  } else {
+    const earliestAlcoholDate = findFirstAlcoholDate(entries, endDateKey);
+    if (earliestAlcoholDate !== null) {
+      effectiveStartDate = earliestAlcoholDate;
+      startDateSource = "first-alcohol";
+    }
+  }
+
+  if (effectiveStartDate === null) {
+    return {
+      currentStreak: 0,
+      longestStreak: 0,
+      longestStreakStart: null,
+      longestStreakEnd: null,
+      effectiveStartDate: null,
+      startDateSource: "none",
+    };
+  }
+
   const totalsByDate = new Map<DateKey, { kcal: number; alcohol: number }>();
   for (const entry of entries) {
     if (entry.status === "planned") continue;
-    if (entry.date > endDateKey) continue;
+    if (entry.date < effectiveStartDate || entry.date > endDateKey) continue;
     const prev = totalsByDate.get(entry.date);
     const alcohol = entry.alcohol ?? 0;
     if (prev) {
@@ -172,7 +223,7 @@ export function computeAlcoholFreeStreak(
   const candidateDates = new Set<DateKey>(totalsByDate.keys());
   if (dayLogFlags) {
     for (const [date, flag] of Object.entries(dayLogFlags)) {
-      if (date <= endDateKey && flag !== undefined) {
+      if (date >= effectiveStartDate && date <= endDateKey && flag !== undefined) {
         candidateDates.add(date);
       }
     }
@@ -180,7 +231,6 @@ export function computeAlcoholFreeStreak(
 
   const alcoholFreeDates = new Set<DateKey>();
   const exemptDates = new Set<DateKey>();
-  let hasLoggedHistory = false;
 
   for (const date of candidateDates) {
     const totals = totalsByDate.get(date);
@@ -189,19 +239,17 @@ export function computeAlcoholFreeStreak(
     const kcal = totals?.kcal ?? 0;
 
     if (alcohol > 0) {
-      hasLoggedHistory = true;
       continue;
     }
 
     if (flag === "fasting" || (flag !== "partial" && kcal > 0)) {
       alcoholFreeDates.add(date);
-      hasLoggedHistory = true;
     } else if (flag === "partial") {
       exemptDates.add(date);
     }
   }
 
-  // All-time longest streak across active dates <= endDateKey.
+  // Longest streak across active dates within [effectiveStartDate, endDateKey].
   const activeDates = Array.from(new Set<DateKey>([...alcoholFreeDates, ...exemptDates])).sort();
   let longestStreak = 0;
   let longestStreakStart: DateKey | null = null;
@@ -246,6 +294,7 @@ export function computeAlcoholFreeStreak(
     longestStreak,
     longestStreakStart,
     longestStreakEnd,
-    hasLoggedHistory,
+    effectiveStartDate,
+    startDateSource,
   };
 }

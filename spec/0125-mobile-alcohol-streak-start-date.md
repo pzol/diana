@@ -1,7 +1,7 @@
 ---
 id: 0125-mobile-alcohol-streak-start-date
 title: Alcohol-free streak start date (auto from first drink + optional custom override)
-status: spec
+status: built
 created: 2026-12-28
 updated: 2026-12-28
 owner: pzol
@@ -65,12 +65,28 @@ No material cost. Adds one nullable `DateKey` field to existing local `prefs` pe
 
 ## Requirements
 
-_To be written in Stage 2 (`build`)._
+- `computeAlcoholFreeStreak` accepts an optional `startDateKey?: DateKey | null` and returns `effectiveStartDate: DateKey | null` and `startDateSource: "custom" | "first-alcohol" | "none"`.
+- When `startDateKey` is a valid `DateKey <= endDateKey`, `effectiveStartDate` is `startDateKey` (`startDateSource = "custom"`); otherwise it falls back to the earliest eaten entry with `alcohol > 0` and `date <= endDateKey` (`startDateSource = "first-alcohol"`); if neither exists, `effectiveStartDate = null`, `startDateSource = "none"`, `currentStreak = 0`, and `longestStreak = 0`.
+- Only dates with `effectiveStartDate <= date <= endDateKey` count toward `longestStreak`, `currentStreak`, `longestStreakStart`, and `longestStreakEnd`; `fasting` days, clean `partial` bridges, unlogged gaps, alcohol-breaking days, and the today grace rule behave identically within that range.
+- `alcoholTrackingStartDate: DateKey | null` (default `null`) is stored on `FoodLogState`, validated as `DateKey | null`, persisted across SQLite `kv_meta` and legacy AsyncStorage hydration, and round-tripped through `prefs` sync push/pull.
+- `AlcoholTrendCard` displays `Longest streak · since <date>` when `effectiveStartDate` is present and `—` / `Longest streak · tap to set start` when `effectiveStartDate` is `null`; tapping the streak tile opens the start-date sheet.
+- `PreferencesSettingsCard` displays an **Alcohol streak start date** row under **Alcohol** (disabled/dimmed when `showAlcohol` is false) showing either `Auto (since <date>)` / `Auto (first drink)` or the custom date, and opens the same start-date sheet.
+- The start-date sheet supports selecting `Auto (from first recorded drink)`, quick presets (`Today`, `1st of this month`), or any valid custom `YYYY-MM-DD` date `<= todayKey`, rejecting future or malformed dates.
 
 ## Implementation plan
 
-_To be written in Stage 2 (`build`)._
+- [x] **Slice 1 — Hybrid start-date floor in `@diana/contracts`**
+  - Files: `packages/contracts/src/streak.ts`, `packages/contracts/src/streak.test.ts`
+  - Interfaces: `AlcoholFreeStreakStartSource`, `AlcoholFreeStreakSummary` (`effectiveStartDate`, `startDateSource`), `computeAlcoholFreeStreak(entries, dayLogFlags, endDateKey, startDateKey?)`
+- [x] **Slice 2 — Persisted & synced `alcoholTrackingStartDate` preference in `apps/mobile`**
+  - Files: `apps/mobile/src/store/foodLogEngine.ts`, `apps/mobile/src/store/foodLogEngine.test.ts`, `apps/mobile/src/store/foodLogStore.ts`, `apps/mobile/src/store/foodLogSqliteCore.ts`, `apps/mobile/src/store/foodLogSqliteCore.test.ts`, `apps/mobile/src/lib/sync/syncDiff.ts`, `apps/mobile/src/lib/sync/syncPull.ts`, `apps/mobile/src/lib/sync/sync.test.ts`
+  - Interfaces: `FoodLogState.alcoholTrackingStartDate`, `setAlcoholTrackingStartDate`, `foodLogActions.setAlcoholTrackingStartDate`, `SyncPreferencesPayload.alcoholTrackingStartDate`
+- [x] **Slice 3 — Dashboard `AlcoholTrendCard`, `AlcoholStreakStartSheet`, and `PreferencesSettingsCard` UI**
+  - Files: `apps/mobile/src/features/dashboard/alcoholStreakStartHelpers.ts`, `apps/mobile/src/features/dashboard/alcoholStreakStartHelpers.test.ts`, `apps/mobile/src/features/dashboard/AlcoholStreakStartSheet.tsx`, `apps/mobile/src/features/dashboard/AlcoholTrendCard.tsx`, `apps/mobile/src/features/dashboard/DashboardScreen.tsx`, `apps/mobile/src/features/settings/PreferencesSettingsCard.tsx`
+  - Interfaces: `AlcoholStreakStartSheet`, `AlcoholTrendCard` (`alcoholTrackingStartDate`, `onPressStreakStart`), `PreferencesSettingsCard` streak start date control
 
 ## Shipped
 
-_To be filled in when Stage 4 (`built`) lands._
+- Extended `computeAlcoholFreeStreak` and exported `findFirstAlcoholDate` in `@diana/contracts` (`packages/contracts/src/streak.ts`) to resolve a hybrid start-date floor (`"custom"` valid calendar date `<= endDateKey`, else `"first-alcohol"` from earliest eaten drink, else `"none"` returning 0) and removed the unused `hasLoggedHistory` field.
+- Added persisted and synced `alcoholTrackingStartDate: DateKey | null` (default `null`) across `FoodLogState`, SQLite `kv_meta`, legacy AsyncStorage hydration, and `prefs` sync push/pull (`apps/mobile/src/store/` and `apps/mobile/src/lib/sync/`), validating calendar dates with `isValidCalendarDateKey` and keeping sync pulls resilient to malformed dates.
+- Updated `AlcoholTrendCard` (`apps/mobile/src/features/dashboard/AlcoholTrendCard.tsx`) so the longest alcohol-free streak tile displays the active baseline (`Longest streak · since <date>` or `tap to set start`) with 2-line wrapping and opens `AlcoholStreakStartSheet` (`apps/mobile/src/features/dashboard/AlcoholStreakStartSheet.tsx`), wired from both `DashboardScreen` and **More & Settings → Preferences** (`PreferencesSettingsCard.tsx`).

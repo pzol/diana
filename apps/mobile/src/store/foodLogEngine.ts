@@ -8,11 +8,13 @@ import {
   computeGoalPlan,
   computeRecipeNutrition,
   computeTotalGrams,
+  DateKeySchema,
   DEFAULT_DAILY_TARGETS,
   DEFAULT_NUTRI_SCORE_SYSTEM,
   DEFAULT_SHOW_GLYCEMIC_INDEX,
   DEFAULT_STANDARD_DRINK_GRAMS,
   inferUsualMealHours,
+  isValidCalendarDateKey,
   normalizeGlycemicIndex,
   normalizePolish,
   NutriScoreSystemSchema,
@@ -77,6 +79,7 @@ export type FoodLogState = {
   showGlycemicIndex: boolean;
   showAlcohol: boolean;
   standardDrinkGrams: StandardDrinkGrams;
+  alcoholTrackingStartDate: DateKey | null;
   weightEntries: WeightEntry[];
   bodyFatEntries: BodyFatEntry[];
   leanBodyMassEntries: LeanBodyMassEntry[];
@@ -116,6 +119,7 @@ export function createInitialFoodLogState(): FoodLogState {
     showGlycemicIndex: DEFAULT_SHOW_GLYCEMIC_INDEX,
     showAlcohol: true,
     standardDrinkGrams: DEFAULT_STANDARD_DRINK_GRAMS,
+    alcoholTrackingStartDate: null,
     weightEntries: [],
     bodyFatEntries: [],
     leanBodyMassEntries: [],
@@ -1554,6 +1558,22 @@ export function setStandardDrinkGrams(state: FoodLogState, grams: StandardDrinkG
   return {
     ...state,
     standardDrinkGrams: parsed.data,
+  };
+}
+
+export function setAlcoholTrackingStartDate(state: FoodLogState, date: DateKey | null): FoodLogState {
+  if (date === null) {
+    if (state.alcoholTrackingStartDate === null) return state;
+    return {
+      ...state,
+      alcoholTrackingStartDate: null,
+    };
+  }
+  if (typeof date !== "string" || !isValidCalendarDateKey(date) || state.alcoholTrackingStartDate === date)
+    return state;
+  return {
+    ...state,
+    alcoholTrackingStartDate: date,
   };
 }
 
