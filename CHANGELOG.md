@@ -2,6 +2,7 @@
 
 ## Build 58 — unpushed
 
+- Combined the separate meal/day **Nutri-Score** and **Glycemic Index / Load** popups into one unified **Meal Insights** bottom sheet with plain-language **Why this score** drivers (what helps and what pulls the score down), practical explanations of how Low/Med/High Glycemic Load affects energy and hunger, directional target hints on every score pillar, consolidated data-confidence notes, and a single **Nutrition & GI settings** shortcut.
 - Added an interactive **Scale Weight Over Time** popout sheet from the Dashboard **Scale Weight** tile (`7D / 30D / 90D / ALL` trend chart, window **Low / High / Avg / Change** summary, recent weigh-ins table with per-reading deltas and source, and quick access to weight/health sync), and updated **Body Fat % Over Time** to share the same layout.
 - Added a compact **Log** button next to **Add to Meal Plate** on the food portion sheet so single items can be logged directly without going through the Meal Plate.
 - Added the expected weight for today (e.g. `Expected today 85.6 kg (4%)`) to the Dashboard **Calorie & Weight Goal Plan** progress bar caption alongside the expected progress percentage.
