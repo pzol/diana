@@ -2,7 +2,9 @@
 
 ## Build 59 — unpushed
 
+- Switched meal badges on the **Food Log** hourly headers and **Plan** meals from Glycemic Index (`GI`) to portion-scaled Glycemic Load (`GL`) when glycemic display is enabled, matching the daily `GL` summary pill while keeping both `GI` and `GL` inside the Meal Insights breakdown sheet.
 - Displayed inline alcohol content (`Alc Xg`) directly on food search rows, recipes, frequent meal bundles, and the Meal Plate summary in **Add Food**, expanded alcohol coverage across the bundled offline Polish food database (`foods-pl.db`), Open Food Facts, and FatSecret API results, and extended the server-side nutrient backfill to populate missing alcohol amounts on historical alcoholic drink logs.
+- Scoped the Dashboard **Longest alcohol-free streak** to start automatically from the first recorded alcoholic drink (preventing pre-tracking history from inflating the streak), with an optional synced custom **Alcohol streak start date** editable from the streak tile and **More & Settings → Preferences**.
 - Added the all-time **Longest alcohol-free streak** tile to the Dashboard **Alcohol** card (in a 2×2 summary grid alongside window total, daily average, and window alcohol-free days).
 
 ## Build 58 — 2026-12-28

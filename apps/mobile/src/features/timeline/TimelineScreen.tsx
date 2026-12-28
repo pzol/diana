@@ -820,9 +820,9 @@ export function TimelineScreen() {
                           ) : null}
                           {hourGlycemic ? (
                             <GlycemicPill
-                              kind="gi"
-                              value={hourGlycemic.mealGI}
-                              band={hourGlycemic.giBand}
+                              kind="gl"
+                              value={hourGlycemic.mealGL}
+                              band={hourGlycemic.glBand}
                               isEstimated={hourGlycemic.isEstimated}
                               size="sm"
                               onPress={selectionMode ? undefined : openHourInsights}

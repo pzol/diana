@@ -978,9 +978,9 @@ export function PlanScreen() {
                           ) : null}
                           {mealGlycemic ? (
                             <GlycemicPill
-                              kind="gi"
-                              value={mealGlycemic.mealGI}
-                              band={mealGlycemic.giBand}
+                              kind="gl"
+                              value={mealGlycemic.mealGL}
+                              band={mealGlycemic.glBand}
                               isEstimated={mealGlycemic.isEstimated}
                               size="sm"
                               onPress={selectionMode ? undefined : openMealInsights}
