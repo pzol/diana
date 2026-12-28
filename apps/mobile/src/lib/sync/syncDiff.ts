@@ -4,6 +4,8 @@ import type {
   SyncEntityType,
   SyncRecordEnvelope,
   WeeklyCheckInPreferences,
+  WeeklyReviewClaimRecord,
+  WeeklyReviewFocusRecord,
 } from "@diana/contracts";
 import type { FoodLogState } from "../../store/foodLogEngine";
 
@@ -23,6 +25,9 @@ type SyncPreferencesPayload = {
   hiddenMealSignatures: string[];
   dayFlags: Record<DateKey, DayLogFlag>;
   weeklyCheckIn?: WeeklyCheckInPreferences;
+  lastDismissedReviewWeekKey?: DateKey;
+  weeklyReviewClaims?: Record<DateKey, WeeklyReviewClaimRecord>;
+  weeklyReviewFocuses?: Record<DateKey, WeeklyReviewFocusRecord>;
 };
 
 function deepEqual(a: unknown, b: unknown): boolean {
@@ -65,6 +70,13 @@ function extractPreferences(state: FoodLogState): SyncPreferencesPayload {
     hiddenMealSignatures: [...state.hiddenMealSignatures],
     dayFlags: { ...state.dayFlags },
     ...(state.weeklyCheckIn ? { weeklyCheckIn: state.weeklyCheckIn } : {}),
+    ...(state.lastDismissedReviewWeekKey ? { lastDismissedReviewWeekKey: state.lastDismissedReviewWeekKey } : {}),
+    ...(state.weeklyReviewClaims && Object.keys(state.weeklyReviewClaims).length > 0
+      ? { weeklyReviewClaims: { ...state.weeklyReviewClaims } }
+      : {}),
+    ...(state.weeklyReviewFocuses && Object.keys(state.weeklyReviewFocuses).length > 0
+      ? { weeklyReviewFocuses: { ...state.weeklyReviewFocuses } }
+      : {}),
   };
 }
 

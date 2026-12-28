@@ -1,7 +1,7 @@
 ---
 id: 0126-mobile-weekly-review-reentry-and-active-focus
 title: Weekly Review Re-Entry & Active Weekly Focus Card on Dashboard
-status: spec
+status: built
 created: 2026-12-28
 updated: 2026-12-28
 owner: pzol
@@ -65,12 +65,37 @@ State C — Dismissed / claimed, no active focus:
 
 ## Requirements
 
-_To be written in Stage 2 (`build`)._
+1. **Live Current-Week Focus Progress (`@diana/contracts`):**
+   - `computeCurrentWeekFocusProgress` evaluates a `WeeklyReviewFocusRecord` across `[focus.weekKey .. min(todayKey, weekEndDate)]` (Monday through Sunday) using the same per-day completeness and macro/step definitions as `buildWeeklyReviewSummary`:
+     - `protein-days`: counts complete logged days where `protein >= 0.90 * dayTarget.protein`.
+     - `steps-avg`: averages recorded `steps > 0` days in the window; `achieved` requires `stepsDays >= 4 && avgSteps >= targetValue`.
+     - `log-all-days`: counts complete logged + fasting days in the window.
+     - `fat-cap-days`: counts complete logged days where `fat <= 1.05 * dayTarget.fat`.
+   - Returns `weekStartDate`, `weekEndDate`, `actualValue`, `targetValue`, `progressPct` (`0–100`), `achieved`, `daysElapsed` (`0–7`), `daysRemaining` (`0–7`), `badgeLabel` (e.g. `"3 / 5 days"`, `"4,820 / 5,000"`, `"✓ Achieved"`, or `"✓ On track"` mid-week for `fat-cap-days` / `steps-avg`), and `detailLabel` (e.g. `"3 of 5 days · 4 days left"`).
+   - Pure and deterministic; shares per-day hit logic and `gradeFocus` with `buildWeeklyReviewSummary`, handling 0 logged days, zero fat targets, future/past `todayKey`, shifted day budgets, and partial/fasting day flags without NaN or out-of-range percentages.
+2. **Cross-Device Sync for Weekly Review State (`apps/mobile`):**
+   - `extractPreferences` in `syncDiff.ts` includes `weeklyReviewClaims`, `weeklyReviewFocuses`, and `lastDismissedReviewWeekKey` when present so changes emit a `preferences` upsert.
+   - `PreferencesPayloadSchema` and `applyServerSyncRecords` in `syncPull.ts` defensively validate (`record.weekKey === key`) and monotonically merge `weeklyReviewClaims` (later `claimedAt`), `weeklyReviewFocuses` (later `lockedAt`), and `lastDismissedReviewWeekKey` (later `DateKey`) so pulling never wipes local history or resurrects a dismissed banner. Note: because the server stores the `preferences` singleton as last-write-wins, a pre-0126 client writing preferences can still omit these fields on the server copy until a 0126 client writes again.
+3. **Three-State Weekly Review & Active Focus Slot on Dashboard (`apps/mobile`):**
+   - **State A (Recap Ready):** When `latestWeeklyReview.loggedDays >= 3` and the week is neither dismissed nor claimed, render `WeeklyReviewCard` as today.
+   - **State B (Active Focus):** Otherwise, when `state.weeklyReviewFocuses?.[currentWeekKey]` exists (where `currentWeekKey` is the Monday of `todayKey`'s week), render `WeeklyFocusCard` displaying the focus title, live progress bar, progress badge (`badgeLabel` / `✓ Achieved`), `detailLabel`, and a labeled `"Weekly Review"` button that opens `WeeklyReviewSheet`.
+   - **State C (Compact Re-Entry):** Otherwise (dismissed or claimed with no active focus for this week, or fewer than 3 logged days), render `WeeklyReviewReentryCard` displaying `"Weekly Review"`, the last completed week's date range (plus claimed stamp count if claimed), and a labeled `"Open"` button that opens `WeeklyReviewSheet`.
+   - The Dashboard header `history` icon remains wired to `setWeeklyReviewOpen(true)`.
 
 ## Implementation plan
 
-_To be written in Stage 2 (`build`)._
+- [x] **Slice 1 — Contracts: Live Current-Week Focus Progress Helper**
+  - Files: `packages/contracts/src/weeklyReview.ts`, `packages/contracts/src/weeklyReview.test.ts`, `packages/contracts/src/index.ts`
+  - Interfaces: `CurrentWeekFocusProgress`, `CurrentWeekFocusProgressInput`, `computeCurrentWeekFocusProgress`
+- [x] **Slice 2 — Mobile Sync: Sync Weekly Review Claims, Focuses, and Dismissal**
+  - Files: `apps/mobile/src/lib/sync/syncDiff.ts`, `apps/mobile/src/lib/sync/syncPull.ts`, `apps/mobile/src/lib/sync/sync.test.ts`
+  - Interfaces: `SyncPreferencesPayload` (`weeklyReviewClaims`, `weeklyReviewFocuses`, `lastDismissedReviewWeekKey`), `PreferencesPayloadSchema`, `applyServerSyncRecords`
+- [x] **Slice 3 — Mobile UI: Active Weekly Focus Card & Compact Weekly Review Re-Entry on Dashboard**
+  - Files: `apps/mobile/src/features/dashboard/WeeklyReviewCard.tsx`, `apps/mobile/src/features/dashboard/DashboardScreen.tsx`
+  - Interfaces: `WeeklyFocusCard`, `WeeklyReviewReentryCard`, three-state Dashboard slot in `DashboardScreen`
 
 ## Shipped
 
-_To be populated in Stage 4 (`built`)._
+- Added `computeCurrentWeekFocusProgress` (`CurrentWeekFocusProgress`, `CurrentWeekFocusProgressInput`) in `packages/contracts/src/weeklyReview.ts`, sharing per-day protein/fat hit helpers (`isProteinHit`, `isFatCapHit`) and `gradeFocus` with `buildWeeklyReviewSummary`, with mid-week `"✓ On track"` badges for non-monotonic focuses (`fat-cap-days`, `steps-avg`) and end-of-week parity tests across all four focus kinds.
+- Extended synced `preferences` (`apps/mobile/src/lib/sync/syncDiff.ts` and `syncPull.ts`) with `weeklyReviewClaims`, `weeklyReviewFocuses`, and `lastDismissedReviewWeekKey` using monotonic merge (later `claimedAt`, later `lockedAt`, later dismissal `DateKey`) and `record.weekKey === key` validation, and deduplicated `filterValidDateKeyRecord` with `apps/mobile/src/store/foodLogStore.ts`.
+- Added `WeeklyFocusCard` (active focus title, live progress bar, status badge, remaining-days caption, and **Weekly Review** button) and `WeeklyReviewReentryCard` (compact **Weekly Review · Open** row) in `apps/mobile/src/features/dashboard/WeeklyReviewCard.tsx`, and wired the three-state Dashboard slot in `apps/mobile/src/features/dashboard/DashboardScreen.tsx`.
