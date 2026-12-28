@@ -1,5 +1,9 @@
 # Changelog
 
+## Build 61 — unpushed
+
+- Redesigned the logged food editor (`EntryEditSheet`) into a compact, zero-scroll default layout with a pinned summary hero card, a wrapping row of tappable allergen and health signal chips, a two-tab split (**Edit Entry** and **Health & Allergies** with an attention counter), and a single compact row for optional Fiber, Alcohol, and GI inputs.
+
 ## Build 60 — 2026-12-28
 
 - Added live **Health & Allergies** suitability badges, allergen/celiac warnings (`Contains`, `May contain / Traces`, `Unverified — check label`), per-profile drivers, and instant swap/pairing recommendations to individual food views — the logged food editor (`EntryEditSheet`), food portion picker (`AddFoodSheet`), and barcode scanner preview (`BarcodeScannerSheet`) — updating live as you adjust portions, fiber, alcohol, or GI whenever at least one Health Profile or Allergy is enabled.

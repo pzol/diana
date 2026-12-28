@@ -1,11 +1,18 @@
 import { View } from "react-native";
-import { HEALTH_GUIDANCE_DISCLAIMER, type HealthProfileStatus, type MealHealthSummary } from "@diana/contracts";
+import {
+  HEALTH_GUIDANCE_DISCLAIMER,
+  type HealthProfileStatus,
+  type MealAllergenAlert,
+  type MealHealthSummary,
+} from "@diana/contracts";
 import { Badge, Button, Text, radius, space, themedStyles, type BadgeTone } from "@/ui";
 import { MealHealthPill } from "./MealHealthPill";
 
 export type HealthInsightsSectionProps = {
   summary: MealHealthSummary;
   onOpenSettings?: () => void;
+  hideHeader?: boolean;
+  singleItem?: boolean;
 };
 
 function toneForHealthProfileStatus(status: HealthProfileStatus): BadgeTone {
@@ -95,6 +102,15 @@ const useSt = themedStyles((c) => ({
     borderWidth: 1,
     borderColor: c.warning,
   },
+  allergenBannerSuccess: {
+    gap: 2,
+    paddingHorizontal: space.md,
+    paddingVertical: space.sm,
+    borderRadius: radius.md,
+    backgroundColor: c.successBg,
+    borderWidth: 1,
+    borderColor: c.success,
+  },
   noteBoxMuted: {
     gap: 4,
     paddingHorizontal: space.md,
@@ -106,72 +122,108 @@ const useSt = themedStyles((c) => ({
   },
 }));
 
-export function HealthInsightsSection({ summary, onOpenSettings }: HealthInsightsSectionProps) {
+function AllergenGroup({
+  heading,
+  alerts,
+  color,
+  singleItem,
+  itemsField,
+  groupKey,
+  style,
+}: {
+  heading: string;
+  alerts: readonly MealAllergenAlert[];
+  color: "danger" | "warning";
+  singleItem: boolean;
+  itemsField: "triggerItems" | "unverifiedItems";
+  groupKey: string;
+  style: { gap: number };
+}) {
+  if (alerts.length === 0) return null;
+  return (
+    <View style={style}>
+      <Text variant="caption" color={color}>
+        {heading}
+      </Text>
+      {singleItem ? (
+        <Text variant="smallStrong" color={color}>
+          {alerts.map((alert) => alert.label).join(", ")}
+        </Text>
+      ) : (
+        alerts.map((alert) => (
+          <Text key={`${groupKey}-${alert.allergenId}`} variant="small" color="textBody">
+            <Text variant="smallStrong" color={color}>
+              {alert.label}:
+            </Text>{" "}
+            {alert[itemsField].join(", ")}
+          </Text>
+        ))
+      )}
+    </View>
+  );
+}
+
+export function HealthInsightsSection({
+  summary,
+  onOpenSettings,
+  hideHeader = false,
+  singleItem = false,
+}: HealthInsightsSectionProps) {
   const st = useSt();
 
   const containsAlerts = summary.allergenAlerts.filter((a) => a.status === "contains");
   const traceAlerts = summary.allergenAlerts.filter((a) => a.status === "traces");
   const unverifiedAlerts = summary.allergenAlerts.filter((a) => a.status === "unverified");
   const hasAnyAllergenBanner = containsAlerts.length > 0 || traceAlerts.length > 0 || unverifiedAlerts.length > 0;
+  const showAllergensClearBanner =
+    !hasAnyAllergenBanner && summary.profileRatings.length === 0 && summary.allergenAlerts.length > 0;
 
   return (
     <View style={st.section}>
-      <View style={st.healthHeroRow}>
-        <Text variant="smallStrong" color="textMuted">
-          HEALTH &amp; ALLERGIES
-        </Text>
-        <MealHealthPill badge={summary.badge} />
-      </View>
+      {!hideHeader ? (
+        <View style={st.healthHeroRow}>
+          <Text variant="smallStrong" color="textMuted">
+            HEALTH &amp; ALLERGIES
+          </Text>
+          <MealHealthPill badge={summary.badge} />
+        </View>
+      ) : null}
 
       {hasAnyAllergenBanner ? (
         <View style={containsAlerts.length > 0 ? st.allergenBannerDanger : st.allergenBannerWarning}>
-          {containsAlerts.length > 0 ? (
-            <View style={st.allergenGroup}>
-              <Text variant="caption" color="danger">
-                CONTAINS
-              </Text>
-              {containsAlerts.map((alert) => (
-                <Text key={`contains-${alert.allergenId}`} variant="small" color="textBody">
-                  <Text variant="smallStrong" color="danger">
-                    {alert.label}:
-                  </Text>{" "}
-                  {alert.triggerItems.join(", ")}
-                </Text>
-              ))}
-            </View>
-          ) : null}
-
-          {traceAlerts.length > 0 ? (
-            <View style={st.allergenGroup}>
-              <Text variant="caption" color="warning">
-                MAY CONTAIN / TRACES
-              </Text>
-              {traceAlerts.map((alert) => (
-                <Text key={`traces-${alert.allergenId}`} variant="small" color="textBody">
-                  <Text variant="smallStrong" color="warning">
-                    {alert.label}:
-                  </Text>{" "}
-                  {alert.triggerItems.join(", ")}
-                </Text>
-              ))}
-            </View>
-          ) : null}
-
-          {unverifiedAlerts.length > 0 ? (
-            <View style={st.allergenGroup}>
-              <Text variant="caption" color="warning">
-                UNVERIFIED — CHECK LABEL
-              </Text>
-              {unverifiedAlerts.map((alert) => (
-                <Text key={`unverified-${alert.allergenId}`} variant="small" color="textBody">
-                  <Text variant="smallStrong" color="warning">
-                    {alert.label}:
-                  </Text>{" "}
-                  {alert.unverifiedItems.join(", ")}
-                </Text>
-              ))}
-            </View>
-          ) : null}
+          <AllergenGroup
+            heading="CONTAINS"
+            alerts={containsAlerts}
+            color="danger"
+            singleItem={singleItem}
+            itemsField="triggerItems"
+            groupKey="contains"
+            style={st.allergenGroup}
+          />
+          <AllergenGroup
+            heading="MAY CONTAIN / TRACES"
+            alerts={traceAlerts}
+            color="warning"
+            singleItem={singleItem}
+            itemsField="triggerItems"
+            groupKey="traces"
+            style={st.allergenGroup}
+          />
+          <AllergenGroup
+            heading="UNVERIFIED — CHECK LABEL"
+            alerts={unverifiedAlerts}
+            color="warning"
+            singleItem={singleItem}
+            itemsField="unverifiedItems"
+            groupKey="unverified"
+            style={st.allergenGroup}
+          />
+        </View>
+      ) : showAllergensClearBanner ? (
+        <View style={st.allergenBannerSuccess}>
+          <Text variant="smallStrong" color="success">
+            ✓ No enabled allergens detected
+          </Text>
         </View>
       ) : null}
 

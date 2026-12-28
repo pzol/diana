@@ -1,8 +1,15 @@
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
-import { computeEntryNutrition, computeMealGlycemicSummary, type FoodItem, type RecentFood } from "@diana/contracts";
+import {
+  computeEntryNutrition,
+  computeMealGlycemicSummary,
+  type FoodItem,
+  type MealHealthSummary,
+  type RecentFood,
+} from "@diana/contracts";
 import { toGlycemicMealItems } from "./glycemicHelpers";
 import {
+  buildCompactHealthSignals,
   evaluateFoodItemHealth,
   evaluateMealHealthForItems,
   evaluateSingleEntryHealth,
@@ -474,6 +481,285 @@ describe("healthHelpers", () => {
       assert.ok(unverifiedSummary);
       assert.equal(unverifiedSummary.allergenAlerts.find((a) => a.allergenId === "peanuts")?.status, "unverified");
       assert.equal(unverifiedSummary.profileRatings.find((r) => r.profileId === "celiac")?.status, "check-label");
+    });
+  });
+
+  describe("buildCompactHealthSignals", () => {
+    function makeSummary(overrides: Partial<MealHealthSummary> = {}): MealHealthSummary {
+      return {
+        allergenAlerts: [],
+        profileRatings: [],
+        badge: { tone: "success", label: "All clear" },
+        metadataSummary: "Curated metadata",
+        hasUnverifiedItems: false,
+        ...overrides,
+      };
+    }
+
+    it("groups allergens by severity order, orders danger profiles before warning profiles, and collapses supportive profiles", () => {
+      const summary = makeSummary({
+        allergenAlerts: [
+          {
+            allergenId: "shellfish",
+            label: "Shellfish",
+            status: "unverified",
+            triggerItems: [],
+            unverifiedItems: ["Biscoff"],
+          },
+          {
+            allergenId: "peanuts",
+            label: "Peanuts",
+            status: "traces",
+            triggerItems: ["Biscoff"],
+            unverifiedItems: [],
+          },
+          {
+            allergenId: "dairy",
+            label: "Dairy / Milk",
+            status: "contains",
+            triggerItems: ["Biscoff"],
+            unverifiedItems: [],
+          },
+          {
+            allergenId: "fish",
+            label: "Fish",
+            status: "unverified",
+            triggerItems: [],
+            unverifiedItems: ["Biscoff"],
+          },
+          {
+            allergenId: "gluten",
+            label: "Gluten / Wheat",
+            status: "contains",
+            triggerItems: ["Biscoff"],
+            unverifiedItems: [],
+          },
+          {
+            allergenId: "soy",
+            label: "Soy",
+            status: "clear",
+            triggerItems: [],
+            unverifiedItems: [],
+          },
+          {
+            allergenId: "tree-nuts",
+            label: "Tree Nuts",
+            status: "traces",
+            triggerItems: ["Biscoff"],
+            unverifiedItems: [],
+          },
+        ],
+        profileRatings: [
+          {
+            profileId: "hypertension",
+            label: "Hypertension / Heart",
+            shortLabel: "Heart",
+            status: "moderate",
+            statusLabel: "Moderate",
+            drivers: [],
+            recommendations: [],
+          },
+          {
+            profileId: "hashimoto",
+            label: "Hashimoto's",
+            shortLabel: "Hashimoto",
+            status: "supportive",
+            statusLabel: "Supportive",
+            drivers: [],
+            recommendations: [],
+          },
+          {
+            profileId: "insulin-resistance",
+            label: "Insulin Resistance",
+            shortLabel: "IR",
+            status: "limit",
+            statusLabel: "Limit",
+            drivers: [],
+            recommendations: [],
+          },
+          {
+            profileId: "ibs",
+            label: "IBS (Low-FODMAP)",
+            shortLabel: "IBS",
+            status: "supportive",
+            statusLabel: "Supportive",
+            drivers: [],
+            recommendations: [],
+          },
+        ],
+      });
+
+      const signals = buildCompactHealthSignals(summary);
+      assert.equal(signals.attentionCount, 5);
+      assert.deepEqual(signals.chips, [
+        { key: "allergen-contains", label: "! Contains: Dairy, Gluten", tone: "danger" },
+        { key: "allergen-traces", label: "Traces: Peanuts, Tree Nuts", tone: "warning" },
+        { key: "allergen-unverified", label: "Check label: Shellfish, Fish", tone: "warning" },
+        { key: "profile-insulin-resistance", label: "IR: Limit", tone: "danger" },
+        { key: "profile-hypertension", label: "Heart: Watch", tone: "warning" },
+        { key: "supportive-ok", label: "✓ 2 OK", tone: "success" },
+      ]);
+    });
+
+    it("handles Celiac avoid, check-label, and safe statuses", () => {
+      const avoidSignals = buildCompactHealthSignals(
+        makeSummary({
+          profileRatings: [
+            {
+              profileId: "celiac",
+              label: "Celiac (Gluten-free)",
+              shortLabel: "Celiac",
+              status: "avoid",
+              statusLabel: "Avoid",
+              drivers: [],
+              recommendations: [],
+            },
+          ],
+        }),
+      );
+      assert.equal(avoidSignals.attentionCount, 1);
+      assert.deepEqual(avoidSignals.chips, [{ key: "profile-celiac", label: "Celiac: Avoid", tone: "danger" }]);
+
+      const checkSignals = buildCompactHealthSignals(
+        makeSummary({
+          profileRatings: [
+            {
+              profileId: "celiac",
+              label: "Celiac (Gluten-free)",
+              shortLabel: "Celiac",
+              status: "check-label",
+              statusLabel: "Check label",
+              drivers: [],
+              recommendations: [],
+            },
+          ],
+        }),
+      );
+      assert.equal(checkSignals.attentionCount, 1);
+      assert.deepEqual(checkSignals.chips, [{ key: "profile-celiac", label: "Celiac: Check", tone: "warning" }]);
+
+      const safeSignals = buildCompactHealthSignals(
+        makeSummary({
+          profileRatings: [
+            {
+              profileId: "celiac",
+              label: "Celiac (Gluten-free)",
+              shortLabel: "Celiac",
+              status: "safe",
+              statusLabel: "Safe",
+              drivers: [],
+              recommendations: [],
+            },
+          ],
+        }),
+      );
+      assert.equal(safeSignals.attentionCount, 0);
+      assert.deepEqual(safeSignals.chips, [{ key: "supportive-ok", label: "✓ 1 OK", tone: "success" }]);
+    });
+
+    it("returns zero attentionCount and only the supportive rollup when all profiles are supportive/safe and allergens are clear", () => {
+      const signals = buildCompactHealthSignals(
+        makeSummary({
+          allergenAlerts: [
+            {
+              allergenId: "gluten",
+              label: "Gluten / Wheat",
+              status: "clear",
+              triggerItems: [],
+              unverifiedItems: [],
+            },
+            {
+              allergenId: "dairy",
+              label: "Dairy / Milk",
+              status: "clear",
+              triggerItems: [],
+              unverifiedItems: [],
+            },
+          ],
+          profileRatings: [
+            {
+              profileId: "hashimoto",
+              label: "Hashimoto's",
+              shortLabel: "Hashimoto",
+              status: "supportive",
+              statusLabel: "Supportive",
+              drivers: [],
+              recommendations: [],
+            },
+            {
+              profileId: "celiac",
+              label: "Celiac (Gluten-free)",
+              shortLabel: "Celiac",
+              status: "safe",
+              statusLabel: "Safe",
+              drivers: [],
+              recommendations: [],
+            },
+            {
+              profileId: "hypertension",
+              label: "Hypertension / Heart",
+              shortLabel: "Heart",
+              status: "supportive",
+              statusLabel: "Supportive",
+              drivers: [],
+              recommendations: [],
+            },
+          ],
+        }),
+      );
+
+      assert.equal(signals.attentionCount, 0);
+      assert.deepEqual(signals.chips, [{ key: "supportive-ok", label: "✓ 3 OK", tone: "success" }]);
+    });
+
+    it("emits an Allergens clear chip for allergy-only users when all alerts are clear", () => {
+      const signals = buildCompactHealthSignals(
+        makeSummary({
+          allergenAlerts: [
+            { allergenId: "fish", label: "Fish", status: "clear", triggerItems: [], unverifiedItems: [] },
+            { allergenId: "shellfish", label: "Shellfish", status: "clear", triggerItems: [], unverifiedItems: [] },
+          ],
+          profileRatings: [],
+        }),
+      );
+      assert.equal(signals.attentionCount, 0);
+      assert.deepEqual(signals.chips, [{ key: "allergens-clear", label: "✓ Allergens clear", tone: "success" }]);
+    });
+
+    it("caps allergen names per chip at 3 with a +N overflow suffix", () => {
+      const signals = buildCompactHealthSignals(
+        makeSummary({
+          allergenAlerts: [
+            {
+              allergenId: "gluten",
+              label: "Gluten / Wheat",
+              status: "unverified",
+              triggerItems: [],
+              unverifiedItems: ["Bar"],
+            },
+            {
+              allergenId: "dairy",
+              label: "Dairy / Milk",
+              status: "unverified",
+              triggerItems: [],
+              unverifiedItems: ["Bar"],
+            },
+            { allergenId: "eggs", label: "Eggs", status: "unverified", triggerItems: [], unverifiedItems: ["Bar"] },
+            { allergenId: "fish", label: "Fish", status: "unverified", triggerItems: [], unverifiedItems: ["Bar"] },
+            { allergenId: "sesame", label: "Sesame", status: "unverified", triggerItems: [], unverifiedItems: ["Bar"] },
+          ],
+        }),
+      );
+      assert.equal(signals.attentionCount, 1);
+      assert.deepEqual(signals.chips, [
+        { key: "allergen-unverified", label: "Check label: Gluten, Dairy, Eggs +2", tone: "warning" },
+      ]);
+    });
+
+    it("returns empty chips and zero attentionCount when summary has no alerts or profile ratings", () => {
+      const signals = buildCompactHealthSignals(makeSummary());
+      assert.equal(signals.attentionCount, 0);
+      assert.deepEqual(signals.chips, []);
     });
   });
 });

@@ -1,7 +1,7 @@
 ---
 id: 0131-mobile-entry-edit-sheet-compact-redesign
 title: Compact EntryEditSheet redesign with pinned warning strip and two-tab split
-status: spec
+status: built
 created: 2026-12-28
 updated: 2026-12-28
 owner: pzol
@@ -91,12 +91,38 @@ Redesign `EntryEditSheet` around a **pinned summary hero card + two-tab segmente
 
 ## Requirements
 
-_To be written in Stage 2 (`build`)._
+- **Pure compact health signal builder (`@diana/mobile`)**:
+  - `buildCompactHealthSignals(summary)` in `apps/mobile/src/features/shared/healthHelpers.ts` stays pure (no React Native imports) and returns:
+    - `chips`: ordered compact chips for the pinned hero warning strip:
+      1. Grouped allergen alert chips by severity (`contains` → danger tone `! Contains: <shortLabels>`, `traces` → warning tone `Traces: <shortLabels>`, `unverified` → warning tone `Check label: <shortLabels>`) using `ALLERGEN_META[id].shortLabel` (capped at 3 names + `+N` overflow) without repeating the entry name.
+      2. Non-supportive profile chips (`limit`/`avoid` → danger tone, `moderate`/`check-label` → warning tone) using `HEALTH_PROFILE_META[id].shortLabel` and a concise status (`Limit`, `Avoid`, `Watch`, `Check`).
+      3. One collapsed supportive chip (`✓ <N> OK` in success tone) when `N >= 1` profiles are `supportive` or `safe`, or `✓ Allergens clear` (success tone) for allergy-only users when all enabled allergen alerts are `clear`.
+    - `attentionCount`: count of allergen severity groups present plus non-supportive profile ratings (`0` when all enabled profiles are supportive/safe and no allergen alerts exist).
+  - Unit tests in `apps/mobile/src/features/shared/healthHelpers.test.ts` cover severity ordering, allergen grouping, Celiac statuses, collapsed supportive counts, and zero-attention summaries.
+- **Tab-friendly `HealthInsightsSection` (`@diana/mobile`)**:
+  - Supports optional `hideHeader?: boolean` (omits the `HEALTH & ALLERGIES` heading and duplicate `MealHealthPill` when embedded inside a dedicated tab) and `singleItem?: boolean` (formats grouped allergen labels concisely without repeating the single food's name on each allergen line).
+  - Existing callers (`MealInsightsSheet`, `AddFoodSheet`, `BarcodeScannerSheet`) remain visually and behaviorally unchanged when the new props are omitted.
+- **Compact `EntryEditSheet` redesign (`@diana/mobile`)**:
+  - Top hero card stays pinned above the tab body with `kcal`, `amount`, compact extended/GI/GL summary, and macro badges (`P`, `F`, `C`, plus `Fi`/`Alc` when present), collapsing the extended/GI and health strip rows while the software keyboard is open so focused inputs retain vertical space on small phones.
+  - When `previewHealth !== null`, the hero card renders the compact wrapping row of tappable health signal chips from `buildCompactHealthSignals(previewHealth)` instead of the standalone `MealHealthPill`; tapping any chip switches to the `Health & Allergies` tab.
+  - When `previewHealth !== null`, a two-tab segmented control (`Edit Entry` | `Health & Allergies`) appears directly below the hero card, defaulting to `Edit Entry` and showing `attentionCount` on the `Health & Allergies` tab when `> 0`.
+  - When `previewHealth === null` (no health profiles or allergies enabled), no warning strip, segmented control, or Health tab is rendered.
+  - In `Edit Entry`, optional nutrient inputs (`Fiber (g)`, plus `Alcohol (g)` when `showAlcohol`, plus `GI (0–100)` when `showGlycemicIndex`) render in a single compact horizontal row (with validation messages underneath) so the default edit view fits without scrolling on a standard phone screen.
+  - In `Health & Allergies`, `HealthInsightsSection` renders with `hideHeader` and `singleItem`, updating live from edited portion/nutrients, with its `Health & Allergies settings` link intact.
+  - `Save Changes` remains pinned in the sheet footer across both tabs, and all styling uses `@/ui` tokens (no hard-coded hex colors).
+- **Quality gates**: `@diana/mobile` typecheck, lint, format check, and unit tests pass cleanly.
 
 ## Implementation plan
 
-_To be written in Stage 2 (`build`)._
+- [x] **Slice 1 — Pure `buildCompactHealthSignals` helper, unit tests, and `HealthInsightsSection` tab-friendly options (`@diana/mobile`)**
+  - **Files**: `apps/mobile/src/features/shared/healthHelpers.ts`, `apps/mobile/src/features/shared/healthHelpers.test.ts`, `apps/mobile/src/features/shared/HealthInsightsSection.tsx`.
+  - **Interfaces**: `CompactHealthChip`, `CompactHealthSignals`, `buildCompactHealthSignals`, and `HealthInsightsSectionProps` (`hideHeader?: boolean`, `singleItem?: boolean`).
+- [x] **Slice 2 — `EntryEditSheet` pinned hero warning strip, two-tab split, and single-row optional nutrient fields (`@diana/mobile`)**
+  - **Files**: `apps/mobile/src/features/timeline/EntryEditSheet.tsx`.
+  - **Interfaces**: `EntryEditSheet` (`EntryEditSheetContent`) with pinned hero card + tappable `buildCompactHealthSignals` strip, two-tab segmented control (`edit` | `health`), compact single-row optional inputs, and live `HealthInsightsSection` tab.
 
 ## Shipped
 
-_To be written in Stage 4 (`built`)._
+- Added pure `buildCompactHealthSignals` in `apps/mobile/src/features/shared/healthHelpers.ts` (with unit tests in `apps/mobile/src/features/shared/healthHelpers.test.ts`) to group allergen alerts by severity (`! Contains`, `Traces`, `Check label`, capped at 3 names with `+N` overflow), order non-supportive profile chips (`Avoid`/`Limit` before `Check`/`Watch`), collapse supportive profiles into `✓ N OK` (or `✓ Allergens clear` for allergy-only users), and compute `attentionCount`.
+- Updated `HealthInsightsSection` (`apps/mobile/src/features/shared/HealthInsightsSection.tsx`) with `hideHeader` and `singleItem` props, an extracted `AllergenGroup` helper, and an explicit `✓ No enabled allergens detected` status banner for allergy-only clear items while keeping all existing callers unchanged.
+- Redesigned `EntryEditSheet` (`apps/mobile/src/features/timeline/EntryEditSheet.tsx`) with a pinned top summary hero card carrying a compact wrapping warning strip (collapsing secondary hero rows while the software keyboard is open), a two-tab segmented control (`Edit Entry` | `Health & Allergies` with attention count badge when health preferences are active), single-row optional nutrient inputs (`Fiber`, `Alcohol`, `GI`), live `HealthInsightsSection` inspection, and a pinned `Save Changes` footer across both tabs.
