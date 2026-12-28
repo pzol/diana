@@ -14,10 +14,18 @@ import {
   type StandardRecipe,
   type SyncPushRequest,
   type SyncRecordEnvelope,
+  type WeeklyReviewClaimRecord,
+  type WeeklyReviewFocusRecord,
   type WeightEntry,
   type SyncServerRecord,
 } from "@diana/contracts";
-import { createInitialFoodLogState, setAlcoholTrackingStartDate, type FoodLogState } from "../../store/foodLogEngine";
+import {
+  claimWeeklyReview,
+  createInitialFoodLogState,
+  dismissWeeklyReview,
+  setAlcoholTrackingStartDate,
+  type FoodLogState,
+} from "../../store/foodLogEngine";
 import { diffFoodLogState, hasSyncableUserData, snapshotAllSyncRecords } from "./syncDiff";
 import { applyServerSyncRecords } from "./syncPull";
 import {
@@ -666,6 +674,180 @@ describe("applyServerSyncRecords", () => {
     ]);
     assert.equal(pulledClear.appliedCount, 1);
     assert.equal(pulledClear.state.alcoholTrackingStartDate, null);
+  });
+
+  it("diffs and pulls weeklyReviewClaims, weeklyReviewFocuses, and lastDismissedReviewWeekKey defensively", () => {
+    const base = createInitialFoodLogState();
+    const dismissed = dismissWeeklyReview(base, "2026-12-21");
+
+    const dismissDiff = diffFoodLogState(base, dismissed, "owner-1", "2026-12-28T08:00:00.000Z", makeCounterId());
+    assert.equal(dismissDiff.length, 1);
+    assert.equal(dismissDiff[0]?.entityType, "preferences");
+    assert.equal(dismissDiff[0]?.payload?.lastDismissedReviewWeekKey, "2026-12-21");
+    assert.equal("weeklyReviewClaims" in (dismissDiff[0]?.payload ?? {}), false);
+    assert.equal("weeklyReviewFocuses" in (dismissDiff[0]?.payload ?? {}), false);
+
+    const focus: WeeklyReviewFocusRecord = {
+      weekKey: "2026-12-28",
+      kind: "protein-days",
+      targetValue: 5,
+      title: "Hit ≥90% protein on 5+ days",
+      lockedAt: "2026-12-28T08:05:00.000Z",
+    };
+    const claimed = claimWeeklyReview(base, {
+      weekKey: "2026-12-21",
+      stampIds: ["perfect-week", "protein-anchor"],
+      claimedAt: "2026-12-28T08:05:00.000Z",
+      nextWeekFocus: focus,
+    });
+    const expectedClaim: WeeklyReviewClaimRecord = {
+      weekKey: "2026-12-21",
+      claimedAt: "2026-12-28T08:05:00.000Z",
+      stampIds: ["perfect-week", "protein-anchor"],
+    };
+
+    const claimDiff = diffFoodLogState(base, claimed, "owner-1", "2026-12-28T08:05:00.000Z", makeCounterId());
+    assert.equal(claimDiff.length, 1);
+    assert.equal(claimDiff[0]?.entityType, "preferences");
+    assert.equal(claimDiff[0]?.payload?.lastDismissedReviewWeekKey, "2026-12-21");
+    assert.deepEqual(claimDiff[0]?.payload?.weeklyReviewClaims, { "2026-12-21": expectedClaim });
+    assert.deepEqual(claimDiff[0]?.payload?.weeklyReviewFocuses, { "2026-12-28": focus });
+
+    // Round-trip via applyServerSyncRecords
+    const pulled = applyServerSyncRecords(base, [serverUpsert("preferences", claimDiff[0]!.payload!, "singleton")]);
+    assert.equal(pulled.appliedCount, 1);
+    assert.equal(pulled.state.lastDismissedReviewWeekKey, "2026-12-21");
+    assert.deepEqual(pulled.state.weeklyReviewClaims, { "2026-12-21": expectedClaim });
+    assert.deepEqual(pulled.state.weeklyReviewFocuses, { "2026-12-28": focus });
+
+    // Defensively filters malformed keys/records while keeping valid entries
+    const mixedPull = applyServerSyncRecords(base, [
+      serverUpsert(
+        "preferences",
+        {
+          lastDismissedReviewWeekKey: "not-a-date",
+          weeklyReviewClaims: {
+            "bad-key": expectedClaim,
+            "2026-12-14": { weekKey: "2026-12-14", claimedAt: "", stampIds: ["unknown-stamp"] },
+            "2026-12-21": expectedClaim,
+          },
+          weeklyReviewFocuses: {
+            "not-a-date": focus,
+            "2026-12-21": { weekKey: "2026-12-21", kind: "bogus", targetValue: 5, title: "x", lockedAt: "now" },
+            "2026-12-28": focus,
+          },
+        },
+        "singleton",
+      ),
+    ]);
+    assert.equal(mixedPull.appliedCount, 1);
+    assert.equal(mixedPull.state.lastDismissedReviewWeekKey, undefined);
+    assert.deepEqual(mixedPull.state.weeklyReviewClaims, { "2026-12-21": expectedClaim });
+    assert.deepEqual(mixedPull.state.weeklyReviewFocuses, { "2026-12-28": focus });
+
+    // Older server payload omitting these fields preserves existing local values
+    const legacyPull = applyServerSyncRecords(pulled.state, [
+      serverUpsert("preferences", { showAllHours: true }, "singleton"),
+    ]);
+    assert.equal(legacyPull.appliedCount, 1);
+    assert.equal(legacyPull.state.showAllHours, true);
+    assert.equal(legacyPull.state.lastDismissedReviewWeekKey, "2026-12-21");
+    assert.deepEqual(legacyPull.state.weeklyReviewClaims, { "2026-12-21": expectedClaim });
+    assert.deepEqual(legacyPull.state.weeklyReviewFocuses, { "2026-12-28": focus });
+
+    // Completely malformed values do not wipe existing local values
+    const malformedPull = applyServerSyncRecords(pulled.state, [
+      serverUpsert(
+        "preferences",
+        {
+          lastDismissedReviewWeekKey: 12345,
+          weeklyReviewClaims: "not-an-object",
+          weeklyReviewFocuses: ["not-a-record"],
+        },
+        "singleton",
+      ),
+    ]);
+    assert.equal(malformedPull.appliedCount, 1);
+    assert.equal(malformedPull.state.lastDismissedReviewWeekKey, "2026-12-21");
+    assert.deepEqual(malformedPull.state.weeklyReviewClaims, { "2026-12-21": expectedClaim });
+    assert.deepEqual(malformedPull.state.weeklyReviewFocuses, { "2026-12-28": focus });
+  });
+
+  it("merges weeklyReviewClaims and weeklyReviewFocuses monotonically and rejects mismatched map keys", () => {
+    const localClaim = {
+      weekKey: "2026-12-21" as const,
+      stampIds: ["perfect-week" as const],
+      claimedAt: "2026-12-28T10:00:00.000Z",
+    };
+    const localFocus = {
+      weekKey: "2026-12-28" as const,
+      kind: "protein-days" as const,
+      targetValue: 5,
+      title: "Hit ≥90% protein on 5+ days",
+      lockedAt: "2026-12-28T10:00:00.000Z",
+    };
+    const local = claimWeeklyReview(createInitialFoodLogState(), {
+      weekKey: "2026-12-21",
+      stampIds: ["perfect-week"],
+      claimedAt: "2026-12-28T10:00:00.000Z",
+      nextWeekFocus: localFocus,
+    });
+
+    const olderRemoteClaim = {
+      weekKey: "2026-12-14" as const,
+      stampIds: ["clean-week" as const],
+      claimedAt: "2026-12-21T08:00:00.000Z",
+    };
+    const staleOverwriteClaim = {
+      weekKey: "2026-12-21" as const,
+      stampIds: ["on-pace" as const],
+      claimedAt: "2026-12-28T09:00:00.000Z", // older than localClaim
+    };
+    const newerFocusForSameWeek = {
+      weekKey: "2026-12-28" as const,
+      kind: "steps-avg" as const,
+      targetValue: 6000,
+      title: "Average 6,000+ steps / day",
+      lockedAt: "2026-12-28T11:00:00.000Z", // newer than localFocus
+    };
+    const mismatchedFocus = {
+      weekKey: "2026-12-07" as const, // does not match map key "2026-12-14"
+      kind: "log-all-days" as const,
+      targetValue: 7,
+      title: "Log all 7 days",
+      lockedAt: "2026-12-14T08:00:00.000Z",
+    };
+
+    const merged = applyServerSyncRecords(local, [
+      serverUpsert(
+        "preferences",
+        {
+          lastDismissedReviewWeekKey: "2026-12-14", // older than local "2026-12-21"
+          weeklyReviewClaims: {
+            "2026-12-14": olderRemoteClaim,
+            "2026-12-21": staleOverwriteClaim,
+          },
+          weeklyReviewFocuses: {
+            "2026-12-28": newerFocusForSameWeek,
+            "2026-12-14": mismatchedFocus,
+          },
+        },
+        "singleton",
+      ),
+    ]);
+
+    assert.equal(merged.appliedCount, 1);
+    // Monotonic dismissal keeps later week key
+    assert.equal(merged.state.lastDismissedReviewWeekKey, "2026-12-21");
+    // Disjoint claim added, newer local claim preserved over stale remote overwrite
+    assert.deepEqual(merged.state.weeklyReviewClaims, {
+      "2026-12-21": localClaim,
+      "2026-12-14": olderRemoteClaim,
+    });
+    // Newer remote focus wins for 2026-12-28, mismatched key 2026-12-14 rejected
+    assert.deepEqual(merged.state.weeklyReviewFocuses, {
+      "2026-12-28": newerFocusForSameWeek,
+    });
   });
 });
 

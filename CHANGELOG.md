@@ -2,6 +2,7 @@
 
 ## Build 59 — unpushed
 
+- Added an always-accessible **This Week's Focus** live progress card (for protein days, average steps, logged days, or fat-cap days) and a compact **Weekly Review · Open** re-entry card on the Dashboard so dismissing or claiming the weekly recap never strands you or hides your locked weekly focus, plus monotonic cross-device sync for weekly review claims, focuses, and dismissals.
 - Switched meal badges on the **Food Log** hourly headers and **Plan** meals from Glycemic Index (`GI`) to portion-scaled Glycemic Load (`GL`) when glycemic display is enabled, matching the daily `GL` summary pill while keeping both `GI` and `GL` inside the Meal Insights breakdown sheet.
 - Displayed inline alcohol content (`Alc Xg`) directly on food search rows, recipes, frequent meal bundles, and the Meal Plate summary in **Add Food**, expanded alcohol coverage across the bundled offline Polish food database (`foods-pl.db`), Open Food Facts, and FatSecret API results, and extended the server-side nutrient backfill to populate missing alcohol amounts on historical alcoholic drink logs.
 - Scoped the Dashboard **Longest alcohol-free streak** to start automatically from the first recorded alcoholic drink (preventing pre-tracking history from inflating the streak), with an optional synced custom **Alcohol streak start date** editable from the streak tile and **More & Settings → Preferences**.

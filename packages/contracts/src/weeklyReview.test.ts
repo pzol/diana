@@ -1,12 +1,15 @@
 import assert from "node:assert/strict";
 import { describe, test } from "node:test";
+import { getTargetsForDate } from "./dayBudgets";
 import { shiftDateKey } from "./nutrition";
 import type { DailyActivityEntry, DailyTargets, DateKey, FoodEntry, GoalPlan, WeightEntry } from "./schemas";
 import {
   buildWeeklyReviewSummary,
+  computeCurrentWeekFocusProgress,
   countConsecutivePerfectWeeks,
   getCompletedWeekRange,
   getStreakMilestoneCrossed,
+  type WeeklyReviewFocusRecord,
 } from "./weeklyReview";
 
 function makeEntry(overrides: Partial<FoodEntry> & Pick<FoodEntry, "id" | "date" | "foodId" | "name">): FoodEntry {
@@ -873,5 +876,320 @@ describe("weeklyReview", () => {
       ultraStepsSummary.suggestedFocuses.some((f) => f.kind === "steps-avg"),
       false,
     );
+  });
+
+  describe("computeCurrentWeekFocusProgress", () => {
+    const weekStart: DateKey = "2026-12-28"; // Monday
+    const baseTargets: DailyTargets = { kcal: 2000, protein: 160, fat: 65, carbs: 194 };
+
+    function makeFocus(
+      kind: WeeklyReviewFocusRecord["kind"],
+      targetValue: number,
+      title: string,
+    ): WeeklyReviewFocusRecord {
+      return {
+        weekKey: weekStart,
+        kind,
+        targetValue,
+        title,
+        lockedAt: "2026-12-28T08:00:00.000Z",
+      };
+    }
+
+    test("tracks protein-days mid-week, excludes planned/partial/fasting, and marks achieved once target met", () => {
+      const focus = makeFocus("protein-days", 5, "Hit ≥90% protein on 5+ days");
+      // 90% of 160g = 144g
+      const entries: FoodEntry[] = [
+        // Mon: 144g (exact 90% hit)
+        makeEntry({ id: "p-0", date: "2026-12-28", foodId: "ch", name: "Chicken", kcal: 1900, protein: 144 }),
+        // Tue: 120g (miss)
+        makeEntry({ id: "p-1", date: "2026-12-29", foodId: "ch", name: "Chicken", kcal: 1900, protein: 120 }),
+        // Wed: 170g (hit)
+        makeEntry({ id: "p-2", date: "2026-12-30", foodId: "ch", name: "Chicken", kcal: 2000, protein: 170 }),
+        // Thu: 160g but partial flag (excluded)
+        makeEntry({ id: "p-3", date: "2026-12-31", foodId: "ch", name: "Chicken", kcal: 1800, protein: 160 }),
+        // Fri: planned entry only (excluded)
+        makeEntry({
+          id: "p-4",
+          date: "2027-01-01",
+          status: "planned",
+          foodId: "ch",
+          name: "Chicken",
+          kcal: 2000,
+          protein: 180,
+        }),
+      ];
+
+      const midWeek = computeCurrentWeekFocusProgress({
+        focus,
+        todayKey: "2026-12-31", // Thu (4 days elapsed, 3 remaining)
+        entries,
+        baseTargets,
+        dayFlags: { "2026-12-31": "partial" },
+      });
+
+      assert.equal(midWeek.weekStartDate, "2026-12-28");
+      assert.equal(midWeek.weekEndDate, "2027-01-03");
+      assert.equal(midWeek.actualValue, 2);
+      assert.equal(midWeek.targetValue, 5);
+      assert.equal(midWeek.progressPct, 40);
+      assert.equal(midWeek.achieved, false);
+      assert.equal(midWeek.daysElapsed, 4);
+      assert.equal(midWeek.daysRemaining, 3);
+      assert.equal(midWeek.badgeLabel, "2 / 5 days");
+      assert.equal(midWeek.detailLabel, "2 of 5 days · 3 days left");
+
+      // Add 3 more hit days -> 5/5 achieved on Saturday (1 day left, but achieved -> "Graded Monday")
+      const achievedEntries: FoodEntry[] = [
+        ...entries,
+        makeEntry({ id: "p-5", date: "2027-01-01", foodId: "ch", name: "Chicken", kcal: 2000, protein: 150 }),
+        makeEntry({ id: "p-6", date: "2027-01-02", foodId: "ch", name: "Chicken", kcal: 2000, protein: 155 }),
+        makeEntry({ id: "p-7", date: "2026-12-29", foodId: "skyr", name: "Skyr", kcal: 200, protein: 30 }),
+      ];
+
+      const done = computeCurrentWeekFocusProgress({
+        focus,
+        todayKey: "2027-01-02", // Saturday (6 elapsed, 1 remaining)
+        entries: achievedEntries,
+        baseTargets,
+        dayFlags: { "2026-12-31": "partial" },
+      });
+
+      assert.equal(done.actualValue, 5);
+      assert.equal(done.progressPct, 100);
+      assert.equal(done.achieved, true);
+      assert.equal(done.daysElapsed, 6);
+      assert.equal(done.daysRemaining, 1);
+      assert.equal(done.badgeLabel, "✓ Achieved");
+      assert.equal(done.detailLabel, "5 of 5 days · Graded Monday");
+    });
+
+    test("tracks steps-avg requiring >= 4 recorded step days for achieved", () => {
+      const focus = makeFocus("steps-avg", 6000, "Average 6,000+ steps / day");
+
+      // 3 days averaging 7,000 -> progressPct 100, but NOT achieved because stepsDays < 4
+      const threeDays = computeCurrentWeekFocusProgress({
+        focus,
+        todayKey: "2026-12-30", // Wed (3 elapsed, 4 remaining)
+        entries: [],
+        baseTargets,
+        activityEntries: [
+          { date: "2026-12-28", steps: 7000, source: "apple-health" },
+          { date: "2026-12-29", steps: 7000, source: "apple-health" },
+          { date: "2026-12-30", steps: 7000, source: "apple-health" },
+          // Future day inside same week should be ignored when todayKey is Wed
+          { date: "2026-12-31", steps: 9000, source: "apple-health" },
+        ],
+      });
+
+      assert.equal(threeDays.actualValue, 7000);
+      assert.equal(threeDays.progressPct, 100);
+      assert.equal(threeDays.achieved, false);
+      assert.equal(threeDays.badgeLabel, "7,000 / 6,000");
+      assert.equal(threeDays.detailLabel, "7,000 avg (3d) · 4 days left");
+
+      // 4th day recorded -> achieved
+      const fourDays = computeCurrentWeekFocusProgress({
+        focus,
+        todayKey: "2026-12-31", // Thu
+        entries: [],
+        baseTargets,
+        activityEntries: [
+          { date: "2026-12-28", steps: 7000, source: "apple-health" },
+          { date: "2026-12-29", steps: 6000, source: "apple-health" },
+          { date: "2026-12-30", steps: 5000, source: "apple-health" },
+          { date: "2026-12-31", steps: 6800, source: "apple-health" },
+        ],
+      });
+
+      assert.equal(fourDays.actualValue, 6200);
+      assert.equal(fourDays.progressPct, 100);
+      assert.equal(fourDays.achieved, true);
+      assert.equal(fourDays.badgeLabel, "✓ On track");
+      assert.equal(fourDays.detailLabel, "6,200 avg (4d) · 3 days left");
+
+      // On Sunday (daysRemaining === 0), badge transitions to "✓ Achieved"
+      const sunday = computeCurrentWeekFocusProgress({
+        focus,
+        todayKey: "2027-01-03", // Sun
+        entries: [],
+        baseTargets,
+        activityEntries: [
+          { date: "2026-12-28", steps: 7000, source: "apple-health" },
+          { date: "2026-12-29", steps: 6000, source: "apple-health" },
+          { date: "2026-12-30", steps: 5000, source: "apple-health" },
+          { date: "2026-12-31", steps: 6800, source: "apple-health" },
+        ],
+      });
+      assert.equal(sunday.achieved, true);
+      assert.equal(sunday.badgeLabel, "✓ Achieved");
+      assert.equal(sunday.detailLabel, "6,200 avg (4d) · Graded Monday");
+    });
+
+    test("tracks log-all-days counting complete logged + fasting days while excluding partial days", () => {
+      const focus = makeFocus("log-all-days", 7, "Log all 7 days");
+      const entries: FoodEntry[] = [
+        makeEntry({ id: "l-0", date: "2026-12-28", foodId: "m", name: "Meal", kcal: 2000 }),
+        makeEntry({ id: "l-2", date: "2026-12-30", foodId: "m", name: "Meal", kcal: 500 }), // partial
+        makeEntry({ id: "l-3", date: "2026-12-31", foodId: "m", name: "Meal", kcal: 1900 }),
+      ];
+
+      const progress = computeCurrentWeekFocusProgress({
+        focus,
+        todayKey: "2027-01-02", // Saturday (6 elapsed, 1 remaining -> singular "1 day left")
+        entries,
+        baseTargets,
+        dayFlags: {
+          "2026-12-29": "fasting",
+          "2026-12-30": "partial",
+        },
+      });
+
+      assert.equal(progress.actualValue, 3); // Mon + Tue(fasting) + Thu
+      assert.equal(progress.progressPct, 43);
+      assert.equal(progress.achieved, false);
+      assert.equal(progress.daysElapsed, 6);
+      assert.equal(progress.daysRemaining, 1);
+      assert.equal(progress.badgeLabel, "3 / 7 days");
+      assert.equal(progress.detailLabel, "3 of 7 days · 1 day left");
+    });
+
+    test("tracks fat-cap-days and respects shifted day budgets", () => {
+      const focus = makeFocus("fat-cap-days", 4, "Keep fat ≤105% on 4+ days");
+      const shiftedTargets: DailyTargets = {
+        kcal: 2100,
+        protein: 160,
+        fat: 70,
+        carbs: 208,
+        dayBudgetSchedule: { mode: "higher-weekends" },
+      };
+      const monFat = getTargetsForDate("2026-12-28", shiftedTargets).fat;
+      const friFat = getTargetsForDate("2027-01-01", shiftedTargets).fat;
+      // Under higher-weekends, Mon–Thu fat target is lower than base 70g, while Fri–Sun is higher than base 70g.
+      assert.ok(monFat < shiftedTargets.fat);
+      assert.ok(friFat > shiftedTargets.fat);
+
+      const entries: FoodEntry[] = [
+        // Mon: at shifted Mon fat target -> hit
+        makeEntry({ id: "f-0", date: "2026-12-28", foodId: "m", name: "Meal", kcal: 1900, fat: monFat }),
+        // Tue: above shifted Tue 105% cap (even though <= base 70 * 1.05 = 73.5) -> miss
+        makeEntry({ id: "f-1", date: "2026-12-29", foodId: "m", name: "Meal", kcal: 1900, fat: 70 }),
+        // Fri: above base 70 * 1.05 = 73.5, but <= shifted Fri 105% cap -> hit
+        makeEntry({ id: "f-4", date: "2027-01-01", foodId: "m", name: "Meal", kcal: 2300, fat: friFat }),
+      ];
+
+      const progress = computeCurrentWeekFocusProgress({
+        focus,
+        todayKey: "2027-01-01", // Fri (5 elapsed, 2 remaining)
+        entries,
+        baseTargets: shiftedTargets,
+      });
+
+      assert.equal(progress.actualValue, 2);
+      assert.equal(progress.progressPct, 50);
+      assert.equal(progress.achieved, false);
+      assert.equal(progress.badgeLabel, "2 / 4 days");
+      assert.equal(progress.detailLabel, "2 of 4 days · 2 days left");
+    });
+
+    test("handles 0 logged days, todayKey before weekStartDate, and todayKey after weekEndDate cleanly", () => {
+      const focus = makeFocus("protein-days", 5, "Hit ≥90% protein on 5+ days");
+
+      // 0 logged days on Monday
+      const emptyMon = computeCurrentWeekFocusProgress({
+        focus,
+        todayKey: "2026-12-28",
+        entries: [],
+        baseTargets,
+      });
+      assert.equal(emptyMon.actualValue, 0);
+      assert.equal(emptyMon.progressPct, 0);
+      assert.equal(emptyMon.achieved, false);
+      assert.equal(emptyMon.daysElapsed, 1);
+      assert.equal(emptyMon.daysRemaining, 6);
+      assert.equal(emptyMon.badgeLabel, "0 / 5 days");
+      assert.equal(emptyMon.detailLabel, "0 of 5 days · 6 days left");
+
+      // todayKey before weekStartDate -> 0 days evaluated
+      const beforeWeek = computeCurrentWeekFocusProgress({
+        focus,
+        todayKey: "2026-12-27",
+        entries: [
+          makeEntry({ id: "early", date: "2026-12-28", foodId: "ch", name: "Chicken", kcal: 2000, protein: 180 }),
+        ],
+        baseTargets,
+      });
+      assert.equal(beforeWeek.actualValue, 0);
+      assert.equal(beforeWeek.progressPct, 0);
+      assert.equal(beforeWeek.achieved, false);
+      assert.equal(beforeWeek.daysElapsed, 0);
+      assert.equal(beforeWeek.daysRemaining, 7);
+      assert.equal(beforeWeek.badgeLabel, "0 / 5 days");
+      assert.equal(beforeWeek.detailLabel, "0 of 5 days · 7 days left");
+
+      // todayKey after weekEndDate -> clamped to 7 elapsed, 0 remaining, Graded Monday
+      const afterWeek = computeCurrentWeekFocusProgress({
+        focus,
+        todayKey: "2027-01-10",
+        entries: [
+          makeEntry({ id: "in-week", date: "2026-12-28", foodId: "ch", name: "Chicken", kcal: 2000, protein: 170 }),
+          makeEntry({ id: "after-week", date: "2027-01-04", foodId: "ch", name: "Chicken", kcal: 2000, protein: 170 }),
+        ],
+        baseTargets,
+      });
+      assert.equal(afterWeek.actualValue, 1);
+      assert.equal(afterWeek.progressPct, 20);
+      assert.equal(afterWeek.achieved, false);
+      assert.equal(afterWeek.daysElapsed, 7);
+      assert.equal(afterWeek.daysRemaining, 0);
+      assert.equal(afterWeek.badgeLabel, "1 / 5 days");
+      assert.equal(afterWeek.detailLabel, "1 of 5 days · Graded Monday");
+    });
+
+    test("matches buildWeeklyReviewSummary focusResult at week end across all 4 focus kinds including zero fat target", () => {
+      const zeroFatTargets: DailyTargets = { kcal: 2000, protein: 150, fat: 0, carbs: 250 };
+      const entries: FoodEntry[] = [
+        makeEntry({ id: "p-0", date: "2026-12-28", foodId: "m", name: "Meal", kcal: 2000, protein: 160, fat: 50 }),
+        makeEntry({ id: "p-1", date: "2026-12-29", foodId: "m", name: "Meal", kcal: 2000, protein: 150, fat: 60 }),
+        makeEntry({ id: "p-2", date: "2026-12-30", foodId: "m", name: "Meal", kcal: 2000, protein: 140, fat: 40 }),
+        makeEntry({ id: "p-3", date: "2026-12-31", foodId: "m", name: "Meal", kcal: 2000, protein: 155, fat: 55 }),
+      ];
+      const activityEntries: DailyActivityEntry[] = [
+        { date: "2026-12-28", steps: 6500, source: "apple-health" },
+        { date: "2026-12-29", steps: 7200, source: "apple-health" },
+        { date: "2026-12-30", steps: 5800, source: "apple-health" },
+        { date: "2026-12-31", steps: 6900, source: "apple-health" },
+      ];
+      const dayFlags = { "2027-01-01": "fasting" as const };
+
+      const focuses: WeeklyReviewFocusRecord[] = [
+        makeFocus("protein-days", 4, "Hit ≥90% protein on 4+ days"),
+        makeFocus("steps-avg", 6000, "Average 6,000+ steps / day"),
+        makeFocus("log-all-days", 5, "Log 5+ days"),
+        makeFocus("fat-cap-days", 4, "Keep fat ≤105% on 4+ days"),
+      ];
+
+      for (const focus of focuses) {
+        const live = computeCurrentWeekFocusProgress({
+          focus,
+          todayKey: "2027-01-03",
+          entries,
+          baseTargets: zeroFatTargets,
+          dayFlags,
+          activityEntries,
+        });
+        const recap = buildWeeklyReviewSummary({
+          entries,
+          baseTargets: zeroFatTargets,
+          weekStartDate: "2026-12-28",
+          dayFlags,
+          activityEntries,
+          lockedFocus: focus,
+        });
+        assert.ok(recap.focusResult);
+        assert.equal(live.actualValue, recap.focusResult.actualValue, `actualValue mismatch for ${focus.kind}`);
+        assert.equal(live.achieved, recap.focusResult.achieved, `achieved mismatch for ${focus.kind}`);
+      }
+    });
   });
 });

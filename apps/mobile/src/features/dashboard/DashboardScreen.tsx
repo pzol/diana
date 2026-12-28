@@ -5,6 +5,7 @@ import {
   buildUpdatedGoalPlanFromCheckIn,
   buildWeeklyReviewSummary,
   computeActivityWindowSummary,
+  computeCurrentWeekFocusProgress,
   computeDailySeriesWithEma,
   computeDynamicTdee,
   computeLoggingStreak,
@@ -52,7 +53,7 @@ import { LoggingStreakSheet } from "./LoggingStreakSheet";
 import { WeeklyCheckInCard } from "./WeeklyCheckInCard";
 import { WeeklyCheckInSheet } from "./WeeklyCheckInSheet";
 import { WeeklyMacrosChart } from "./WeeklyMacrosChart";
-import { WeeklyReviewCard } from "./WeeklyReviewCard";
+import { WeeklyFocusCard, WeeklyReviewCard, WeeklyReviewReentryCard } from "./WeeklyReviewCard";
 import { WeeklyReviewSheet } from "./WeeklyReviewSheet";
 import { WeightTrendCard } from "./WeightTrendCard";
 
@@ -198,6 +199,23 @@ export function DashboardScreen() {
     latestWeeklyReview.loggedDays >= 3 &&
     state.lastDismissedReviewWeekKey !== latestCompletedWeek.weekKey &&
     !state.weeklyReviewClaims?.[latestCompletedWeek.weekKey];
+  const currentWeekKey = useMemo(() => shiftDateKey(latestCompletedWeek.weekKey, 7), [latestCompletedWeek.weekKey]);
+  const activeWeekFocus = state.weeklyReviewFocuses?.[currentWeekKey] ?? null;
+  const activeWeekFocusProgress = useMemo(
+    () =>
+      activeWeekFocus
+        ? computeCurrentWeekFocusProgress({
+            focus: activeWeekFocus,
+            todayKey,
+            entries: state.entries,
+            baseTargets: state.targets,
+            dayFlags: state.dayFlags,
+            activityEntries: activity.entries,
+          })
+        : null,
+    [activeWeekFocus, todayKey, state.entries, state.targets, state.dayFlags, activity.entries],
+  );
+  const latestWeekClaim = state.weeklyReviewClaims?.[latestCompletedWeek.weekKey] ?? null;
   const weekTrend = useMemo(
     () => computeDailySeriesWithEma(state.entries, todayKey, 7, 7, state.dayFlags),
     [state.entries, todayKey, state.dayFlags],
@@ -442,7 +460,15 @@ export function DashboardScreen() {
             onOpen={() => setWeeklyReviewOpen(true)}
             onDismiss={() => foodLogActions.dismissWeeklyReview(latestCompletedWeek.weekKey)}
           />
-        ) : null}
+        ) : activeWeekFocusProgress ? (
+          <WeeklyFocusCard progress={activeWeekFocusProgress} onOpenReview={() => setWeeklyReviewOpen(true)} />
+        ) : (
+          <WeeklyReviewReentryCard
+            summary={latestWeeklyReview}
+            claimedStampCount={latestWeekClaim ? latestWeekClaim.stampIds.length : undefined}
+            onOpen={() => setWeeklyReviewOpen(true)}
+          />
+        )}
 
         <WeightTrendCard
           weightEntries={state.weightEntries}

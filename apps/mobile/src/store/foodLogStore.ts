@@ -45,7 +45,7 @@ import {
 } from "@diana/contracts";
 import { z } from "zod";
 import { enqueueStateDiff } from "@/lib/sync/syncClient";
-import { applyServerSyncRecords } from "@/lib/sync/syncPull";
+import { applyServerSyncRecords, filterValidDateKeyRecord } from "@/lib/sync/syncPull";
 import type { WeightReplaceWindow } from "@/lib/weightSync";
 import {
   buildWidgetPayload,
@@ -146,21 +146,6 @@ function filterValidDayFlags(raw: unknown): Record<DateKey, DayLogFlag> {
   return valid;
 }
 
-function filterValidDateKeyRecord<T>(raw: unknown, schema: z.ZodType<T>): Record<DateKey, T> | undefined {
-  if (!raw || typeof raw !== "object" || Array.isArray(raw)) return undefined;
-  const valid: Record<DateKey, T> = {};
-  let count = 0;
-  for (const [k, v] of Object.entries(raw)) {
-    const parsedKey = DateKeySchema.safeParse(k);
-    const parsedVal = schema.safeParse(v);
-    if (parsedKey.success && parsedVal.success) {
-      valid[parsedKey.data] = parsedVal.data;
-      count += 1;
-    }
-  }
-  return count > 0 ? valid : undefined;
-}
-
 function parsePersistedStateDefensively(rawJson: unknown): FoodLogState | null {
   if (!rawJson || typeof rawJson !== "object" || Array.isArray(rawJson)) {
     return null;
@@ -183,10 +168,12 @@ function parsePersistedStateDefensively(rawJson: unknown): FoodLogState | null {
   const weeklyReviewClaims = filterValidDateKeyRecord<WeeklyReviewClaimRecord>(
     obj.weeklyReviewClaims,
     WeeklyReviewClaimRecordSchema,
+    (key, val) => val.weekKey === key,
   );
   const weeklyReviewFocuses = filterValidDateKeyRecord<WeeklyReviewFocusRecord>(
     obj.weeklyReviewFocuses,
     WeeklyReviewFocusRecordSchema,
+    (key, val) => val.weekKey === key,
   );
   const parsedLeaderboardAlias = LeaderboardAliasSchema.safeParse(obj.leaderboardAlias);
   const parsedLeaderboardOwnerId = z.string().trim().min(1).safeParse(obj.leaderboardOwnerId);

@@ -13,8 +13,11 @@ import {
   SavedMealSchema,
   StandardDrinkGramsSchema,
   WeeklyCheckInPreferencesSchema,
+  WeeklyReviewClaimRecordSchema,
+  WeeklyReviewFocusRecordSchema,
   WeightEntrySchema,
   type BodyFatEntry,
+  type DateKey,
   type FoodEntry,
   type FoodItem,
   type Hour,
@@ -23,6 +26,8 @@ import {
   type SavedMeal,
   type SyncServerRecord,
   type WeeklyCheckInPreferences,
+  type WeeklyReviewClaimRecord,
+  type WeeklyReviewFocusRecord,
   type WeightEntry,
 } from "@diana/contracts";
 import { z } from "zod";
@@ -43,7 +48,44 @@ const PreferencesPayloadSchema = z.object({
   hiddenMealSignatures: z.array(z.string()).optional(),
   dayFlags: DayLogFlagsMapSchema.optional(),
   weeklyCheckIn: WeeklyCheckInPreferencesSchema.optional(),
+  lastDismissedReviewWeekKey: z.unknown().optional(),
+  weeklyReviewClaims: z.unknown().optional(),
+  weeklyReviewFocuses: z.unknown().optional(),
 });
+
+export function filterValidDateKeyRecord<T>(
+  raw: unknown,
+  schema: z.ZodType<T>,
+  matchKey?: (key: DateKey, value: T) => boolean,
+): Record<DateKey, T> | undefined {
+  if (!raw || typeof raw !== "object" || Array.isArray(raw)) return undefined;
+  const valid: Record<DateKey, T> = {};
+  let count = 0;
+  for (const [k, v] of Object.entries(raw)) {
+    const parsedKey = DateKeySchema.safeParse(k);
+    const parsedVal = schema.safeParse(v);
+    if (parsedKey.success && parsedVal.success && (!matchKey || matchKey(parsedKey.data, parsedVal.data))) {
+      valid[parsedKey.data] = parsedVal.data;
+      count += 1;
+    }
+  }
+  return count > 0 ? valid : undefined;
+}
+
+function mergeDateKeyRecordsByTimestamp<T>(
+  existing: Readonly<Record<DateKey, T>> | undefined,
+  incoming: Readonly<Record<DateKey, T>>,
+  getTimestamp: (value: T) => string,
+): Record<DateKey, T> {
+  const merged: Record<DateKey, T> = existing ? { ...existing } : {};
+  for (const [key, value] of Object.entries(incoming)) {
+    const prev = merged[key];
+    if (!prev || getTimestamp(value) >= getTimestamp(prev)) {
+      merged[key] = value;
+    }
+  }
+  return merged;
+}
 
 /**
  * Batches upserts/deletes for one collection in a `Map` built on first mutation, so a pull costs
@@ -118,6 +160,9 @@ export function applyServerSyncRecords(
   let hiddenMealSignatures = prev.hiddenMealSignatures;
   let dayFlags = prev.dayFlags;
   let weeklyCheckIn: WeeklyCheckInPreferences | undefined = prev.weeklyCheckIn;
+  let lastDismissedReviewWeekKey: DateKey | undefined = prev.lastDismissedReviewWeekKey;
+  let weeklyReviewClaims: Record<DateKey, WeeklyReviewClaimRecord> | undefined = prev.weeklyReviewClaims;
+  let weeklyReviewFocuses: Record<DateKey, WeeklyReviewFocusRecord> | undefined = prev.weeklyReviewFocuses;
 
   let appliedCount = 0;
 
@@ -299,6 +344,43 @@ export function applyServerSyncRecords(
             if (parsed.data.weeklyCheckIn !== undefined) {
               weeklyCheckIn = parsed.data.weeklyCheckIn;
             }
+            if (parsed.data.lastDismissedReviewWeekKey !== undefined) {
+              const parsedWeekKey = DateKeySchema.safeParse(parsed.data.lastDismissedReviewWeekKey);
+              if (
+                parsedWeekKey.success &&
+                (!lastDismissedReviewWeekKey || parsedWeekKey.data > lastDismissedReviewWeekKey)
+              ) {
+                lastDismissedReviewWeekKey = parsedWeekKey.data;
+              }
+            }
+            if (parsed.data.weeklyReviewClaims !== undefined) {
+              const parsedClaims = filterValidDateKeyRecord(
+                parsed.data.weeklyReviewClaims,
+                WeeklyReviewClaimRecordSchema,
+                (key, val) => val.weekKey === key,
+              );
+              if (parsedClaims) {
+                weeklyReviewClaims = mergeDateKeyRecordsByTimestamp(
+                  weeklyReviewClaims,
+                  parsedClaims,
+                  (val) => val.claimedAt,
+                );
+              }
+            }
+            if (parsed.data.weeklyReviewFocuses !== undefined) {
+              const parsedFocuses = filterValidDateKeyRecord(
+                parsed.data.weeklyReviewFocuses,
+                WeeklyReviewFocusRecordSchema,
+                (key, val) => val.weekKey === key,
+              );
+              if (parsedFocuses) {
+                weeklyReviewFocuses = mergeDateKeyRecordsByTimestamp(
+                  weeklyReviewFocuses,
+                  parsedFocuses,
+                  (val) => val.lockedAt,
+                );
+              }
+            }
             appliedCount += 1;
           }
         }
@@ -344,6 +426,21 @@ export function applyServerSyncRecords(
     nextState.weeklyCheckIn = weeklyCheckIn;
   } else {
     delete nextState.weeklyCheckIn;
+  }
+  if (lastDismissedReviewWeekKey) {
+    nextState.lastDismissedReviewWeekKey = lastDismissedReviewWeekKey;
+  } else {
+    delete nextState.lastDismissedReviewWeekKey;
+  }
+  if (weeklyReviewClaims) {
+    nextState.weeklyReviewClaims = weeklyReviewClaims;
+  } else {
+    delete nextState.weeklyReviewClaims;
+  }
+  if (weeklyReviewFocuses) {
+    nextState.weeklyReviewFocuses = weeklyReviewFocuses;
+  } else {
+    delete nextState.weeklyReviewFocuses;
   }
 
   return { state: nextState, appliedCount };

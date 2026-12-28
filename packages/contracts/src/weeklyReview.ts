@@ -794,6 +794,14 @@ function buildLever(input: {
   return candidates[0]!.lever;
 }
 
+function isProteinHit(protein: number, targetProtein: number): boolean {
+  return targetProtein <= 0 || protein + 1e-9 >= targetProtein * MACRO_COMPLIANCE_BOUNDS.protein.minRatio;
+}
+
+function isFatCapHit(fat: number, targetFat: number): boolean {
+  return targetFat <= 0 || fat <= targetFat * 1.05 + 1e-9;
+}
+
 function gradeFocus(input: {
   lockedFocus: WeeklyReviewFocusRecord | null | undefined;
   proteinHitDays: number;
@@ -1092,14 +1100,11 @@ export function buildWeeklyReviewSummary(input: WeeklyReviewInput): WeeklyReview
       sumTargetF += dayTargets.fat;
       sumTargetC += dayTargets.carbs;
 
-      if (
-        dayTargets.protein <= 0 ||
-        macros.protein + 1e-9 >= dayTargets.protein * MACRO_COMPLIANCE_BOUNDS.protein.minRatio
-      ) {
+      if (isProteinHit(macros.protein, dayTargets.protein)) {
         proteinHitDays += 1;
       }
 
-      if (dayTargets.fat <= 0 || macros.fat <= dayTargets.fat * 1.05 + 1e-9) {
+      if (isFatCapHit(macros.fat, dayTargets.fat)) {
         fatCapHitDays += 1;
       }
 
@@ -1439,5 +1444,167 @@ export function buildWeeklyReviewSummary(input: WeeklyReviewInput): WeeklyReview
     lever,
     focusResult,
     suggestedFocuses,
+  };
+}
+
+export type CurrentWeekFocusProgressInput = {
+  focus: WeeklyReviewFocusRecord;
+  todayKey: DateKey;
+  entries: readonly FoodEntry[];
+  baseTargets: DailyTargets;
+  dayFlags?: Readonly<Record<string, DayLogFlag>>;
+  activityEntries?: readonly DailyActivityEntry[];
+};
+
+export type CurrentWeekFocusProgress = {
+  focus: WeeklyReviewFocusRecord;
+  weekStartDate: DateKey;
+  weekEndDate: DateKey;
+  actualValue: number;
+  targetValue: number;
+  progressPct: number;
+  achieved: boolean;
+  daysElapsed: number;
+  daysRemaining: number;
+  badgeLabel: string;
+  detailLabel: string;
+};
+
+/**
+ * Evaluates live progress for an active `WeeklyReviewFocusRecord` across
+ * `[focus.weekKey .. min(todayKey, weekEndDate)]` using the same per-day completeness,
+ * shifted day-budget, macro, and step definitions as `buildWeeklyReviewSummary` and `gradeFocus`.
+ */
+export function computeCurrentWeekFocusProgress(input: CurrentWeekFocusProgressInput): CurrentWeekFocusProgress {
+  const { focus, todayKey, entries, baseTargets, dayFlags, activityEntries = [] } = input;
+  const weekStartDate = focus.weekKey;
+  const weekEndDate = shiftDateKey(weekStartDate, 6);
+  const targetValue = focus.targetValue;
+
+  let daysElapsed = 0;
+  let daysRemaining = 7;
+
+  if (todayKey >= weekStartDate) {
+    const effectiveEndDate = todayKey <= weekEndDate ? todayKey : weekEndDate;
+    daysElapsed = Math.min(7, Math.max(1, daysBetweenDateKeys(weekStartDate, effectiveEndDate) + 1));
+    daysRemaining = Math.max(0, 7 - daysElapsed);
+  }
+
+  const evaluatedDates: DateKey[] = [];
+  for (let i = 0; i < daysElapsed; i += 1) {
+    evaluatedDates.push(shiftDateKey(weekStartDate, i));
+  }
+  const dateSet = new Set<DateKey>(evaluatedDates);
+
+  const groupedEaten = new Map<DateKey, FoodEntry[]>();
+  if (daysElapsed > 0) {
+    for (const entry of entries) {
+      if (entry.status === "planned") continue;
+      if (!dateSet.has(entry.date)) continue;
+      const list = groupedEaten.get(entry.date);
+      if (list) list.push(entry);
+      else groupedEaten.set(entry.date, [entry]);
+    }
+  }
+
+  const activityByDate = new Map<DateKey, DailyActivityEntry>();
+  if (daysElapsed > 0) {
+    for (const act of activityEntries) {
+      if (!dateSet.has(act.date)) continue;
+      activityByDate.set(act.date, act);
+    }
+  }
+
+  let countedDays = 0;
+  let proteinHitDays = 0;
+  let fatCapHitDays = 0;
+  let stepsSum = 0;
+  let stepsDays = 0;
+
+  for (const dateKey of evaluatedDates) {
+    const dayTargets = getTargetsForDate(dateKey, baseTargets);
+    const flag = dayFlags?.[dateKey] ?? null;
+    const dayEntries = groupedEaten.get(dateKey) ?? [];
+    const macros = dayEntries.length > 0 ? sumMacros(dayEntries) : { kcal: 0, protein: 0, fat: 0, carbs: 0 };
+
+    const isComplete = flag !== "partial" && flag !== "fasting" && dayEntries.length > 0 && macros.kcal > 0;
+    const isCounted = isComplete || flag === "fasting";
+
+    if (isCounted) {
+      countedDays += 1;
+    }
+
+    if (isComplete) {
+      if (isProteinHit(macros.protein, dayTargets.protein)) {
+        proteinHitDays += 1;
+      }
+
+      if (isFatCapHit(macros.fat, dayTargets.fat)) {
+        fatCapHitDays += 1;
+      }
+    }
+
+    const act = activityByDate.get(dateKey);
+    if (act && typeof act.steps === "number" && Number.isFinite(act.steps) && act.steps > 0) {
+      stepsSum += act.steps;
+      stepsDays += 1;
+    }
+  }
+
+  const graded =
+    daysElapsed > 0
+      ? gradeFocus({
+          lockedFocus: focus,
+          proteinHitDays,
+          avgSteps: stepsDays > 0 ? Math.round(stepsSum / stepsDays) : null,
+          stepsDays,
+          countedDays,
+          fatCapHitDays,
+        })
+      : null;
+
+  const actualValue = graded?.actualValue ?? 0;
+  const achieved = graded?.achieved ?? false;
+  const progressPct =
+    daysElapsed > 0
+      ? targetValue > 0
+        ? Math.max(0, Math.min(100, Math.round((actualValue / targetValue) * 100)))
+        : 100
+      : 0;
+
+  const canRegressBeforeWeekEnd = daysRemaining > 0 && (focus.kind === "fat-cap-days" || focus.kind === "steps-avg");
+
+  const badgeLabel = achieved
+    ? canRegressBeforeWeekEnd
+      ? "✓ On track"
+      : "✓ Achieved"
+    : focus.kind === "steps-avg"
+      ? `${actualValue.toLocaleString("en-US")} / ${targetValue.toLocaleString("en-US")}`
+      : `${actualValue} / ${targetValue} days`;
+
+  const suffix =
+    (achieved && !canRegressBeforeWeekEnd) || daysRemaining === 0
+      ? "Graded Monday"
+      : daysRemaining === 1
+        ? "1 day left"
+        : `${daysRemaining} days left`;
+
+  const detailLabel =
+    focus.kind === "steps-avg"
+      ? `${actualValue.toLocaleString("en-US")} avg (${stepsDays}d) · ${suffix}`
+      : `${actualValue} of ${targetValue} days · ${suffix}`;
+
+  return {
+    focus,
+    weekStartDate,
+    weekEndDate,
+    actualValue,
+    targetValue,
+    progressPct,
+    achieved,
+    daysElapsed,
+    daysRemaining,
+    badgeLabel,
+    detailLabel,
   };
 }
