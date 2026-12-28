@@ -5,6 +5,7 @@ import {
   DEFAULT_STANDARD_DRINK_GRAMS,
   EntryStatusSchema,
   FoodSourceSchema,
+  isValidCalendarDateKey,
   normalizeGlycemicIndex,
   NutriScoreSystemSchema,
   StandardDrinkGramsSchema,
@@ -281,6 +282,7 @@ function hasMetaChanged(prev: FoodLogState | null, next: FoodLogState): boolean 
     prev.showGlycemicIndex !== next.showGlycemicIndex ||
     prev.showAlcohol !== next.showAlcohol ||
     prev.standardDrinkGrams !== next.standardDrinkGrams ||
+    prev.alcoholTrackingStartDate !== next.alcoholTrackingStartDate ||
     prev.weightEntries !== next.weightEntries ||
     prev.bodyFatEntries !== next.bodyFatEntries ||
     prev.leanBodyMassEntries !== next.leanBodyMassEntries ||
@@ -471,6 +473,11 @@ export function createSqliteFoodLogPersistence(
     }
     const parsedNutriScoreSystem = NutriScoreSystemSchema.safeParse(baseState.nutriScoreSystem);
     const parsedStandardDrinkGrams = StandardDrinkGramsSchema.safeParse(baseState.standardDrinkGrams);
+    const alcoholTrackingStartDate =
+      typeof baseState.alcoholTrackingStartDate === "string" &&
+      isValidCalendarDateKey(baseState.alcoholTrackingStartDate)
+        ? baseState.alcoholTrackingStartDate
+        : null;
 
     const rows = await adapter.getAll<EntryRow>("SELECT * FROM entries ORDER BY rowid ASC");
     const entries: FoodEntry[] = [];
@@ -488,6 +495,7 @@ export function createSqliteFoodLogPersistence(
       standardDrinkGrams: parsedStandardDrinkGrams.success
         ? parsedStandardDrinkGrams.data
         : DEFAULT_STANDARD_DRINK_GRAMS,
+      alcoholTrackingStartDate,
       entries,
     };
     lastPersistedState = state;

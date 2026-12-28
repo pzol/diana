@@ -3,7 +3,7 @@ import test from "node:test";
 import * as fc from "fast-check";
 import { shiftDateKey } from "./nutrition";
 import type { DateKey, DayLogFlag, FoodEntry } from "./schemas";
-import { computeAlcoholFreeStreak, computeLoggingStreak } from "./streak";
+import { computeAlcoholFreeStreak, computeLoggingStreak, findFirstAlcoholDate } from "./streak";
 import { makeFoodEntry as makeEntry } from "./testFixtures";
 
 function loggedOn(dates: readonly DateKey[]): FoodEntry[] {
@@ -242,10 +242,95 @@ test("computeAlcoholFreeStreak returns empty summary when there is no logged his
   assert.equal(res.longestStreak, 0);
   assert.equal(res.longestStreakStart, null);
   assert.equal(res.longestStreakEnd, null);
-  assert.equal(res.hasLoggedHistory, false);
+  assert.equal(res.effectiveStartDate, null);
+  assert.equal(res.startDateSource, "none");
 });
 
-test("computeAlcoholFreeStreak computes all-time longest and current streaks across alcohol days", () => {
+test("computeAlcoholFreeStreak returns none/zero when there are no alcohol entries and no custom start date", () => {
+  const entries = loggedOn(["2026-12-20", "2026-12-21", "2026-12-22"]);
+  const res = computeAlcoholFreeStreak(entries, {}, "2026-12-28", null);
+  assert.equal(res.effectiveStartDate, null);
+  assert.equal(res.startDateSource, "none");
+  assert.equal(res.currentStreak, 0);
+  assert.equal(res.longestStreak, 0);
+  assert.equal(res.longestStreakStart, null);
+  assert.equal(res.longestStreakEnd, null);
+});
+
+test("computeAlcoholFreeStreak auto mode ignores pre-alcohol imported history (worked example 1)", () => {
+  const entries: FoodEntry[] = [];
+  for (let offset = 1303; offset >= 1; offset -= 1) {
+    const date = shiftDateKey("2026-12-28", -offset);
+    if (date === "2026-12-10") {
+      entries.push(makeEntry({ id: `alc-${offset}`, date, status: "eaten", kcal: 300, alcohol: 25 }));
+    } else {
+      entries.push(makeEntry({ id: `clean-${offset}`, date, status: "eaten", kcal: 1800 }));
+    }
+  }
+
+  const res = computeAlcoholFreeStreak(entries, {}, "2026-12-28", null);
+  assert.equal(res.effectiveStartDate, "2026-12-10");
+  assert.equal(res.startDateSource, "first-alcohol");
+  assert.equal(res.longestStreak, 17);
+  assert.equal(res.currentStreak, 17);
+  assert.equal(res.longestStreakStart, "2026-12-11");
+  assert.equal(res.longestStreakEnd, "2026-12-27");
+});
+
+test("computeAlcoholFreeStreak custom start before first drink includes pre-drink days (worked example 2)", () => {
+  const entries: FoodEntry[] = [];
+  for (let offset = 38; offset >= 1; offset -= 1) {
+    const date = shiftDateKey("2026-12-28", -offset);
+    if (date === "2026-12-10") {
+      entries.push(makeEntry({ id: `alc-${offset}`, date, status: "eaten", kcal: 300, alcohol: 25 }));
+    } else {
+      entries.push(makeEntry({ id: `clean-${offset}`, date, status: "eaten", kcal: 1800 }));
+    }
+  }
+
+  const res = computeAlcoholFreeStreak(entries, {}, "2026-12-28", "2026-11-20");
+  assert.equal(res.effectiveStartDate, "2026-11-20");
+  assert.equal(res.startDateSource, "custom");
+  assert.equal(res.longestStreak, 20);
+  assert.equal(res.currentStreak, 17);
+  assert.equal(res.longestStreakStart, "2026-11-20");
+  assert.equal(res.longestStreakEnd, "2026-12-09");
+});
+
+test("computeAlcoholFreeStreak custom start with zero alcohol entries counts clean days from start date (worked example 3)", () => {
+  const entries: FoodEntry[] = [];
+  for (let offset = 27; offset >= 1; offset -= 1) {
+    const date = shiftDateKey("2026-12-28", -offset);
+    entries.push(makeEntry({ id: `clean-${offset}`, date, status: "eaten", kcal: 1800 }));
+  }
+
+  const res = computeAlcoholFreeStreak(entries, {}, "2026-12-28", "2026-12-01");
+  assert.equal(res.effectiveStartDate, "2026-12-01");
+  assert.equal(res.startDateSource, "custom");
+  assert.equal(res.longestStreak, 27);
+  assert.equal(res.currentStreak, 27);
+  assert.equal(res.longestStreakStart, "2026-12-01");
+  assert.equal(res.longestStreakEnd, "2026-12-27");
+});
+
+test("computeAlcoholFreeStreak planned alcohol entries do not trigger first-alcohol start", () => {
+  const entries: FoodEntry[] = [
+    ...loggedOn(["2026-12-01", "2026-12-02", "2026-12-03"]),
+    makeEntry({ id: "planned-alc", date: "2026-12-01", status: "planned", kcal: 200, alcohol: 20 }),
+    makeEntry({ id: "future-alc", date: "2026-12-10", status: "eaten", kcal: 200, alcohol: 20 }),
+  ];
+
+  assert.equal(findFirstAlcoholDate(entries, "2026-12-09"), null);
+  assert.equal(findFirstAlcoholDate(entries, "2026-12-10"), "2026-12-10");
+
+  const res = computeAlcoholFreeStreak(entries, {}, "2026-12-09");
+  assert.equal(res.effectiveStartDate, null);
+  assert.equal(res.startDateSource, "none");
+  assert.equal(res.currentStreak, 0);
+  assert.equal(res.longestStreak, 0);
+});
+
+test("computeAlcoholFreeStreak computes longest and current streaks across alcohol days with custom start", () => {
   const entries: FoodEntry[] = [
     ...loggedOn(["2026-12-01", "2026-12-02", "2026-12-03", "2026-12-04", "2026-12-05"]),
     makeEntry({ id: "alc-1", date: "2026-12-06", status: "eaten", kcal: 300, alcohol: 25 }),
@@ -255,8 +340,9 @@ test("computeAlcoholFreeStreak computes all-time longest and current streaks acr
     makeEntry({ id: "future-clean", date: "2026-12-10", status: "eaten", kcal: 500 }),
   ];
 
-  const res = computeAlcoholFreeStreak(entries, {}, "2026-12-09");
-  assert.equal(res.hasLoggedHistory, true);
+  const res = computeAlcoholFreeStreak(entries, {}, "2026-12-09", "2026-12-01");
+  assert.equal(res.effectiveStartDate, "2026-12-01");
+  assert.equal(res.startDateSource, "custom");
   assert.equal(res.currentStreak, 3);
   assert.equal(res.longestStreak, 5);
   assert.equal(res.longestStreakStart, "2026-12-01");
@@ -266,14 +352,17 @@ test("computeAlcoholFreeStreak computes all-time longest and current streaks acr
 test("computeAlcoholFreeStreak applies today grace rule when unlogged, but resets to 0 if today has alcohol", () => {
   const cleanDays = loggedOn(["2026-12-25", "2026-12-26", "2026-12-27"]);
 
-  const beforeToday = computeAlcoholFreeStreak(cleanDays, {}, "2026-12-28");
+  const beforeToday = computeAlcoholFreeStreak(cleanDays, {}, "2026-12-28", "2026-12-25");
   assert.equal(beforeToday.currentStreak, 3);
   assert.equal(beforeToday.longestStreak, 3);
+  assert.equal(beforeToday.effectiveStartDate, "2026-12-25");
+  assert.equal(beforeToday.startDateSource, "custom");
 
   const drankToday = computeAlcoholFreeStreak(
     [...cleanDays, makeEntry({ id: "drink-today", date: "2026-12-28", status: "eaten", kcal: 150, alcohol: 14 })],
     {},
     "2026-12-28",
+    "2026-12-25",
   );
   assert.equal(drankToday.currentStreak, 0);
   assert.equal(drankToday.longestStreak, 3);
@@ -287,7 +376,7 @@ test("computeAlcoholFreeStreak counts fasting as alcohol-free, bridges clean par
     "2026-12-23": "partial",
   };
 
-  const bridged = computeAlcoholFreeStreak(entries, flags, "2026-12-25");
+  const bridged = computeAlcoholFreeStreak(entries, flags, "2026-12-25", "2026-12-20");
   // 20, 21, 22 (fasting) + [23 partial exempt] + 24, 25 = 5 alcohol-free days
   assert.equal(bridged.currentStreak, 5);
   assert.equal(bridged.longestStreak, 5);
@@ -296,6 +385,7 @@ test("computeAlcoholFreeStreak counts fasting as alcohol-free, bridges clean par
     [...entries, makeEntry({ id: "partial-drink", date: "2026-12-23", status: "eaten", kcal: 120, alcohol: 12 })],
     flags,
     "2026-12-25",
+    "2026-12-20",
   );
   assert.equal(alcoholOnPartial.currentStreak, 2);
   assert.equal(alcoholOnPartial.longestStreak, 3);
@@ -303,20 +393,46 @@ test("computeAlcoholFreeStreak counts fasting as alcohol-free, bridges clean par
   assert.equal(alcoholOnPartial.longestStreakEnd, "2026-12-22");
 });
 
-test("computeAlcoholFreeStreak returns 0 days with hasLoggedHistory when every logged day had alcohol", () => {
+test("computeAlcoholFreeStreak returns 0 days when every logged day had alcohol", () => {
   const entries = [
     makeEntry({ id: "a1", date: "2026-12-26", status: "eaten", kcal: 400, alcohol: 20 }),
     makeEntry({ id: "a2", date: "2026-12-27", status: "eaten", kcal: 400, alcohol: 15 }),
   ];
   const res = computeAlcoholFreeStreak(entries, {}, "2026-12-27");
-  assert.equal(res.hasLoggedHistory, true);
+  assert.equal(res.effectiveStartDate, "2026-12-26");
+  assert.equal(res.startDateSource, "first-alcohol");
   assert.equal(res.currentStreak, 0);
   assert.equal(res.longestStreak, 0);
   assert.equal(res.longestStreakStart, null);
   assert.equal(res.longestStreakEnd, null);
 });
 
-test("computeAlcoholFreeStreak property: longestStreak >= currentStreak >= 0 and breaks on unlogged gaps", () => {
+test("computeAlcoholFreeStreak ignores invalid, impossible calendar, or future custom startDateKey", () => {
+  const entries: FoodEntry[] = [
+    makeEntry({ id: "a1", date: "2026-12-25", status: "eaten", kcal: 400, alcohol: 14 }),
+    ...loggedOn(["2026-12-26", "2026-12-27"]),
+  ];
+
+  const futureStart = computeAlcoholFreeStreak(entries, {}, "2026-12-28", "2026-12-30");
+  assert.equal(futureStart.effectiveStartDate, "2026-12-25");
+  assert.equal(futureStart.startDateSource, "first-alcohol");
+  assert.equal(futureStart.longestStreak, 2);
+  assert.equal(futureStart.currentStreak, 2);
+
+  const malformedStart = computeAlcoholFreeStreak(entries, {}, "2026-12-28", "not-a-date");
+  assert.equal(malformedStart.effectiveStartDate, "2026-12-25");
+  assert.equal(malformedStart.startDateSource, "first-alcohol");
+
+  const impossibleFeb = computeAlcoholFreeStreak(entries, {}, "2026-12-28", "2026-02-31");
+  assert.equal(impossibleFeb.effectiveStartDate, "2026-12-25");
+  assert.equal(impossibleFeb.startDateSource, "first-alcohol");
+
+  const zeroDate = computeAlcoholFreeStreak(entries, {}, "2026-12-28", "0000-00-00");
+  assert.equal(zeroDate.effectiveStartDate, "2026-12-25");
+  assert.equal(zeroDate.startDateSource, "first-alcohol");
+});
+
+test("computeAlcoholFreeStreak property: invariants hold with optional startDateKey and floor bounds", () => {
   const todayKey: DateKey = "2026-12-28";
   fc.assert(
     fc.property(
@@ -324,7 +440,8 @@ test("computeAlcoholFreeStreak property: longestStreak >= currentStreak >= 0 and
         minLength: 1,
         maxLength: 25,
       }),
-      (states) => {
+      fc.option(fc.integer({ min: 0, max: 30 }), { nil: null }),
+      (states, customOffset) => {
         const entries: FoodEntry[] = [];
         const flags: Record<DateKey, DayLogFlag> = {};
         states.forEach((st, idx) => {
@@ -340,15 +457,31 @@ test("computeAlcoholFreeStreak property: longestStreak >= currentStreak >= 0 and
           }
         });
 
-        const res = computeAlcoholFreeStreak(entries, flags, todayKey);
+        const startDateKey = customOffset === null ? null : shiftDateKey(todayKey, -customOffset);
+        const res = computeAlcoholFreeStreak(entries, flags, todayKey, startDateKey);
         assert.ok(res.currentStreak >= 0);
         assert.ok(res.longestStreak >= res.currentStreak);
+
+        if (startDateKey !== null) {
+          assert.equal(res.startDateSource, "custom");
+          assert.equal(res.effectiveStartDate, startDateKey);
+        } else if (res.effectiveStartDate === null) {
+          assert.equal(res.startDateSource, "none");
+          assert.equal(res.longestStreak, 0);
+          assert.equal(res.currentStreak, 0);
+        } else {
+          assert.equal(res.startDateSource, "first-alcohol");
+        }
+
         if (res.longestStreak === 0) {
           assert.equal(res.longestStreakStart, null);
           assert.equal(res.longestStreakEnd, null);
         } else {
+          assert.ok(res.effectiveStartDate !== null);
           assert.ok(res.longestStreakStart !== null && res.longestStreakEnd !== null);
+          assert.ok(res.longestStreakStart >= res.effectiveStartDate);
           assert.ok(res.longestStreakStart <= res.longestStreakEnd);
+          assert.ok(res.longestStreakEnd <= todayKey);
         }
       },
     ),

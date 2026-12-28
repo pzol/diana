@@ -15,6 +15,7 @@ import {
   setShowGlycemicIndex,
   setShowAlcohol,
   setStandardDrinkGrams,
+  setAlcoholTrackingStartDate,
   updateEntry,
   updateTargets,
   type FoodLogState,
@@ -1040,9 +1041,16 @@ describe("foodLogSqliteCore", () => {
       );
     `);
 
-    const { showAlcohol: _sa, standardDrinkGrams: _sdg, entries: _e, ...legacyMeta } = createInitialFoodLogState();
+    const {
+      showAlcohol: _sa,
+      standardDrinkGrams: _sdg,
+      alcoholTrackingStartDate: _atsd,
+      entries: _e,
+      ...legacyMeta
+    } = createInitialFoodLogState();
     void _sa;
     void _sdg;
+    void _atsd;
     void _e;
     db.prepare("INSERT INTO kv_meta (key, value) VALUES (?, ?)").run("meta_v1", JSON.stringify(legacyMeta));
     db.prepare("INSERT INTO kv_meta (key, value) VALUES (?, ?)").run("migrated_from_async_v1", "1");
@@ -1054,6 +1062,7 @@ describe("foodLogSqliteCore", () => {
     assert.equal(loaded.status, "ok");
     assert.equal(loaded.state.showAlcohol, true);
     assert.equal(loaded.state.standardDrinkGrams, 10);
+    assert.equal(loaded.state.alcoholTrackingStartDate, null);
 
     const wine = {
       id: "custom-red-wine",
@@ -1076,14 +1085,37 @@ describe("foodLogSqliteCore", () => {
     // Metadata-only preference updates must persist cleanly
     state = setShowAlcohol(state, false);
     state = setStandardDrinkGrams(state, 14);
+    state = setAlcoholTrackingStartDate(state, "2026-12-01");
     await store.persistState(state);
 
     const reloaded = await createSqliteFoodLogPersistence(adapter, makeLegacyBridge(null).bridge).loadState();
     assert.equal(reloaded.status, "ok");
     assert.equal(reloaded.state.showAlcohol, false);
     assert.equal(reloaded.state.standardDrinkGrams, 14);
+    assert.equal(reloaded.state.alcoholTrackingStartDate, "2026-12-01");
     const wineEntry = reloaded.state.entries.find((e) => e.id === "e-wine");
     assert.equal(wineEntry?.alcohol, 15.5);
+
+    // Clearing alcoholTrackingStartDate back to null persists cleanly as a metadata-only update
+    const cleared = setAlcoholTrackingStartDate(reloaded.state, null);
+    await store.persistState(cleared);
+    const reloadedCleared = await createSqliteFoodLogPersistence(adapter, makeLegacyBridge(null).bridge).loadState();
+    assert.equal(reloadedCleared.status, "ok");
+    assert.equal(reloadedCleared.state.alcoholTrackingStartDate, null);
+
+    // Corrupted/invalid alcoholTrackingStartDate in kv_meta falls back safely to null
+    const rawMeta = db.prepare("SELECT value FROM kv_meta WHERE key = ?").get("meta_v1") as { value: string };
+    const corruptedMeta = {
+      ...(JSON.parse(rawMeta.value) as Record<string, unknown>),
+      alcoholTrackingStartDate: "bad",
+    };
+    db.prepare("INSERT OR REPLACE INTO kv_meta (key, value) VALUES (?, ?)").run(
+      "meta_v1",
+      JSON.stringify(corruptedMeta),
+    );
+    const reloadedCorrupt = await createSqliteFoodLogPersistence(adapter, makeLegacyBridge(null).bridge).loadState();
+    assert.equal(reloadedCorrupt.status, "ok");
+    assert.equal(reloadedCorrupt.state.alcoholTrackingStartDate, null);
     db.close();
   });
 
