@@ -6,6 +6,7 @@ import {
   ReminderPreferencesSchema,
   ReminderQuietHoursSchema,
   WeeklyCheckInReminderSchema,
+  WeeklyReviewReminderSchema,
   type ReminderPreferences,
 } from "@diana/contracts";
 
@@ -32,6 +33,7 @@ export function parsePersistedReminders(raw: string | null): ReminderPreferences
     const obj = parsed as Record<string, unknown>;
     const quietHours = ReminderQuietHoursSchema.safeParse(obj.quietHours);
     const weeklyCheckIn = WeeklyCheckInReminderSchema.safeParse(obj.weeklyCheckIn);
+    const weeklyReview = WeeklyReviewReminderSchema.safeParse(obj.weeklyReview);
     const mealNudge = MealNudgeReminderSchema.safeParse(obj.mealNudge);
     const eveningCloseOut = EveningCloseOutReminderSchema.safeParse(obj.eveningCloseOut);
     const morningWeighIn = MorningWeighInReminderSchema.safeParse(obj.morningWeighIn);
@@ -40,6 +42,7 @@ export function parsePersistedReminders(raw: string | null): ReminderPreferences
       enabled: typeof obj.enabled === "boolean" ? obj.enabled : DEFAULT_REMINDER_PREFERENCES.enabled,
       quietHours: quietHours.success ? quietHours.data : DEFAULT_REMINDER_PREFERENCES.quietHours,
       weeklyCheckIn: weeklyCheckIn.success ? weeklyCheckIn.data : DEFAULT_REMINDER_PREFERENCES.weeklyCheckIn,
+      weeklyReview: weeklyReview.success ? weeklyReview.data : DEFAULT_REMINDER_PREFERENCES.weeklyReview,
       mealNudge: mealNudge.success ? mealNudge.data : DEFAULT_REMINDER_PREFERENCES.mealNudge,
       eveningCloseOut: eveningCloseOut.success ? eveningCloseOut.data : DEFAULT_REMINDER_PREFERENCES.eveningCloseOut,
       morningWeighIn: morningWeighIn.success ? morningWeighIn.data : DEFAULT_REMINDER_PREFERENCES.morningWeighIn,

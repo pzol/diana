@@ -52,15 +52,13 @@ export function WeeklyReviewCard({
 }) {
   const st = useSt();
   const rangeLabel = formatWeekDateRange(summary.startDate, summary.endDate);
-  const topProtein = summary.topProteinSources[0];
 
-  const subParts: string[] = [];
-  if (topProtein) {
-    subParts.push(`Top protein: ${topProtein.name} (${topProtein.totalProteinG}g)`);
-  }
+  const subParts: string[] = [
+    `${summary.loggedDays}/7 days · ${formatKcal(summary.countedEatenKcal)} / ${formatKcal(summary.countedBudgetKcal)} kcal`,
+  ];
   if (summary.weightTrendDeltaKg !== null) {
     const sign = summary.weightTrendDeltaKg > 0 ? "+" : "";
-    subParts.push(`Weight trend: ${sign}${summary.weightTrendDeltaKg.toFixed(1)} kg`);
+    subParts.push(`7d EMA ${sign}${summary.weightTrendDeltaKg.toFixed(1)} kg`);
   }
 
   return (
@@ -68,12 +66,9 @@ export function WeeklyReviewCard({
       <View style={st.headerRow}>
         <View style={st.titleBlock}>
           <Text variant="caption" color="primary">
-            YOUR WEEK IN REVIEW · {rangeLabel.toUpperCase()}
+            WEEKLY RECAP READY · {rangeLabel.toUpperCase()}
           </Text>
-          <Heading level={3} tabular>
-            {summary.loggedDays}/7 days logged · {formatKcal(summary.countedEatenKcal)} /{" "}
-            {formatKcal(summary.countedBudgetKcal)} kcal
-          </Heading>
+          <Heading level={3}>{summary.headline}</Heading>
         </View>
         <View style={st.closeWrap}>
           <IconButton icon="close" size={16} label="Dismiss weekly review banner" onPress={onDismiss} />
@@ -81,6 +76,17 @@ export function WeeklyReviewCard({
       </View>
 
       <View style={st.metricsRow}>
+        {summary.streakMilestone !== null ? (
+          <Badge label={`${summary.streakMilestone.toLocaleString("en-US")}d milestone`} tone="fat" />
+        ) : summary.streakAtEnd >= 7 ? (
+          <Badge label={`${summary.streakAtEnd.toLocaleString("en-US")}d streak`} tone="primary" />
+        ) : null}
+        {summary.stamps.length > 0 ? (
+          <Badge
+            label={`${summary.stamps.length} ${summary.stamps.length === 1 ? "stamp" : "stamps"} ready`}
+            tone="success"
+          />
+        ) : null}
         {summary.overallMacroCompliancePct !== null ? (
           <Badge
             label={`${summary.overallMacroCompliancePct}% macros`}
@@ -93,13 +99,11 @@ export function WeeklyReviewCard({
             }
           />
         ) : null}
-        <Badge label={`Protein hit ${summary.proteinHitDays}/${summary.loggedDays}d`} tone="protein" />
-        {summary.fastingDays > 0 ? <Badge label={`${summary.fastingDays} fasting`} tone="neutral" /> : null}
       </View>
 
       <View style={st.footerRow}>
         <Text variant="small" color="textMuted" numberOfLines={2} style={st.subDetail} tabular>
-          {subParts.length > 0 ? subParts.join(" · ") : summary.highlight}
+          {subParts.join(" · ")}
         </Text>
         <Button title="Open Recap" variant="primary" size="sm" onPress={onOpen} />
       </View>

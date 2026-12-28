@@ -24,6 +24,7 @@ import {
   applyGoalPlan,
   applyPreparedMacroFactorImport,
   buildMealBundleFromEntries,
+  claimWeeklyReview,
   confirmEntriesEaten,
   confirmHourEaten,
   copyDayWithIds,
@@ -71,6 +72,7 @@ import {
   saveRecipe,
   saveRecipes,
   setDayFlag,
+  setLeaderboardSettings,
   setNutriScoreSystem,
   setShowGlycemicIndex,
   setShowAlcohol,
@@ -2245,5 +2247,77 @@ describe("foodLogEngine", () => {
 
     const aleRecent = res.state.recents.find((r) => r.food.name === "Hazy Pale Ale");
     assert.equal(aleRecent?.food.per100g.alcohol, 3.4);
+  });
+
+  test("claimWeeklyReview records stamps, dismisses week, and locks next week's focus", () => {
+    const initial = createInitialFoodLogState();
+    const claimed = claimWeeklyReview(initial, {
+      weekKey: "2026-12-21",
+      stampIds: ["perfect-week", "on-pace", "perfect-week"],
+      claimedAt: "2026-12-28T08:35:00.000Z",
+      nextWeekFocus: {
+        weekKey: "2026-12-28",
+        kind: "protein-days",
+        targetValue: 5,
+        title: "Hit ≥90% protein on 5+ days",
+        lockedAt: "2026-12-28T08:35:00.000Z",
+      },
+    });
+
+    assert.equal(claimed.lastDismissedReviewWeekKey, "2026-12-21");
+    assert.deepEqual(claimed.weeklyReviewClaims?.["2026-12-21"], {
+      weekKey: "2026-12-21",
+      claimedAt: "2026-12-28T08:35:00.000Z",
+      stampIds: ["perfect-week", "on-pace"],
+    });
+    assert.deepEqual(claimed.weeklyReviewFocuses?.["2026-12-28"], {
+      weekKey: "2026-12-28",
+      kind: "protein-days",
+      targetValue: 5,
+      title: "Hit ≥90% protein on 5+ days",
+      lockedAt: "2026-12-28T08:35:00.000Z",
+    });
+
+    // Claiming a second week without a new focus preserves prior claims and focuses
+    const second = claimWeeklyReview(claimed, {
+      weekKey: "2026-12-28",
+      stampIds: ["streak-milestone"],
+      claimedAt: "2027-01-04T09:00:00.000Z",
+      nextWeekFocus: null,
+    });
+    assert.equal(second.lastDismissedReviewWeekKey, "2026-12-28");
+    assert.ok(second.weeklyReviewClaims?.["2026-12-21"]);
+    assert.deepEqual(second.weeklyReviewClaims?.["2026-12-28"]?.stampIds, ["streak-milestone"]);
+    assert.ok(second.weeklyReviewFocuses?.["2026-12-28"]);
+  });
+
+  test("setLeaderboardSettings toggles opt-in, scopes ownerId, trims or clears alias, and short-circuits no-ops", () => {
+    const initial = createInitialFoodLogState();
+    const optedIn = setLeaderboardSettings(initial, { optIn: true, alias: "  pzol_fit  ", ownerId: "  owner-42  " });
+    assert.equal(optedIn.leaderboardOptIn, true);
+    assert.equal(optedIn.leaderboardAlias, "pzol_fit");
+    assert.equal(optedIn.leaderboardOwnerId, "owner-42");
+
+    // No-op returns identical reference
+    assert.equal(setLeaderboardSettings(optedIn, { optIn: true, alias: "pzol_fit", ownerId: "owner-42" }), optedIn);
+    assert.equal(setLeaderboardSettings(optedIn, { optIn: true }), optedIn);
+
+    // Opting out clears leaderboardOwnerId while preserving alias unless clearAlias or blank alias is passed
+    const optedOut = setLeaderboardSettings(optedIn, { optIn: false });
+    assert.equal(optedOut.leaderboardOptIn, false);
+    assert.equal(optedOut.leaderboardAlias, "pzol_fit");
+    assert.equal(optedOut.leaderboardOwnerId, undefined);
+    assert.equal("leaderboardOwnerId" in optedOut, false);
+
+    // Passing blank alias or clearAlias clears leaderboardAlias cleanly
+    const cleared = setLeaderboardSettings(optedOut, { optIn: false, alias: "   " });
+    assert.equal(cleared.leaderboardOptIn, false);
+    assert.equal(cleared.leaderboardAlias, undefined);
+    assert.equal("leaderboardAlias" in cleared, false);
+
+    const clearedFlag = setLeaderboardSettings(optedIn, { optIn: false, clearAlias: true });
+    assert.equal(clearedFlag.leaderboardOptIn, false);
+    assert.equal(clearedFlag.leaderboardAlias, undefined);
+    assert.equal(clearedFlag.leaderboardOwnerId, undefined);
   });
 });

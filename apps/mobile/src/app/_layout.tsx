@@ -352,7 +352,11 @@ export default function RootLayout() {
     if (!ready) return;
     return subscribeReminderTap((route) => {
       resetDatesToToday();
-      router.navigate(route);
+      if (route === "/?openWeeklyReview=1") {
+        router.navigate({ pathname: "/", params: { openWeeklyReview: "1" } });
+      } else {
+        router.navigate(route);
+      }
     });
   }, [ready]);
 

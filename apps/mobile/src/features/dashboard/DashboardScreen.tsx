@@ -141,7 +141,10 @@ export function DashboardScreen() {
   const { state, todayDate: todayKey } = useFoodLog();
   const activity = useActivityStore();
   const weeklyCheckInStore = useWeeklyCheckInStore();
-  const params = useLocalSearchParams<{ openCheckIn?: string | string[] }>();
+  const params = useLocalSearchParams<{
+    openCheckIn?: string | string[];
+    openWeeklyReview?: string | string[];
+  }>();
   const hasRecentActivity = useMemo(() => {
     if (activity.entries.length === 0) return false;
     const summary90 = computeActivityWindowSummary(activity.entries, todayKey, 90);
@@ -150,6 +153,7 @@ export function DashboardScreen() {
   const [macroGapOpen, setMacroGapOpen] = useState(false);
   const [checkInSheetOpen, setCheckInSheetOpen] = useState(false);
   const [prevDeepLinkActive, setPrevDeepLinkActive] = useState(false);
+  const [prevWeeklyReviewDeepLinkActive, setPrevWeeklyReviewDeepLinkActive] = useState(false);
   const [prevCheckInDue, setPrevCheckInDue] = useState(false);
   const [weeklyReviewOpen, setWeeklyReviewOpen] = useState(false);
   const [streakSheetOpen, setStreakSheetOpen] = useState(false);
@@ -169,18 +173,27 @@ export function DashboardScreen() {
         dayFlags: state.dayFlags,
         weightEntries: state.weightEntries,
         activityEntries: activity.entries,
+        goalPlan: state.goalPlan,
+        showAlcohol: state.showAlcohol,
+        lockedFocus: state.weeklyReviewFocuses?.[latestCompletedWeek.weekKey] ?? null,
       }),
     [
       state.entries,
       state.targets,
       latestCompletedWeek.startDate,
+      latestCompletedWeek.weekKey,
       state.dayFlags,
       state.weightEntries,
       activity.entries,
+      state.goalPlan,
+      state.showAlcohol,
+      state.weeklyReviewFocuses,
     ],
   );
   const showWeeklyReviewBanner =
-    latestWeeklyReview.loggedDays >= 3 && state.lastDismissedReviewWeekKey !== latestCompletedWeek.weekKey;
+    latestWeeklyReview.loggedDays >= 3 &&
+    state.lastDismissedReviewWeekKey !== latestCompletedWeek.weekKey &&
+    !state.weeklyReviewClaims?.[latestCompletedWeek.weekKey];
   const weekTrend = useMemo(
     () => computeDailySeriesWithEma(state.entries, todayKey, 7, 7, state.dayFlags),
     [state.entries, todayKey, state.dayFlags],
@@ -229,6 +242,10 @@ export function DashboardScreen() {
 
   const openCheckInParam = Array.isArray(params.openCheckIn) ? params.openCheckIn[0] : params.openCheckIn;
   const wantsCheckInOpen = openCheckInParam === "1" || openCheckInParam === "true";
+  const openWeeklyReviewParam = Array.isArray(params.openWeeklyReview)
+    ? params.openWeeklyReview[0]
+    : params.openWeeklyReview;
+  const wantsWeeklyReviewOpen = openWeeklyReviewParam === "1" || openWeeklyReviewParam === "true";
   const isCheckInDue = weeklyCheckInStore.hydrated && weeklyCheckIn.status === "due";
   const deepLinkActive = wantsCheckInOpen && weeklyCheckInStore.hydrated;
 
@@ -246,10 +263,22 @@ export function DashboardScreen() {
     }
   }
 
+  if (prevWeeklyReviewDeepLinkActive !== wantsWeeklyReviewOpen) {
+    setPrevWeeklyReviewDeepLinkActive(wantsWeeklyReviewOpen);
+    if (wantsWeeklyReviewOpen) {
+      setWeeklyReviewOpen(true);
+    }
+  }
+
   useEffect(() => {
     if (!deepLinkActive) return;
     router.setParams({ openCheckIn: undefined });
   }, [deepLinkActive]);
+
+  useEffect(() => {
+    if (!wantsWeeklyReviewOpen) return;
+    router.setParams({ openWeeklyReview: undefined });
+  }, [wantsWeeklyReviewOpen]);
 
   const recordWeeklyCheckIn = (decision: "accepted" | "kept", recordedAt: string) => {
     if (weeklyCheckIn.status !== "due") return;
@@ -659,6 +688,14 @@ export function DashboardScreen() {
           activityEntries={activity.entries}
           showAlcohol={state.showAlcohol}
           standardDrinkGrams={state.standardDrinkGrams}
+          goalPlan={state.goalPlan}
+          weeklyReviewClaims={state.weeklyReviewClaims}
+          weeklyReviewFocuses={state.weeklyReviewFocuses}
+          leaderboardOptIn={state.leaderboardOptIn}
+          leaderboardAlias={state.leaderboardAlias}
+          leaderboardOwnerId={state.leaderboardOwnerId}
+          onClaimWeeklyReview={foodLogActions.claimWeeklyReview}
+          onSaveLeaderboardSettings={foodLogActions.setLeaderboardSettings}
         />
       ) : null}
 

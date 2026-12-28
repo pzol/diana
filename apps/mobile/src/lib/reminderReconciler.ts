@@ -8,6 +8,8 @@ import {
   toDateKey,
 } from "@diana/contracts";
 import { reconcileLocalReminders } from "@/lib/localReminders";
+import { buildWeeklyReviewSummariesForReminders } from "@/lib/reminderReconcilerCore";
+import { activityStoreActions, getActivitySnapshot } from "@/store/activityStore";
 import type { FoodLogState } from "@/store/foodLogEngine";
 import { getRemindersSnapshot, remindersStoreActions } from "@/store/remindersStore";
 
@@ -18,8 +20,9 @@ let latestState: FoodLogState | null = null;
 
 async function runReconciliation(state: FoodLogState): Promise<void> {
   try {
-    await remindersStoreActions.hydrate();
+    await Promise.all([remindersStoreActions.hydrate(), activityStoreActions.hydrate()]);
     const { preferences } = getRemindersSnapshot();
+    const { entries: activityEntries } = getActivitySnapshot();
     const now = new Date();
     const todayKey = toDateKey(now);
     const todayTargetKcal = getTargetsForDate(todayKey, state.targets).kcal;
@@ -42,6 +45,19 @@ async function runReconciliation(state: FoodLogState): Promise<void> {
       preferences: checkInPrefs,
     });
     const checkInNotification = getWeeklyCheckInNotificationSummary(checkInEval, checkInPrefs);
+    const { weeklyReviewSummaries, weeklyReviewCompletedWeekKey } = buildWeeklyReviewSummariesForReminders({
+      todayKey,
+      entries: state.entries,
+      baseTargets: state.targets,
+      dayFlags: state.dayFlags,
+      weightEntries: state.weightEntries,
+      activityEntries,
+      goalPlan: state.goalPlan,
+      showAlcohol: state.showAlcohol,
+      weeklyReviewFocuses: state.weeklyReviewFocuses,
+      weeklyReviewClaims: state.weeklyReviewClaims,
+      lastDismissedReviewWeekKey: state.lastDismissedReviewWeekKey,
+    });
     const planned = planLocalReminders({
       now,
       preferences,
@@ -51,6 +67,8 @@ async function runReconciliation(state: FoodLogState): Promise<void> {
       weightEntries: state.weightEntries,
       weeklyCheckInDue: checkInNotification.shouldNotify,
       weeklyCheckInCompletedThisWeek: checkInEval.status === "not-due" && checkInEval.reason === "already-completed",
+      weeklyReviewSummaries,
+      weeklyReviewCompletedWeekKey,
     });
     await reconcileLocalReminders(planned);
   } catch {

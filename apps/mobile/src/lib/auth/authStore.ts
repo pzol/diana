@@ -22,7 +22,7 @@ import {
 } from "@/lib/sync/syncClient";
 import { cancelAllManagedReminders } from "@/lib/localReminders";
 import { activityStoreActions } from "@/store/activityStore";
-import { applyPulledSyncRecords, resetLocalFoodLogForAccountDeletion } from "@/store/foodLogStore";
+import { applyPulledSyncRecords, foodLogActions, resetLocalFoodLogForAccountDeletion } from "@/store/foodLogStore";
 import { remindersStoreActions } from "@/store/remindersStore";
 import { weeklyCheckInStoreActions } from "@/store/weeklyCheckInStore";
 import {
@@ -258,6 +258,7 @@ export async function signOutAccount(): Promise<void> {
     expiresAt: null,
   });
   clearAuthSessionFromSync();
+  foodLogActions.setLeaderboardSettings({ optIn: false, alias: "" });
 
   if (token) {
     const controller = new AbortController();

@@ -41,6 +41,7 @@ import {
 import { ensureMcpOAuthSchema } from "./mcpOAuth";
 import { getOrCreateAiCredits, grantAiCredits, hashProviderIdentityForCredits } from "./aiCreditsDb";
 import { createSharedMeal, ensureShareSchema, getSharedMeal } from "./shareDb";
+import { upsertLeaderboardEntry } from "./leaderboardDb";
 import { OPTIONS as appleOptions, POST as applePost } from "@/app/api/auth/apple/route";
 import { OPTIONS as googleOptions, POST as googlePost } from "@/app/api/auth/google/route";
 import { GET as meGet, OPTIONS as meOptions } from "@/app/api/auth/me/route";
@@ -1277,6 +1278,51 @@ describe("authDb", () => {
         args: [hashProviderIdentityForCredits("google", "sub-alice-credits")],
       });
       expect(claimRows.rows).toHaveLength(0);
+    });
+
+    it("purges leaderboard_entries for the deleted owner while leaving other owners intact", async () => {
+      await bindGoogleAccountAndCreateSession(
+        client,
+        { sub: "sub-alice-lb", email: "alice-lb@example.com" },
+        { currentOwnerId: "owner-alice-lb" },
+      );
+      await bindGoogleAccountAndCreateSession(
+        client,
+        { sub: "sub-bob-lb", email: "bob-lb@example.com" },
+        { currentOwnerId: "owner-bob-lb" },
+      );
+
+      await upsertLeaderboardEntry(client, "owner-alice-lb", {
+        alias: "alice_lb",
+        weekKey: "2026-12-21",
+        currentStreak: 99,
+        weeklyCompliancePct: 91,
+        loggedDays: 7,
+        perfectWeeksStreak: 5,
+      });
+      await upsertLeaderboardEntry(client, "owner-bob-lb", {
+        alias: "bob_lb",
+        weekKey: "2026-12-21",
+        currentStreak: 45,
+        weeklyCompliancePct: 87,
+        loggedDays: 6,
+        perfectWeeksStreak: 3,
+      });
+
+      await deleteAccountByOwnerId(client, "owner-alice-lb");
+
+      const aliceRows = await client.execute({
+        sql: `SELECT * FROM leaderboard_entries WHERE owner_id = ?`,
+        args: ["owner-alice-lb"],
+      });
+      expect(aliceRows.rows).toHaveLength(0);
+
+      const bobRows = await client.execute({
+        sql: `SELECT * FROM leaderboard_entries WHERE owner_id = ?`,
+        args: ["owner-bob-lb"],
+      });
+      expect(bobRows.rows).toHaveLength(1);
+      expect(String(bobRows.rows[0]?.alias)).toBe("bob_lb");
     });
   });
 
