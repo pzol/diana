@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 /**
- * Repeatable iOS Release archive, signing, and TestFlight upload script for Diana.
+ * Repeatable iOS Release archive, signing, TestFlight upload, and external beta distribution script for Diana.
  *
  * Uses:
  *   - ~/.appstoreconnect/signing/diana-dist.{pem,key} (ephemeral keychain, cleaned up on exit)
@@ -8,10 +8,13 @@
  *   - ~/.appstoreconnect/issuer_id (or ASC_ISSUER_ID env var)
  *
  * Usage:
- *   npm run ios:testflight              # archive + export + upload to TestFlight
- *   npm run ios:testflight -- --no-upload
+ *   npm run ios:testflight                         # archive + export + upload + distribute to Beta Testers
+ *   npm run ios:testflight -- --no-upload          # archive + export + verify entitlements only
+ *   npm run ios:testflight -- --no-external        # upload to TestFlight without external group distribution
+ *   npm run ios:testflight -- --distribute-build 47 # distribute an already-uploaded build to Beta Testers
  */
 import { execFileSync, spawnSync } from "node:child_process";
+import { createSign } from "node:crypto";
 import { existsSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { join, resolve } from "node:path";
@@ -20,6 +23,9 @@ import { pathToFileURL } from "node:url";
 const ROOT = resolve(import.meta.dirname, "..");
 const IOS_DIR = join(ROOT, "apps/mobile/ios");
 const ASC_DIR = join(homedir(), ".appstoreconnect");
+const ASC_API_BASE = "https://api.appstoreconnect.apple.com";
+const BUNDLE_ID = "app.diana.calories";
+const DEFAULT_EXTERNAL_BETA_GROUP = "Beta Testers";
 const TEAM_ID = "ZR4B96XRJP";
 const EXPORT_PLIST = "/tmp/DianaExportOptions.plist";
 const SIGNING_XCCONFIG = "/tmp/DianaReleaseSigning.xcconfig";
@@ -103,6 +109,85 @@ export function verifyDistributionEntitlements(summary, requiredByBinary = REQUI
   }
 }
 
+export function parseReleaseIosArgs(argv = process.argv.slice(2)) {
+  const opts = {
+    noUpload: false,
+    noExternal: false,
+    betaGroup: process.env.ASC_EXTERNAL_BETA_GROUP?.trim() || DEFAULT_EXTERNAL_BETA_GROUP,
+    distributeBuild: null,
+  };
+
+  for (let i = 0; i < argv.length; i += 1) {
+    const arg = argv[i];
+    if (arg === "--no-upload") {
+      opts.noUpload = true;
+    } else if (arg === "--no-external") {
+      opts.noExternal = true;
+    } else if (arg === "--beta-group") {
+      const next = argv[i + 1];
+      if (!next || next.startsWith("--")) {
+        throw new Error("--beta-group requires a group name.");
+      }
+      opts.betaGroup = next.trim();
+      i += 1;
+    } else if (arg === "--distribute-build") {
+      const next = argv[i + 1];
+      const parsed = Number(next);
+      if (!next || !Number.isInteger(parsed) || parsed <= 0) {
+        throw new Error("--distribute-build requires a positive integer build number.");
+      }
+      opts.distributeBuild = parsed;
+      i += 1;
+    } else {
+      throw new Error(`Unknown argument: ${arg}`);
+    }
+  }
+
+  if (opts.distributeBuild !== null && (opts.noUpload || opts.noExternal)) {
+    throw new Error("--distribute-build cannot be combined with --no-upload or --no-external.");
+  }
+
+  return opts;
+}
+
+export function extractChangelogWhatsNew(changelogMarkdown, buildNumber) {
+  const lines = String(changelogMarkdown ?? "").split(/\r?\n/);
+  let inTargetBuild = false;
+  const bullets = [];
+
+  for (const line of lines) {
+    const headingMatch = /^##\s+Build\s+(\d+)\b/i.exec(line.trim());
+    if (headingMatch) {
+      if (inTargetBuild) break;
+      if (Number(headingMatch[1]) === Number(buildNumber)) {
+        inTargetBuild = true;
+      }
+      continue;
+    }
+    if (!inTargetBuild) continue;
+    const bulletMatch = /^\s*[-*]\s+(.+)$/.exec(line);
+    if (bulletMatch?.[1]) {
+      const cleaned = bulletMatch[1]
+        .replace(/\[([^\]]+)\]\([^)]+\)/g, "$1")
+        .replace(/\*\*([^*]+)\*\*/g, "$1")
+        .replace(/`([^`]+)`/g, "$1")
+        .replace(/\s+/g, " ")
+        .trim();
+      if (cleaned.length > 0) bullets.push(`• ${cleaned}`);
+    }
+  }
+
+  if (bullets.length === 0) return null;
+  const text = bullets.join("\n");
+  return text.length > 4000 ? `${text.slice(0, 3997)}...` : text;
+}
+
+function readChangelogWhatsNew(buildNumber) {
+  const changelogPath = join(ROOT, "CHANGELOG.md");
+  if (!existsSync(changelogPath)) return null;
+  return extractChangelogWhatsNew(readFileSync(changelogPath, "utf8"), buildNumber);
+}
+
 function readBuildNumber() {
   const parsed = JSON.parse(readFileSync(join(ROOT, "build.json"), "utf8"));
   if (!Number.isInteger(parsed?.number)) throw new Error("Invalid build.json");
@@ -129,6 +214,257 @@ function detectIssuerId() {
   throw new Error("Missing ~/.appstoreconnect/issuer_id (or ASC_ISSUER_ID env var).");
 }
 
+function readApiPrivateKey(keyId) {
+  const keyPath = join(ASC_DIR, "private_keys", `AuthKey_${keyId}.p8`);
+  if (!existsSync(keyPath)) {
+    throw new Error(`Missing App Store Connect private key at ${keyPath}`);
+  }
+  return readFileSync(keyPath, "utf8");
+}
+
+function base64url(input) {
+  return Buffer.from(input).toString("base64").replace(/=/g, "").replace(/\+/g, "-").replace(/\//g, "_");
+}
+
+function makeAscJwt({ keyId, issuerId, privateKey }) {
+  const now = Math.floor(Date.now() / 1000);
+  const header = base64url(JSON.stringify({ alg: "ES256", kid: keyId, typ: "JWT" }));
+  const payload = base64url(
+    JSON.stringify({
+      iss: issuerId,
+      iat: now,
+      exp: now + 900,
+      aud: "appstoreconnect-v1",
+    }),
+  );
+  const signingInput = `${header}.${payload}`;
+  const sign = createSign("SHA256");
+  sign.update(signingInput);
+  sign.end();
+  const sig = sign.sign({ key: privateKey, dsaEncoding: "ieee-p1363" });
+  return `${signingInput}.${base64url(sig)}`;
+}
+
+async function ascRequest(token, path, { method = "GET", body, fetchImpl = fetch } = {}) {
+  const url = path.startsWith("http") ? path : `${ASC_API_BASE}${path}`;
+  const headers = { Authorization: `Bearer ${token}` };
+  if (body !== undefined) headers["Content-Type"] = "application/json";
+
+  const res = await fetchImpl(url, {
+    method,
+    headers,
+    body: body !== undefined ? JSON.stringify(body) : undefined,
+  });
+
+  const text = await res.text();
+  const json = text ? JSON.parse(text) : null;
+  if (!res.ok) {
+    const detail = json?.errors?.map((e) => `${e.code ?? e.status}: ${e.detail ?? e.title}`).join("; ") || text;
+    const err = new Error(`App Store Connect ${method} ${path} failed (${res.status}): ${detail}`);
+    err.status = res.status;
+    err.payload = json;
+    throw err;
+  }
+  return json;
+}
+
+function extractIncludedMap(payload) {
+  const map = new Map();
+  for (const item of payload?.included ?? []) {
+    map.set(`${item.type}:${item.id}`, item);
+  }
+  return map;
+}
+
+export async function distributeExternalTestFlightBuild({
+  buildNumber,
+  groupName = DEFAULT_EXTERNAL_BETA_GROUP,
+  whatsNew = null,
+  keyId,
+  issuerId,
+  privateKey,
+  token: providedToken,
+  fetchImpl = fetch,
+  sleepImpl = (ms) => new Promise((r) => setTimeout(r, ms)),
+  timeoutMs = 15 * 60 * 1000,
+  pollIntervalMs = 10_000,
+  log = console.log,
+}) {
+  const getToken = () => providedToken ?? makeAscJwt({ keyId, issuerId, privateKey });
+  const versionStr = String(buildNumber);
+
+  log(`\n==> Distribute Build ${versionStr} to TestFlight external group "${groupName}"`);
+
+  const appsRes = await ascRequest(getToken(), `/v1/apps?filter[bundleId]=${encodeURIComponent(BUNDLE_ID)}`, {
+    fetchImpl,
+  });
+  const app = appsRes?.data?.[0];
+  if (!app) {
+    throw new Error(`App Store Connect app not found for bundleId=${BUNDLE_ID}`);
+  }
+
+  const groupsRes = await ascRequest(getToken(), `/v1/apps/${app.id}/betaGroups?limit=50`, { fetchImpl });
+  const targetGroup = (groupsRes?.data ?? []).find(
+    (g) => !g.attributes?.isInternalGroup && g.attributes?.name === groupName,
+  );
+  if (!targetGroup) {
+    const available = (groupsRes?.data ?? [])
+      .filter((g) => !g.attributes?.isInternalGroup)
+      .map((g) => g.attributes?.name)
+      .filter(Boolean);
+    throw new Error(
+      `External beta group "${groupName}" not found. Available external groups: ${available.join(", ") || "(none)"}`,
+    );
+  }
+
+  const deadline = Date.now() + timeoutMs;
+  let build = null;
+  let lastState = null;
+
+  while (true) {
+    const buildsRes = await ascRequest(
+      getToken(),
+      `/v1/builds?filter[app]=${app.id}&filter[version]=${encodeURIComponent(versionStr)}&sort=-uploadedDate&limit=5&include=buildBetaDetail,betaAppReviewSubmission`,
+      { fetchImpl },
+    );
+    const candidate = buildsRes?.data?.[0] ?? null;
+    if (candidate) {
+      const proc = candidate.attributes?.processingState;
+      if (proc !== lastState) {
+        log(`Build ${versionStr} (${candidate.id}): processingState=${proc}`);
+        lastState = proc;
+      }
+      if (proc === "VALID") {
+        build = candidate;
+        break;
+      }
+      if (proc && proc !== "PROCESSING") {
+        throw new Error(`Build ${versionStr} finished with unexpected processingState=${proc}`);
+      }
+    } else if (lastState !== "NOT_FOUND") {
+      log(`Waiting for Build ${versionStr} to appear in App Store Connect...`);
+      lastState = "NOT_FOUND";
+    }
+
+    if (Date.now() >= deadline) {
+      throw new Error(`Timed out waiting for Build ${versionStr} to finish processing in App Store Connect.`);
+    }
+    await sleepImpl(pollIntervalMs);
+  }
+
+  if (whatsNew) {
+    const locsRes = await ascRequest(getToken(), `/v1/builds/${build.id}/betaBuildLocalizations?limit=50`, {
+      fetchImpl,
+    });
+    const enLoc = (locsRes?.data ?? []).find((l) => l.attributes?.locale === "en-US");
+    if (enLoc) {
+      await ascRequest(getToken(), `/v1/betaBuildLocalizations/${enLoc.id}`, {
+        method: "PATCH",
+        body: {
+          data: {
+            type: "betaBuildLocalizations",
+            id: enLoc.id,
+            attributes: { whatsNew },
+          },
+        },
+        fetchImpl,
+      });
+    } else {
+      await ascRequest(getToken(), "/v1/betaBuildLocalizations", {
+        method: "POST",
+        body: {
+          data: {
+            type: "betaBuildLocalizations",
+            attributes: { locale: "en-US", whatsNew },
+            relationships: {
+              build: { data: { type: "builds", id: build.id } },
+            },
+          },
+        },
+        fetchImpl,
+      });
+    }
+    log(`Updated en-US TestFlight "What to Test" notes for Build ${versionStr}.`);
+  }
+
+  await ascRequest(getToken(), `/v1/betaGroups/${targetGroup.id}/relationships/builds`, {
+    method: "POST",
+    body: {
+      data: [{ type: "builds", id: build.id }],
+    },
+    fetchImpl,
+  });
+  log(`Attached Build ${versionStr} to external group "${groupName}".`);
+
+  const detailRes = await ascRequest(
+    getToken(),
+    `/v1/builds/${build.id}?include=buildBetaDetail,betaAppReviewSubmission`,
+    { fetchImpl },
+  );
+  const included = extractIncludedMap(detailRes);
+  const detailRef = detailRes?.data?.relationships?.buildBetaDetail?.data;
+  let externalState = detailRef
+    ? included.get(`${detailRef.type}:${detailRef.id}`)?.attributes?.externalBuildState
+    : null;
+  const reviewRef = detailRes?.data?.relationships?.betaAppReviewSubmission?.data;
+  let betaReviewState = reviewRef
+    ? included.get(`${reviewRef.type}:${reviewRef.id}`)?.attributes?.betaReviewState
+    : null;
+
+  if (externalState === "READY_FOR_BETA_SUBMISSION" && !betaReviewState) {
+    try {
+      const subRes = await ascRequest(getToken(), "/v1/betaAppReviewSubmissions", {
+        method: "POST",
+        body: {
+          data: {
+            type: "betaAppReviewSubmissions",
+            relationships: {
+              build: { data: { type: "builds", id: build.id } },
+            },
+          },
+        },
+        fetchImpl,
+      });
+      betaReviewState = subRes?.data?.attributes?.betaReviewState ?? "WAITING_FOR_REVIEW";
+      log(`Submitted Build ${versionStr} for Beta App Review (${betaReviewState}).`);
+    } catch (err) {
+      if (err?.status !== 409) throw err;
+      log(`Beta App Review submission already exists for Build ${versionStr} (409).`);
+    }
+
+    const afterSubRes = await ascRequest(
+      getToken(),
+      `/v1/builds/${build.id}?include=buildBetaDetail,betaAppReviewSubmission`,
+      { fetchImpl },
+    );
+    const afterIncluded = extractIncludedMap(afterSubRes);
+    const afterDetailRef = afterSubRes?.data?.relationships?.buildBetaDetail?.data;
+    const afterReviewRef = afterSubRes?.data?.relationships?.betaAppReviewSubmission?.data;
+    externalState =
+      (afterDetailRef
+        ? afterIncluded.get(`${afterDetailRef.type}:${afterDetailRef.id}`)?.attributes?.externalBuildState
+        : null) ?? externalState;
+    betaReviewState =
+      (afterReviewRef
+        ? afterIncluded.get(`${afterReviewRef.type}:${afterReviewRef.id}`)?.attributes?.betaReviewState
+        : null) ?? betaReviewState;
+  }
+
+  const publicLink = targetGroup.attributes?.publicLink ?? null;
+  log(
+    `DONE: Build ${versionStr} externalState=${externalState ?? "UNKNOWN"} betaReview=${betaReviewState ?? "NONE"}${publicLink ? ` (${publicLink})` : ""}`,
+  );
+  return {
+    buildId: build.id,
+    buildNumber: Number(versionStr),
+    groupId: targetGroup.id,
+    groupName,
+    publicLink,
+    externalState,
+    betaReviewState,
+  };
+}
+
 function run(label, cmd, args, cwd = ROOT) {
   const t0 = Date.now();
   console.log(`\n==> ${label}`);
@@ -141,8 +477,24 @@ function run(label, cmd, args, cwd = ROOT) {
   console.log(`DONE (${elapsed}s): ${label}`);
 }
 
-function main() {
-  const noUpload = process.argv.includes("--no-upload");
+async function main() {
+  const opts = parseReleaseIosArgs();
+
+  if (opts.distributeBuild !== null) {
+    const keyId = detectApiKeyId();
+    const issuerId = detectIssuerId();
+    const privateKey = readApiPrivateKey(keyId);
+    await distributeExternalTestFlightBuild({
+      buildNumber: opts.distributeBuild,
+      groupName: opts.betaGroup,
+      whatsNew: readChangelogWhatsNew(opts.distributeBuild),
+      keyId,
+      issuerId,
+      privateKey,
+    });
+    return;
+  }
+
   const buildNumber = readBuildNumber();
   const archivePath = `/tmp/Diana-build${buildNumber}.xcarchive`;
   const exportPath = `/tmp/Diana-build${buildNumber}-ipa`;
@@ -266,7 +618,7 @@ function main() {
   verifyDistributionEntitlements(JSON.parse(summaryJson));
   console.log("Verified exported IPA entitlements (HealthKit, Sign in with Apple, App Groups).");
 
-  if (!noUpload) {
+  if (!opts.noUpload) {
     const keyId = detectApiKeyId();
     const issuerId = detectIssuerId();
     run(`Upload Build ${buildNumber} to TestFlight`, "xcrun", [
@@ -280,11 +632,26 @@ function main() {
       "--api-issuer",
       issuerId,
     ]);
+
+    if (!opts.noExternal) {
+      const privateKey = readApiPrivateKey(keyId);
+      await distributeExternalTestFlightBuild({
+        buildNumber,
+        groupName: opts.betaGroup,
+        whatsNew: readChangelogWhatsNew(buildNumber),
+        keyId,
+        issuerId,
+        privateKey,
+      });
+    }
   }
 
   console.log(`\niOS Build ${buildNumber} complete: ${ipaPath}`);
 }
 
 if (process.argv[1] && import.meta.url === pathToFileURL(resolve(process.argv[1])).href) {
-  main();
+  main().catch((err) => {
+    console.error(err instanceof Error ? err.message : err);
+    process.exit(1);
+  });
 }
