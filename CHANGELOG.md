@@ -1,5 +1,9 @@
 # Changelog
 
+## Build 60 — unpushed
+
+- Added live **Health & Allergies** suitability badges, allergen/celiac warnings (`Contains`, `May contain / Traces`, `Unverified — check label`), per-profile drivers, and instant swap/pairing recommendations to individual food views — the logged food editor (`EntryEditSheet`), food portion picker (`AddFoodSheet`), and barcode scanner preview (`BarcodeScannerSheet`) — updating live as you adjust portions, fiber, alcohol, or GI whenever at least one Health Profile or Allergy is enabled.
+
 ## Build 59 — 2026-12-28
 
 - Added official EU / WHO Europe and EFSA nutrition reference indicators to the Dashboard: the **Alcohol** card now shows dashed EU low-risk reference line(s) (`≤10 g/d` women / `≤20 g/d` men) on the bar chart, status badges on the **Avg** and **Alcohol-free days** tiles (`≥2 alcohol-free d/wk`), and a WHO/EU no-safe-level footnote, while the **Macro Compliance** chart adds EFSA **Carbs (`45–60% E%`)** and **Fiber (`≥25 g/d`)** comparison pills, a secondary `25 g` EFSA reference line on Fiber when personal targets differ, and EFSA legend notes.

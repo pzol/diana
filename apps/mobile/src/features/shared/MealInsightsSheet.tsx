@@ -6,9 +6,7 @@ import {
   formatHour,
   formatKcal,
   getNutriScorePillarHint,
-  HEALTH_GUIDANCE_DISCLAIMER,
   type DailyGlycemicSummary,
-  type HealthProfileStatus,
   type Hour,
   type MealGlycemicSummary,
   type MealHealthSummary,
@@ -16,10 +14,10 @@ import {
   type NutriScorePillar,
   type OptionalNutriScoreNutrient,
 } from "@diana/contracts";
-import { Badge, Button, Card, Sheet, Text, radius, space, themedStyles, useColors, type BadgeTone } from "@/ui";
+import { Badge, Button, Card, Sheet, Text, radius, space, themedStyles, useColors } from "@/ui";
 import { formatGlycemicLoad } from "./glycemicHelpers";
 import { GlycemicPill } from "./GlycemicPill";
-import { MealHealthPill } from "./MealHealthPill";
+import { HealthInsightsSection } from "./HealthInsightsSection";
 import { NutriScoreBadge } from "./NutriScoreBadge";
 
 export type DailyGlycemicMealRow = {
@@ -119,20 +117,6 @@ function formatCoverageNote(carbCoveragePct: number, isEstimated: boolean, hasUn
     return "100% carb coverage · Values prefixed with ~ are estimated from food category & macros.";
   }
   return "100% carb coverage from curated or custom GI values.";
-}
-
-function toneForHealthProfileStatus(status: HealthProfileStatus): BadgeTone {
-  switch (status) {
-    case "supportive":
-    case "safe":
-      return "success";
-    case "moderate":
-    case "check-label":
-      return "warning";
-    case "limit":
-    case "avoid":
-      return "danger";
-  }
 }
 
 function buildSubtitle(data: MealInsightsData, showGlycemic: boolean): string | undefined {
@@ -303,58 +287,6 @@ const useSt = themedStyles((c) => ({
     borderWidth: 1,
     borderColor: c.border,
   },
-  healthHeroRow: {
-    flexDirection: "row",
-    alignItems: "center",
-    justifyContent: "space-between",
-    gap: space.sm,
-  },
-  allergenBannerDanger: {
-    gap: space.xs,
-    paddingHorizontal: space.md,
-    paddingVertical: space.sm,
-    borderRadius: radius.md,
-    backgroundColor: c.dangerBg,
-    borderWidth: 1,
-    borderColor: c.danger,
-  },
-  allergenBannerWarning: {
-    gap: space.xs,
-    paddingHorizontal: space.md,
-    paddingVertical: space.sm,
-    borderRadius: radius.md,
-    backgroundColor: c.warningBg,
-    borderWidth: 1,
-    borderColor: c.warning,
-  },
-  allergenGroup: {
-    gap: 2,
-  },
-  profileCard: {
-    gap: space.xs,
-    paddingHorizontal: space.md,
-    paddingVertical: space.sm,
-    borderRadius: radius.md,
-    backgroundColor: c.surface,
-    borderWidth: 1,
-    borderColor: c.border,
-  },
-  profileCardHeader: {
-    flexDirection: "row",
-    alignItems: "center",
-    justifyContent: "space-between",
-    gap: space.sm,
-  },
-  profileTipBox: {
-    gap: 2,
-    marginTop: 2,
-    paddingHorizontal: space.sm,
-    paddingVertical: space.xs,
-    borderRadius: radius.sm,
-    backgroundColor: c.primarySoft,
-    borderWidth: 1,
-    borderColor: c.primaryTint,
-  },
   footerRow: {
     flexDirection: "row",
     gap: space.sm,
@@ -398,11 +330,6 @@ export function MealInsightsSheet({ visible, data, onClose }: MealInsightsSheetP
     onClose();
     router.push("/settings/health-profiles");
   };
-
-  const containsAlerts = healthSummary?.allergenAlerts.filter((a) => a.status === "contains") ?? [];
-  const traceAlerts = healthSummary?.allergenAlerts.filter((a) => a.status === "traces") ?? [];
-  const unverifiedAlerts = healthSummary?.allergenAlerts.filter((a) => a.status === "unverified") ?? [];
-  const hasAnyAllergenBanner = containsAlerts.length > 0 || traceAlerts.length > 0 || unverifiedAlerts.length > 0;
 
   const isHighGradeWatchOuts = nutriScore !== null && (nutriScore.grade === "A" || nutriScore.grade === "B");
   const negativesHeading = isHighGradeWatchOuts ? "↓ WATCH-OUTS" : "↓ WHAT PULLS IT DOWN";
@@ -549,112 +476,7 @@ export function MealInsightsSheet({ visible, data, onClose }: MealInsightsSheetP
           </Card>
         ) : null}
 
-        {healthSummary ? (
-          <View style={st.section}>
-            <View style={st.healthHeroRow}>
-              <Text variant="smallStrong" color="textMuted">
-                HEALTH &amp; ALLERGIES
-              </Text>
-              <MealHealthPill badge={healthSummary.badge} />
-            </View>
-
-            {hasAnyAllergenBanner ? (
-              <View style={containsAlerts.length > 0 ? st.allergenBannerDanger : st.allergenBannerWarning}>
-                {containsAlerts.length > 0 ? (
-                  <View style={st.allergenGroup}>
-                    <Text variant="caption" color="danger">
-                      CONTAINS
-                    </Text>
-                    {containsAlerts.map((alert) => (
-                      <Text key={`contains-${alert.allergenId}`} variant="small" color="textBody">
-                        <Text variant="smallStrong" color="danger">
-                          {alert.label}:
-                        </Text>{" "}
-                        {alert.triggerItems.join(", ")}
-                      </Text>
-                    ))}
-                  </View>
-                ) : null}
-
-                {traceAlerts.length > 0 ? (
-                  <View style={st.allergenGroup}>
-                    <Text variant="caption" color="warning">
-                      MAY CONTAIN / TRACES
-                    </Text>
-                    {traceAlerts.map((alert) => (
-                      <Text key={`traces-${alert.allergenId}`} variant="small" color="textBody">
-                        <Text variant="smallStrong" color="warning">
-                          {alert.label}:
-                        </Text>{" "}
-                        {alert.triggerItems.join(", ")}
-                      </Text>
-                    ))}
-                  </View>
-                ) : null}
-
-                {unverifiedAlerts.length > 0 ? (
-                  <View style={st.allergenGroup}>
-                    <Text variant="caption" color="warning">
-                      UNVERIFIED — CHECK LABEL
-                    </Text>
-                    {unverifiedAlerts.map((alert) => (
-                      <Text key={`unverified-${alert.allergenId}`} variant="small" color="textBody">
-                        <Text variant="smallStrong" color="warning">
-                          {alert.label}:
-                        </Text>{" "}
-                        {alert.unverifiedItems.join(", ")}
-                      </Text>
-                    ))}
-                  </View>
-                ) : null}
-              </View>
-            ) : null}
-
-            {healthSummary.profileRatings.map((rating) => (
-              <View key={rating.profileId} style={st.profileCard}>
-                <View style={st.profileCardHeader}>
-                  <Text variant="bodyStrong" style={{ flex: 1 }}>
-                    {rating.label}
-                  </Text>
-                  <Badge label={rating.statusLabel} tone={toneForHealthProfileStatus(rating.status)} />
-                </View>
-
-                {rating.drivers.slice(0, 3).map((driver, idx) => (
-                  <View key={idx} style={st.driverRow}>
-                    <Text variant="smallStrong" color="textMuted">
-                      •
-                    </Text>
-                    <Text variant="small" color="textMuted" style={st.driverText}>
-                      {driver}
-                    </Text>
-                  </View>
-                ))}
-
-                {rating.recommendations.length > 0 ? (
-                  <View style={st.profileTipBox}>
-                    {rating.recommendations.slice(0, 2).map((tip, idx) => (
-                      <Text key={idx} variant="small" color="textBody">
-                        <Text variant="smallStrong" color="primary">
-                          Tip:{" "}
-                        </Text>
-                        {tip}
-                      </Text>
-                    ))}
-                  </View>
-                ) : null}
-              </View>
-            ))}
-
-            <View style={healthSummary.hasUnverifiedItems ? st.noteBoxWarning : st.noteBoxMuted}>
-              <Text variant="caption" color={healthSummary.hasUnverifiedItems ? "warning" : "textMuted"}>
-                {healthSummary.metadataSummary}
-              </Text>
-              <Text variant="caption" color="textMuted">
-                {HEALTH_GUIDANCE_DISCLAIMER}
-              </Text>
-            </View>
-          </View>
-        ) : null}
+        {healthSummary ? <HealthInsightsSection summary={healthSummary} /> : null}
 
         {explanation ? (
           <View style={st.section}>

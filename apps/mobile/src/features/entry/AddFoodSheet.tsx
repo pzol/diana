@@ -38,6 +38,9 @@ import { track } from "@/features/analytics";
 import { formatCompactAlcohol, formatExtendedNutrientsSummary } from "@/features/shared/extendedNutrientsHelpers";
 import { parseOptionalGlycemicIndex, resolveFoodItemGlycemic } from "@/features/shared/glycemicHelpers";
 import { GlycemicPill } from "@/features/shared/GlycemicPill";
+import { evaluateFoodItemHealth } from "@/features/shared/healthHelpers";
+import { HealthInsightsSection } from "@/features/shared/HealthInsightsSection";
+import { MealHealthPill } from "@/features/shared/MealHealthPill";
 import {
   DAYTIME_HOURS,
   formatOnlineFoodSources,
@@ -538,6 +541,7 @@ function AddFoodSheetContent({ date, initialHour, initialOpenScanner }: AddFoodS
     fatSecretOnlineFoodDbEnabled,
     showGlycemicIndex,
     showAlcohol,
+    healthPreferences,
   } = logState;
   const curatedOverlay = useCuratedFoodsOverlay();
   const mergedPolishCatalog = useMemo(
@@ -1069,6 +1073,15 @@ function AddFoodSheetContent({ date, initialHour, initialOpenScanner }: AddFoodS
         fatSecretOnlineFoodDbEnabled={fatSecretOnlineFoodDbEnabled}
         showGlycemicIndex={showGlycemicIndex}
         onClose={() => setScannerOpen(false)}
+        {...(plate.length === 0
+          ? {
+              onOpenHealthSettings: () => {
+                setScannerOpen(false);
+                closeAddFoodModal();
+                router.push("/settings/health-profiles");
+              },
+            }
+          : {})}
         onFoodFound={(food, servingId, amount) => stageFoodItem(food, servingId, amount, "barcode")}
         onScanNutritionLabel={(code) => {
           setScannerOpen(false);
@@ -1170,6 +1183,12 @@ function AddFoodSheetContent({ date, initialHour, initialOpenScanner }: AddFoodS
     const portionExtendedSummary = formatExtendedNutrientsSummary(nutrition, { showAlcohol });
     const per100gExtendedSummary = formatExtendedNutrientsSummary(food.per100g, { showAlcohol });
     const foodGlycemic = showGlycemicIndex ? resolveFoodItemGlycemic(food, totalGrams) : null;
+    const foodHealth = evaluateFoodItemHealth({
+      food,
+      totalGrams,
+      nutrition,
+      preferences: healthPreferences,
+    });
     const presets = serving.id === "g" ? [50, 100, 150, 200, 250] : [0.5, 1, 1.5, 2, 3];
 
     return (
@@ -1225,24 +1244,29 @@ function AddFoodSheetContent({ date, initialHour, initialOpenScanner }: AddFoodS
                 {portionExtendedSummary}
               </Text>
             ) : null}
-            {foodGlycemic !== null ? (
+            {foodGlycemic !== null || foodHealth !== null ? (
               <View style={st.macroSummaryRow}>
-                <GlycemicPill
-                  kind="gi"
-                  value={foodGlycemic.gi}
-                  band={foodGlycemic.giBand}
-                  isEstimated={foodGlycemic.isEstimated}
-                  showBandLabel
-                  size="sm"
-                />
-                <GlycemicPill
-                  kind="gl"
-                  value={foodGlycemic.gl}
-                  band={foodGlycemic.glBand}
-                  isEstimated={foodGlycemic.isEstimated}
-                  showBandLabel
-                  size="sm"
-                />
+                {foodGlycemic !== null ? (
+                  <>
+                    <GlycemicPill
+                      kind="gi"
+                      value={foodGlycemic.gi}
+                      band={foodGlycemic.giBand}
+                      isEstimated={foodGlycemic.isEstimated}
+                      showBandLabel
+                      size="sm"
+                    />
+                    <GlycemicPill
+                      kind="gl"
+                      value={foodGlycemic.gl}
+                      band={foodGlycemic.glBand}
+                      isEstimated={foodGlycemic.isEstimated}
+                      showBandLabel
+                      size="sm"
+                    />
+                  </>
+                ) : null}
+                {foodHealth !== null ? <MealHealthPill badge={foodHealth.badge} /> : null}
               </View>
             ) : null}
             <Text variant="caption" color="textMuted" tabular>
@@ -1252,6 +1276,20 @@ function AddFoodSheetContent({ date, initialHour, initialOpenScanner }: AddFoodS
               {showGlycemicIndex && food.glycemicIndex !== undefined ? ` · GI ${Math.round(food.glycemicIndex)}` : ""}
             </Text>
           </Card>
+
+          {foodHealth !== null ? (
+            <HealthInsightsSection
+              summary={foodHealth}
+              {...(plate.length === 0
+                ? {
+                    onOpenSettings: () => {
+                      closeAddFoodModal();
+                      router.push("/settings/health-profiles");
+                    },
+                  }
+                : {})}
+            />
+          ) : null}
 
           <View style={{ gap: space.xs }}>
             <Text variant="smallStrong" color="textMuted">
