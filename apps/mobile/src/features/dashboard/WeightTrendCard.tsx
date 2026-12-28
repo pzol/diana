@@ -6,7 +6,9 @@ import { computeBodyFatTrend } from "@/lib/bodyCompositionSync";
 import { computeWeightTrend } from "@/lib/weightSync";
 import { Badge, Card, Heading, Tappable, Text, themedStyles, useColors, radius, space } from "@/ui";
 import { BodyFatTrendSheet } from "./BodyFatTrendSheet";
+import { ScaleWeightTrendSheet } from "./ScaleWeightTrendSheet";
 import { formatRelativeTime, formatShortDate, formatSignedKg } from "./formatters";
+import { formatWeightSourceLabel, getSignedDeltaColor } from "./trendDetails";
 
 const CHART_HEIGHT = 128;
 const PAD_TOP = 14;
@@ -98,6 +100,7 @@ export function WeightTrendCard({
   const c = useColors();
   const [chartWidth, setChartWidth] = useState(0);
   const [bodyFatSheetOpen, setBodyFatSheetOpen] = useState(false);
+  const [scaleWeightSheetOpen, setScaleWeightSheetOpen] = useState(false);
   const [nowMs, setNowMs] = useState(() => Date.now());
   const trend = useMemo(() => computeWeightTrend(weightEntries), [weightEntries]);
   const bfTrend = useMemo(() => computeBodyFatTrend(bodyFatEntries), [bodyFatEntries]);
@@ -116,9 +119,8 @@ export function WeightTrendCard({
     return null;
   }
 
-  const safeDelta = trend.delta7dKg !== null && Math.abs(trend.delta7dKg) < 0.05 ? 0 : trend.delta7dKg;
   const deltaText = formatSignedKg(trend.delta7dKg);
-  const deltaColor = safeDelta === null || safeDelta === 0 ? "textMuted" : safeDelta < 0 ? "primary" : "warning";
+  const deltaColor = getSignedDeltaColor(trend.delta7dKg);
 
   const bfSafeDelta = bfTrend.delta7dPct !== null && Math.abs(bfTrend.delta7dPct) < 0.05 ? 0 : bfTrend.delta7dPct;
   const bfTrendText =
@@ -143,11 +145,7 @@ export function WeightTrendCard({
       : isIos
         ? "Health Auto-Sync"
         : "HC Auto-Sync"
-    : trend.latestEntry.source === "health-connect"
-      ? isIos
-        ? "Apple Health"
-        : "Health Connect"
-      : "Manual";
+    : formatWeightSourceLabel(trend.latestEntry.source, isIos);
 
   const chartGeometry = (() => {
     if (chartPoints.length < 2 || chartWidth <= PAD_LEFT + PAD_RIGHT + 20) return null;
@@ -224,17 +222,26 @@ export function WeightTrendCard({
 
       <View style={st.statsGrid}>
         <View style={st.statsRow}>
-          <View style={st.statTile}>
-            <Text variant="caption" color="textMuted">
-              SCALE WEIGHT
-            </Text>
+          <Tappable
+            label={`Open scale weight details, ${trend.latestScaleKg.toFixed(1)} kilograms, ${formatShortDate(trend.latestEntry.date)}`}
+            onPress={() => setScaleWeightSheetOpen(true)}
+            style={[st.statTile, st.statTileInteractive]}
+          >
+            <View style={st.statHeaderRow}>
+              <Text variant="caption" color="textMuted">
+                SCALE WEIGHT
+              </Text>
+              <Text variant="caption" color="primaryText">
+                ↗
+              </Text>
+            </View>
             <Text variant="bodyStrong" tabular>
               {trend.latestScaleKg.toFixed(1)} kg
             </Text>
             <Text variant="caption" color="textSubtle">
               {formatShortDate(trend.latestEntry.date)}
             </Text>
-          </View>
+          </Tappable>
 
           <View style={st.statTile}>
             <Text variant="caption" color="textMuted">
@@ -263,7 +270,11 @@ export function WeightTrendCard({
           </View>
 
           <Tappable
-            label="Open body fat percentage trend graph"
+            label={
+              bfTrend.latestPct !== null
+                ? `Open body fat percentage trend graph, ${bfTrend.latestPct.toFixed(1)} percent`
+                : "Open body fat percentage trend graph"
+            }
             onPress={() => setBodyFatSheetOpen(true)}
             style={[st.statTile, st.statTileInteractive]}
           >
@@ -389,6 +400,12 @@ export function WeightTrendCard({
         bodyFatEntries={bodyFatEntries}
         leanBodyMassEntries={leanBodyMassEntries}
         onPressManageHealthConnect={onPressManage}
+      />
+      <ScaleWeightTrendSheet
+        visible={scaleWeightSheetOpen}
+        onClose={() => setScaleWeightSheetOpen(false)}
+        weightEntries={weightEntries}
+        onPressManage={onPressManage}
       />
     </Card>
   );

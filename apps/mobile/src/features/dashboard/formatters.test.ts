@@ -1,6 +1,30 @@
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
-import { formatRelativeTime } from "./formatters";
+import { formatRelativeTime, formatSignedKg, formatSignedPct } from "./formatters";
+
+describe("formatSignedKg", () => {
+  it("handles null, zero, near-zero, negative, and positive values", () => {
+    assert.equal(formatSignedKg(null), "—");
+    assert.equal(formatSignedKg(0), "0.0 kg");
+    assert.equal(formatSignedKg(-0.04), "0.0 kg");
+    assert.equal(formatSignedKg(0.04), "0.0 kg");
+    assert.equal(formatSignedKg(-0.5), "-0.5 kg");
+    assert.equal(formatSignedKg(0.5), "+0.5 kg");
+    assert.equal(formatSignedKg(-0.004, 2), "0.00 kg");
+    assert.equal(formatSignedKg(0.25, 2), "+0.25 kg");
+  });
+});
+
+describe("formatSignedPct", () => {
+  it("handles null, zero, near-zero, negative, and positive values", () => {
+    assert.equal(formatSignedPct(null), "—");
+    assert.equal(formatSignedPct(0), "0.0%");
+    assert.equal(formatSignedPct(-0.04), "0.0%");
+    assert.equal(formatSignedPct(0.04), "0.0%");
+    assert.equal(formatSignedPct(-0.5), "-0.5%");
+    assert.equal(formatSignedPct(0.5), "+0.5%");
+  });
+});
 
 describe("formatRelativeTime", () => {
   const now = Date.parse("2026-12-27T09:15:00.000Z");
