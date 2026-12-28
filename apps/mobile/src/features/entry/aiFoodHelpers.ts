@@ -10,8 +10,8 @@ import {
 } from "@diana/contracts";
 import type { StagedMealItem } from "../../store/foodLogEngine";
 
-export type AiSheetStep = "camera" | "analyzing" | "retry" | "out_of_credits" | "review";
-export type AiSheetView = "auth_gate" | "out_of_credits" | "analyzing" | "review" | "camera" | "retry";
+export type AiSheetStep = "camera" | "preview" | "analyzing" | "retry" | "out_of_credits" | "review";
+export type AiSheetView = "auth_gate" | "out_of_credits" | "analyzing" | "review" | "preview" | "camera" | "retry";
 
 export function resolveAiSheetView(
   step: AiSheetStep,
@@ -22,6 +22,7 @@ export function resolveAiSheetView(
   if (step === "analyzing") return "analyzing";
   if (step === "review") return "review";
   if (step === "out_of_credits" || creditsRemaining === 0) return "out_of_credits";
+  if (step === "preview") return "preview";
   if (step === "retry") return "retry";
   return "camera";
 }
