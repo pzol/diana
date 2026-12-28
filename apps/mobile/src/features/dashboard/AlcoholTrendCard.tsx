@@ -10,13 +10,14 @@ import {
   formatKcal,
   parseDateKey,
   roundKcal,
-  roundMacro,
   type DateKey,
   type DayLogFlag,
   type FoodEntry,
   type StandardDrinkGrams,
 } from "@diana/contracts";
 import { Card, Heading, Icon, Tappable, Text, themedStyles, useColors, radius, space } from "@/ui";
+import { AlcoholHeatmapSheet } from "./AlcoholHeatmapSheet";
+import { formatAlcoholGrams, formatDrinks, formatStreakDays } from "./alcoholHeatmap";
 import { formatStreakStartSubtitle } from "./alcoholStreakStartHelpers";
 import { topRoundedRectPath } from "./weeklyMacrosMath";
 
@@ -122,20 +123,6 @@ const useSt = themedStyles((c) => ({
   },
 }));
 
-function formatAlcoholGrams(grams: number): string {
-  const rounded = roundMacro(grams);
-  return Number.isInteger(rounded) ? String(rounded) : rounded.toFixed(1);
-}
-
-function formatDrinks(drinks: number): string {
-  const label = drinks === 1 ? "drink" : "drinks";
-  return `${drinks} ${label}`;
-}
-
-function formatStreakDays(days: number): string {
-  return days === 1 ? "1 day" : `${days} days`;
-}
-
 function formatInspectorDate(dateKey: DateKey, windowDays: AlcoholWindow): string {
   const d = parseDateKey(dateKey);
   const weekday = d.toLocaleDateString("en-GB", { weekday: "short" });
@@ -174,6 +161,7 @@ export function AlcoholTrendCard({
   const [windowDays, setWindowDays] = useState<AlcoholWindow>(30);
   const [selection, setSelection] = useState<{ anchor: DateKey; window: AlcoholWindow; idx: number } | null>(null);
   const [chartWidth, setChartWidth] = useState(300);
+  const [heatmapOpen, setHeatmapOpen] = useState(false);
 
   const trend = useMemo(
     () => computeDailySeriesWithEma(entries, endDateKey, windowDays, 7, dayFlags),
@@ -480,8 +468,8 @@ export function AlcoholTrendCard({
           <Tappable
             label={`${
               alcoholStreak.effectiveStartDate !== null ? formatStreakDays(alcoholStreak.longestStreak) : "No streak"
-            }. ${formatStreakStartSubtitle(alcoholStreak.effectiveStartDate, endDateKey)}. Tap to change start date`}
-            onPress={onPressStreakStart}
+            }. ${formatStreakStartSubtitle(alcoholStreak.effectiveStartDate, endDateKey)}. Open alcohol calendar`}
+            onPress={() => setHeatmapOpen(true)}
             style={st.statBox}
           >
             <Text variant="bodyStrong" tabular>
@@ -491,11 +479,23 @@ export function AlcoholTrendCard({
               <Text variant="caption" color="textSubtle" numberOfLines={2} style={st.statSubtitleText}>
                 {formatStreakStartSubtitle(alcoholStreak.effectiveStartDate, endDateKey)}
               </Text>
-              <Icon name="pencil" size={12} color="textSubtle" />
+              <Icon name="chevronRight" size={14} color="textSubtle" />
             </View>
           </Tappable>
         </View>
       </View>
+
+      <AlcoholHeatmapSheet
+        visible={heatmapOpen}
+        onClose={() => setHeatmapOpen(false)}
+        entries={entries}
+        dayFlags={dayFlags}
+        endDateKey={endDateKey}
+        standardDrinkGrams={standardDrinkGrams}
+        alcoholStreak={alcoholStreak}
+        onSelectDate={onSelectDate}
+        onPressStreakStart={onPressStreakStart}
+      />
     </Card>
   );
 }

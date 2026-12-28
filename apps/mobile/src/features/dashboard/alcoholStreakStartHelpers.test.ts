@@ -58,7 +58,7 @@ describe("formatStreakStartSubtitle & formatSettingsStreakStartValue", () => {
   });
 
   it("formats dashboard tile subtitle for null, same-year, and prior-year start dates", () => {
-    assert.equal(formatStreakStartSubtitle(null, "2026-12-28"), "Longest streak · tap to set start");
+    assert.equal(formatStreakStartSubtitle(null, "2026-12-28"), "Longest streak · tap for calendar");
     assert.equal(formatStreakStartSubtitle("2026-12-10", "2026-12-28"), "Longest streak · since 10 Dec");
     assert.equal(formatStreakStartSubtitle("2025-12-10", "2026-12-28"), "Longest streak · since 10 Dec 2025");
   });
