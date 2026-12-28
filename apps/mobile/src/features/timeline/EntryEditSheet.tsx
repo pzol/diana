@@ -1,5 +1,6 @@
 import { useMemo, useState } from "react";
 import { ScrollView, View } from "react-native";
+import { router } from "expo-router";
 import {
   classifyFoodGlBand,
   classifyGiBand,
@@ -10,6 +11,7 @@ import {
   formatGrams,
   formatHour,
   formatKcal,
+  pickFoodHealthMetadata,
   roundKcal,
   roundMacro,
   type FoodEntry,
@@ -25,6 +27,9 @@ import {
 } from "@/features/shared/extendedNutrientsHelpers";
 import { parseOptionalGlycemicIndex, resolveEntryGlycemicIndex } from "@/features/shared/glycemicHelpers";
 import { GlycemicPill } from "@/features/shared/GlycemicPill";
+import { evaluateSingleEntryHealth } from "@/features/shared/healthHelpers";
+import { HealthInsightsSection } from "@/features/shared/HealthInsightsSection";
+import { MealHealthPill } from "@/features/shared/MealHealthPill";
 import {
   buildServingOptions,
   DAYTIME_HOURS,
@@ -205,9 +210,9 @@ function EntryEditSheetContent({
 
   const parsedGi = parseOptionalGlycemicIndex(giText);
   const giInvalid = giTouched && !parsedGi.valid;
+  const previewGiValue = giTouched ? parsedGi.value : entry.glycemicIndex;
   const previewGlycemic = (() => {
     if (!showGlycemicIndex) return null;
-    const previewGiValue = giTouched ? parsedGi.value : entry.glycemicIndex;
     const previewEntry = {
       foodId: entry.foodId,
       name: isQuickAdd ? name.trim() || entry.name : entry.name,
@@ -233,6 +238,30 @@ function EntryEditSheetContent({
       isEstimated: resolved.isEstimated,
     };
   })();
+
+  const previewHealth = evaluateSingleEntryHealth({
+    item: {
+      foodId: entry.foodId,
+      name: isQuickAdd ? name.trim() || entry.name : entry.name,
+      ...(entry.brand ? { brand: entry.brand } : {}),
+      source: entry.source,
+      totalGrams: nextTotalGrams,
+      kcal: previewKcal,
+      protein: previewP,
+      fat: previewF,
+      carbs: previewC,
+      ...(previewExtended.fiber !== undefined ? { fiber: previewExtended.fiber } : {}),
+      ...(previewExtended.sugars !== undefined ? { sugars: previewExtended.sugars } : {}),
+      ...(previewExtended.saturatedFat !== undefined ? { saturatedFat: previewExtended.saturatedFat } : {}),
+      ...(previewExtended.salt !== undefined ? { salt: previewExtended.salt } : {}),
+      ...(previewExtended.alcohol !== undefined ? { alcohol: previewExtended.alcohol } : {}),
+      ...(previewGiValue !== undefined ? { glycemicIndex: previewGiValue } : {}),
+      ...pickFoodHealthMetadata(entry),
+    },
+    preferences: foodLogState.healthPreferences,
+    recents,
+    customFoods,
+  });
 
   const isGramUnit = isGramServing(activeServing);
   const presets = isGramUnit ? [50, 100, 150, 200, 250] : [0.5, 1, 1.5, 2, 3];
@@ -342,36 +371,51 @@ function EntryEditSheetContent({
               ) : null}
             </View>
           </View>
-          {previewExtendedSummary !== null || previewGlycemic !== null ? (
+          {previewExtendedSummary !== null || previewGlycemic !== null || previewHealth !== null ? (
             <View style={st.extendedRow}>
               {previewExtendedSummary !== null ? (
                 <Text variant="caption" color="textMuted" tabular>
                   {previewExtendedSummary}
                 </Text>
               ) : null}
-              {previewGlycemic !== null ? (
+              {previewGlycemic !== null || previewHealth !== null ? (
                 <View style={st.glycemicRow}>
-                  <GlycemicPill
-                    kind="gi"
-                    value={previewGlycemic.gi}
-                    band={previewGlycemic.giBand}
-                    isEstimated={previewGlycemic.isEstimated}
-                    showBandLabel
-                    size="sm"
-                  />
-                  <GlycemicPill
-                    kind="gl"
-                    value={previewGlycemic.gl}
-                    band={previewGlycemic.glBand}
-                    isEstimated={previewGlycemic.isEstimated}
-                    showBandLabel
-                    size="sm"
-                  />
+                  {previewGlycemic !== null ? (
+                    <>
+                      <GlycemicPill
+                        kind="gi"
+                        value={previewGlycemic.gi}
+                        band={previewGlycemic.giBand}
+                        isEstimated={previewGlycemic.isEstimated}
+                        showBandLabel
+                        size="sm"
+                      />
+                      <GlycemicPill
+                        kind="gl"
+                        value={previewGlycemic.gl}
+                        band={previewGlycemic.glBand}
+                        isEstimated={previewGlycemic.isEstimated}
+                        showBandLabel
+                        size="sm"
+                      />
+                    </>
+                  ) : null}
+                  {previewHealth !== null ? <MealHealthPill badge={previewHealth.badge} /> : null}
                 </View>
               ) : null}
             </View>
           ) : null}
         </Card>
+
+        {previewHealth !== null ? (
+          <HealthInsightsSection
+            summary={previewHealth}
+            onOpenSettings={() => {
+              onClose();
+              router.push("/settings/health-profiles");
+            }}
+          />
+        ) : null}
 
         {isQuickAdd ? (
           <View style={{ gap: space.md }}>

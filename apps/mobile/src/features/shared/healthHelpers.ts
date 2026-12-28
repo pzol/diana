@@ -1,15 +1,17 @@
 import {
+  computeMealGlycemicSummary,
   evaluateMealHealth,
   pickFoodHealthMetadata,
   type FoodEntry,
   type FoodItem,
   type HealthPreferences,
+  type Macros,
   type MealGlycemicSummary,
   type MealHealthEntryInput,
   type MealHealthSummary,
   type RecentFood,
 } from "@diana/contracts";
-import { findCandidateFoods } from "./glycemicHelpers";
+import { findCandidateFoods, toGlycemicMealItems } from "./glycemicHelpers";
 
 export type HealthResolvableMealItem = Pick<
   FoodEntry,
@@ -100,5 +102,61 @@ export function evaluateMealHealthForItems(input: {
     entries,
     preferences: input.preferences,
     ...(input.mealGlycemic !== undefined ? { mealGlycemic: input.mealGlycemic } : {}),
+  });
+}
+
+export function evaluateSingleEntryHealth(input: {
+  item: HealthResolvableMealItem;
+  preferences: HealthPreferences;
+  recents?: readonly RecentFood[];
+  customFoods?: readonly FoodItem[];
+}): MealHealthSummary | null {
+  if (!hasActiveHealthPreferences(input.preferences)) {
+    return null;
+  }
+
+  const mealGlycemic = computeMealGlycemicSummary(toGlycemicMealItems([input.item], input.recents, input.customFoods));
+
+  return evaluateMealHealthForItems({
+    items: [input.item],
+    preferences: input.preferences,
+    mealGlycemic,
+    recents: input.recents,
+    customFoods: input.customFoods,
+  });
+}
+
+export function evaluateFoodItemHealth(input: {
+  food: FoodItem;
+  totalGrams: number;
+  nutrition: Macros;
+  preferences: HealthPreferences;
+}): MealHealthSummary | null {
+  if (!hasActiveHealthPreferences(input.preferences) || !Number.isFinite(input.totalGrams) || input.totalGrams <= 0) {
+    return null;
+  }
+
+  const entry: MealHealthEntryInput = {
+    name: input.food.name,
+    ...(input.food.brand ? { brand: input.food.brand } : {}),
+    ...(input.food.category ? { category: input.food.category } : {}),
+    source: input.food.source,
+    totalGrams: input.totalGrams,
+    kcal: input.nutrition.kcal,
+    protein: input.nutrition.protein,
+    fat: input.nutrition.fat,
+    carbs: input.nutrition.carbs,
+    ...(input.nutrition.fiber !== undefined ? { fiber: input.nutrition.fiber } : {}),
+    ...(input.nutrition.sugars !== undefined ? { sugars: input.nutrition.sugars } : {}),
+    ...(input.nutrition.saturatedFat !== undefined ? { saturatedFat: input.nutrition.saturatedFat } : {}),
+    ...(input.nutrition.salt !== undefined ? { salt: input.nutrition.salt } : {}),
+    ...(input.nutrition.alcohol !== undefined ? { alcohol: input.nutrition.alcohol } : {}),
+    ...(input.food.glycemicIndex !== undefined ? { glycemicIndex: input.food.glycemicIndex } : {}),
+    ...pickFoodHealthMetadata(input.food),
+  };
+
+  return evaluateMealHealth({
+    entries: [entry],
+    preferences: input.preferences,
   });
 }

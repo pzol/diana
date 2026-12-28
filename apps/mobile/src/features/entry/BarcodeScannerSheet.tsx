@@ -6,6 +6,9 @@ import { track } from "@/features/analytics";
 import { formatExtendedNutrientsSummary } from "@/features/shared/extendedNutrientsHelpers";
 import { resolveFoodItemGlycemic } from "@/features/shared/glycemicHelpers";
 import { GlycemicPill } from "@/features/shared/GlycemicPill";
+import { evaluateFoodItemHealth } from "@/features/shared/healthHelpers";
+import { HealthInsightsSection } from "@/features/shared/HealthInsightsSection";
+import { MealHealthPill } from "@/features/shared/MealHealthPill";
 import { formatOnlineFoodSources } from "@/features/shared/mealFormHelpers";
 import { lookupBarcodePolish } from "@/lib/foodSearch";
 import { useFoodLog } from "@/store/foodLogStore";
@@ -329,6 +332,7 @@ type BarcodeScannerSheetProps = {
   onClose: () => void;
   onFoodFound: (food: FoodItem, servingId?: string, amount?: number) => void;
   onScanNutritionLabel?: (barcode?: string) => void;
+  onOpenHealthSettings?: () => void;
 };
 
 export function BarcodeScannerSheet(props: BarcodeScannerSheetProps) {
@@ -346,6 +350,7 @@ function BarcodeScannerSheetContent({
   onClose,
   onFoodFound,
   onScanNutritionLabel,
+  onOpenHealthSettings,
 }: BarcodeScannerSheetProps) {
   const st = useSt();
   const c = useColors();
@@ -573,6 +578,14 @@ function BarcodeScannerSheetContent({
               : null;
             const foodGlycemic =
               showGlycemicIndex && summary.isValid ? resolveFoodItemGlycemic(food, summary.totalGrams) : null;
+            const foodHealth = summary.isValid
+              ? evaluateFoodItemHealth({
+                  food,
+                  totalGrams: summary.totalGrams,
+                  nutrition: summary.macros,
+                  preferences: foodLogState.healthPreferences,
+                })
+              : null;
             const isGram = isScannerGramServing(summary.serving);
             const presets = getScannerPortionPresets(summary.serving);
 
@@ -583,157 +596,171 @@ function BarcodeScannerSheetContent({
             };
 
             return (
-              <Card tone="brand" style={st.resultCard}>
-                <View style={{ flexDirection: "row", justifyContent: "space-between", alignItems: "flex-start" }}>
-                  <View style={{ flex: 1, gap: 2 }}>
-                    <Text variant="h3">{food.name}</Text>
-                    <Text variant="small" color="textMuted" tabular>
-                      {food.brand ? `${food.brand} · ` : ""}
-                      EAN {lookupState.code}
-                    </Text>
+              <>
+                <Card tone="brand" style={st.resultCard}>
+                  <View style={{ flexDirection: "row", justifyContent: "space-between", alignItems: "flex-start" }}>
+                    <View style={{ flex: 1, gap: 2 }}>
+                      <Text variant="h3">{food.name}</Text>
+                      <Text variant="small" color="textMuted" tabular>
+                        {food.brand ? `${food.brand} · ` : ""}
+                        EAN {lookupState.code}
+                      </Text>
+                    </View>
+                    <Badge
+                      label={summary.isValid ? `${formatKcal(summary.macros.kcal)} kcal` : "— kcal"}
+                      tone="success"
+                    />
                   </View>
-                  <Badge
-                    label={summary.isValid ? `${formatKcal(summary.macros.kcal)} kcal` : "— kcal"}
-                    tone="success"
-                  />
-                </View>
-                <Text variant="caption" color="textMuted" tabular>
-                  {summary.isValid
-                    ? `${formatAmountLabel(summary.amount, summary.serving.label, summary.totalGrams)} · P ${formatGrams(summary.macros.protein)}g · F ${formatGrams(summary.macros.fat)}g · C ${formatGrams(summary.macros.carbs)}g`
-                    : `Enter a valid amount (${summary.serving.label})`}
-                </Text>
-                {extendedSummary !== null ? (
                   <Text variant="caption" color="textMuted" tabular>
-                    {extendedSummary}
+                    {summary.isValid
+                      ? `${formatAmountLabel(summary.amount, summary.serving.label, summary.totalGrams)} · P ${formatGrams(summary.macros.protein)}g · F ${formatGrams(summary.macros.fat)}g · C ${formatGrams(summary.macros.carbs)}g`
+                      : `Enter a valid amount (${summary.serving.label})`}
                   </Text>
-                ) : null}
-                {foodGlycemic !== null ? (
-                  <View style={st.chipRow}>
-                    <GlycemicPill
-                      kind="gi"
-                      value={foodGlycemic.gi}
-                      band={foodGlycemic.giBand}
-                      isEstimated={foodGlycemic.isEstimated}
-                      showBandLabel
-                      size="sm"
-                    />
-                    <GlycemicPill
-                      kind="gl"
-                      value={foodGlycemic.gl}
-                      band={foodGlycemic.glBand}
-                      isEstimated={foodGlycemic.isEstimated}
-                      showBandLabel
-                      size="sm"
-                    />
-                  </View>
-                ) : null}
-
-                <View style={st.portionSection}>
-                  {servingOptions.length > 1 ? (
+                  {extendedSummary !== null ? (
+                    <Text variant="caption" color="textMuted" tabular>
+                      {extendedSummary}
+                    </Text>
+                  ) : null}
+                  {foodGlycemic !== null || foodHealth !== null ? (
                     <View style={st.chipRow}>
-                      {servingOptions.map((opt) => {
-                        const active = opt.id === summary.serving.id;
-                        const chipLabel = formatScannerServingChipLabel(opt);
+                      {foodGlycemic !== null ? (
+                        <>
+                          <GlycemicPill
+                            kind="gi"
+                            value={foodGlycemic.gi}
+                            band={foodGlycemic.giBand}
+                            isEstimated={foodGlycemic.isEstimated}
+                            showBandLabel
+                            size="sm"
+                          />
+                          <GlycemicPill
+                            kind="gl"
+                            value={foodGlycemic.gl}
+                            band={foodGlycemic.glBand}
+                            isEstimated={foodGlycemic.isEstimated}
+                            showBandLabel
+                            size="sm"
+                          />
+                        </>
+                      ) : null}
+                      {foodHealth !== null ? <MealHealthPill badge={foodHealth.badge} /> : null}
+                    </View>
+                  ) : null}
+
+                  <View style={st.portionSection}>
+                    {servingOptions.length > 1 ? (
+                      <View style={st.chipRow}>
+                        {servingOptions.map((opt) => {
+                          const active = opt.id === summary.serving.id;
+                          const chipLabel = formatScannerServingChipLabel(opt);
+                          return (
+                            <Tappable
+                              key={opt.id}
+                              label={`Switch unit to ${chipLabel}`}
+                              selected={active}
+                              onPress={() => {
+                                const next = switchScannerServing(
+                                  servingOptions,
+                                  summary.serving,
+                                  summary.amount,
+                                  opt.id,
+                                );
+                                updatePortion(next.servingId, next.amountText);
+                              }}
+                              style={[st.chip, active ? st.chipActive : null]}
+                            >
+                              <Text variant="caption" color={active ? "primary" : "textBody"} tabular>
+                                {chipLabel}
+                              </Text>
+                            </Tappable>
+                          );
+                        })}
+                      </View>
+                    ) : null}
+
+                    <View style={st.amountRow}>
+                      <Tappable
+                        label={`Decrease ${summary.serving.label}`}
+                        onPress={() =>
+                          updatePortion(summary.serving.id, stepScannerAmount(summary.serving, summary.amount, -1))
+                        }
+                        style={st.stepBtn}
+                      >
+                        <Icon name="minus" size={18} color="textBody" />
+                      </Tappable>
+                      <TextField
+                        accessibilityLabel={`Amount in ${summary.serving.label}`}
+                        value={amountText}
+                        onChangeText={(next) => updatePortion(summary.serving.id, next)}
+                        placeholder={isGram ? "100" : "1"}
+                        keyboardType="decimal-pad"
+                        suffix={summary.serving.label}
+                        style={{ flex: 1 }}
+                      />
+                      <Tappable
+                        label={`Increase ${summary.serving.label}`}
+                        onPress={() =>
+                          updatePortion(summary.serving.id, stepScannerAmount(summary.serving, summary.amount, 1))
+                        }
+                        style={st.stepBtn}
+                      >
+                        <Icon name="plus" size={18} color="textBody" />
+                      </Tappable>
+                    </View>
+
+                    <View style={st.chipRow}>
+                      {presets.map((val) => {
+                        const active = summary.isValid && Math.abs(summary.amount - val) < 0.01;
+                        const label = isGram ? `${val} g` : `${val}×`;
                         return (
                           <Tappable
-                            key={opt.id}
-                            label={`Switch unit to ${chipLabel}`}
+                            key={val}
+                            label={`Set portion to ${label}`}
                             selected={active}
-                            onPress={() => {
-                              const next = switchScannerServing(
-                                servingOptions,
-                                summary.serving,
-                                summary.amount,
-                                opt.id,
-                              );
-                              updatePortion(next.servingId, next.amountText);
-                            }}
+                            onPress={() => updatePortion(summary.serving.id, String(val))}
                             style={[st.chip, active ? st.chipActive : null]}
                           >
                             <Text variant="caption" color={active ? "primary" : "textBody"} tabular>
-                              {chipLabel}
+                              {label}
                             </Text>
                           </Tappable>
                         );
                       })}
                     </View>
-                  ) : null}
+                  </View>
 
-                  <View style={st.amountRow}>
-                    <Tappable
-                      label={`Decrease ${summary.serving.label}`}
-                      onPress={() =>
-                        updatePortion(summary.serving.id, stepScannerAmount(summary.serving, summary.amount, -1))
-                      }
-                      style={st.stepBtn}
-                    >
-                      <Icon name="minus" size={18} color="textBody" />
-                    </Tappable>
-                    <TextField
-                      accessibilityLabel={`Amount in ${summary.serving.label}`}
-                      value={amountText}
-                      onChangeText={(next) => updatePortion(summary.serving.id, next)}
-                      placeholder={isGram ? "100" : "1"}
-                      keyboardType="decimal-pad"
-                      suffix={summary.serving.label}
+                  <View style={{ flexDirection: "row", gap: space.sm }}>
+                    <Button
+                      title="Add & Scan Next"
+                      icon="plus"
+                      variant="secondary"
                       style={{ flex: 1 }}
+                      disabled={!summary.isValid}
+                      onPress={() => {
+                        onFoodFound(food, summary.serving.id, summary.amount);
+                        resetScan();
+                      }}
                     />
-                    <Tappable
-                      label={`Increase ${summary.serving.label}`}
-                      onPress={() =>
-                        updatePortion(summary.serving.id, stepScannerAmount(summary.serving, summary.amount, 1))
-                      }
-                      style={st.stepBtn}
-                    >
-                      <Icon name="plus" size={18} color="textBody" />
-                    </Tappable>
+                    <Button
+                      title="Add & Done"
+                      icon="check"
+                      style={{ flex: 1 }}
+                      disabled={!summary.isValid}
+                      onPress={() => {
+                        onFoodFound(food, summary.serving.id, summary.amount);
+                        onClose();
+                      }}
+                    />
                   </View>
+                </Card>
 
-                  <View style={st.chipRow}>
-                    {presets.map((val) => {
-                      const active = summary.isValid && Math.abs(summary.amount - val) < 0.01;
-                      const label = isGram ? `${val} g` : `${val}×`;
-                      return (
-                        <Tappable
-                          key={val}
-                          label={`Set portion to ${label}`}
-                          selected={active}
-                          onPress={() => updatePortion(summary.serving.id, String(val))}
-                          style={[st.chip, active ? st.chipActive : null]}
-                        >
-                          <Text variant="caption" color={active ? "primary" : "textBody"} tabular>
-                            {label}
-                          </Text>
-                        </Tappable>
-                      );
-                    })}
-                  </View>
-                </View>
-
-                <View style={{ flexDirection: "row", gap: space.sm }}>
-                  <Button
-                    title="Add & Scan Next"
-                    icon="plus"
-                    variant="secondary"
-                    style={{ flex: 1 }}
-                    disabled={!summary.isValid}
-                    onPress={() => {
-                      onFoodFound(food, summary.serving.id, summary.amount);
-                      resetScan();
-                    }}
+                {foodHealth !== null ? (
+                  <HealthInsightsSection
+                    summary={foodHealth}
+                    {...(onOpenHealthSettings ? { onOpenSettings: onOpenHealthSettings } : {})}
                   />
-                  <Button
-                    title="Add & Done"
-                    icon="check"
-                    style={{ flex: 1 }}
-                    disabled={!summary.isValid}
-                    onPress={() => {
-                      onFoodFound(food, summary.serving.id, summary.amount);
-                      onClose();
-                    }}
-                  />
-                </View>
-              </Card>
+                ) : null}
+              </>
             );
           })()
         ) : lookupState.kind === "not-found" ? (
