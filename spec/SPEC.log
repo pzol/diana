@@ -27,6 +27,7 @@
 0125-mobile-alcohol-streak-start-date	Alcohol-free streak start date (auto from first drink + optional custom override)	[mobile, contracts, alcohol, dashboard, streak, settings, sync]	0125-mobile-alcohol-streak-start-date.md
 0126-mobile-weekly-review-reentry-and-active-focus	Weekly Review Re-Entry & Active Weekly Focus Card on Dashboard	[mobile, contracts, dashboard, weekly-review, focus, ux, sync]	0126-mobile-weekly-review-reentry-and-active-focus.md
 0127-mobile-alcohol-streak-heatmap-sheet	GitHub-style alcohol calendar heatmap popup from the alcohol-free streak tile	[mobile, dashboard, alcohol, streak, calendar, heatmap, ux]	0127-mobile-alcohol-streak-heatmap-sheet.md
+0128-mobile-meal-health-profiles-and-allergens	Meal health profile ratings, allergen alerts, and instant rule-based recommendations	[mobile, api, contracts, timeline, plan, meal-insights, health-profiles, allergens, openfoodfacts, settings, sync]	0128-mobile-meal-health-profiles-and-allergens.md
 0201-api-and-mobile-record-sync	Idempotent record-level sync backend (Turso / SQLite) and Xenia-style mobile sync queue	[api, mobile, contracts, sync, turso, sqlite, tailscale]	0201-api-and-mobile-record-sync.md
 0202-google-auth-and-owner-binding	Google Sign-In authentication and binding ownerId to Google accounts	[api, mobile, contracts, auth, google, sync]	0202-google-auth-and-owner-binding.md
 0203-apple-auth-and-owner-binding	Sign in with Apple authentication and ownerId binding alongside Google Sign-In	[api, mobile, contracts, auth, apple, ios, sync]	0203-apple-auth-and-owner-binding.md
