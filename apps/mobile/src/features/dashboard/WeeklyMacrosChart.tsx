@@ -19,6 +19,7 @@ import {
   type MacroMetricCompliance,
 } from "@diana/contracts";
 import { Card, Heading, Tappable, Text, themedStyles, useColors, radius, space } from "@/ui";
+import { EFSA_FIBER_AI_G, evaluateCarbsEfsaBadge, evaluateFiberEfsaBadge, type EuGuidelineBadge } from "./euGuidelines";
 import {
   buildWeeklyMacroBuckets,
   complianceTone,
@@ -26,6 +27,7 @@ import {
   computeMacroEmaSeries,
   computeMacroRowScale,
   computePfcOverallGramCompliancePct,
+  computeRawLoggedAverages,
   computeTargetBand,
   defaultSelectedIndex,
   macroGramComplianceTone,
@@ -226,6 +228,7 @@ const useSt = themedStyles((c) => ({
     alignItems: "center",
     gap: 6,
     flexShrink: 1,
+    minWidth: 0,
   },
   avgPill: {
     backgroundColor: c.surfaceMuted,
@@ -236,11 +239,19 @@ const useSt = themedStyles((c) => ({
     paddingVertical: 2,
     flexShrink: 1,
   },
+  efsaPill: {
+    borderWidth: 1,
+    borderRadius: radius.pill,
+    paddingHorizontal: 6,
+    paddingVertical: 2,
+    flexShrink: 0,
+  },
   compliancePill: {
     borderWidth: 1,
     borderRadius: radius.pill,
     paddingHorizontal: 8,
     paddingVertical: 2,
+    flexShrink: 0,
   },
   rowChartWrap: {
     width: "100%",
@@ -383,6 +394,20 @@ export function WeeklyMacrosChart({
     [compliance.protein.days],
   );
 
+  const rawLoggedAverages = useMemo(
+    () => computeRawLoggedAverages(trend.points, dailyLoggedMask),
+    [trend.points, dailyLoggedMask],
+  );
+
+  const carbsEfsaBadge = useMemo(
+    () => evaluateCarbsEfsaBadge(rawLoggedAverages.avgCarbs, rawLoggedAverages.avgKcal, rawLoggedAverages.loggedDays),
+    [rawLoggedAverages.avgCarbs, rawLoggedAverages.avgKcal, rawLoggedAverages.loggedDays],
+  );
+  const fiberEfsaBadge = useMemo(
+    () => evaluateFiberEfsaBadge(rawLoggedAverages.avgFiber, rawLoggedAverages.loggedDays),
+    [rawLoggedAverages.avgFiber, rawLoggedAverages.loggedDays],
+  );
+
   const slots: readonly ChartSlot[] = useMemo(() => {
     if (windowDays === 90) {
       const buckets = buildWeeklyMacroBuckets(trend.points, dailyLoggedMask, targets);
@@ -491,6 +516,7 @@ export function WeeklyMacrosChart({
     values: number[];
     emaValues: (number | null)[];
     metric: MacroMetricCompliance;
+    efsaBadge: EuGuidelineBadge | null;
   }[] = useMemo(() => {
     const slotLoggedMask = slots.map((s) => s.hasData);
     const pVals = slots.map((s) => s.protein);
@@ -506,6 +532,7 @@ export function WeeklyMacrosChart({
         values: pVals,
         emaValues: windowDays === 30 ? computeMacroEmaSeries(pVals, slotLoggedMask, 7) : [],
         metric: compliance.protein,
+        efsaBadge: null,
       },
       {
         kind: "fat",
@@ -515,6 +542,7 @@ export function WeeklyMacrosChart({
         values: fVals,
         emaValues: windowDays === 30 ? computeMacroEmaSeries(fVals, slotLoggedMask, 7) : [],
         metric: compliance.fat,
+        efsaBadge: null,
       },
       {
         kind: "carbs",
@@ -524,6 +552,7 @@ export function WeeklyMacrosChart({
         values: cVals,
         emaValues: windowDays === 30 ? computeMacroEmaSeries(cVals, slotLoggedMask, 7) : [],
         metric: compliance.carbs,
+        efsaBadge: carbsEfsaBadge,
       },
       {
         kind: "fiber",
@@ -533,9 +562,10 @@ export function WeeklyMacrosChart({
         values: fiVals,
         emaValues: windowDays === 30 ? computeMacroEmaSeries(fiVals, slotLoggedMask, 7) : [],
         metric: compliance.fiber,
+        efsaBadge: fiberEfsaBadge,
       },
     ];
-  }, [c.protein, c.fat, c.carbs, c.fiber, slots, windowDays, compliance]);
+  }, [c.protein, c.fat, c.carbs, c.fiber, slots, windowDays, compliance, carbsEfsaBadge, fiberEfsaBadge]);
 
   const handleSelectSlot = (idx: number) => {
     setSelection({ anchor: endDateKey, window: windowDays, idx });
@@ -787,6 +817,12 @@ export function WeeklyMacrosChart({
               row.target,
             );
             const rowPalette = toneColors(rowTone, c);
+            const efsaPalette = row.efsaBadge ? toneColors(row.efsaBadge.tone, c) : null;
+            const showFiberEfsaLine = row.kind === "fiber" && Math.round(row.target) !== EFSA_FIBER_AI_G;
+            const efsaFiberY = showFiberEfsaLine ? yFor(EFSA_FIBER_AI_G) : 0;
+            const efsaLabelY = showFiberEfsaLine
+              ? Math.max(ROW_PAD_TOP - 2, Math.min(baseY - 14, efsaFiberY - 6.5))
+              : 0;
 
             const emaPoints =
               windowDays === 30
@@ -815,6 +851,31 @@ export function WeeklyMacrosChart({
                         / {formatGrams(row.target)}g
                       </Text>
                     </View>
+                    {row.efsaBadge && efsaPalette ? (
+                      <View
+                        accessible
+                        accessibilityLabel={
+                          row.kind === "carbs"
+                            ? `Carbs ${row.efsaBadge.label.replace(" ✓", "")} of energy, ${
+                                row.efsaBadge.tone === "success" ? "within" : "outside"
+                              } EFSA 45 to 60 percent recommendation`
+                            : `Fiber ${
+                                row.efsaBadge.tone === "success" ? "meets" : "below"
+                              } EFSA 25 grams per day recommendation`
+                        }
+                        style={[st.efsaPill, { backgroundColor: efsaPalette.bg, borderColor: efsaPalette.border }]}
+                      >
+                        <Text
+                          variant="caption"
+                          style={{ fontWeight: "700" }}
+                          color={efsaPalette.text}
+                          numberOfLines={1}
+                          tabular
+                        >
+                          {row.efsaBadge.label}
+                        </Text>
+                      </View>
+                    ) : null}
                   </View>
                   <View style={[st.compliancePill, { backgroundColor: rowPalette.bg, borderColor: rowPalette.border }]}>
                     <Text variant="caption" style={{ fontWeight: "700" }} color={rowPalette.text} tabular>
@@ -910,6 +971,19 @@ export function WeeklyMacrosChart({
                       />
                     ) : null}
 
+                    {showFiberEfsaLine ? (
+                      <Line
+                        x1={ROW_PAD_LEFT}
+                        y1={efsaFiberY}
+                        x2={ROW_PAD_LEFT + plotW}
+                        y2={efsaFiberY}
+                        stroke={c.warning}
+                        strokeOpacity={0.75}
+                        strokeWidth={1}
+                        strokeDasharray="4,3"
+                      />
+                    ) : null}
+
                     {row.values.map((val, idx) => {
                       const cx = ROW_PAD_LEFT + step * idx + step / 2;
                       const x = cx - barW / 2;
@@ -982,6 +1056,30 @@ export function WeeklyMacrosChart({
                         strokeLinecap="round"
                         strokeLinejoin="round"
                       />
+                    ) : null}
+
+                    {showFiberEfsaLine ? (
+                      <G>
+                        <Rect
+                          x={ROW_PAD_LEFT + 4}
+                          y={efsaLabelY}
+                          width={48}
+                          height={13}
+                          rx={3}
+                          fill={c.page}
+                          fillOpacity={0.88}
+                        />
+                        <SvgText
+                          x={ROW_PAD_LEFT + 28}
+                          y={efsaLabelY + 9.5}
+                          fontSize={8.5}
+                          fontWeight="700"
+                          fill={c.warning}
+                          textAnchor="middle"
+                        >
+                          EFSA 25g
+                        </SvgText>
+                      </G>
                     ) : null}
                   </Svg>
 
@@ -1267,6 +1365,26 @@ export function WeeklyMacrosChart({
             <Text variant="caption" color="textMuted">
               · P ≥90% · F 75–115% · C ±15% · Fi ≥85%
             </Text>
+            <View style={st.legendItem}>
+              <Text variant="caption" color="textSubtle">
+                ·
+              </Text>
+              <Svg width={12} height={4}>
+                <Line
+                  x1={0}
+                  y1={2}
+                  x2={12}
+                  y2={2}
+                  stroke={c.warning}
+                  strokeWidth={1.5}
+                  strokeDasharray="3,2"
+                  strokeOpacity={0.85}
+                />
+              </Svg>
+              <Text variant="caption" color="textMuted">
+                EFSA: C 45–60% E% · Fi ≥25g
+              </Text>
+            </View>
           </>
         ) : (
           <>
@@ -1296,6 +1414,9 @@ export function WeeklyMacrosChart({
                 </Text>
               </View>
             ) : null}
+            <Text variant="caption" color="textMuted">
+              · EFSA C 45–60% E%
+            </Text>
           </>
         )}
       </View>
