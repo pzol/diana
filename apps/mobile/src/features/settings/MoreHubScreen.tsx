@@ -505,7 +505,7 @@ export function MoreHubScreen() {
                   <View style={st.divider} />
                   <HubRow
                     icon="settings"
-                    title="Preferences"
+                    title="Optional Trackers"
                     subtitle={preferencesSubtitle}
                     onPress={() => router.push("/settings/preferences")}
                   />

@@ -185,11 +185,11 @@ export const SETTINGS_SEARCH_ITEMS: readonly SettingsSearchItem[] = [
     ],
   },
 
-  // 6. Preferences
+  // 6. Optional Trackers
   {
     id: "prefs-show-alcohol",
     title: "Show alcohol",
-    section: "Preferences",
+    section: "Optional Trackers",
     description: "Display alcohol grams and standard drinks in logs and summaries",
     route: "/settings/preferences",
     icon: "settings",
@@ -198,7 +198,7 @@ export const SETTINGS_SEARCH_ITEMS: readonly SettingsSearchItem[] = [
   {
     id: "prefs-standard-drink-size",
     title: "Standard drink size",
-    section: "Preferences",
+    section: "Optional Trackers",
     description: "Set pure alcohol grams per standard drink (10 g, 14 g, or 8 g)",
     route: "/settings/preferences",
     icon: "settings",
@@ -207,7 +207,7 @@ export const SETTINGS_SEARCH_ITEMS: readonly SettingsSearchItem[] = [
   {
     id: "prefs-alcohol-streak-start",
     title: "Alcohol streak start date",
-    section: "Preferences",
+    section: "Optional Trackers",
     description: "Set the starting date for your alcohol-free streak",
     route: "/settings/preferences",
     icon: "settings",
@@ -216,7 +216,7 @@ export const SETTINGS_SEARCH_ITEMS: readonly SettingsSearchItem[] = [
   {
     id: "prefs-bowel-tracking",
     title: "Enable bowel tracking",
-    section: "Preferences",
+    section: "Optional Trackers",
     description: "Track Bristol Stool Scale entries and gut trends",
     route: "/settings/preferences",
     icon: "settings",
@@ -225,7 +225,7 @@ export const SETTINGS_SEARCH_ITEMS: readonly SettingsSearchItem[] = [
   {
     id: "prefs-export-bowel-csv",
     title: "Export bowel log CSV",
-    section: "Preferences",
+    section: "Optional Trackers",
     description: "Download your Bristol Stool Scale history as a CSV file",
     route: "/settings/preferences",
     icon: "settings",

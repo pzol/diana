@@ -3,7 +3,7 @@ import { SettingsSubscreen } from "@/features/settings/SettingsSubscreen";
 
 export default function PreferencesSettingsRoute() {
   return (
-    <SettingsSubscreen title="Preferences">
+    <SettingsSubscreen title="Optional Trackers">
       <PreferencesSettingsCard />
     </SettingsSubscreen>
   );

@@ -107,6 +107,7 @@ describe("settingsSearchIndex", () => {
     assert.equal(searchSettings("apple-health")[0]?.route, "/settings/weight");
     assert.equal(searchSettings("standard-drink")[0]?.id, "prefs-standard-drink-size");
     assert.equal(searchSettings("bristol")[0]?.route, "/settings/preferences");
+    assert.equal(searchSettings("optional trackers")[0]?.route, "/settings/preferences");
     assert.equal(searchSettings("quiet")[0]?.id, "reminders-quiet-hours");
     assert.equal(searchSettings("fatsecret")[0]?.id, "fooddb-fatsecret");
     assert.equal(searchSettings("delete account")[0]?.id, "sync-delete-account");

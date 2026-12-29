@@ -56,9 +56,9 @@ export function getDashboardCardGateBadge(
     case "activity":
       return "When data exists";
     case "alcohol_trend":
-      return !prefs.showAlcohol ? "Off in Preferences" : null;
+      return !prefs.showAlcohol ? "Off in Optional Trackers" : null;
     case "bowel_trend":
-      return !prefs.showBowelTracking ? "Off in Preferences" : null;
+      return !prefs.showBowelTracking ? "Off in Optional Trackers" : null;
     case "today_macros":
     case "weekly_review":
     case "weight_trend":
