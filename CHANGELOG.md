@@ -2,6 +2,7 @@
 
 ## Build 62 — unpushed
 
+- Added a **Bowel Log Over Time** detail drawer (opened by tapping **Total / Avg ↗** on the Dashboard **Bowel** card) with `7D / 30D / 90D / ALL` history, tap-to-edit rows, and 1-tap inline delete with **Undo**, plus a past-date stepper and quick-pick pills (`Today`, `Yesterday`, `2d ago`) in **Log bowel movement** and contextual past-day **+ Log** buttons in the Bowel chart inspector and calendar heatmap.
 - Added tap-to-dictate voice input (using native iOS/Android speech recognition preferring on-device recognition when available, with Web Speech fallback) to the **AI Food Photo** post-snap **Optional context note** (append mode) and the **Add Food** bottom search bar (replace mode with live search updates, silence auto-stop, and automatic stop on manual edits or navigation).
 - Renamed the **Preferences** settings subscreen (housing Alcohol and Bowel tracking) to **Optional Trackers** across **More & Settings**, settings search, and Dashboard card status badges.
 - Added a bottom row of brown bowel-log dots along the baseline of the **Scale Weight Over Time** sheet and Dashboard **Weight & Trend** chart when bowel tracking is enabled (standard brown dot for 1 log, halo ring for 2+ logs on the same day, scaled by days per pixel to stay legible across `7D`–`90D` windows, and hidden when no bowel logs fall in the chart range).
