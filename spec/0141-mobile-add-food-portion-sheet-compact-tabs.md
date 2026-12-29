@@ -1,7 +1,7 @@
 ---
 id: 0141-mobile-add-food-portion-sheet-compact-tabs
 title: Compact AddFoodSheet portion screen with pinned warning strip and Health & Allergies tab
-status: spec
+status: built
 created: 2026-12-29
 updated: 2026-12-29
 owner: pzol
@@ -89,12 +89,32 @@ Redesign the selected-food portion view in `AddFoodSheet` (`apps/mobile/src/feat
 
 ## Requirements
 
-_To be written in Stage 2 (`build`) after operator approval._
+- **Shared compact health strip & two-tab segmented control (`@diana/mobile`)**:
+  - `CompactHealthStrip` in `apps/mobile/src/features/shared/CompactHealthTabs.tsx` renders the wrapping row of tappable severity-ordered chips produced by `buildCompactHealthSignals(summary)` (`danger` / `warning` / `success` tokens from `@/ui`, no hard-coded hex colors), invoking `onPressHealth` when any chip is tapped.
+  - `HealthSegmentedTabs` in `apps/mobile/src/features/shared/CompactHealthTabs.tsx` renders the two-tab segmented control (`primaryLabel` | `Health & Allergies`) with `accessibilityRole="tablist"` / `role="tab"`, an optional `!` danger indicator on the primary tab when `primaryHasError` is true and the Health tab is active, and an `attentionCount` badge on `Health & Allergies` (danger tone if any danger chip is present, warning tone otherwise) when `attentionCount > 0`.
+  - `EntryEditSheet` adopts `CompactHealthStrip` and `HealthSegmentedTabs` with zero visual or behavioral regression.
+- **Compact `AddFoodSheet` selected-food portion screen (`@diana/mobile`)**:
+  - The top summary card (`Card tone="muted"`) is pinned above the scrollable tab body and displays live `kcal` + `totalGrams` on the left and compact macro badges (`P`, `F`, `C`, plus `Fi` when `nutrition.fiber !== undefined` and `Alc` when `showAlcohol && (nutrition.alcohol ?? 0) > 0`) on the right.
+  - When the software keyboard is closed (`!keyboardOpen`), the hero card also displays the secondary metadata row (extended nutrients summary, `GI`/`GL` pills when enabled, and `Per 100g: ...` reference line) and, when `foodHealth !== null`, `CompactHealthStrip` instead of the standalone `MealHealthPill`. When `keyboardOpen` is true, those secondary rows collapse to preserve vertical space for the quantity input.
+  - When `foodHealth !== null`, `HealthSegmentedTabs` renders directly below the pinned hero card with `Portion` | `Health & Allergies`, defaulting to `Portion` whenever a food is selected and resetting to `Portion` when selecting a different food. Tapping any chip in `CompactHealthStrip` switches to `Health & Allergies`.
+  - When `foodHealth === null` (no health profiles or allergens enabled), neither `CompactHealthStrip` nor `HealthSegmentedTabs` / the Health tab is rendered.
+  - The `Portion` tab contains only `SERVING UNIT`, `Quantity (<unit>)`, and quick preset chips (with `keyboardShouldPersistTaps="handled"` on the `ScrollView`).
+  - The `Health & Allergies` tab renders `HealthInsightsSection` with `hideHeader` and `singleItem`, updating live from the current serving unit and quantity, and preserving the `Health & Allergies settings` link when `plate.length === 0`.
+  - The footer (`+ Add to Meal Plate (<kcal> kcal)` and `Log`) remains pinned across both tabs.
+- **Quality gates**: `@diana/mobile` typecheck, lint, format check, and unit tests pass cleanly.
 
 ## Implementation plan
 
-_To be written in Stage 2 (`build`) after operator approval._
+- [x] **Slice 1 — Extract shared `CompactHealthStrip` & `HealthSegmentedTabs` and adopt in `EntryEditSheet` (`@diana/mobile`)**
+  - **Files**: `apps/mobile/src/features/shared/CompactHealthTabs.tsx`, `apps/mobile/src/features/timeline/EntryEditSheet.tsx`.
+  - **Interfaces**: `CompactHealthStrip`, `HealthSegmentedTabs`, `HealthTabKey`, and `EntryEditSheet` refactored to reuse them without visual or behavioral changes.
+- [x] **Slice 2 — Redesign `AddFoodSheet` selected-food portion view with pinned hero card and `Portion` | `Health & Allergies` tabs (`@diana/mobile`)**
+  - **Files**: `apps/mobile/src/features/entry/AddFoodSheet.tsx`.
+  - **Interfaces**: `AddFoodSheet` selected-food portion view using pinned `Card tone="muted"` hero card, `CompactHealthStrip`, `HealthSegmentedTabs` (`"primary"` = `Portion`, `"health"` = `Health & Allergies`), and live `HealthInsightsSection` with `hideHeader` and `singleItem`.
 
 ## Shipped
 
-_To be written in Stage 4 (`built`)._
+- Extracted shared `CompactHealthStrip`, `HealthSegmentedTabs`, and `HealthTabKey` in `apps/mobile/src/features/shared/CompactHealthTabs.tsx` and refactored `EntryEditSheet` (`apps/mobile/src/features/timeline/EntryEditSheet.tsx`) to reuse them without visual or behavioral regressions.
+- Extended `buildCompactHealthSignals` in `apps/mobile/src/features/shared/healthHelpers.ts` (with unit tests in `apps/mobile/src/features/shared/healthHelpers.test.ts`) to expose `hasDanger` for both sheets.
+- Added optional `onFocus` and `onBlur` forwarding to `TextField` (`apps/mobile/src/ui/TextField.tsx`).
+- Redesigned the selected-food portion view in `AddFoodSheet` (`apps/mobile/src/features/entry/AddFoodSheet.tsx`) with a pinned compact `Card tone="muted"` hero card, tappable `CompactHealthStrip`, keyboard- and focus-aware hero collapse (supporting web/PWA as well as native), a two-tab segmented control (`Portion` | `Health & Allergies`, resetting to `Portion` per food and hidden when no health preferences are active), a clean `Portion` tab, live `HealthInsightsSection` (`hideHeader` + `singleItem`) on the `Health & Allergies` tab, and a pinned `+ Add to Meal Plate` / `Log` footer across both tabs.

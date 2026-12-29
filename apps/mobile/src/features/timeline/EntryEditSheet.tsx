@@ -17,11 +17,11 @@ import {
   type FoodEntry,
   type FoodItem,
   type Hour,
-  type MealHealthBadgeTone,
   type RecentFood,
   type ServingOption,
 } from "@diana/contracts";
 import { track } from "@/features/analytics";
+import { CompactHealthStrip, HealthSegmentedTabs, type HealthTabKey } from "@/features/shared/CompactHealthTabs";
 import {
   formatExtendedNutrientsSummary,
   resolveEntryExtendedNutrients,
@@ -84,76 +84,6 @@ const useSt = themedStyles((c) => ({
     alignItems: "center",
     gap: space.xs,
     flexWrap: "wrap",
-  },
-  healthStrip: {
-    borderTopWidth: 1,
-    borderTopColor: c.border,
-    paddingTop: space.xs,
-    flexDirection: "row",
-    flexWrap: "wrap",
-    gap: space.xs,
-  },
-  healthChip: {
-    maxWidth: "100%",
-    flexShrink: 1,
-    minHeight: 28,
-    justifyContent: "center",
-    paddingHorizontal: space.sm,
-    paddingVertical: 4,
-    borderRadius: radius.pill,
-    borderWidth: 1,
-  },
-  healthChipDanger: {
-    backgroundColor: c.dangerBg,
-    borderColor: c.danger,
-  },
-  healthChipWarning: {
-    backgroundColor: c.warningBg,
-    borderColor: c.warning,
-  },
-  healthChipSuccess: {
-    backgroundColor: c.successBg,
-    borderColor: c.success,
-  },
-  segmentedControl: {
-    flexDirection: "row",
-    padding: 3,
-    borderRadius: radius.md,
-    backgroundColor: c.surfaceMuted,
-    borderWidth: 1,
-    borderColor: c.border,
-    gap: space.xs,
-  },
-  segmentBtn: {
-    flex: 1,
-    minHeight: 36,
-    flexDirection: "row",
-    alignItems: "center",
-    justifyContent: "center",
-    gap: space.xs,
-    paddingVertical: space.xs,
-    paddingHorizontal: space.sm,
-    borderRadius: radius.sm,
-    borderWidth: 1,
-    borderColor: "transparent",
-  },
-  segmentBtnActive: {
-    backgroundColor: c.surfaceElevated,
-    borderColor: c.border,
-  },
-  attentionBadge: {
-    minWidth: 18,
-    paddingHorizontal: 5,
-    paddingVertical: 1,
-    borderRadius: radius.pill,
-    alignItems: "center",
-    justifyContent: "center",
-  },
-  attentionBadgeDanger: {
-    backgroundColor: c.dangerBg,
-  },
-  attentionBadgeWarning: {
-    backgroundColor: c.warningBg,
   },
   macroBadges: {
     flexDirection: "row",
@@ -224,7 +154,7 @@ function EntryEditSheetContent({
   const [selectedServingId, setSelectedServingId] = useState(entry.servingId);
   const [amountText, setAmountText] = useState(String(entry.amount));
   const [hour, setHour] = useState<Hour>(entry.hour);
-  const [activeTab, setActiveTab] = useState<"edit" | "health">("edit");
+  const [activeTab, setActiveTab] = useState<HealthTabKey>("primary");
   const [keyboardVisible, setKeyboardVisible] = useState(false);
 
   useEffect(() => {
@@ -366,25 +296,14 @@ function EntryEditSheetContent({
   });
 
   const compactHealth = previewHealth !== null ? buildCompactHealthSignals(previewHealth) : null;
-  const currentTab: "edit" | "health" = previewHealth !== null ? activeTab : "edit";
-  const hasDangerChip = compactHealth?.chips.some((chip) => chip.tone === "danger") ?? false;
+  const currentTab: HealthTabKey = previewHealth !== null ? activeTab : "primary";
+  const hasDangerChip = compactHealth?.hasDanger ?? false;
   const hasValidationError = fiberInvalid || giInvalid || alcoholInvalid;
 
   const { setScrollView, onStripLayout, onContentSizeChange, getChipOnLayout } = useAutoCenterHourStrip(
     hour,
-    currentTab === "edit",
+    currentTab === "primary",
   );
-
-  const healthChipToneStyle = (tone: MealHealthBadgeTone) => {
-    switch (tone) {
-      case "danger":
-        return st.healthChipDanger;
-      case "warning":
-        return st.healthChipWarning;
-      case "success":
-        return st.healthChipSuccess;
-    }
-  };
 
   const isGramUnit = isGramServing(activeServing);
   const presets = isGramUnit ? [50, 100, 150, 200, 250] : [0.5, 1, 1.5, 2, 3];
@@ -515,68 +434,20 @@ function EntryEditSheetContent({
               ) : null}
             </View>
           ) : null}
-          {!keyboardVisible && compactHealth !== null && compactHealth.chips.length > 0 ? (
-            <View style={st.healthStrip}>
-              {compactHealth.chips.map((chip) => (
-                <Tappable
-                  key={chip.key}
-                  label={`${chip.label}. Open Health & Allergies`}
-                  hitSlop={6}
-                  onPress={() => setActiveTab("health")}
-                  style={[st.healthChip, healthChipToneStyle(chip.tone)]}
-                >
-                  <Text variant="caption" color={chip.tone}>
-                    {chip.label}
-                  </Text>
-                </Tappable>
-              ))}
-            </View>
+          {!keyboardVisible && compactHealth !== null ? (
+            <CompactHealthStrip chips={compactHealth.chips} onPressHealth={() => setActiveTab("health")} />
           ) : null}
         </Card>
 
         {previewHealth !== null ? (
-          <View style={st.segmentedControl} accessibilityRole="tablist">
-            <Tappable
-              label={hasValidationError ? "Edit Entry, has validation errors" : "Edit Entry"}
-              role="tab"
-              selected={currentTab === "edit"}
-              onPress={() => setActiveTab("edit")}
-              style={[st.segmentBtn, currentTab === "edit" ? st.segmentBtnActive : null]}
-            >
-              <Text variant="smallStrong" color={currentTab === "edit" ? "text" : "textMuted"}>
-                Edit Entry
-              </Text>
-              {hasValidationError && currentTab === "health" ? (
-                <View style={[st.attentionBadge, st.attentionBadgeDanger]}>
-                  <Text variant="caption" color="danger">
-                    !
-                  </Text>
-                </View>
-              ) : null}
-            </Tappable>
-            <Tappable
-              label={
-                compactHealth !== null && compactHealth.attentionCount > 0
-                  ? `Health & Allergies, ${compactHealth.attentionCount} needing attention`
-                  : "Health & Allergies"
-              }
-              role="tab"
-              selected={currentTab === "health"}
-              onPress={() => setActiveTab("health")}
-              style={[st.segmentBtn, currentTab === "health" ? st.segmentBtnActive : null]}
-            >
-              <Text variant="smallStrong" color={currentTab === "health" ? "text" : "textMuted"}>
-                Health &amp; Allergies
-              </Text>
-              {compactHealth !== null && compactHealth.attentionCount > 0 ? (
-                <View style={[st.attentionBadge, hasDangerChip ? st.attentionBadgeDanger : st.attentionBadgeWarning]}>
-                  <Text variant="caption" color={hasDangerChip ? "danger" : "warning"} tabular>
-                    {compactHealth.attentionCount}
-                  </Text>
-                </View>
-              ) : null}
-            </Tappable>
-          </View>
+          <HealthSegmentedTabs
+            primaryLabel="Edit Entry"
+            activeTab={currentTab}
+            onSelectTab={setActiveTab}
+            attentionCount={compactHealth?.attentionCount ?? 0}
+            hasDanger={hasDangerChip}
+            primaryHasError={hasValidationError}
+          />
         ) : null}
       </View>
 

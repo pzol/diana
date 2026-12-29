@@ -174,6 +174,7 @@ export type CompactHealthChip = {
 export type CompactHealthSignals = {
   chips: readonly CompactHealthChip[];
   attentionCount: number;
+  hasDanger: boolean;
 };
 
 const MAX_ALLERGENS_PER_CHIP = 3;
@@ -287,5 +288,6 @@ export function buildCompactHealthSignals(summary: MealHealthSummary): CompactHe
   return {
     chips,
     attentionCount: allergenChips.length + dangerProfileChips.length + warningProfileChips.length,
+    hasDanger: chips.some((chip) => chip.tone === "danger"),
   };
 }
