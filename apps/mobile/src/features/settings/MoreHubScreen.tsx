@@ -1,8 +1,10 @@
-import { useCallback, useMemo, useSyncExternalStore } from "react";
-import { Platform, ScrollView, View } from "react-native";
+import { Fragment, useCallback, useMemo, useRef, useState, useSyncExternalStore } from "react";
+import { Keyboard, Platform, ScrollView, View, type NativeScrollEvent, type NativeSyntheticEvent } from "react-native";
+import { Gesture, GestureDetector } from "react-native-gesture-handler";
 import Constants from "expo-constants";
 import { router, useFocusEffect } from "expo-router";
 import { AI_DEFAULT_INITIAL_FREE_CREDITS, formatHour, formatKcal } from "@diana/contracts";
+import { searchSettings, shouldRevealSettingsSearch } from "@/features/settings/settingsSearchIndex";
 import { formatOnlineFoodSources } from "@/features/shared/mealFormHelpers";
 import { fetchAndCacheAiCredits, getCachedAiCredits, subscribeAiCreditsCache } from "@/lib/aiFoodClient";
 import { getAuthDisplayLabel, useAuthSession } from "@/lib/auth/authStore";
@@ -14,6 +16,7 @@ import { useFoodLog } from "@/store/foodLogStore";
 import { useRemindersStore } from "@/store/remindersStore";
 import {
   Badge,
+  Button,
   Card,
   DEFAULT_COLOR_THEME,
   Heading,
@@ -21,6 +24,7 @@ import {
   Screen,
   Tappable,
   Text,
+  TextField,
   getColorTheme,
   radius,
   space,
@@ -37,6 +41,33 @@ const useSt = themedStyles((c) => ({
     gap: space.md,
     paddingHorizontal: space.lg,
     paddingVertical: space.md,
+  },
+  headerRight: {
+    flexDirection: "row",
+    alignItems: "center",
+    gap: space.sm,
+  },
+  headerSearchBtn: {
+    width: 36,
+    height: 36,
+    borderRadius: radius.pill,
+    backgroundColor: c.surfaceMuted,
+    alignItems: "center",
+    justifyContent: "center",
+  },
+  searchBarRow: {
+    flexDirection: "row",
+    alignItems: "center",
+    gap: space.sm,
+    paddingHorizontal: space.lg,
+    paddingBottom: space.md,
+  },
+  searchField: {
+    flex: 1,
+  },
+  cancelBtn: {
+    paddingHorizontal: space.xs,
+    paddingVertical: space.sm,
   },
   content: {
     paddingHorizontal: space.lg,
@@ -60,6 +91,9 @@ const useSt = themedStyles((c) => ({
     paddingHorizontal: space.lg,
     paddingVertical: space.md,
   },
+  rowHighlighted: {
+    backgroundColor: c.primarySoft,
+  },
   iconBox: {
     width: 36,
     height: 36,
@@ -68,14 +102,34 @@ const useSt = themedStyles((c) => ({
     alignItems: "center",
     justifyContent: "center",
   },
+  iconBoxHighlighted: {
+    backgroundColor: c.surface,
+  },
   rowText: {
     flex: 1,
     gap: 2,
+  },
+  rowTitleRow: {
+    flexDirection: "row",
+    alignItems: "center",
+    gap: space.sm,
+  },
+  rowTitle: {
+    flexShrink: 1,
   },
   divider: {
     height: 1,
     backgroundColor: c.border,
     marginLeft: space.lg + 36 + space.md,
+  },
+  emptyCard: {
+    alignItems: "center",
+    gap: space.md,
+    paddingVertical: space.xl,
+    paddingHorizontal: space.lg,
+  },
+  emptyText: {
+    textAlign: "center",
   },
 }));
 
@@ -95,24 +149,35 @@ function HubRow({
   icon,
   title,
   subtitle,
+  badge,
+  highlighted,
   onPress,
 }: {
   icon: IconName;
   title: string;
   subtitle: string;
+  badge?: string;
+  highlighted?: boolean;
   onPress: () => void;
 }) {
   const st = useSt();
 
   return (
-    <Tappable label={`${title}. ${subtitle}`} onPress={onPress} style={st.row}>
-      <View style={st.iconBox}>
+    <Tappable
+      label={`${title}. ${subtitle}`}
+      onPress={onPress}
+      style={[st.row, highlighted ? st.rowHighlighted : null]}
+    >
+      <View style={[st.iconBox, highlighted ? st.iconBoxHighlighted : null]}>
         <Icon name={icon} size={20} color="primary" />
       </View>
       <View style={st.rowText}>
-        <Text variant="bodyStrong" numberOfLines={1}>
-          {title}
-        </Text>
+        <View style={st.rowTitleRow}>
+          <Text variant="bodyStrong" numberOfLines={1} style={st.rowTitle}>
+            {title}
+          </Text>
+          {badge ? <Badge label={badge} tone="primary" /> : null}
+        </View>
         <Text variant="small" color="textMuted" numberOfLines={1}>
           {subtitle}
         </Text>
@@ -138,6 +203,61 @@ export function MoreHubScreen() {
   );
   const versionLabel = resolveAppVersionLabel();
   const weightTrend = useMemo(() => computeWeightTrend(state.weightEntries), [state.weightEntries]);
+  const [searchOpen, setSearchOpen] = useState(false);
+  const [searchQuery, setSearchQuery] = useState("");
+  const [atScrollTop, setAtScrollTop] = useState(true);
+  const isDraggingRef = useRef(false);
+
+  const trimmedQuery = searchQuery.trim();
+  const searchMatches = useMemo(() => searchSettings(trimmedQuery), [trimmedQuery]);
+  const showSearchResults = searchOpen && trimmedQuery.length > 0;
+
+  const handleScrollBeginDrag = useCallback(() => {
+    isDraggingRef.current = true;
+  }, []);
+
+  const handleScrollEndDrag = useCallback(() => {
+    isDraggingRef.current = false;
+  }, []);
+
+  const handleScroll = useCallback(
+    (event: NativeSyntheticEvent<NativeScrollEvent>) => {
+      const offsetY = event.nativeEvent.contentOffset.y;
+      setAtScrollTop(offsetY <= 0);
+      if (shouldRevealSettingsSearch({ offsetY, isDragging: isDraggingRef.current, alreadyOpen: searchOpen })) {
+        setSearchOpen(true);
+      }
+    },
+    [searchOpen],
+  );
+
+  const pullDownGesture = useMemo(() => {
+    const pan = Gesture.Pan()
+      .enabled(Platform.OS !== "ios" && !searchOpen && atScrollTop)
+      .activeOffsetY(12)
+      .failOffsetX([-20, 20])
+      .runOnJS(true)
+      .onUpdate((event) => {
+        if (shouldRevealSettingsSearch({ pullDeltaY: event.translationY, alreadyOpen: searchOpen })) {
+          setSearchOpen(true);
+        }
+      });
+    return Gesture.Simultaneous(pan, Gesture.Native());
+  }, [atScrollTop, searchOpen]);
+
+  const handleSearchCancel = useCallback(() => {
+    Keyboard.dismiss();
+    setSearchQuery("");
+    setSearchOpen(false);
+  }, []);
+
+  const handleSearchSubmit = useCallback(() => {
+    const topMatch = searchMatches[0];
+    Keyboard.dismiss();
+    if (topMatch) {
+      router.push(topMatch.route);
+    }
+  }, [searchMatches]);
 
   useFocusEffect(
     useCallback(() => {
@@ -255,101 +375,176 @@ export function MoreHubScreen() {
     <Screen>
       <View style={st.header}>
         <Heading level={1}>More & Settings</Heading>
-        <Badge label={versionLabel} tone="neutral" />
+        <View style={st.headerRight}>
+          {!searchOpen ? (
+            <Tappable label="Search settings" onPress={() => setSearchOpen(true)} style={st.headerSearchBtn}>
+              <Icon name="search" size={18} color="textMuted" />
+            </Tappable>
+          ) : null}
+          <Badge label={versionLabel} tone="neutral" />
+        </View>
       </View>
 
-      <ScrollView contentContainerStyle={st.content}>
-        <View style={st.section}>
-          <Text variant="caption" color="textMuted" style={st.sectionLabel}>
-            ACCOUNT & SYNC
-          </Text>
-          <Card style={st.groupCard}>
-            <HubRow
-              icon="cloud"
-              title="Account & Server Sync"
-              subtitle={syncSubtitle}
-              onPress={() => router.push("/settings/sync")}
-            />
-            <View style={st.divider} />
-            <HubRow
-              icon="sparkle"
-              title="AI Credits"
-              subtitle={aiCreditsSubtitle}
-              onPress={() => router.push("/settings/ai-credits")}
-            />
-            <View style={st.divider} />
-            <HubRow
-              icon="scale"
-              title="Weight & Health Connect"
-              subtitle={weightSubtitle}
-              onPress={() => router.push("/settings/weight")}
-            />
-          </Card>
+      {searchOpen ? (
+        <View style={st.searchBarRow}>
+          <TextField
+            style={st.searchField}
+            value={searchQuery}
+            onChangeText={setSearchQuery}
+            placeholder="Search settings…"
+            leadingIcon="search"
+            clearable
+            autoFocus
+            returnKeyType="search"
+            onSubmitEditing={handleSearchSubmit}
+            accessibilityLabel="Search settings"
+          />
+          <Tappable label="Cancel settings search" onPress={handleSearchCancel} style={st.cancelBtn}>
+            <Text variant="label" color="primaryText">
+              Cancel
+            </Text>
+          </Tappable>
         </View>
+      ) : null}
 
-        <View style={st.section}>
-          <Text variant="caption" color="textMuted" style={st.sectionLabel}>
-            PREFERENCES
-          </Text>
-          <Card style={st.groupCard}>
-            <HubRow
-              icon="sun"
-              title="Appearance & Display"
-              subtitle={appearanceSubtitle}
-              onPress={() => router.push("/settings/appearance")}
-            />
-            <View style={st.divider} />
-            <HubRow
-              icon="settings"
-              title="Preferences"
-              subtitle={preferencesSubtitle}
-              onPress={() => router.push("/settings/preferences")}
-            />
-            <View style={st.divider} />
-            <HubRow
-              icon="checkCircle"
-              title="Health & Allergies"
-              subtitle={healthProfilesSubtitle}
-              onPress={() => router.push("/settings/health-profiles")}
-            />
-            <View style={st.divider} />
-            <HubRow
-              icon="bell"
-              title="Reminders & Notifications"
-              subtitle={remindersSubtitle}
-              onPress={() => router.push("/settings/reminders")}
-            />
-            <View style={st.divider} />
-            <HubRow
-              icon="settings"
-              title="Privacy & Diagnostics"
-              subtitle={privacySubtitle}
-              onPress={() => router.push("/settings/privacy")}
-            />
-          </Card>
-        </View>
+      <GestureDetector gesture={pullDownGesture}>
+        <ScrollView
+          contentContainerStyle={st.content}
+          keyboardShouldPersistTaps="handled"
+          scrollEventThrottle={16}
+          onScrollBeginDrag={handleScrollBeginDrag}
+          onScrollEndDrag={handleScrollEndDrag}
+          onScroll={handleScroll}
+        >
+          {showSearchResults ? (
+            searchMatches.length === 0 ? (
+              <Card style={st.emptyCard}>
+                <Text variant="body" color="textMuted" style={st.emptyText}>
+                  {`No settings matching "${trimmedQuery}"`}
+                </Text>
+                <Button title="Clear search" variant="secondary" size="sm" onPress={() => setSearchQuery("")} />
+              </Card>
+            ) : (
+              <View style={st.section}>
+                <Text variant="caption" color="textMuted" style={st.sectionLabel}>
+                  {`MATCHING SETTINGS · ${searchMatches.length}`}
+                </Text>
+                <Card style={st.groupCard}>
+                  {searchMatches.map((item, index) => (
+                    <Fragment key={item.id}>
+                      {index > 0 ? <View style={st.divider} /> : null}
+                      <HubRow
+                        icon={item.icon}
+                        title={item.title}
+                        subtitle={`${item.section} · ${item.description}`}
+                        badge={index === 0 ? "↵ Enter" : undefined}
+                        highlighted={index === 0}
+                        onPress={() => {
+                          Keyboard.dismiss();
+                          router.push(item.route);
+                        }}
+                      />
+                    </Fragment>
+                  ))}
+                </Card>
+              </View>
+            )
+          ) : (
+            <>
+              <View style={st.section}>
+                <Text variant="caption" color="textMuted" style={st.sectionLabel}>
+                  ACCOUNT & SYNC
+                </Text>
+                <Card style={st.groupCard}>
+                  <HubRow
+                    icon="cloud"
+                    title="Account & Server Sync"
+                    subtitle={syncSubtitle}
+                    onPress={() => router.push("/settings/sync")}
+                  />
+                  <View style={st.divider} />
+                  <HubRow
+                    icon="sparkle"
+                    title="AI Credits"
+                    subtitle={aiCreditsSubtitle}
+                    onPress={() => router.push("/settings/ai-credits")}
+                  />
+                  <View style={st.divider} />
+                  <HubRow
+                    icon="scale"
+                    title="Weight & Health Connect"
+                    subtitle={weightSubtitle}
+                    onPress={() => router.push("/settings/weight")}
+                  />
+                </Card>
+              </View>
 
-        <View style={st.section}>
-          <Text variant="caption" color="textMuted" style={st.sectionLabel}>
-            FOOD & DATA
-          </Text>
-          <Card style={st.groupCard}>
-            <HubRow
-              icon="search"
-              title="Food Database"
-              subtitle={foodDbSubtitle}
-              onPress={() => router.push("/settings/food-database")}
-            />
-            <View style={st.divider} />
-            <HubRow
-              icon="swapVertical"
-              title="Import, Export & Data"
-              subtitle={dataSubtitle}
-              onPress={() => router.push("/settings/data")}
-            />
-          </Card>
-        </View>
-      </ScrollView>
+              <View style={st.section}>
+                <Text variant="caption" color="textMuted" style={st.sectionLabel}>
+                  PREFERENCES
+                </Text>
+                <Card style={st.groupCard}>
+                  <HubRow
+                    icon="sun"
+                    title="Appearance & Display"
+                    subtitle={appearanceSubtitle}
+                    onPress={() => router.push("/settings/appearance")}
+                  />
+                  <View style={st.divider} />
+                  <HubRow
+                    icon="settings"
+                    title="Preferences"
+                    subtitle={preferencesSubtitle}
+                    onPress={() => router.push("/settings/preferences")}
+                  />
+                  <View style={st.divider} />
+                  <HubRow
+                    icon="checkCircle"
+                    title="Health & Allergies"
+                    subtitle={healthProfilesSubtitle}
+                    onPress={() => router.push("/settings/health-profiles")}
+                  />
+                  <View style={st.divider} />
+                  <HubRow
+                    icon="bell"
+                    title="Reminders & Notifications"
+                    subtitle={remindersSubtitle}
+                    onPress={() => router.push("/settings/reminders")}
+                  />
+                  <View style={st.divider} />
+                  <HubRow
+                    icon="settings"
+                    title="Privacy & Diagnostics"
+                    subtitle={privacySubtitle}
+                    onPress={() => router.push("/settings/privacy")}
+                  />
+                </Card>
+              </View>
+
+              <View style={st.section}>
+                <Text variant="caption" color="textMuted" style={st.sectionLabel}>
+                  FOOD & DATA
+                </Text>
+                <Card style={st.groupCard}>
+                  <HubRow
+                    icon="search"
+                    title="Food Database"
+                    subtitle={foodDbSubtitle}
+                    onPress={() => router.push("/settings/food-database")}
+                  />
+                  <View style={st.divider} />
+                  <HubRow
+                    icon="swapVertical"
+                    title="Import, Export & Data"
+                    subtitle={dataSubtitle}
+                    onPress={() => router.push("/settings/data")}
+                  />
+                </Card>
+              </View>
+            </>
+          )}
+        </ScrollView>
+      </GestureDetector>
     </Screen>
   );
 }
