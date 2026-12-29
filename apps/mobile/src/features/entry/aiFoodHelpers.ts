@@ -9,7 +9,10 @@ import {
   type FoodItem,
   type Macros,
 } from "@diana/contracts";
-import type { StagedMealItem } from "../../store/foodLogEngine";
+import { stripPhotoId, type StagedMealItem } from "../../store/foodLogEngine";
+import type { PreparedStoragePhoto } from "./aiPhotoPrepCore";
+
+export const MAX_AI_BATCH_PHOTOS = 5;
 
 export type AiSheetStep = "camera" | "preview" | "analyzing" | "retry" | "out_of_credits" | "review";
 export type AiSheetView = "auth_gate" | "out_of_credits" | "analyzing" | "review" | "preview" | "camera" | "retry";
@@ -102,6 +105,36 @@ export function pickBoundedPictureSize(sizes: readonly string[]): string | undef
 
 export type AiPhotoSource = "camera" | "gallery";
 
+export type AiBatchPhoto = {
+  id: string;
+  imageBase64: string;
+  note: string;
+  storagePhoto?: PreparedStoragePhoto;
+};
+
+export type AiBatchFailureReason = "empty" | "insufficient_credits" | "rate_limited" | "auth" | "error";
+
+export type AiBatchFailedPhoto = {
+  photo: AiBatchPhoto;
+  index: number;
+  reason: AiBatchFailureReason;
+  message: string;
+};
+
+export type AiPhotoReviewMeta = {
+  photoNumber: number;
+  mealTitle: string;
+  imageBase64: string;
+};
+
+export type EditableAiPhotoGroup = {
+  batchPhotoId: string;
+  photoNumber: number;
+  mealTitle: string;
+  imageBase64: string;
+  items: EditableAiFoodItem[];
+};
+
 function normalizeDirectoryPrefix(dirUri: string): string {
   const trimmed = dirUri.trim();
   if (!trimmed) return "";
@@ -169,6 +202,7 @@ export type EditableAiMacroField = "kcal" | "protein" | "fat" | "carbs" | "fiber
 
 export type EditableAiFoodItem = {
   id: string;
+  batchPhotoId?: string;
   selected: boolean;
   name: string;
   gramsText: string;
@@ -454,8 +488,300 @@ export function aiItemsToStagedMealItems(
       food,
       servingId: "g",
       amount: grams,
+      ...(item.batchPhotoId ? { photoId: item.batchPhotoId } : {}),
     });
   }
 
   return staged;
+}
+
+export function remainingBatchPhotoSlots(currentCount: number, max = MAX_AI_BATCH_PHOTOS): number {
+  const safeMax = Number.isFinite(max) ? Math.max(0, Math.floor(max)) : MAX_AI_BATCH_PHOTOS;
+  const safeCount = Number.isFinite(currentCount) ? Math.max(0, Math.floor(currentCount)) : 0;
+  return Math.max(0, safeMax - safeCount);
+}
+
+export function appendBatchPhotos(
+  existing: readonly AiBatchPhoto[],
+  incoming: readonly AiBatchPhoto[],
+  max = MAX_AI_BATCH_PHOTOS,
+): AiBatchPhoto[] {
+  const slots = remainingBatchPhotoSlots(existing.length, max);
+  if (slots <= 0 || incoming.length === 0) {
+    return [...existing];
+  }
+  return [...existing, ...incoming.slice(0, slots)];
+}
+
+export function removeBatchPhoto(
+  photos: readonly AiBatchPhoto[],
+  photoId: string,
+  selectedIndex: number,
+): { photos: AiBatchPhoto[]; selectedIndex: number } {
+  const removedIndex = photos.findIndex((photo) => photo.id === photoId);
+  if (removedIndex === -1) {
+    const clamped = photos.length === 0 ? 0 : Math.min(Math.max(0, Math.floor(selectedIndex)), photos.length - 1);
+    return { photos: [...photos], selectedIndex: clamped };
+  }
+
+  const nextPhotos = photos.filter((photo) => photo.id !== photoId);
+  if (nextPhotos.length === 0) {
+    return { photos: [], selectedIndex: 0 };
+  }
+
+  const safeSelected = Number.isFinite(selectedIndex) ? Math.floor(selectedIndex) : 0;
+  const adjusted = safeSelected > removedIndex ? safeSelected - 1 : safeSelected;
+  const clamped = Math.min(Math.max(0, adjusted), nextPhotos.length - 1);
+  return { photos: nextPhotos, selectedIndex: clamped };
+}
+
+export function updateBatchPhotoNote(
+  photos: readonly AiBatchPhoto[],
+  photoId: string,
+  note: string,
+  maxLength?: number,
+): AiBatchPhoto[] {
+  const boundedNote =
+    maxLength !== undefined && Number.isFinite(maxLength) && maxLength >= 0
+      ? note.slice(0, Math.floor(maxLength))
+      : note;
+  return photos.map((photo) => (photo.id === photoId ? { ...photo, note: boundedNote } : photo));
+}
+
+export function hasEnoughCreditsForBatch(creditsRemaining: number | null, photoCount: number): boolean {
+  if (photoCount <= 0) return true;
+  if (creditsRemaining === null) return true;
+  if (!Number.isFinite(creditsRemaining)) return false;
+  return Math.floor(creditsRemaining) >= photoCount;
+}
+
+export function buildMultiPhotoEditableItems(
+  results: readonly { batchPhotoId: string; items: readonly AiRecognizedFoodItem[] }[],
+): EditableAiFoodItem[] {
+  const combined: EditableAiFoodItem[] = [];
+  let seq = 0;
+
+  for (const result of results) {
+    const editable = buildEditableAiItems(result.items);
+    for (const item of editable) {
+      seq += 1;
+      combined.push({
+        ...item,
+        id: `ai-row-${seq}`,
+        batchPhotoId: result.batchPhotoId,
+      });
+    }
+  }
+
+  return combined;
+}
+
+export function groupEditableItemsByPhoto(
+  items: readonly EditableAiFoodItem[],
+  photoMetaById: Readonly<Record<string, AiPhotoReviewMeta>>,
+): EditableAiPhotoGroup[] {
+  const groupMap = new Map<string, EditableAiPhotoGroup>();
+  let fallbackOrder = 0;
+
+  for (const item of items) {
+    const batchPhotoId = item.batchPhotoId ?? "";
+    const existing = groupMap.get(batchPhotoId);
+    if (existing) {
+      existing.items.push(item);
+      continue;
+    }
+
+    const meta = batchPhotoId ? photoMetaById[batchPhotoId] : undefined;
+    fallbackOrder += 1;
+    groupMap.set(batchPhotoId, {
+      batchPhotoId,
+      photoNumber: meta ? meta.photoNumber : Number.MAX_SAFE_INTEGER - 1000 + fallbackOrder,
+      mealTitle: meta?.mealTitle.trim() ? meta.mealTitle.trim() : "AI Food Photo",
+      imageBase64: meta?.imageBase64 ?? "",
+      items: [item],
+    });
+  }
+
+  return Array.from(groupMap.values()).sort((a, b) => a.photoNumber - b.photoNumber);
+}
+
+export function buildBatchMealTitle(mealTitles: readonly string[]): string {
+  const seen = new Set<string>();
+  const unique: string[] = [];
+
+  for (const raw of mealTitles) {
+    const trimmed = raw.trim();
+    if (!trimmed) continue;
+    const key = trimmed.toLowerCase();
+    if (seen.has(key)) continue;
+    seen.add(key);
+    unique.push(trimmed);
+  }
+
+  if (unique.length === 0) return "AI Food Photo";
+  if (unique.length === 1) return unique[0]!;
+  if (unique.length === 2) return `${unique[0]!} + ${unique[1]!}`;
+  if (unique.length === 3) return `${unique[0]!}, ${unique[1]!}, ${unique[2]!}`;
+  return `${unique[0]!}, ${unique[1]!} + ${unique.length - 2} more`;
+}
+
+export function collectSelectedBatchStoragePhotos(
+  items: readonly EditableAiFoodItem[],
+  photos: readonly AiBatchPhoto[],
+): Record<string, PreparedStoragePhoto> {
+  const selectedPhotoIds = new Set<string>();
+
+  for (const item of items) {
+    if (!item.selected || !item.batchPhotoId) continue;
+    if (!item.name.trim() || parseEditableGrams(item.gramsText) <= 0) continue;
+    selectedPhotoIds.add(item.batchPhotoId);
+  }
+
+  const result: Record<string, PreparedStoragePhoto> = {};
+  for (const photo of photos) {
+    if (photo.storagePhoto && selectedPhotoIds.has(photo.id)) {
+      result[photo.id] = photo.storagePhoto;
+    }
+  }
+  return result;
+}
+
+export function buildSelectedBatchMealTitle(
+  items: readonly EditableAiFoodItem[],
+  photoMetaById: Readonly<Record<string, AiPhotoReviewMeta>>,
+): string {
+  const selectedMetas = new Map<string, AiPhotoReviewMeta>();
+
+  for (const item of items) {
+    if (!item.selected || !item.batchPhotoId) continue;
+    if (!item.name.trim() || parseEditableGrams(item.gramsText) <= 0) continue;
+    if (selectedMetas.has(item.batchPhotoId)) continue;
+    const meta = photoMetaById[item.batchPhotoId];
+    if (meta) {
+      selectedMetas.set(item.batchPhotoId, meta);
+    }
+  }
+
+  const orderedTitles = Array.from(selectedMetas.values())
+    .sort((a, b) => a.photoNumber - b.photoNumber)
+    .map((meta) => meta.mealTitle);
+
+  return buildBatchMealTitle(orderedTitles);
+}
+
+export type AiBatchPhotoRecognitionResult = {
+  batchPhotoId: string;
+  photoNumber: number;
+  mealTitle: string;
+  imageBase64: string;
+  items: readonly AiRecognizedFoodItem[];
+  warnings: readonly string[];
+};
+
+export type ExistingBatchReviewState = {
+  items: readonly EditableAiFoodItem[];
+  warnings: readonly string[];
+  photoMetaById: Readonly<Record<string, AiPhotoReviewMeta>>;
+  batchPhotos: readonly AiBatchPhoto[];
+};
+
+export type MergedBatchReviewState = {
+  mealTitle: string;
+  warnings: string[];
+  items: EditableAiFoodItem[];
+  photoMetaById: Record<string, AiPhotoReviewMeta>;
+  failedPhotos: AiBatchFailedPhoto[];
+  batchPhotos: AiBatchPhoto[];
+  newItemCount: number;
+};
+
+export function mergeBatchRecognitionResults({
+  batchPhotos,
+  newlyRecognized,
+  failedPhotos,
+  existing,
+}: {
+  batchPhotos: readonly AiBatchPhoto[];
+  newlyRecognized: readonly AiBatchPhotoRecognitionResult[];
+  failedPhotos: readonly AiBatchFailedPhoto[];
+  existing?: ExistingBatchReviewState;
+}): MergedBatchReviewState {
+  const existingItems = existing ? [...existing.items] : [];
+  const allBatchPhotos = existing ? [...existing.batchPhotos] : [...batchPhotos];
+  const photoMetaById: Record<string, AiPhotoReviewMeta> = existing ? { ...existing.photoMetaById } : {};
+  const warnings: string[] = existing ? [...existing.warnings] : [];
+  const seenWarnings = new Set<string>(warnings);
+
+  for (const result of newlyRecognized) {
+    photoMetaById[result.batchPhotoId] = {
+      photoNumber: result.photoNumber,
+      mealTitle: result.mealTitle,
+      imageBase64: result.imageBase64,
+    };
+    for (const warning of result.warnings) {
+      if (!seenWarnings.has(warning)) {
+        seenWarnings.add(warning);
+        warnings.push(warning);
+      }
+    }
+  }
+
+  const usedIds = new Set<string>(existingItems.map((item) => item.id));
+  let seq = existingItems.length;
+  const newEditableItems = buildMultiPhotoEditableItems(newlyRecognized).map((item) => {
+    do {
+      seq += 1;
+    } while (usedIds.has(`ai-row-${seq}`));
+    const id = `ai-row-${seq}`;
+    usedIds.add(id);
+    return { ...item, id };
+  });
+
+  const mergedItems = [...existingItems, ...newEditableItems];
+  const orderedTitles = allBatchPhotos
+    .map((photo) => photoMetaById[photo.id]?.mealTitle)
+    .filter((title): title is string => Boolean(title));
+  const mealTitle = buildBatchMealTitle(orderedTitles);
+
+  return {
+    mealTitle,
+    warnings,
+    items: mergedItems,
+    photoMetaById,
+    failedPhotos: [...failedPhotos],
+    batchPhotos: allBatchPhotos,
+    newItemCount: newEditableItems.length,
+  };
+}
+
+export function mapStagedItemsToCanonicalPhotos(
+  stagedItems: readonly StagedMealItem[],
+  storagePhotosById: Readonly<Record<string, PreparedStoragePhoto>> | undefined,
+  generatePhotoId: () => string,
+): {
+  items: StagedMealItem[];
+  photos: { id: string; storagePhoto: PreparedStoragePhoto }[];
+} {
+  const batchToCanonical = new Map<string, string>();
+  const photos: { id: string; storagePhoto: PreparedStoragePhoto }[] = [];
+
+  if (storagePhotosById) {
+    for (const item of stagedItems) {
+      if (item.photoId && storagePhotosById[item.photoId] && !batchToCanonical.has(item.photoId)) {
+        const canonicalId = generatePhotoId();
+        batchToCanonical.set(item.photoId, canonicalId);
+        photos.push({ id: canonicalId, storagePhoto: storagePhotosById[item.photoId]! });
+      }
+    }
+  }
+
+  const items = stagedItems.map((item) => {
+    const canonicalId = item.photoId ? batchToCanonical.get(item.photoId) : undefined;
+    if (canonicalId) {
+      return { ...item, photoId: canonicalId };
+    }
+    return stripPhotoId(item);
+  });
+
+  return { items, photos };
 }

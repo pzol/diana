@@ -3,18 +3,33 @@ import { describe, it } from "node:test";
 import type { AiRecognizedFoodItem } from "@diana/contracts";
 import {
   aiItemsToStagedMealItems,
+  appendBatchPhotos,
+  buildBatchMealTitle,
   buildEditableAiItems,
+  buildMultiPhotoEditableItems,
+  buildSelectedBatchMealTitle,
+  collectSelectedBatchStoragePhotos,
   computeDownscaleResize,
   computeEditableItemMacros,
   formatCreditsRemainingCaption,
+  groupEditableItemsByPhoto,
+  hasEnoughCreditsForBatch,
+  mapStagedItemsToCanonicalPhotos,
+  MAX_AI_BATCH_PHOTOS,
+  mergeBatchRecognitionResults,
   pickBoundedPictureSize,
+  remainingBatchPhotoSlots,
+  removeBatchPhoto,
   resolveAiSheetView,
   resolvePhotoDimensions,
   shouldDeleteSourcePhotoUri,
   summarizeSelectedAiItems,
+  updateBatchPhotoNote,
   updateEditableItemGrams,
   updateEditableItemMacro,
+  type AiBatchPhoto,
 } from "./aiFoodHelpers";
+import type { PreparedStoragePhoto } from "./aiPhotoPrepCore";
 
 const SAMPLE_ITEMS: AiRecognizedFoodItem[] = [
   {
@@ -445,6 +460,356 @@ describe("aiFoodHelpers", () => {
       assert.ok(second && second.kind === "food");
       assert.equal(first.food.per100g.alcohol, 3.4);
       assert.equal(second.food.per100g.alcohol, 10.3);
+    });
+  });
+
+  describe("multi-photo batch helpers", () => {
+    function makeStoragePhoto(tag: string): PreparedStoragePhoto {
+      return {
+        imageBase64: `storage-${tag}`,
+        width: 480,
+        height: 360,
+        mimeType: "image/jpeg",
+      };
+    }
+
+    function makeBatchPhoto(id: string, opts?: { note?: string; withStorage?: boolean }): AiBatchPhoto {
+      return {
+        id,
+        imageBase64: `ai-${id}`,
+        note: opts?.note ?? "",
+        ...(opts?.withStorage ? { storagePhoto: makeStoragePhoto(id) } : {}),
+      };
+    }
+
+    it("computes remainingBatchPhotoSlots and caps appendBatchPhotos at MAX_AI_BATCH_PHOTOS (5)", () => {
+      assert.equal(MAX_AI_BATCH_PHOTOS, 5);
+      assert.equal(remainingBatchPhotoSlots(0), 5);
+      assert.equal(remainingBatchPhotoSlots(3), 2);
+      assert.equal(remainingBatchPhotoSlots(5), 0);
+      assert.equal(remainingBatchPhotoSlots(8), 0);
+      assert.equal(remainingBatchPhotoSlots(-2), 5);
+      assert.equal(remainingBatchPhotoSlots(1, 3), 2);
+
+      const existing = [makeBatchPhoto("p1"), makeBatchPhoto("p2"), makeBatchPhoto("p3")];
+      const incoming = [makeBatchPhoto("p4"), makeBatchPhoto("p5"), makeBatchPhoto("p6"), makeBatchPhoto("p7")];
+      const appended = appendBatchPhotos(existing, incoming);
+      assert.deepEqual(
+        appended.map((p) => p.id),
+        ["p1", "p2", "p3", "p4", "p5"],
+      );
+      // Pure: original array untouched
+      assert.equal(existing.length, 3);
+
+      // Already at max -> no new photos added
+      const atMax = appendBatchPhotos(appended, [makeBatchPhoto("p8")]);
+      assert.deepEqual(
+        atMax.map((p) => p.id),
+        ["p1", "p2", "p3", "p4", "p5"],
+      );
+    });
+
+    it("removes first, middle, last, or only photo and clamps selectedIndex cleanly", () => {
+      const photos = [makeBatchPhoto("p1"), makeBatchPhoto("p2"), makeBatchPhoto("p3")];
+
+      // Remove first while viewing first -> stays at index 0 (now p2)
+      const rmFirstViewingFirst = removeBatchPhoto(photos, "p1", 0);
+      assert.deepEqual(
+        rmFirstViewingFirst.photos.map((p) => p.id),
+        ["p2", "p3"],
+      );
+      assert.equal(rmFirstViewingFirst.selectedIndex, 0);
+
+      // Remove first while viewing last -> shifts left to keep viewing p3
+      const rmFirstViewingLast = removeBatchPhoto(photos, "p1", 2);
+      assert.deepEqual(
+        rmFirstViewingLast.photos.map((p) => p.id),
+        ["p2", "p3"],
+      );
+      assert.equal(rmFirstViewingLast.selectedIndex, 1);
+
+      // Remove middle while viewing middle -> stays at index 1 (now p3)
+      const rmMiddle = removeBatchPhoto(photos, "p2", 1);
+      assert.deepEqual(
+        rmMiddle.photos.map((p) => p.id),
+        ["p1", "p3"],
+      );
+      assert.equal(rmMiddle.selectedIndex, 1);
+
+      // Remove last while viewing last -> clamps to new last index (1, p2)
+      const rmLast = removeBatchPhoto(photos, "p3", 2);
+      assert.deepEqual(
+        rmLast.photos.map((p) => p.id),
+        ["p1", "p2"],
+      );
+      assert.equal(rmLast.selectedIndex, 1);
+
+      // Remove only photo -> empty array, selectedIndex 0
+      const rmOnly = removeBatchPhoto([makeBatchPhoto("p1")], "p1", 0);
+      assert.deepEqual(rmOnly, { photos: [], selectedIndex: 0 });
+
+      // Remove nonexistent ID -> preserves photos and clamps out-of-range selectedIndex
+      const rmMissing = removeBatchPhoto(photos, "does-not-exist", 99);
+      assert.equal(rmMissing.photos.length, 3);
+      assert.equal(rmMissing.selectedIndex, 2);
+    });
+
+    it("updates a single photo note independently and respects maxLength", () => {
+      const photos = [makeBatchPhoto("p1", { note: "initial" }), makeBatchPhoto("p2", { note: "keep me" })];
+      const updated = updateBatchPhotoNote(photos, "p1", "with 1 tbsp olive oil", 10);
+
+      assert.equal(updated[0]?.note, "with 1 tbs");
+      assert.equal(updated[1]?.note, "keep me");
+      // Unmodified photo keeps its reference
+      assert.equal(updated[1], photos[1]);
+
+      const uncapped = updateBatchPhotoNote(photos, "p2", "zero-sugar tonic");
+      assert.equal(uncapped[0], photos[0]);
+      assert.equal(uncapped[1]?.note, "zero-sugar tonic");
+    });
+
+    it("checks credit sufficiency for batches", () => {
+      assert.equal(hasEnoughCreditsForBatch(null, 5), true);
+      assert.equal(hasEnoughCreditsForBatch(0, 0), true);
+      assert.equal(hasEnoughCreditsForBatch(3, 3), true);
+      assert.equal(hasEnoughCreditsForBatch(10, 3), true);
+      assert.equal(hasEnoughCreditsForBatch(2, 3), false);
+      assert.equal(hasEnoughCreditsForBatch(0, 1), false);
+      assert.equal(hasEnoughCreditsForBatch(Number.NaN, 1), false);
+    });
+
+    it("builds multi-photo editable items with unique IDs and batchPhotoId", () => {
+      const combined = buildMultiPhotoEditableItems([
+        { batchPhotoId: "p1", items: SAMPLE_ITEMS },
+        { batchPhotoId: "p2", items: [] },
+        { batchPhotoId: "p3", items: [SAMPLE_ITEMS[0]!] },
+      ]);
+
+      assert.equal(combined.length, 3);
+      const ids = new Set(combined.map((item) => item.id));
+      assert.equal(ids.size, 3);
+      assert.equal(combined[0]?.batchPhotoId, "p1");
+      assert.equal(combined[1]?.batchPhotoId, "p1");
+      assert.equal(combined[2]?.batchPhotoId, "p3");
+    });
+
+    it("groups editable items by photo in photoNumber order even after out-of-order retry", () => {
+      const items = buildMultiPhotoEditableItems([
+        { batchPhotoId: "p1", items: [SAMPLE_ITEMS[0]!] },
+        { batchPhotoId: "p3", items: [SAMPLE_ITEMS[1]!] },
+        // Photo 2 succeeded later via partial-failure retry
+        { batchPhotoId: "p2", items: [SAMPLE_ITEMS[0]!] },
+      ]);
+
+      const groups = groupEditableItemsByPhoto(items, {
+        p1: { photoNumber: 1, mealTitle: "Tomato soup", imageBase64: "img1" },
+        p2: { photoNumber: 2, mealTitle: "Grilled salmon", imageBase64: "img2" },
+        p3: { photoNumber: 3, mealTitle: "Espresso", imageBase64: "img3" },
+      });
+
+      assert.deepEqual(
+        groups.map((g) => ({ id: g.batchPhotoId, num: g.photoNumber, title: g.mealTitle, count: g.items.length })),
+        [
+          { id: "p1", num: 1, title: "Tomato soup", count: 1 },
+          { id: "p2", num: 2, title: "Grilled salmon", count: 1 },
+          { id: "p3", num: 3, title: "Espresso", count: 1 },
+        ],
+      );
+    });
+
+    it("synthesizes batch meal titles with deduplication and clean fallbacks", () => {
+      assert.equal(buildBatchMealTitle([]), "AI Food Photo");
+      assert.equal(buildBatchMealTitle(["", "   "]), "AI Food Photo");
+      assert.equal(buildBatchMealTitle(["  Tomato soup  "]), "Tomato soup");
+      assert.equal(buildBatchMealTitle(["Tomato soup", "tomato soup"]), "Tomato soup");
+      assert.equal(buildBatchMealTitle(["Tomato soup", "Grilled salmon"]), "Tomato soup + Grilled salmon");
+      assert.equal(
+        buildBatchMealTitle(["Tomato soup", "Grilled salmon", "Espresso"]),
+        "Tomato soup, Grilled salmon, Espresso",
+      );
+      assert.equal(buildBatchMealTitle(["Soup", "Salmon", "Salad", "Espresso"]), "Soup, Salmon + 2 more");
+    });
+
+    it("collects only storage photos that have at least one selected valid item", () => {
+      const photos = [
+        makeBatchPhoto("p1", { withStorage: true }),
+        makeBatchPhoto("p2", { withStorage: true }),
+        makeBatchPhoto("p3", { withStorage: false }),
+        makeBatchPhoto("p4", { withStorage: true }),
+      ];
+
+      const items = buildMultiPhotoEditableItems([
+        { batchPhotoId: "p1", items: [SAMPLE_ITEMS[0]!] },
+        { batchPhotoId: "p2", items: [SAMPLE_ITEMS[1]!] },
+        { batchPhotoId: "p3", items: [SAMPLE_ITEMS[0]!] },
+        { batchPhotoId: "p4", items: [SAMPLE_ITEMS[1]!] },
+      ]);
+
+      // Uncheck p2's item and zero out p4's grams
+      const modified = [
+        items[0]!,
+        { ...items[1]!, selected: false },
+        items[2]!,
+        updateEditableItemGrams(items[3]!, "0"),
+      ];
+
+      const collected = collectSelectedBatchStoragePhotos(modified, photos);
+      assert.deepEqual(Object.keys(collected), ["p1"]);
+      assert.equal(collected.p1?.imageBase64, "storage-p1");
+    });
+
+    it("propagates batchPhotoId to StagedMealItem.photoId", () => {
+      const items = buildMultiPhotoEditableItems([
+        { batchPhotoId: "p1", items: [SAMPLE_ITEMS[0]!] },
+        { batchPhotoId: "p2", items: [SAMPLE_ITEMS[1]!] },
+      ]);
+
+      let seq = 0;
+      const directStaged = aiItemsToStagedMealItems(items, () => `d-${++seq}`);
+      assert.equal(directStaged.length, 2);
+      assert.equal(directStaged[0]?.photoId, "p1");
+      assert.equal(directStaged[1]?.photoId, "p2");
+    });
+
+    it("rebuilds mealTitle from only selected valid items in photoNumber order", () => {
+      const items = buildMultiPhotoEditableItems([
+        { batchPhotoId: "p3", items: [SAMPLE_ITEMS[0]!] },
+        { batchPhotoId: "p1", items: [SAMPLE_ITEMS[0]!, SAMPLE_ITEMS[1]!] },
+        { batchPhotoId: "p2", items: [SAMPLE_ITEMS[1]!] },
+      ]);
+      const photoMetaById = {
+        p1: { photoNumber: 1, mealTitle: "Tomato soup", imageBase64: "img1" },
+        p2: { photoNumber: 2, mealTitle: "Grilled salmon", imageBase64: "img2" },
+        p3: { photoNumber: 3, mealTitle: "Espresso", imageBase64: "img3" },
+      };
+
+      // All selected -> ordered by photoNumber (1, 2, 3) despite input order
+      assert.equal(buildSelectedBatchMealTitle(items, photoMetaById), "Tomato soup, Grilled salmon, Espresso");
+
+      // Uncheck all items of photo 2 -> excludes "Grilled salmon"
+      const withoutP2 = items.map((item) => (item.batchPhotoId === "p2" ? { ...item, selected: false } : item));
+      assert.equal(buildSelectedBatchMealTitle(withoutP2, photoMetaById), "Tomato soup + Espresso");
+
+      // Zero out grams on photo 3's item -> excludes "Espresso"
+      const withoutP2AndP3 = withoutP2.map((item) =>
+        item.batchPhotoId === "p3" ? updateEditableItemGrams(item, "0") : item,
+      );
+      assert.equal(buildSelectedBatchMealTitle(withoutP2AndP3, photoMetaById), "Tomato soup");
+
+      // Uncheck everything -> falls back to "AI Food Photo"
+      const noneSelected = items.map((item) => ({ ...item, selected: false }));
+      assert.equal(buildSelectedBatchMealTitle(noneSelected, photoMetaById), "AI Food Photo");
+    });
+
+    it("merges initial, partial-failure, and retry-failed batch recognition results without ID collisions or lost edits", () => {
+      const p1 = makeBatchPhoto("p1");
+      const p2 = makeBatchPhoto("p2");
+      const p3 = makeBatchPhoto("p3");
+
+      // Initial batch: p1 and p3 succeed, p2 fails
+      const initial = mergeBatchRecognitionResults({
+        batchPhotos: [p1, p2, p3],
+        newlyRecognized: [
+          {
+            batchPhotoId: "p1",
+            photoNumber: 1,
+            mealTitle: "Chicken bowl",
+            imageBase64: p1.imageBase64,
+            items: [SAMPLE_ITEMS[0]!],
+            warnings: ["Portion estimated from bowl size", "Shared warning"],
+          },
+          {
+            batchPhotoId: "p3",
+            photoNumber: 3,
+            mealTitle: "Rice side",
+            imageBase64: p3.imageBase64,
+            items: [SAMPLE_ITEMS[1]!],
+            warnings: ["Shared warning"],
+          },
+        ],
+        failedPhotos: [{ photo: p2, index: 1, reason: "error", message: "Timeout" }],
+      });
+
+      assert.equal(initial.items.length, 2);
+      assert.equal(initial.newItemCount, 2);
+      assert.equal(initial.mealTitle, "Chicken bowl + Rice side");
+      assert.deepEqual(initial.warnings, ["Portion estimated from bowl size", "Shared warning"]);
+      assert.equal(initial.failedPhotos.length, 1);
+
+      // User edits p1's item weight before retrying p2
+      const editedItems = [updateEditableItemGrams(initial.items[0]!, "250"), initial.items[1]!];
+
+      // Retry-failed succeeds for p2
+      const retried = mergeBatchRecognitionResults({
+        batchPhotos: [p1, p2, p3],
+        newlyRecognized: [
+          {
+            batchPhotoId: "p2",
+            photoNumber: 2,
+            mealTitle: "Tomato soup",
+            imageBase64: p2.imageBase64,
+            items: [SAMPLE_ITEMS[0]!, SAMPLE_ITEMS[1]!],
+            warnings: ["Shared warning", "New retry warning"],
+          },
+        ],
+        failedPhotos: [],
+        existing: {
+          items: editedItems,
+          warnings: initial.warnings,
+          photoMetaById: initial.photoMetaById,
+          batchPhotos: initial.batchPhotos,
+        },
+      });
+
+      assert.equal(retried.items.length, 4);
+      assert.equal(retried.newItemCount, 2);
+      // Prior edit preserved
+      assert.equal(retried.items[0]?.gramsText, "250");
+      // Collision-free deterministic IDs
+      const ids = new Set(retried.items.map((item) => item.id));
+      assert.equal(ids.size, 4);
+      // Warnings deduplicated
+      assert.deepEqual(retried.warnings, ["Portion estimated from bowl size", "Shared warning", "New retry warning"]);
+      // Meal title follows original batch order (p1, p2, p3)
+      assert.equal(retried.mealTitle, "Chicken bowl, Tomato soup, Rice side");
+      assert.equal(retried.failedPhotos.length, 0);
+    });
+
+    it("maps staged items to canonical photo IDs, deduplicates shared batchPhotoId, and strips unstored photoIds", () => {
+      const items = buildMultiPhotoEditableItems([
+        { batchPhotoId: "p1", items: [SAMPLE_ITEMS[0]!, SAMPLE_ITEMS[1]!] },
+        { batchPhotoId: "p2", items: [SAMPLE_ITEMS[0]!] },
+      ]);
+      // Add an item with no batchPhotoId
+      const withoutPhoto = buildEditableAiItems([SAMPLE_ITEMS[1]!])[0]!;
+
+      let itemSeq = 0;
+      const staged = aiItemsToStagedMealItems([...items, withoutPhoto], () => `s-${++itemSeq}`);
+      const storagePhotosById = {
+        p1: makeStoragePhoto("p1"),
+        // p2 intentionally absent (e.g. storage prep failed)
+      };
+
+      let photoSeq = 0;
+      const mapped = mapStagedItemsToCanonicalPhotos(staged, storagePhotosById, () => `canon-${++photoSeq}`);
+
+      // Only one canonical photo created for p1 even though two items share it
+      assert.equal(mapped.photos.length, 1);
+      assert.equal(mapped.photos[0]?.id, "canon-1");
+      assert.equal(mapped.photos[0]?.storagePhoto.imageBase64, "storage-p1");
+
+      assert.equal(mapped.items.length, 4);
+      assert.equal(mapped.items[0]?.photoId, "canon-1");
+      assert.equal(mapped.items[1]?.photoId, "canon-1");
+      // Unstored p2 stripped
+      assert.equal(mapped.items[2]?.photoId, undefined);
+      // Item without photoId preserved without photoId
+      assert.equal(mapped.items[3]?.photoId, undefined);
+
+      // Opted-out (undefined storagePhotosById) strips all photoIds
+      const optedOut = mapStagedItemsToCanonicalPhotos(staged, undefined, () => "never-called");
+      assert.equal(optedOut.photos.length, 0);
+      assert.ok(optedOut.items.every((item) => item.photoId === undefined));
     });
   });
 });
