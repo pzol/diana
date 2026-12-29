@@ -2,6 +2,7 @@
 
 ## Build 64 — unpushed
 
+- Redesigned the **Add Food** portion screen (`AddFoodSheet`) to match the compact logged-entry details sheet (`EntryEditSheet`), with a pinned summary hero card, tappable allergen and health warning chips, a two-tab split (**Portion** and **Health & Allergies** with an attention counter), keyboard- and focus-aware hero collapse across mobile and web, and a pinned **Add to Meal Plate / Log** footer across both tabs.
 - Improved offline UX and diagnostics across mobile: added a YouTube-style global offline/online connectivity banner (`No internet connection` / `Back online`), cached **AI Credits** locally with a calm offline warning and automatic refresh on reconnect, gated **Account & Server Sync** and **Update Food Database** on live connectivity with explicit update feedback, added a **System Permissions** audit and re-request card under **More & Settings → Privacy & Diagnostics**, and removed the duplicate **CSV** download/import buttons from **Plan → Recipes** (keeping Recipe CSV under **More & Settings → Import, Export & Data**).
 
 ## Build 63 — 2026-12-29
