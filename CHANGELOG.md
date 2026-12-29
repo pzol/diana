@@ -2,6 +2,7 @@
 
 ## Build 65 — unpushed
 
+- Added multi-photo **AI Food Photo** capture and gallery multi-select (up to 5 photos per batch): snap multiple dishes into an in-camera tray or pick several photos from the gallery at once, view each photo stacked one after another with its own **Remove** button, independent **Optional context note**, and per-photo voice dictation, analyze them sequentially with partial-failure retry and inline credit top-up recovery, and log all recognized items together with each dish linked to its own stored photo.
 - Added downscaled **AI Food Photo** storage and cross-device sync: logging an AI-snapped meal now saves a compact copy (`≤ 480 px` JPEG) shared across its logged items, displays deduplicated thumbnails on the **Food Log** timeline and an expandable preview with **Remove photo** in **Edit Entry**, preserves photos on delete **Undo** and cleans them up when entries or accounts are deleted, and adds a **Store AI Food Photos** opt-out toggle plus **Delete All** under **More & Settings → Privacy & Diagnostics**.
 
 ## Build 64 — 2026-12-29
