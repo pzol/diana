@@ -1,7 +1,8 @@
 ---
 id: 0138-mobile-scale-graph-bowel-dots
 title: Brown bowel-log indicator dots along the bottom of scale weight graphs
-status: built
+status: release
+build: 62
 created: 2026-12-29
 updated: 2026-12-29
 owner: pzol

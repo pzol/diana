@@ -1,7 +1,8 @@
 ---
 id: 0139-mobile-bowel-detail-drawer-and-backdating
 title: Bowel detail drawer (tap to edit/delete) and past-date logging
-status: built
+status: release
+build: 62
 created: 2026-12-29
 updated: 2026-12-29
 owner: pzol

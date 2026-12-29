@@ -1,7 +1,8 @@
 ---
 id: 0136-mobile-dashboard-cards-settings
 title: Dashboard card visibility toggles and drag-to-reorder settings
-status: built
+status: release
+build: 62
 created: 2026-12-29
 updated: 2026-12-29
 owner: pzol

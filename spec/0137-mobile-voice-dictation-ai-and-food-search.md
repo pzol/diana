@@ -1,7 +1,8 @@
 ---
 id: 0137-mobile-voice-dictation-ai-and-food-search
 title: Native voice dictation for AI photo context note and Add Food search
-status: built
+status: release
+build: 62
 created: 2026-12-29
 updated: 2026-12-29
 owner: pzol

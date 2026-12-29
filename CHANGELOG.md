@@ -1,6 +1,6 @@
 # Changelog
 
-## Build 62 — unpushed
+## Build 62 — 2026-12-29
 
 - Added a **Bowel Log Over Time** detail drawer (opened by tapping **Total / Avg ↗** on the Dashboard **Bowel** card) with `7D / 30D / 90D / ALL` history, tap-to-edit rows, and 1-tap inline delete with **Undo**, plus a past-date stepper and quick-pick pills (`Today`, `Yesterday`, `2d ago`) in **Log bowel movement** and contextual past-day **+ Log** buttons in the Bowel chart inspector and calendar heatmap.
 - Added tap-to-dictate voice input (using native iOS/Android speech recognition preferring on-device recognition when available, with Web Speech fallback) to the **AI Food Photo** post-snap **Optional context note** (append mode) and the **Add Food** bottom search bar (replace mode with live search updates, silence auto-stop, and automatic stop on manual edits or navigation).

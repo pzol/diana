@@ -1,7 +1,8 @@
 ---
 id: 0135-mobile-settings-pull-to-search
 title: Pull-down search bar on Settings to search all settings
-status: built
+status: release
+build: 62
 created: 2026-12-29
 updated: 2026-12-29
 owner: pzol
