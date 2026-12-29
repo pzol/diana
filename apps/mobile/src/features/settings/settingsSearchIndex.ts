@@ -404,6 +404,24 @@ export const SETTINGS_SEARCH_ITEMS: readonly SettingsSearchItem[] = [
     icon: "settings",
     keywords: ["privacy", "error", "crash", "reporting", "diagnostics", "bugs", "sentry", "logs"],
   },
+  {
+    id: "privacy-store-ai-photos",
+    title: "Store AI Food Photos",
+    section: "Privacy & Diagnostics",
+    description: "Save downscaled meal photos with AI-logged entries and sync them across devices",
+    route: "/settings/privacy",
+    icon: "settings",
+    keywords: ["privacy", "ai", "food", "photos", "meal", "camera", "store", "save", "sync", "images"],
+  },
+  {
+    id: "privacy-delete-ai-photos",
+    title: "Delete Saved AI Food Photos",
+    section: "Privacy & Diagnostics",
+    description: "Remove all saved AI meal photos from this device and synced devices",
+    route: "/settings/privacy",
+    icon: "settings",
+    keywords: ["privacy", "delete", "remove", "clear", "ai", "food", "photos", "storage", "images"],
+  },
 
   // 9. Food Database
   {

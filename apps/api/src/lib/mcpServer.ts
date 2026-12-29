@@ -791,8 +791,32 @@ async function executeTool(
       const ownerId = await resolveOwnerId(client, args.ownerId, auth);
       const entryId = typeof args.entryId === "string" ? args.entryId.trim() : "";
       if (!entryId) throw new Error("entryId is required");
+      await ensureSyncSchema(client);
+
+      const existingEntryRes = await client.execute({
+        sql: `SELECT payload_json FROM sync_records
+              WHERE owner_id = ? AND entity_type = 'food_entry' AND record_id = ? AND op != 'delete'
+              LIMIT 1`,
+        args: [ownerId, entryId],
+      });
+      let photoId: string | null = null;
+      const rawExistingPayload = existingEntryRes.rows[0]?.payload_json;
+      if (rawExistingPayload != null) {
+        try {
+          const parsed: unknown = JSON.parse(String(rawExistingPayload));
+          if (parsed && typeof parsed === "object" && !Array.isArray(parsed)) {
+            const candidate = (parsed as Record<string, unknown>).photoId;
+            if (typeof candidate === "string" && candidate.trim().length > 0) {
+              photoId = candidate.trim();
+            }
+          }
+        } catch {
+          // Ignore malformed payload JSON.
+        }
+      }
+
       const nowIso = now.toISOString();
-      const pushRes = await applySyncPush(client, {
+      let pushRes = await applySyncPush(client, {
         schemaVersion: SYNC_SCHEMA_VERSION,
         ownerId,
         deviceId: "diana-mcp",
@@ -808,6 +832,52 @@ async function executeTool(
           },
         ],
       });
+
+      if (photoId) {
+        const remainingEntries = await client.execute({
+          sql: `SELECT payload_json FROM sync_records
+                WHERE owner_id = ? AND entity_type = 'food_entry' AND op != 'delete' AND payload_json LIKE ?`,
+          args: [ownerId, `%${JSON.stringify(photoId)}%`],
+        });
+        let stillReferenced = false;
+        for (const row of remainingEntries.rows) {
+          if (row.payload_json == null) continue;
+          try {
+            const parsed: unknown = JSON.parse(String(row.payload_json));
+            if (
+              parsed &&
+              typeof parsed === "object" &&
+              !Array.isArray(parsed) &&
+              (parsed as Record<string, unknown>).photoId === photoId
+            ) {
+              stillReferenced = true;
+              break;
+            }
+          } catch {
+            // Ignore malformed payload JSON.
+          }
+        }
+
+        if (!stillReferenced) {
+          pushRes = await applySyncPush(client, {
+            schemaVersion: SYNC_SCHEMA_VERSION,
+            ownerId,
+            deviceId: "diana-mcp",
+            platform: "web",
+            records: [
+              {
+                mutationId: `mcp-${crypto.randomUUID()}`,
+                ownerId,
+                entityType: "food_photo",
+                recordId: photoId,
+                op: "delete",
+                updatedAt: nowIso,
+              },
+            ],
+          });
+        }
+      }
+
       return { ok: true, deletedEntryId: entryId, serverSeq: pushRes.serverSeq };
     }
 

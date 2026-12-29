@@ -94,6 +94,9 @@ export async function GET(request: Request) {
       if (entityType !== "bowel_entry" && !syncCaps.has("bowel_entry")) {
         excluded.push("bowel_entry");
       }
+      if (entityType !== "food_photo" && !syncCaps.has("food_photo")) {
+        excluded.push("food_photo");
+      }
       const excludeEntityTypes: SyncEntityType[] | undefined = excluded.length > 0 ? excluded : undefined;
 
       addAttrs({ "sync.owner_id": ownerId, "sync.since_seq": sinceSeq ?? 0 });

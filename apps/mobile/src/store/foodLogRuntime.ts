@@ -1,4 +1,5 @@
-export type LoadedStateResult<S> = { status: "ok"; state: S } | { status: "empty" } | { status: "corrupt" };
+export type LoadedStateResult<S> =
+  { status: "ok"; state: S; photosLoadFailed?: boolean } | { status: "empty" } | { status: "corrupt" };
 
 export type FoodLogRuntimeDeps<S, R> = {
   readRaw: () => Promise<string | null>;
@@ -17,7 +18,7 @@ export type FoodLogRuntimeDeps<S, R> = {
   shouldSyncWidget?: (prev: S, next: S) => boolean;
   enqueueStateDiff: (prev: S, next: S) => void;
   getState: () => S;
-  setState: (state: S, options?: { loading?: boolean }) => void;
+  setState: (state: S, options?: { loading?: boolean; photosLoadedCleanly?: boolean }) => void;
 };
 
 type PendingPreHydrationMutation<S, R> =
@@ -91,7 +92,7 @@ export function createFoodLogRuntime<S, R>(deps: FoodLogRuntimeDeps<S, R>) {
     pendingPreHydrationMutations = [];
     hydrated = true;
     const currentState = deps.getState();
-    deps.setState(currentState, { loading: false });
+    deps.setState(currentState, { loading: false, photosLoadedCleanly: false });
     // Leave corrupted/unreadable disk storage untouched, but still push optimistic
     // pre-hydration edits to widgets and the outbound sync queue.
     deps.syncWidget(currentState);
@@ -113,7 +114,10 @@ export function createFoodLogRuntime<S, R>(deps: FoodLogRuntimeDeps<S, R>) {
           if (loaded.status === "ok") {
             const replayed = replayPendingPreHydrationMutations(loaded.state);
             hydrated = true;
-            deps.setState(replayed.nextState, { loading: false });
+            deps.setState(replayed.nextState, {
+              loading: false,
+              photosLoadedCleanly: loaded.photosLoadFailed !== true,
+            });
             if (replayed.hadMutations) {
               persist(replayed.nextState);
             }
@@ -130,7 +134,7 @@ export function createFoodLogRuntime<S, R>(deps: FoodLogRuntimeDeps<S, R>) {
           const initial = deps.createInitialState();
           const replayed = replayPendingPreHydrationMutations(initial);
           hydrated = true;
-          deps.setState(replayed.nextState, { loading: false });
+          deps.setState(replayed.nextState, { loading: false, photosLoadedCleanly: true });
           persist(replayed.nextState);
           deps.syncWidget(replayed.nextState);
           for (const diff of replayed.commitDiffs) {
@@ -153,7 +157,7 @@ export function createFoodLogRuntime<S, R>(deps: FoodLogRuntimeDeps<S, R>) {
           if (recovered) {
             const replayed = replayPendingPreHydrationMutations(recovered);
             hydrated = true;
-            deps.setState(replayed.nextState, { loading: false });
+            deps.setState(replayed.nextState, { loading: false, photosLoadedCleanly: true });
             if (replayed.hadMutations) {
               persist(replayed.nextState);
             }
@@ -171,7 +175,7 @@ export function createFoodLogRuntime<S, R>(deps: FoodLogRuntimeDeps<S, R>) {
         const initial = deps.createInitialState();
         const replayed = replayPendingPreHydrationMutations(initial);
         hydrated = true;
-        deps.setState(replayed.nextState, { loading: false });
+        deps.setState(replayed.nextState, { loading: false, photosLoadedCleanly: true });
         persist(replayed.nextState);
         deps.syncWidget(replayed.nextState);
         for (const diff of replayed.commitDiffs) {

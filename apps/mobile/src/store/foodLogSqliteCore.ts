@@ -6,8 +6,10 @@ import {
   DEFAULT_SHOW_BOWEL_TRACKING,
   DEFAULT_SHOW_GLYCEMIC_INDEX,
   DEFAULT_STANDARD_DRINK_GRAMS,
+  DEFAULT_STORE_AI_FOOD_PHOTOS,
   DietaryTagSchema,
   EntryStatusSchema,
+  FoodPhotoSchema,
   FoodSourceSchema,
   HealthPreferencesSchema,
   IngredientMetadataSourceSchema,
@@ -20,6 +22,7 @@ import {
   type AllergenId,
   type DietaryTag,
   type FoodEntry,
+  type FoodPhoto,
   type Hour,
 } from "@diana/contracts";
 import type { FoodLogState } from "./foodLogEngine";
@@ -43,6 +46,7 @@ export type SqliteAdapter = {
 
 export type LegacyAsyncStorageBridge = {
   readLegacyRaw: () => Promise<string | null>;
+  writeLegacyRaw?: (payload: string) => Promise<void>;
   removeLegacyRaw: () => Promise<void>;
   parseLegacyState: (rawJson: unknown) => FoodLogState | null;
 };
@@ -67,6 +71,7 @@ type EntryRow = {
   brand: string | null;
   source: string;
   ai_recognized?: number | null;
+  photo_id?: string | null;
   serving_id: string;
   serving_label: string;
   serving_grams: number;
@@ -90,6 +95,16 @@ type EntryRow = {
   logged_at: string;
 };
 
+type FoodPhotoRow = {
+  id: string;
+  date: string;
+  mime_type: string;
+  width: number;
+  height: number;
+  image_base64: string;
+  created_at: string;
+};
+
 type TableInfoRow = {
   name: string;
 };
@@ -103,6 +118,7 @@ const MIGRATED_KEY = "migrated_from_async_v1";
 
 const MIGRATED_ENTRY_COLUMNS = [
   { name: "ai_recognized", type: "INTEGER" },
+  { name: "photo_id", type: "TEXT" },
   { name: "fiber", type: "REAL" },
   { name: "sugars", type: "REAL" },
   { name: "saturated_fat", type: "REAL" },
@@ -131,6 +147,7 @@ CREATE TABLE IF NOT EXISTS entries (
   brand TEXT,
   source TEXT NOT NULL,
   ai_recognized INTEGER,
+  photo_id TEXT,
   serving_id TEXT NOT NULL,
   serving_label TEXT NOT NULL,
   serving_grams REAL NOT NULL,
@@ -155,6 +172,16 @@ CREATE TABLE IF NOT EXISTS entries (
 );
 CREATE INDEX IF NOT EXISTS idx_entries_date ON entries(date);
 CREATE INDEX IF NOT EXISTS idx_entries_food_logged ON entries(food_id, logged_at DESC);
+CREATE TABLE IF NOT EXISTS food_photos (
+  id TEXT PRIMARY KEY,
+  date TEXT NOT NULL,
+  mime_type TEXT NOT NULL,
+  width INTEGER NOT NULL,
+  height INTEGER NOT NULL,
+  image_base64 TEXT NOT NULL,
+  created_at TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_food_photos_date ON food_photos(date);
 CREATE TABLE IF NOT EXISTS kv_meta (
   key TEXT PRIMARY KEY,
   value TEXT NOT NULL
@@ -163,11 +190,11 @@ CREATE TABLE IF NOT EXISTS kv_meta (
 
 const UPSERT_ENTRY_SQL = `
 INSERT INTO entries (
-  id, date, hour, status, meal_id, meal_label, food_id, name, brand, source, ai_recognized,
+  id, date, hour, status, meal_id, meal_label, food_id, name, brand, source, ai_recognized, photo_id,
   serving_id, serving_label, serving_grams, amount, total_grams,
   kcal, protein, fat, carbs, fiber, sugars, saturated_fat, salt, glycemic_index, alcohol,
   nova_group, allergens, traces, dietary_tags, ingredient_metadata_source, logged_at
-) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
 ON CONFLICT(id) DO UPDATE SET
   date = excluded.date,
   hour = excluded.hour,
@@ -179,6 +206,7 @@ ON CONFLICT(id) DO UPDATE SET
   brand = excluded.brand,
   source = excluded.source,
   ai_recognized = excluded.ai_recognized,
+  photo_id = excluded.photo_id,
   serving_id = excluded.serving_id,
   serving_label = excluded.serving_label,
   serving_grams = excluded.serving_grams,
@@ -203,7 +231,37 @@ ON CONFLICT(id) DO UPDATE SET
 `;
 
 const DELETE_ENTRY_SQL = `DELETE FROM entries WHERE id = ?`;
+const UPSERT_FOOD_PHOTO_SQL = `
+INSERT INTO food_photos (
+  id, date, mime_type, width, height, image_base64, created_at
+) VALUES (?, ?, ?, ?, ?, ?, ?)
+ON CONFLICT(id) DO UPDATE SET
+  date = excluded.date,
+  mime_type = excluded.mime_type,
+  width = excluded.width,
+  height = excluded.height,
+  image_base64 = excluded.image_base64,
+  created_at = excluded.created_at
+`;
+const DELETE_FOOD_PHOTO_SQL = `DELETE FROM food_photos WHERE id = ?`;
 const UPSERT_META_SQL = `INSERT OR REPLACE INTO kv_meta (key, value) VALUES (?, ?)`;
+
+function photoToParams(p: FoodPhoto): SqlBindValue[] {
+  return [p.id, p.date, p.mimeType, p.width, p.height, p.imageBase64, p.createdAt];
+}
+
+function rowToFoodPhoto(row: FoodPhotoRow): FoodPhoto | null {
+  const parsed = FoodPhotoSchema.safeParse({
+    id: row.id,
+    date: row.date,
+    mimeType: row.mime_type,
+    width: row.width,
+    height: row.height,
+    imageBase64: row.image_base64,
+    createdAt: row.created_at,
+  });
+  return parsed.success ? parsed.data : null;
+}
 
 function entryToParams(e: FoodEntry): SqlBindValue[] {
   return [
@@ -218,6 +276,7 @@ function entryToParams(e: FoodEntry): SqlBindValue[] {
     e.brand ?? null,
     e.source,
     e.aiRecognized ? 1 : null,
+    e.photoId ?? null,
     e.servingId,
     e.servingLabel,
     e.servingGrams,
@@ -301,6 +360,7 @@ function rowToEntry(row: EntryRow): FoodEntry | null {
     ...(row.brand ? { brand: row.brand } : {}),
     source: sourceParsed.data,
     ...(row.ai_recognized ? { aiRecognized: true } : {}),
+    ...(row.photo_id ? { photoId: row.photo_id } : {}),
     servingId: row.serving_id,
     servingLabel: row.serving_label,
     servingGrams: row.serving_grams,
@@ -325,8 +385,10 @@ function rowToEntry(row: EntryRow): FoodEntry | null {
   };
 }
 
-function stripEntriesForMeta(state: FoodLogState): Omit<FoodLogState, "entries"> {
-  const { entries: _entries, ...meta } = state;
+function stripTablesForMeta(state: FoodLogState): Omit<FoodLogState, "entries" | "foodPhotos"> {
+  const { entries: _entries, foodPhotos: _foodPhotos, ...meta } = state;
+  void _entries;
+  void _foodPhotos;
   return meta;
 }
 
@@ -354,6 +416,7 @@ function hasMetaChanged(prev: FoodLogState | null, next: FoodLogState): boolean 
     prev.standardDrinkGrams !== next.standardDrinkGrams ||
     prev.alcoholTrackingStartDate !== next.alcoholTrackingStartDate ||
     prev.showBowelTracking !== next.showBowelTracking ||
+    prev.storeAiFoodPhotos !== next.storeAiFoodPhotos ||
     prev.dashboardLayout !== next.dashboardLayout ||
     prev.bowelEntries !== next.bowelEntries ||
     prev.weightEntries !== next.weightEntries ||
@@ -372,49 +435,65 @@ function hasMetaChanged(prev: FoodLogState | null, next: FoodLogState): boolean 
   );
 }
 
-export type EntryDiff = {
+export type CollectionDiff<T> = {
   fullReplace: boolean;
-  upserts: FoodEntry[];
+  upserts: T[];
   deleteIds: string[];
 };
+
+export type EntryDiff = CollectionDiff<FoodEntry>;
+
+function computeCollectionDiff<T extends { id: string }>(
+  prevItems: readonly T[] | null,
+  nextItems: readonly T[],
+): CollectionDiff<T> {
+  if (prevItems === null) {
+    return { fullReplace: true, upserts: [...nextItems], deleteIds: [] };
+  }
+  if (prevItems === nextItems) {
+    return { fullReplace: false, upserts: [], deleteIds: [] };
+  }
+  if (nextItems.length === 0) {
+    return { fullReplace: true, upserts: [], deleteIds: [] };
+  }
+
+  const prevById = new Map<string, T>();
+  for (const item of prevItems) {
+    prevById.set(item.id, item);
+  }
+
+  const nextIds = new Set<string>();
+  const upserts: T[] = [];
+  for (const item of nextItems) {
+    nextIds.add(item.id);
+    const prev = prevById.get(item.id);
+    if (!prev || prev !== item) {
+      upserts.push(item);
+    }
+  }
+
+  const deleteIds: string[] = [];
+  for (const item of prevItems) {
+    if (!nextIds.has(item.id)) {
+      deleteIds.push(item.id);
+    }
+  }
+
+  return { fullReplace: false, upserts, deleteIds };
+}
 
 export function computeEntryDiff(
   prevEntries: readonly FoodEntry[] | null,
   nextEntries: readonly FoodEntry[],
 ): EntryDiff {
-  if (prevEntries === null) {
-    return { fullReplace: true, upserts: [...nextEntries], deleteIds: [] };
-  }
-  if (prevEntries === nextEntries) {
-    return { fullReplace: false, upserts: [], deleteIds: [] };
-  }
-  if (nextEntries.length === 0) {
-    return { fullReplace: true, upserts: [], deleteIds: [] };
-  }
+  return computeCollectionDiff(prevEntries, nextEntries);
+}
 
-  const prevById = new Map<string, FoodEntry>();
-  for (const entry of prevEntries) {
-    prevById.set(entry.id, entry);
-  }
-
-  const nextIds = new Set<string>();
-  const upserts: FoodEntry[] = [];
-  for (const entry of nextEntries) {
-    nextIds.add(entry.id);
-    const prev = prevById.get(entry.id);
-    if (!prev || prev !== entry) {
-      upserts.push(entry);
-    }
-  }
-
-  const deleteIds: string[] = [];
-  for (const entry of prevEntries) {
-    if (!nextIds.has(entry.id)) {
-      deleteIds.push(entry.id);
-    }
-  }
-
-  return { fullReplace: false, upserts, deleteIds };
+function computeFoodPhotoDiff(
+  prevPhotos: readonly FoodPhoto[] | null,
+  nextPhotos: readonly FoodPhoto[],
+): CollectionDiff<FoodPhoto> {
+  return computeCollectionDiff(prevPhotos, nextPhotos);
 }
 
 function isCursorWindowOverflowError(error: unknown): boolean {
@@ -446,8 +525,8 @@ export function createSqliteFoodLogPersistence(
   }
 
   async function writeFullState(state: FoodLogState): Promise<void> {
-    const metaJson = JSON.stringify(stripEntriesForMeta(state));
-    const shouldMarkMigrated = !legacyOverflowSkipped || state.entries.length > 0;
+    const metaJson = JSON.stringify(stripTablesForMeta(state));
+    const shouldMarkMigrated = !legacyOverflowSkipped || state.entries.length > 0 || state.foodPhotos.length > 0;
     await adapter.withTransaction(async () => {
       await adapter.run("DELETE FROM entries");
       if (state.entries.length > 0) {
@@ -458,6 +537,17 @@ export function createSqliteFoodLogPersistence(
           }
         } finally {
           await stmt.finalize();
+        }
+      }
+      await adapter.run("DELETE FROM food_photos");
+      if (state.foodPhotos.length > 0) {
+        const photoStmt = await adapter.prepare(UPSERT_FOOD_PHOTO_SQL);
+        try {
+          for (const photo of state.foodPhotos) {
+            await photoStmt.run(photoToParams(photo));
+          }
+        } finally {
+          await photoStmt.finalize();
         }
       }
       await adapter.run(UPSERT_META_SQL, [META_KEY, metaJson]);
@@ -560,6 +650,13 @@ export function createSqliteFoodLogPersistence(
       if (entry) entries.push(entry);
     }
 
+    const photoRows = await adapter.getAll<FoodPhotoRow>("SELECT * FROM food_photos ORDER BY rowid ASC");
+    const foodPhotos: FoodPhoto[] = [];
+    for (const row of photoRows) {
+      const photo = rowToFoodPhoto(row);
+      if (photo) foodPhotos.push(photo);
+    }
+
     const state: FoodLogState = {
       ...baseState,
       nutriScoreSystem: parsedNutriScoreSystem.success ? parsedNutriScoreSystem.data : DEFAULT_NUTRI_SCORE_SYSTEM,
@@ -578,8 +675,11 @@ export function createSqliteFoodLogPersistence(
       alcoholTrackingStartDate,
       showBowelTracking:
         typeof baseState.showBowelTracking === "boolean" ? baseState.showBowelTracking : DEFAULT_SHOW_BOWEL_TRACKING,
+      storeAiFoodPhotos:
+        typeof baseState.storeAiFoodPhotos === "boolean" ? baseState.storeAiFoodPhotos : DEFAULT_STORE_AI_FOOD_PHOTOS,
       dashboardLayout: normalizeDashboardLayout(baseState.dashboardLayout),
       entries,
+      foodPhotos,
     };
     lastPersistedState = state;
     loadCompleted = true;
@@ -596,13 +696,22 @@ export function createSqliteFoodLogPersistence(
     await ensureSchema();
 
     const diff = computeEntryDiff(lastPersistedState?.entries ?? null, nextState.entries);
+    const photoDiff = computeFoodPhotoDiff(lastPersistedState?.foodPhotos ?? null, nextState.foodPhotos);
     const metaChanged = hasMetaChanged(lastPersistedState, nextState);
 
-    if (!diff.fullReplace && diff.upserts.length === 0 && diff.deleteIds.length === 0 && !metaChanged) {
+    if (
+      !diff.fullReplace &&
+      diff.upserts.length === 0 &&
+      diff.deleteIds.length === 0 &&
+      !photoDiff.fullReplace &&
+      photoDiff.upserts.length === 0 &&
+      photoDiff.deleteIds.length === 0 &&
+      !metaChanged
+    ) {
       return;
     }
 
-    if (diff.fullReplace && lastPersistedState === null) {
+    if ((diff.fullReplace || photoDiff.fullReplace) && lastPersistedState === null) {
       await writeFullState(nextState);
       lastPersistedState = nextState;
       if (pendingLegacyCleanup) {
@@ -614,8 +723,9 @@ export function createSqliteFoodLogPersistence(
       return;
     }
 
-    const metaJson = metaChanged ? JSON.stringify(stripEntriesForMeta(nextState)) : null;
-    const shouldMarkMigrated = !legacyOverflowSkipped || nextState.entries.length > 0;
+    const metaJson = metaChanged ? JSON.stringify(stripTablesForMeta(nextState)) : null;
+    const shouldMarkMigrated =
+      !legacyOverflowSkipped || nextState.entries.length > 0 || nextState.foodPhotos.length > 0;
 
     await adapter.withTransaction(async () => {
       if (diff.fullReplace) {
@@ -648,6 +758,36 @@ export function createSqliteFoodLogPersistence(
         }
       }
 
+      if (photoDiff.fullReplace) {
+        await adapter.run("DELETE FROM food_photos");
+      } else if (photoDiff.deleteIds.length > 0) {
+        if (photoDiff.deleteIds.length === 1) {
+          await adapter.run(DELETE_FOOD_PHOTO_SQL, [photoDiff.deleteIds[0]!]);
+        } else {
+          const delPhotoStmt = await adapter.prepare(DELETE_FOOD_PHOTO_SQL);
+          try {
+            for (const id of photoDiff.deleteIds) {
+              await delPhotoStmt.run([id]);
+            }
+          } finally {
+            await delPhotoStmt.finalize();
+          }
+        }
+      }
+
+      if (photoDiff.upserts.length === 1) {
+        await adapter.run(UPSERT_FOOD_PHOTO_SQL, photoToParams(photoDiff.upserts[0]!));
+      } else if (photoDiff.upserts.length > 1) {
+        const insPhotoStmt = await adapter.prepare(UPSERT_FOOD_PHOTO_SQL);
+        try {
+          for (const photo of photoDiff.upserts) {
+            await insPhotoStmt.run(photoToParams(photo));
+          }
+        } finally {
+          await insPhotoStmt.finalize();
+        }
+      }
+
       if (metaJson !== null) {
         await adapter.run(UPSERT_META_SQL, [META_KEY, metaJson]);
       }
@@ -666,6 +806,7 @@ export function createSqliteFoodLogPersistence(
     await ensureSchema();
     await adapter.withTransaction(async () => {
       await adapter.run("DELETE FROM entries");
+      await adapter.run("DELETE FROM food_photos");
       await adapter.run("DELETE FROM kv_meta");
       await adapter.run(UPSERT_META_SQL, [MIGRATED_KEY, "1"]);
     });

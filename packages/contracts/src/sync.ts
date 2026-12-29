@@ -7,6 +7,7 @@ export const SYNC_MAX_BATCH_BYTES = 1024 * 1024;
 
 export const SyncEntityTypeSchema = z.enum([
   "food_entry",
+  "food_photo",
   "weight_entry",
   "body_fat_entry",
   "lean_body_mass_entry",

@@ -36,6 +36,29 @@ export const DEFAULT_SHOW_GLYCEMIC_INDEX = true;
 
 export const DEFAULT_SHOW_BOWEL_TRACKING = false;
 
+export const DEFAULT_STORE_AI_FOOD_PHOTOS = true;
+
+export const FOOD_PHOTO_MAX_EDGE = 480;
+export const FOOD_PHOTO_STORAGE_QUALITY = 0.65;
+export const FOOD_PHOTO_MAX_BASE64_LENGTH = 110_000;
+
+export const FoodPhotoSchema = z
+  .object({
+    id: z.string().min(1).max(160),
+    date: DateKeySchema,
+    mimeType: z.literal("image/jpeg"),
+    width: z.number().int().positive().max(4096),
+    height: z.number().int().positive().max(4096),
+    imageBase64: z
+      .string()
+      .min(1)
+      .max(FOOD_PHOTO_MAX_BASE64_LENGTH)
+      .regex(/^\/9j\/[A-Za-z0-9+/]+=*$/, "Expected base64-encoded JPEG image"),
+    createdAt: z.string().min(1).max(64),
+  })
+  .strict();
+export type FoodPhoto = z.infer<typeof FoodPhotoSchema>;
+
 export const BristolTypeSchema = z.union([
   z.literal(1),
   z.literal(2),
@@ -190,6 +213,7 @@ export const FoodEntrySchema = z.object({
   brand: z.string().min(1).optional(),
   source: FoodSourceSchema,
   aiRecognized: z.boolean().optional(),
+  photoId: z.string().min(1).max(160).optional(),
   servingId: z.string().min(1),
   servingLabel: z.string().min(1),
   servingGrams: z.number().positive(),

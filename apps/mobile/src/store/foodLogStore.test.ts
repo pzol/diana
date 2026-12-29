@@ -30,6 +30,7 @@ const syncClientStub = {
   enqueueStateDiff: () => {
     calls.syncDiff += 1;
   },
+  setFoodPhotoPayloadResolver: () => {},
 };
 
 const stubs: Record<string, unknown> = {

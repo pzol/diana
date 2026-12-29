@@ -26,6 +26,13 @@ function resolveSyncToken(): string | undefined {
 }
 
 let engineInstance: SyncEngine | null = null;
+let foodPhotoPayloadResolver: ((photoId: string) => Record<string, unknown> | null | undefined) | null = null;
+
+export function setFoodPhotoPayloadResolver(
+  resolver: ((photoId: string) => Record<string, unknown> | null | undefined) | null,
+): void {
+  foodPhotoPayloadResolver = resolver;
+}
 
 function classifySyncErrorCode(statusCode?: number, error?: unknown): AppAnalyticsErrorCode {
   if (statusCode === 401 || statusCode === 403) return "auth_error";
@@ -72,6 +79,10 @@ function getEngine(): SyncEngine {
       })(),
       randomUUID: makeUuidV4,
       isOnline: getIsOnline,
+      resolveFoodPhotoPayload: (photoId) => {
+        if (!foodPhotoPayloadResolver) return undefined;
+        return foodPhotoPayloadResolver(photoId);
+      },
       onSyncComplete: ({ direction, recordCount }) => {
         track("sync_complete", {
           direction,

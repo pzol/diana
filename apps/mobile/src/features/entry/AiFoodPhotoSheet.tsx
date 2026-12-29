@@ -54,10 +54,12 @@ import {
   type AiPhotoSource,
   type EditableAiFoodItem,
 } from "./aiFoodHelpers";
-import { preparePhotoForAiUpload } from "./aiPhotoPrep";
+import { preparePhotoForAiUpload, preparePhotoForStorage, type PreparedStoragePhoto } from "./aiPhotoPrep";
 
-const PRIVACY_DISCLOSURE =
-  "Photos are sent to AI via Diana's server for analysis and discarded immediately after (never stored).";
+const PRIVACY_DISCLOSURE_STORED =
+  "Photos are sent to AI via Diana's server for analysis; when logged, a downscaled copy is saved with your meal and synced (opt out in Privacy settings).";
+const PRIVACY_DISCLOSURE_DISCARDED =
+  "Photos are sent to AI for analysis and discarded immediately after (photo storage is turned off in Privacy settings).";
 
 const useSt = themedStyles((c) => ({
   body: {
@@ -204,11 +206,23 @@ const useSt = themedStyles((c) => ({
 
 type ViewState =
   | { kind: "camera" }
-  | { kind: "preview"; imageBase64: string }
+  | { kind: "preview"; imageBase64: string; storagePhoto?: PreparedStoragePhoto }
   | { kind: "analyzing" }
-  | { kind: "retry"; message: string; isEmpty?: boolean; imageBase64?: string }
+  | {
+      kind: "retry";
+      message: string;
+      isEmpty?: boolean;
+      imageBase64?: string;
+      storagePhoto?: PreparedStoragePhoto;
+    }
   | { kind: "out_of_credits" }
-  | { kind: "review"; mealTitle: string; warnings: string[]; items: EditableAiFoodItem[] };
+  | {
+      kind: "review";
+      mealTitle: string;
+      warnings: string[];
+      items: EditableAiFoodItem[];
+      storagePhoto?: PreparedStoragePhoto;
+    };
 
 export type AiFoodPhotoSheetProps = {
   visible: boolean;
@@ -219,7 +233,12 @@ export type AiFoodPhotoSheetProps = {
   onCreditsChange: (balance: number) => void;
   onClose: () => void;
   onRequestSignIn: () => void;
-  onConfirmItems: (items: StagedMealItem[], mealTitle: string, mode: "stage" | "log") => void;
+  onConfirmItems: (
+    items: StagedMealItem[],
+    mealTitle: string,
+    mode: "stage" | "log",
+    storagePhoto?: PreparedStoragePhoto,
+  ) => void;
 };
 
 export function AiFoodPhotoSheet(props: AiFoodPhotoSheetProps) {
@@ -241,7 +260,8 @@ function AiFoodPhotoSheetContent({
   const st = useSt();
   const c = useColors();
   const { state: foodLogState } = useFoodLog();
-  const { showAlcohol, standardDrinkGrams } = foodLogState;
+  const { showAlcohol, standardDrinkGrams, storeAiFoodPhotos } = foodLogState;
+  const privacyDisclosure = storeAiFoodPhotos ? PRIVACY_DISCLOSURE_STORED : PRIVACY_DISCLOSURE_DISCARDED;
   const cameraRef = useRef<ComponentRef<typeof CameraView>>(null);
   const [permission, requestPermission] = useCameraPermissions();
   const [torch, setTorch] = useState(false);
@@ -288,6 +308,13 @@ function AiFoodPhotoSheetContent({
       ? viewState.imageBase64
       : null;
 
+  const activePreparedStoragePhoto: PreparedStoragePhoto | undefined =
+    storeAiFoodPhotos &&
+    (resolvedView === "preview" || resolvedView === "retry") &&
+    (viewState.kind === "preview" || viewState.kind === "retry")
+      ? viewState.storagePhoto
+      : undefined;
+
   const noteDictation = useVoiceDictation({
     mode: "append",
     value: note,
@@ -321,17 +348,28 @@ function AiFoodPhotoSheetContent({
     height,
     source,
     fallbackImageBase64,
+    fallbackStoragePhoto,
   }: {
     uri: string;
     width?: number | null;
     height?: number | null;
     source: AiPhotoSource;
     fallbackImageBase64?: string;
+    fallbackStoragePhoto?: PreparedStoragePhoto;
   }) => {
     try {
       let prepared;
+      let storagePhoto: PreparedStoragePhoto | null = null;
       try {
         prepared = await preparePhotoForAiUpload({ uri, width, height, maxEdge: 768, compress: 0.7 });
+        if (prepared.ok && storeAiFoodPhotos) {
+          try {
+            storagePhoto = await preparePhotoForStorage({ uri, width, height });
+          } catch {
+            // Non-fatal: AI recognition still proceeds without a stored copy.
+            storagePhoto = null;
+          }
+        }
       } finally {
         if (shouldDeleteSourcePhotoUri(source, uri, Paths.cache?.uri)) {
           try {
@@ -352,6 +390,7 @@ function AiFoodPhotoSheetContent({
               ? "Photo is too large to upload. Try moving slightly back or choosing a smaller photo."
               : "Could not process photo. Please try again.",
           ...(fallbackImageBase64 ? { imageBase64: fallbackImageBase64 } : {}),
+          ...(fallbackImageBase64 && fallbackStoragePhoto ? { storagePhoto: fallbackStoragePhoto } : {}),
         });
         return;
       }
@@ -360,6 +399,7 @@ function AiFoodPhotoSheetContent({
       setViewState({
         kind: "preview",
         imageBase64: prepared.base64,
+        ...(storagePhoto ? { storagePhoto } : {}),
       });
     } catch (err) {
       if (!activeRef.current) return;
@@ -368,6 +408,7 @@ function AiFoodPhotoSheetContent({
         kind: "retry",
         message: err instanceof Error ? err.message : "Could not process photo. Please try again.",
         ...(fallbackImageBase64 ? { imageBase64: fallbackImageBase64 } : {}),
+        ...(fallbackImageBase64 && fallbackStoragePhoto ? { storagePhoto: fallbackStoragePhoto } : {}),
       });
     } finally {
       if (activeRef.current) {
@@ -376,7 +417,7 @@ function AiFoodPhotoSheetContent({
     }
   };
 
-  const submitPreparedPhotoForAi = async (imageBase64: string) => {
+  const submitPreparedPhotoForAi = async (imageBase64: string, storagePhoto?: PreparedStoragePhoto) => {
     noteDictation.abort();
     if (!sessionToken || capturing || submittingRef.current || viewState.kind === "analyzing") return;
     if (creditsRemaining === 0) {
@@ -385,6 +426,7 @@ function AiFoodPhotoSheetContent({
       return;
     }
 
+    const preservedStoragePhoto = storeAiFoodPhotos ? storagePhoto : undefined;
     submittingRef.current = true;
     setViewState({ kind: "analyzing" });
 
@@ -409,6 +451,7 @@ function AiFoodPhotoSheetContent({
           isEmpty: true,
           message: "No recognizable food items were found. Try better lighting or a closer top-down photo.",
           imageBase64,
+          ...(preservedStoragePhoto ? { storagePhoto: preservedStoragePhoto } : {}),
         });
         return;
       }
@@ -422,6 +465,7 @@ function AiFoodPhotoSheetContent({
         mealTitle: response.mealTitle,
         warnings: response.warnings,
         items: buildEditableAiItems(response.items),
+        ...(preservedStoragePhoto ? { storagePhoto: preservedStoragePhoto } : {}),
       });
     } catch (err) {
       if (err instanceof AiFoodClientError && err.code === "INSUFFICIENT_CREDITS") {
@@ -443,6 +487,7 @@ function AiFoodPhotoSheetContent({
           kind: "retry",
           message: err.message,
           ...(err.code !== "PAYLOAD_TOO_LARGE" ? { imageBase64 } : {}),
+          ...(err.code !== "PAYLOAD_TOO_LARGE" && preservedStoragePhoto ? { storagePhoto: preservedStoragePhoto } : {}),
         });
         return;
       }
@@ -451,6 +496,7 @@ function AiFoodPhotoSheetContent({
         kind: "retry",
         message: err instanceof Error ? err.message : "Could not analyze food photo. Please try again.",
         imageBase64,
+        ...(preservedStoragePhoto ? { storagePhoto: preservedStoragePhoto } : {}),
       });
     } finally {
       submittingRef.current = false;
@@ -511,6 +557,7 @@ function AiFoodPhotoSheetContent({
     }
 
     const fallbackImageBase64 = activePreparedImageBase64 ?? undefined;
+    const fallbackStoragePhoto = activePreparedStoragePhoto;
     setCapturing(true);
     let result: ImagePicker.ImagePickerResult;
     try {
@@ -527,6 +574,7 @@ function AiFoodPhotoSheetContent({
           kind: "retry",
           message: err instanceof Error ? err.message : "Could not open photo library. Please try again.",
           ...(fallbackImageBase64 ? { imageBase64: fallbackImageBase64 } : {}),
+          ...(fallbackImageBase64 && fallbackStoragePhoto ? { storagePhoto: fallbackStoragePhoto } : {}),
         });
       }
       return;
@@ -546,6 +594,7 @@ function AiFoodPhotoSheetContent({
       height: asset.height,
       source: "gallery",
       ...(fallbackImageBase64 ? { fallbackImageBase64 } : {}),
+      ...(fallbackStoragePhoto ? { fallbackStoragePhoto } : {}),
     });
   };
 
@@ -581,7 +630,7 @@ function AiFoodPhotoSheetContent({
     if (viewState.kind !== "review") return;
     const staged = aiItemsToStagedMealItems(viewState.items);
     if (staged.length === 0) return;
-    onConfirmItems(staged, viewState.mealTitle, mode);
+    onConfirmItems(staged, viewState.mealTitle, mode, storeAiFoodPhotos ? viewState.storagePhoto : undefined);
   };
 
   const creditsBadgeLabel =
@@ -759,7 +808,7 @@ function AiFoodPhotoSheetContent({
               Analyzing your plate with AI...
             </Text>
             <Text variant="small" color="textMuted" align="center">
-              Estimating foods, portion weights, and macros. {PRIVACY_DISCLOSURE}
+              Estimating foods, portion weights, and macros. {privacyDisclosure}
             </Text>
           </Card>
         </View>
@@ -1076,11 +1125,11 @@ function AiFoodPhotoSheetContent({
             icon="sparkle"
             fullWidth
             disabled={capturing || creditsRemaining === 0}
-            onPress={() => void submitPreparedPhotoForAi(activePreparedImageBase64)}
+            onPress={() => void submitPreparedPhotoForAi(activePreparedImageBase64, activePreparedStoragePhoto)}
           />
 
           <Text variant="caption" color="textMuted" align="center">
-            {PRIVACY_DISCLOSURE}
+            {privacyDisclosure}
           </Text>
         </ScrollView>
       ) : (
@@ -1097,7 +1146,7 @@ function AiFoodPhotoSheetContent({
                   Camera Access Required
                 </Text>
                 <Text variant="small" color="textMuted" align="center">
-                  Allow camera access to photograph your plate for AI macro estimation. {PRIVACY_DISCLOSURE}
+                  Allow camera access to photograph your plate for AI macro estimation. {privacyDisclosure}
                 </Text>
                 <Button title="Allow Camera" icon="check" onPress={() => void requestPermission()} />
                 <Button

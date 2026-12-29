@@ -9,6 +9,7 @@ import {
   type BowelEntry,
   type FoodEntry,
   type FoodItem,
+  type FoodPhoto,
   type GoalPlan,
   type LeanBodyMassEntry,
   type Recipe,
@@ -22,15 +23,18 @@ import {
   type SyncServerRecord,
 } from "@diana/contracts";
 import {
+  addFoodPhoto,
   claimWeeklyReview,
   createInitialFoodLogState,
   deleteBowelEntry,
   dismissWeeklyReview,
   logBowelEntry,
+  removeFoodPhoto,
   reorderDashboardCards,
   setAlcoholTrackingStartDate,
   setDashboardCardVisible,
   setShowBowelTracking,
+  setStoreAiFoodPhotos,
   updateBowelEntry,
   type FoodLogState,
 } from "../../store/foodLogEngine";
@@ -38,6 +42,7 @@ import { diffFoodLogState, hasSyncableUserData, snapshotAllSyncRecords } from ".
 import { applyServerSyncRecords } from "./syncPull";
 import {
   BACKFILLED_KEY,
+  KEEPALIVE_MAX_BATCH_BYTES,
   LAST_SERVER_SEQ_KEY,
   MAX_BATCH_BYTES,
   OWNER_ID_KEY,
@@ -46,7 +51,7 @@ import {
   SyncEngine,
   utf8ByteLength,
 } from "./syncEngine";
-import { CHUNK_SIZE, SyncOutboxQueue, type KeyValueStorage } from "./syncQueue";
+import { CHUNK_SIZE, MAX_CHUNK_BYTES, SyncOutboxQueue, type KeyValueStorage } from "./syncQueue";
 
 function createMemoryStorage(): KeyValueStorage & { data: Map<string, string> } {
   const data = new Map<string, string>();
@@ -1749,7 +1754,7 @@ describe("SyncEngine self-push fast-forward and pull cooldown", () => {
     const storage = createMemoryStorage();
     storage.data.set(OWNER_ID_KEY, OWNER);
     storage.data.set(SEQ_KEY, String(startSeq));
-    storage.data.set(`${SYNC_CAPS_KEY}.${OWNER}`, JSON.stringify(["recipe", "bowel_entry"]));
+    storage.data.set(`${SYNC_CAPS_KEY}.${OWNER}`, JSON.stringify(["recipe", "bowel_entry", "food_photo"]));
     const server = { seq: push.serverSeq, pullCode: 200, invalidPull: false };
     const clock = { ms: Date.parse("2026-12-26T08:00:00.000Z") };
     const calls = { status: 0, pullSince: [] as string[] };
@@ -1905,7 +1910,7 @@ describe("SyncEngine self-push fast-forward and pull cooldown", () => {
     const storage = createMemoryStorage();
     storage.data.set(OWNER_ID_KEY, OWNER);
     storage.data.set(SEQ_KEY, "10");
-    storage.data.set(`${SYNC_CAPS_KEY}.${OWNER}`, JSON.stringify(["recipe", "bowel_entry"]));
+    storage.data.set(`${SYNC_CAPS_KEY}.${OWNER}`, JSON.stringify(["recipe", "bowel_entry", "food_photo"]));
     const pullSince: string[] = [];
     const timestamp = "2026-12-26T08:00:00.000Z";
     let now = Date.parse(timestamp);
@@ -2390,7 +2395,7 @@ describe("SyncEngine.resetForAccountDeletion", () => {
 
     assert.equal(seenUrls.length, 1);
     const pullUrl = new URL(seenUrls[0]!);
-    assert.equal(pullUrl.searchParams.get("syncCaps"), "recipe,bowel_entry");
+    assert.equal(pullUrl.searchParams.get("syncCaps"), "recipe,bowel_entry,food_photo");
     assert.equal(res.pulled, 1);
     assert.equal(res.serverSeq, 2);
     assert.equal(appliedRecords.length, 1);
@@ -2399,6 +2404,7 @@ describe("SyncEngine.resetForAccountDeletion", () => {
     assert.deepEqual(JSON.parse(storage.data.get(`${SYNC_CAPS_KEY}.${engine.getOwnerId()}`) ?? "[]"), [
       "recipe",
       "bowel_entry",
+      "food_photo",
     ]);
   });
 
@@ -2407,7 +2413,7 @@ describe("SyncEngine.resetForAccountDeletion", () => {
     const ownerId = "owner-upgraded";
     storage.data.set(OWNER_ID_KEY, ownerId);
     storage.data.set(`${LAST_SERVER_SEQ_KEY}.${ownerId}`, "2");
-    storage.data.set(`${SYNC_CAPS_KEY}.${ownerId}`, JSON.stringify(["bowel_entry"]));
+    storage.data.set(`${SYNC_CAPS_KEY}.${ownerId}`, JSON.stringify(["bowel_entry", "food_photo"]));
 
     const preUpgradeRecipe: StandardRecipe = {
       kind: "standard",
@@ -2461,7 +2467,7 @@ describe("SyncEngine.resetForAccountDeletion", () => {
           });
         }
         assert.equal(parsed.searchParams.get("sinceSeq"), "2");
-        assert.equal(parsed.searchParams.get("syncCaps"), "recipe,bowel_entry");
+        assert.equal(parsed.searchParams.get("syncCaps"), "recipe,bowel_entry,food_photo");
         return Response.json({
           ownerId,
           serverSeq: 2,
@@ -2488,7 +2494,11 @@ describe("SyncEngine.resetForAccountDeletion", () => {
     assert.equal(appliedRecords.length, 1);
     assert.equal(appliedRecords[0]?.entityType, "recipe");
     assert.equal(appliedRecords[0]?.recordId, preUpgradeRecipe.id);
-    assert.deepEqual(JSON.parse(storage.data.get(`${SYNC_CAPS_KEY}.${ownerId}`) ?? "[]"), ["bowel_entry", "recipe"]);
+    assert.deepEqual(JSON.parse(storage.data.get(`${SYNC_CAPS_KEY}.${ownerId}`) ?? "[]"), [
+      "bowel_entry",
+      "food_photo",
+      "recipe",
+    ]);
 
     // Subsequent forced pull must NOT re-fetch entityType=recipe since the cap is now recorded.
     seenUrls.length = 0;
@@ -2504,7 +2514,7 @@ describe("SyncEngine.resetForAccountDeletion", () => {
     const ownerId = "owner-upgraded-bowel";
     storage.data.set(OWNER_ID_KEY, ownerId);
     storage.data.set(`${LAST_SERVER_SEQ_KEY}.${ownerId}`, "5");
-    storage.data.set(`${SYNC_CAPS_KEY}.${ownerId}`, JSON.stringify(["recipe"]));
+    storage.data.set(`${SYNC_CAPS_KEY}.${ownerId}`, JSON.stringify(["recipe", "food_photo"]));
 
     const preUpgradeBowel = {
       id: "bowel-pre-upgrade",
@@ -2572,7 +2582,7 @@ describe("SyncEngine.resetForAccountDeletion", () => {
           });
         }
         assert.equal(parsed.searchParams.get("sinceSeq"), "5");
-        assert.equal(parsed.searchParams.get("syncCaps"), "recipe,bowel_entry");
+        assert.equal(parsed.searchParams.get("syncCaps"), "recipe,bowel_entry,food_photo");
         return Response.json({
           ownerId,
           serverSeq: 5,
@@ -2599,7 +2609,11 @@ describe("SyncEngine.resetForAccountDeletion", () => {
       appliedRecords.map((r) => r.entityType),
       ["bowel_entry", "preferences"],
     );
-    assert.deepEqual(JSON.parse(storage.data.get(`${SYNC_CAPS_KEY}.${ownerId}`) ?? "[]"), ["recipe", "bowel_entry"]);
+    assert.deepEqual(JSON.parse(storage.data.get(`${SYNC_CAPS_KEY}.${ownerId}`) ?? "[]"), [
+      "recipe",
+      "food_photo",
+      "bowel_entry",
+    ]);
 
     // Subsequent forced pull must NOT re-fetch entityType=bowel_entry or preferences.
     seenUrls.length = 0;
@@ -3119,5 +3133,699 @@ describe("SyncEngine offline gating", () => {
     assert.deepEqual(pulledIds, ["fresh-after-inflight-fail"]);
     assert.equal(engine.getLastServerSeq(), 7);
     assert.equal(engine.getStatus().lastError, null);
+  });
+
+  it("diffs, snapshots, and pulls food_photo upserts/deletes and storeAiFoodPhotos preference", () => {
+    const ownerId = "owner-photo-sync";
+    const nowIso = "2026-12-29T12:00:00.000Z";
+    const photo1: FoodPhoto = {
+      id: "photo-sync-1",
+      date: "2026-12-29",
+      mimeType: "image/jpeg",
+      width: 480,
+      height: 360,
+      imageBase64: "/9j/4AAQSkZJRg==",
+      createdAt: nowIso,
+    };
+
+    const initial = createInitialFoodLogState();
+    assert.equal(hasSyncableUserData(initial), false);
+
+    // Adding a photo + toggling storeAiFoodPhotos emits food_photo upsert + preferences upsert
+    const withPhoto = setStoreAiFoodPhotos(addFoodPhoto(initial, photo1), false);
+    assert.equal(hasSyncableUserData(withPhoto), true);
+
+    const diffAdded = diffFoodLogState(initial, withPhoto, ownerId, nowIso, makeCounterId());
+    const addedByKey = new Map(diffAdded.map((r) => [`${r.entityType}:${r.recordId}`, r]));
+    assert.equal(addedByKey.get("food_photo:photo-sync-1")?.op, "upsert");
+    assert.equal(addedByKey.get("food_photo:photo-sync-1")?.dateKey, "2026-12-29");
+    assert.equal(addedByKey.get("preferences:singleton")?.payload?.storeAiFoodPhotos, false);
+    for (const rec of diffAdded) {
+      assert.equal(SyncRecordEnvelopeSchema.safeParse(rec).success, true);
+    }
+
+    // snapshotAllSyncRecords includes food_photo and storeAiFoodPhotos
+    const snap = snapshotAllSyncRecords(withPhoto, ownerId, nowIso, makeCounterId());
+    assert.equal(
+      snap.some((r) => r.entityType === "food_photo" && r.recordId === "photo-sync-1" && r.dateKey === "2026-12-29"),
+      true,
+    );
+    const prefSnap = snap.find((r) => r.entityType === "preferences");
+    assert.equal(prefSnap?.payload?.storeAiFoodPhotos, false);
+
+    // Removing photo emits food_photo delete tombstone
+    const afterRemove = removeFoodPhoto(withPhoto, photo1.id);
+    const diffRemoved = diffFoodLogState(withPhoto, afterRemove, ownerId, nowIso, makeCounterId());
+    assert.equal(diffRemoved.length, 1);
+    assert.equal(diffRemoved[0]?.entityType, "food_photo");
+    assert.equal(diffRemoved[0]?.recordId, "photo-sync-1");
+    assert.equal(diffRemoved[0]?.op, "delete");
+    assert.equal(diffRemoved[0]?.dateKey, "2026-12-29");
+
+    // Pull upserts food_photo + preference on a second device (and ignores invalid food_photo payload)
+    const entryWithPhoto: FoodEntry = { ...sampleFoodEntry("e-with-photo", 420), photoId: photo1.id };
+    const deviceBBase: FoodLogState = { ...createInitialFoodLogState(), entries: [entryWithPhoto] };
+    const pullUpsertRecords: SyncServerRecord[] = [
+      {
+        ownerId,
+        entityType: "food_photo",
+        recordId: photo1.id,
+        op: "upsert",
+        dateKey: photo1.date,
+        payload: photo1 as unknown as Record<string, unknown>,
+        clientUpdatedAt: nowIso,
+        serverSeq: 1,
+        deviceId: "dev-a",
+        updatedAt: nowIso,
+      },
+      {
+        ownerId,
+        entityType: "food_photo",
+        recordId: "invalid-photo",
+        op: "upsert",
+        dateKey: "2026-12-29",
+        payload: { id: "invalid-photo", mimeType: "image/png" },
+        clientUpdatedAt: nowIso,
+        serverSeq: 2,
+        deviceId: "dev-a",
+        updatedAt: nowIso,
+      },
+      {
+        ownerId,
+        entityType: "preferences",
+        recordId: "singleton",
+        op: "upsert",
+        dateKey: null,
+        payload: { storeAiFoodPhotos: false },
+        clientUpdatedAt: nowIso,
+        serverSeq: 3,
+        deviceId: "dev-a",
+        updatedAt: nowIso,
+      },
+    ];
+    const pulled = applyServerSyncRecords(deviceBBase, pullUpsertRecords);
+    assert.equal(pulled.appliedCount, 2);
+    assert.deepEqual(pulled.state.foodPhotos, [photo1]);
+    assert.equal(pulled.state.storeAiFoodPhotos, false);
+
+    // Pull delete tombstone removes food_photo AND strips dangling photoId from local entries
+    const pullDeleteRecords: SyncServerRecord[] = [
+      {
+        ownerId,
+        entityType: "food_photo",
+        recordId: photo1.id,
+        op: "delete",
+        dateKey: photo1.date,
+        payload: null,
+        clientUpdatedAt: "2026-12-29T13:00:00.000Z",
+        serverSeq: 4,
+        deviceId: "dev-a",
+        updatedAt: "2026-12-29T13:00:00.000Z",
+      },
+    ];
+    const afterPullDelete = applyServerSyncRecords(pulled.state, pullDeleteRecords);
+    assert.equal(afterPullDelete.appliedCount, 1);
+    assert.deepEqual(afterPullDelete.state.foodPhotos, []);
+    assert.equal(afterPullDelete.state.entries[0]?.photoId, undefined);
+  });
+
+  it("prunes orphaned FoodPhoto when pulling food_entry delete tombstone, unless another entry references it", () => {
+    const ownerId = "owner-orphan-pull";
+    const nowIso = "2026-12-29T12:00:00.000Z";
+    const photo1: FoodPhoto = {
+      id: "photo-orphan-1",
+      date: "2026-12-29",
+      mimeType: "image/jpeg",
+      width: 480,
+      height: 360,
+      imageBase64: "/9j/4AAQSkZJRg==",
+      createdAt: nowIso,
+    };
+    const entryA: FoodEntry = { ...sampleFoodEntry("e-a", 300), photoId: photo1.id };
+    const entryB: FoodEntry = { ...sampleFoodEntry("e-b", 200), photoId: photo1.id };
+    const baseState: FoodLogState = {
+      ...createInitialFoodLogState(),
+      entries: [entryA, entryB],
+      foodPhotos: [photo1],
+    };
+
+    // Deleting only entryA keeps photo1 because entryB still references it
+    const afterFirstDelete = applyServerSyncRecords(baseState, [
+      {
+        ownerId,
+        entityType: "food_entry",
+        recordId: "e-a",
+        op: "delete",
+        dateKey: entryA.date,
+        payload: null,
+        clientUpdatedAt: nowIso,
+        serverSeq: 1,
+        deviceId: "dev-a",
+        updatedAt: nowIso,
+      },
+    ]);
+    assert.equal(afterFirstDelete.state.entries.length, 1);
+    assert.deepEqual(afterFirstDelete.state.foodPhotos, [photo1]);
+
+    // Deleting entryB removes the last reference, so orphaned photo1 is pruned
+    const afterSecondDelete = applyServerSyncRecords(afterFirstDelete.state, [
+      {
+        ownerId,
+        entityType: "food_entry",
+        recordId: "e-b",
+        op: "delete",
+        dateKey: entryB.date,
+        payload: null,
+        clientUpdatedAt: "2026-12-29T13:00:00.000Z",
+        serverSeq: 2,
+        deviceId: "dev-a",
+        updatedAt: "2026-12-29T13:00:00.000Z",
+      },
+    ]);
+    assert.equal(afterSecondDelete.state.entries.length, 0);
+    assert.deepEqual(afterSecondDelete.state.foodPhotos, []);
+  });
+
+  it("advertises food_photo capability and runs catch-up pulls on upgrade from older cursor", async () => {
+    const storage = createMemoryStorage();
+    const ownerId = "owner-cap-upgrade";
+    await storage.setItem(OWNER_ID_KEY, ownerId);
+    await storage.setItem(`${LAST_SERVER_SEQ_KEY}.${ownerId}`, "42");
+    await storage.setItem(`${SYNC_CAPS_KEY}.${ownerId}`, JSON.stringify(["recipe", "bowel_entry"]));
+
+    const requestedUrls: string[] = [];
+    const engine = new SyncEngine({
+      storage,
+      fetchFn: async (input) => {
+        const url = typeof input === "string" ? input : input instanceof URL ? input.toString() : input.url;
+        requestedUrls.push(url);
+        return new Response(JSON.stringify({ ownerId, serverSeq: 42, records: [], hasMore: false }), {
+          status: 200,
+          headers: { "Content-Type": "application/json" },
+        });
+      },
+      serverUrl: () => "https://diana.example",
+      platform: "ios",
+      randomUUID: makeCounterId("uuid"),
+    });
+
+    await engine.pullIfNewer(() => 0, { force: true });
+
+    const catchUpTypes = requestedUrls
+      .filter((u) => u.includes("entityType="))
+      .map((u) => new URL(u).searchParams.get("entityType"));
+    assert.deepEqual(catchUpTypes, ["food_photo", "food_entry", "preferences"]);
+
+    const incrementalUrl = requestedUrls.find((u) => u.includes("syncCaps="));
+    assert.ok(incrementalUrl);
+    assert.equal(new URL(incrementalUrl).searchParams.get("syncCaps"), "recipe,bowel_entry,food_photo");
+
+    const storedCaps = JSON.parse((await storage.getItem(`${SYNC_CAPS_KEY}.${ownerId}`)) ?? "[]") as string[];
+    assert.equal(storedCaps.includes("food_photo"), true);
+    engine.dispose();
+  });
+
+  it("splits large food_photo mutations in SyncOutboxQueue into <= 256 KB chunks and drains cleanly", async () => {
+    const storage = createMemoryStorage();
+    const queue = new SyncOutboxQueue(storage);
+    await queue.hydrate();
+
+    const largeBase64 = `/9j/${"A".repeat(100_000)}`;
+    const records: SyncRecordEnvelope[] = Array.from({ length: 6 }, (_, i) => ({
+      mutationId: `mut-photo-${i}`,
+      ownerId: "owner-q-bytes",
+      entityType: "food_photo" as const,
+      recordId: `photo-big-${i}`,
+      op: "upsert" as const,
+      dateKey: "2026-12-29",
+      payload: {
+        id: `photo-big-${i}`,
+        date: "2026-12-29",
+        mimeType: "image/jpeg",
+        width: 480,
+        height: 360,
+        imageBase64: largeBase64,
+        createdAt: "2026-12-29T12:00:00.000Z",
+      },
+      updatedAt: "2026-12-29T12:00:00.000Z",
+    }));
+
+    queue.enqueueMany(records);
+    await queue.flushPersistence();
+
+    const chunkEntries = Array.from(storage.data.entries()).filter(([k]) => k.startsWith("diana.sync.q.c."));
+    assert.ok(chunkEntries.length >= 3, `expected >= 3 byte-bounded chunks, got ${chunkEntries.length}`);
+    for (const [, value] of chunkEntries) {
+      assert.ok(
+        utf8ByteLength(value) <= MAX_CHUNK_BYTES,
+        `chunk exceeded MAX_CHUNK_BYTES: ${utf8ByteLength(value)} > ${MAX_CHUNK_BYTES}`,
+      );
+    }
+
+    // Hydrate into a fresh queue instance and drain all records
+    const queue2 = new SyncOutboxQueue(storage);
+    await queue2.hydrate();
+    assert.equal(queue2.size, 6);
+    assert.deepEqual(
+      queue2.all().map((r) => r.recordId),
+      records.map((r) => r.recordId),
+    );
+    queue2.removeAcked(records.map((r) => r.mutationId));
+    await queue2.flushPersistence();
+    assert.equal(queue2.size, 0);
+  });
+
+  it("skips oversized >60 KB food_photo records during web keepalive flush so smaller records still flush", async () => {
+    const storage = createMemoryStorage();
+    const sentPayloads: SyncPushRequest[] = [];
+    const sentByteSizes: number[] = [];
+
+    const engine = new SyncEngine({
+      storage,
+      fetchFn: async (_input, init) => {
+        const bodyStr = typeof init?.body === "string" ? init.body : "";
+        sentByteSizes.push(utf8ByteLength(bodyStr));
+        const parsed = JSON.parse(bodyStr) as SyncPushRequest;
+        sentPayloads.push(parsed);
+        return new Response(
+          JSON.stringify({
+            ok: true,
+            ownerId: parsed.ownerId,
+            ackedMutationIds: parsed.records.map((r) => r.mutationId),
+            applied: parsed.records.length,
+            ignoredStale: 0,
+            serverSeq: 10,
+            serverTime: "2026-12-29T12:00:05.000Z",
+          }),
+          { status: 200, headers: { "Content-Type": "application/json" } },
+        );
+      },
+      serverUrl: () => "https://diana.example",
+      platform: "web",
+      randomUUID: makeCounterId("uuid"),
+    });
+
+    await engine.init();
+    const ownerId = engine.getOwnerId();
+
+    const oversizedPhotoRecord: SyncRecordEnvelope = {
+      mutationId: "mut-big-photo",
+      ownerId,
+      entityType: "food_photo",
+      recordId: "photo-oversized",
+      op: "upsert",
+      dateKey: "2026-12-29",
+      payload: {
+        id: "photo-oversized",
+        date: "2026-12-29",
+        mimeType: "image/jpeg",
+        width: 480,
+        height: 360,
+        imageBase64: `/9j/${"A".repeat(80_000)}`,
+        createdAt: "2026-12-29T12:00:00.000Z",
+      },
+      updatedAt: "2026-12-29T12:00:00.000Z",
+    };
+
+    const smallEntryRecord: SyncRecordEnvelope = {
+      mutationId: "mut-small-entry",
+      ownerId,
+      entityType: "food_entry",
+      recordId: "entry-small",
+      op: "upsert",
+      dateKey: "2026-12-29",
+      payload: sampleFoodEntry("entry-small", 350) as unknown as Record<string, unknown>,
+      updatedAt: "2026-12-29T12:00:01.000Z",
+    };
+
+    engine.enqueue([oversizedPhotoRecord, smallEntryRecord]);
+    await engine.flush({ keepalive: true });
+
+    // Only the small entry was sent during keepalive, staying under KEEPALIVE_MAX_BATCH_BYTES
+    assert.equal(sentPayloads.length, 1);
+    assert.ok(sentByteSizes[0]! <= KEEPALIVE_MAX_BATCH_BYTES);
+    assert.deepEqual(
+      sentPayloads[0]!.records.map((r) => r.mutationId),
+      ["mut-small-entry"],
+    );
+    // The oversized photo stays queued for the next normal flush
+    assert.equal(engine.getQueueSize(), 1);
+
+    // Normal flush now sends the oversized photo cleanly
+    await engine.flush({ drainAll: true });
+    assert.equal(sentPayloads.length, 2);
+    assert.deepEqual(
+      sentPayloads[1]!.records.map((r) => r.mutationId),
+      ["mut-big-photo"],
+    );
+    assert.equal(engine.getQueueSize(), 0);
+    engine.dispose();
+  });
+
+  it("defers food_photo payloads in SyncOutboxQueue under a 5 MB quota and hydrates real base64 on flush", async () => {
+    const QUOTA_BYTES = 5 * 1024 * 1024;
+    const data = new Map<string, string>();
+    const totalStoredBytes = () => {
+      let sum = 0;
+      for (const [k, v] of data.entries()) {
+        sum += utf8ByteLength(k) + utf8ByteLength(v);
+      }
+      return sum;
+    };
+    const quotaStorage: KeyValueStorage = {
+      async getItem(key) {
+        return data.get(key) ?? null;
+      },
+      async setItem(key, value) {
+        const prev = data.get(key);
+        const delta = utf8ByteLength(value) - (prev !== undefined ? utf8ByteLength(prev) : -utf8ByteLength(key));
+        if (totalStoredBytes() + delta > QUOTA_BYTES) {
+          throw new Error("QuotaExceededError");
+        }
+        data.set(key, value);
+      },
+      async removeItem(key) {
+        data.delete(key);
+      },
+      async getAllKeys() {
+        return Array.from(data.keys());
+      },
+    };
+
+    const localPhotos = new Map<string, FoodPhoto>();
+    const photoBase64 = `/9j/${"B".repeat(50_000)}`;
+    for (let i = 0; i < 120; i += 1) {
+      const id = `deferred-photo-${i}`;
+      localPhotos.set(id, {
+        id,
+        date: "2026-12-29",
+        mimeType: "image/jpeg",
+        width: 480,
+        height: 360,
+        imageBase64: photoBase64,
+        createdAt: "2026-12-29T12:00:00.000Z",
+      });
+    }
+
+    const flushedPhotoIds: string[] = [];
+    const engine = new SyncEngine({
+      storage: quotaStorage,
+      fetchFn: async (_input, init) => {
+        const body = JSON.parse(String(init?.body ?? "{}")) as SyncPushRequest;
+        for (const rec of body.records) {
+          if (rec.entityType === "food_photo" && rec.op === "upsert") {
+            assert.equal(rec.payload?.__deferredPhoto, undefined);
+            assert.equal(rec.payload?.imageBase64, photoBase64);
+            flushedPhotoIds.push(rec.recordId);
+          }
+        }
+        return new Response(
+          JSON.stringify({
+            ok: true,
+            ownerId: body.ownerId,
+            ackedMutationIds: body.records.map((r) => r.mutationId),
+            applied: body.records.length,
+            ignoredStale: 0,
+            serverSeq: flushedPhotoIds.length,
+            serverTime: "2026-12-29T12:05:00.000Z",
+          }),
+          { status: 200, headers: { "Content-Type": "application/json" } },
+        );
+      },
+      serverUrl: () => "https://diana.example",
+      platform: "web",
+      randomUUID: makeCounterId("uuid"),
+      resolveFoodPhotoPayload: (photoId) => {
+        const photo = localPhotos.get(photoId);
+        return photo ? { ...photo } : null;
+      },
+    });
+
+    await engine.init();
+    const ownerId = engine.getOwnerId();
+
+    const envelopes: SyncRecordEnvelope[] = Array.from(localPhotos.values(), (photo, idx) => ({
+      mutationId: `mut-def-${idx}`,
+      ownerId,
+      entityType: "food_photo",
+      recordId: photo.id,
+      op: "upsert",
+      dateKey: photo.date,
+      payload: { ...photo },
+      updatedAt: "2026-12-29T12:00:00.000Z",
+    }));
+
+    engine.enqueue(envelopes);
+    await engine.waitForStorage();
+
+    // 120 x 50 KB = ~6 MB raw, but deferred stubs stay well under 50 KB in storage!
+    const storedBytes = totalStoredBytes();
+    assert.ok(storedBytes < 50 * 1024, `expected < 50 KB stored, got ${storedBytes} bytes`);
+
+    // Delete one photo locally before flush: its stale queued mutation must be dropped without sending.
+    localPhotos.delete("deferred-photo-0");
+
+    await engine.flush({ drainAll: true });
+    assert.equal(engine.getQueueSize(), 0);
+    assert.equal(flushedPhotoIds.length, 119);
+    assert.equal(flushedPhotoIds.includes("deferred-photo-0"), false);
+    engine.dispose();
+  });
+
+  it("rolls back newly written chunks on storage quota failure mid-persistFullNow and sweeps orphan chunks on hydrate", async () => {
+    const data = new Map<string, string>();
+    let failOnChunkWriteNumber: number | null = null;
+    let chunkWriteCount = 0;
+
+    const flakyStorage: KeyValueStorage = {
+      async getItem(key) {
+        return data.get(key) ?? null;
+      },
+      async setItem(key, value) {
+        if (key.startsWith("diana.sync.q.c.")) {
+          chunkWriteCount += 1;
+          if (failOnChunkWriteNumber !== null && chunkWriteCount === failOnChunkWriteNumber) {
+            throw new Error("QuotaExceededError");
+          }
+        }
+        data.set(key, value);
+      },
+      async removeItem(key) {
+        data.delete(key);
+      },
+      async getAllKeys() {
+        return Array.from(data.keys());
+      },
+    };
+
+    const queue = new SyncOutboxQueue(flakyStorage);
+    await queue.hydrate();
+
+    // Seed 50 records -> 3 chunks (20, 20, 10).
+    const records: SyncRecordEnvelope[] = Array.from({ length: 50 }, (_, i) =>
+      makeEnvelope({
+        entityType: "food_entry",
+        recordId: `entry-rb-${i}`,
+        mutationId: `mut-rb-${i}`,
+      }),
+    );
+    queue.enqueueMany(records);
+    await queue.flushPersistence();
+
+    const indexBefore = data.get("diana.sync.q.index");
+    assert.ok(indexBefore);
+    const chunkKeysBefore = Array.from(data.keys())
+      .filter((k) => k.startsWith("diana.sync.q.c."))
+      .sort();
+    assert.equal(chunkKeysBefore.length, 3);
+
+    // Trigger persistFullNow via removeAcked(1 item), failing on the 2nd new chunk write.
+    chunkWriteCount = 0;
+    failOnChunkWriteNumber = 2;
+    queue.removeAcked(["mut-rb-0"]);
+    await queue.flushPersistence();
+
+    // Newly written chunk #1 must have been rolled back; index and chunk keys must stay consistent!
+    assert.equal(data.get("diana.sync.q.index"), indexBefore);
+    const chunkKeysAfterFailure = Array.from(data.keys())
+      .filter((k) => k.startsWith("diana.sync.q.c."))
+      .sort();
+    assert.deepEqual(chunkKeysAfterFailure, chunkKeysBefore);
+
+    // Recover storage, inject a stray orphan chunk from a simulated crash, drain all remaining items, and restart.
+    failOnChunkWriteNumber = null;
+    data.set("diana.sync.q.c.9999", "[]");
+    queue.removeAcked(records.slice(1).map((r) => r.mutationId));
+    await queue.flushPersistence();
+    assert.equal(queue.size, 0);
+
+    // Hydrate a fresh queue instance -> startup sweep removes any orphan chunks.
+    const queue2 = new SyncOutboxQueue(flakyStorage);
+    await queue2.hydrate();
+    assert.equal(queue2.size, 0);
+    const remainingChunkKeys = Array.from(data.keys()).filter((k) => k.startsWith("diana.sync.q.c."));
+    assert.deepEqual(remainingChunkKeys, []);
+  });
+
+  it("recovers on-disk chunks on failed index read so subsequent enqueues never lose existing items", async () => {
+    const data = new Map<string, string>();
+    let failIndexRead = false;
+
+    const storage: KeyValueStorage = {
+      async getItem(key) {
+        if (key === "diana.sync.q.index" && failIndexRead) {
+          throw new Error("Transient AsyncStorage read failure");
+        }
+        return data.get(key) ?? null;
+      },
+      async setItem(key, value) {
+        data.set(key, value);
+      },
+      async removeItem(key) {
+        data.delete(key);
+      },
+      async getAllKeys() {
+        return Array.from(data.keys());
+      },
+    };
+
+    const q1 = new SyncOutboxQueue(storage);
+    await q1.hydrate();
+    q1.enqueueMany([
+      makeEnvelope({ entityType: "food_entry", recordId: "e-keep-1", mutationId: "m-keep-1" }),
+      makeEnvelope({ entityType: "food_entry", recordId: "e-keep-2", mutationId: "m-keep-2" }),
+    ]);
+    await q1.flushPersistence();
+
+    // Failed index read recovers chunks via getAllKeys and preserves them even when a new item is enqueued.
+    failIndexRead = true;
+    const q2 = new SyncOutboxQueue(storage);
+    await q2.hydrate();
+    assert.equal(q2.size, 2);
+    q2.enqueue(makeEnvelope({ entityType: "food_entry", recordId: "e-keep-3", mutationId: "m-keep-3" }));
+    await q2.flushPersistence();
+
+    // Next healthy launch recovers all 3 queued items intact.
+    failIndexRead = false;
+    const q3 = new SyncOutboxQueue(storage);
+    await q3.hydrate();
+    assert.equal(q3.size, 3);
+    assert.deepEqual(
+      q3.peekBatch(10).map((r) => r.recordId),
+      ["e-keep-1", "e-keep-2", "e-keep-3"],
+    );
+  });
+
+  it("stays unhydrated without deleting chunks when a chunk read persistently throws during hydrate", async () => {
+    const data = new Map<string, string>();
+    let failChunkReadKey: string | null = null;
+
+    const storage: KeyValueStorage = {
+      async getItem(key) {
+        if (key === failChunkReadKey) {
+          throw new Error("Transient chunk read failure");
+        }
+        return data.get(key) ?? null;
+      },
+      async setItem(key, value) {
+        data.set(key, value);
+      },
+      async removeItem(key) {
+        data.delete(key);
+      },
+      async getAllKeys() {
+        return Array.from(data.keys());
+      },
+    };
+
+    const q1 = new SyncOutboxQueue(storage);
+    await q1.hydrate();
+    const batch = Array.from({ length: 25 }, (_, i) =>
+      makeEnvelope({ entityType: "food_entry", recordId: `e-chunk-${i}`, mutationId: `m-chunk-${i}` }),
+    );
+    q1.enqueueMany(batch);
+    await q1.flushPersistence();
+
+    const firstChunkKey = Array.from(data.keys())
+      .filter((k) => k.startsWith("diana.sync.q.c."))
+      .sort()[0]!;
+    failChunkReadKey = firstChunkKey;
+
+    const q2 = new SyncOutboxQueue(storage);
+    await q2.hydrate();
+    assert.equal(data.has(firstChunkKey), true);
+
+    failChunkReadKey = null;
+    const q3 = new SyncOutboxQueue(storage);
+    await q3.hydrate();
+    assert.equal(q3.size, 25);
+  });
+
+  it("keeps queued food_photo in the outbox when photo load failed (resolver returns undefined)", async () => {
+    const storage = createMemoryStorage();
+    storage.data.set(OWNER_ID_KEY, "owner-photo-load-fail");
+
+    let pushCount = 0;
+    let photosLoadedCleanly = false;
+    const photoPayload = {
+      id: "photo-keep-1",
+      date: "2026-12-29",
+      mimeType: "image/jpeg",
+      width: 480,
+      height: 360,
+      imageBase64: "/9j/4AAQSkZJRg==",
+      createdAt: "2026-12-29T12:00:00.000Z",
+    };
+
+    const engine = new SyncEngine({
+      storage,
+      serverUrl: () => "https://sync.example",
+      platform: "web",
+      randomUUID: () => "uuid-photo-fail",
+      resolveFoodPhotoPayload: (photoId) => {
+        if (!photosLoadedCleanly) return undefined;
+        return photoId === photoPayload.id ? photoPayload : null;
+      },
+      fetchFn: (async (_url, init) => {
+        pushCount += 1;
+        const body = JSON.parse(String(init?.body)) as { ownerId: string; records: SyncRecordEnvelope[] };
+        return new Response(
+          JSON.stringify({
+            ok: true,
+            ownerId: body.ownerId,
+            serverSeq: 1,
+            applied: body.records.length,
+            ignoredStale: 0,
+            ackedMutationIds: body.records.map((r) => r.mutationId),
+            serverTime: "2026-12-29T12:01:00.000Z",
+          }),
+          { status: 200 },
+        );
+      }) as typeof fetch,
+    });
+
+    await engine.init();
+    engine.enqueue([
+      makeEnvelope({
+        ownerId: "owner-photo-load-fail",
+        entityType: "food_photo",
+        recordId: photoPayload.id,
+        mutationId: "mut-photo-keep-1",
+        dateKey: photoPayload.date,
+        payload: photoPayload,
+      }),
+    ]);
+
+    // Flush while photosLoadFailed (resolver returns undefined) -> must NOT drop the queued photo.
+    await engine.flush();
+    assert.equal(pushCount, 0);
+    assert.equal(engine.getQueueSize(), 1);
+
+    // Once photos load cleanly, the next flush sends the real payload and drains the queue.
+    photosLoadedCleanly = true;
+    await engine.flush();
+    assert.equal(pushCount, 1);
+    assert.equal(engine.getQueueSize(), 0);
+    engine.dispose();
   });
 });

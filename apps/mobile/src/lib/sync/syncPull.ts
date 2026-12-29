@@ -7,6 +7,7 @@ import {
   DayLogFlagsMapSchema,
   FoodEntrySchema,
   FoodItemSchema,
+  FoodPhotoSchema,
   GoalPlanSchema,
   HealthPreferencesSchema,
   isValidCalendarDateKey,
@@ -25,6 +26,7 @@ import {
   type DateKey,
   type FoodEntry,
   type FoodItem,
+  type FoodPhoto,
   type Hour,
   type LeanBodyMassEntry,
   type Recipe,
@@ -36,7 +38,7 @@ import {
   type WeightEntry,
 } from "@diana/contracts";
 import { z } from "zod";
-import type { FoodLogState } from "../../store/foodLogEngine";
+import { stripPhotoId, type FoodLogState } from "../../store/foodLogEngine";
 
 const PreferencesPayloadSchema = z.object({
   timelineStartHour: z.number().int().min(0).max(23).optional(),
@@ -52,6 +54,7 @@ const PreferencesPayloadSchema = z.object({
   standardDrinkGrams: z.unknown().optional(),
   alcoholTrackingStartDate: z.unknown().optional(),
   showBowelTracking: z.boolean().optional(),
+  storeAiFoodPhotos: z.boolean().optional(),
   dashboardLayout: z.unknown().optional(),
   hiddenMealSignatures: z.array(z.string()).optional(),
   dayFlags: DayLogFlagsMapSchema.optional(),
@@ -105,6 +108,11 @@ class CollectionMerger<T extends { id: string }> {
 
   constructor(private readonly initial: T[]) {}
 
+  get(id: string): T | undefined {
+    if (this.byId) return this.byId.get(id);
+    return this.initial.find((item) => item.id === id);
+  }
+
   upsert(item: T): void {
     this.mutable().set(item.id, item);
   }
@@ -146,6 +154,10 @@ export function applyServerSyncRecords(
   }
 
   const entries = new CollectionMerger<FoodEntry>(prev.entries);
+  const foodPhotos = new CollectionMerger<FoodPhoto>(prev.foodPhotos);
+  const deletedPhotoIds = new Set<string>();
+  const deletedEntryPhotoIds = new Set<string>();
+  const upsertedPhotoIds = new Set<string>();
   const bowelEntries = new CollectionMerger<BowelEntry>(prev.bowelEntries);
   const weightEntries = new CollectionMerger<WeightEntry>(prev.weightEntries);
   const bodyFatEntries = new CollectionMerger<BodyFatEntry>(prev.bodyFatEntries);
@@ -168,6 +180,7 @@ export function applyServerSyncRecords(
   let standardDrinkGrams = prev.standardDrinkGrams;
   let alcoholTrackingStartDate = prev.alcoholTrackingStartDate;
   let showBowelTracking = prev.showBowelTracking;
+  let storeAiFoodPhotos = prev.storeAiFoodPhotos;
   let dashboardLayout = prev.dashboardLayout;
   let hiddenMealSignatures = prev.hiddenMealSignatures;
   let dayFlags = prev.dayFlags;
@@ -185,12 +198,33 @@ export function applyServerSyncRecords(
     switch (rec.entityType) {
       case "food_entry": {
         if (rec.op === "delete") {
+          const existing = entries.get(rec.recordId);
+          if (existing?.photoId) {
+            deletedEntryPhotoIds.add(existing.photoId);
+          }
           entries.delete(rec.recordId);
           appliedCount += 1;
         } else if (rec.payload) {
           const parsed = FoodEntrySchema.safeParse(rec.payload);
           if (parsed.success) {
             entries.upsert(parsed.data);
+            appliedCount += 1;
+          }
+        }
+        break;
+      }
+      case "food_photo": {
+        if (rec.op === "delete") {
+          foodPhotos.delete(rec.recordId);
+          deletedPhotoIds.add(rec.recordId);
+          upsertedPhotoIds.delete(rec.recordId);
+          appliedCount += 1;
+        } else if (rec.payload) {
+          const parsed = FoodPhotoSchema.safeParse(rec.payload);
+          if (parsed.success) {
+            foodPhotos.upsert(parsed.data);
+            deletedPhotoIds.delete(parsed.data.id);
+            upsertedPhotoIds.add(parsed.data.id);
             appliedCount += 1;
           }
         }
@@ -369,6 +403,9 @@ export function applyServerSyncRecords(
             if (parsed.data.showBowelTracking !== undefined) {
               showBowelTracking = parsed.data.showBowelTracking;
             }
+            if (parsed.data.storeAiFoodPhotos !== undefined) {
+              storeAiFoodPhotos = parsed.data.storeAiFoodPhotos;
+            }
             if (parsed.data.dashboardLayout !== undefined) {
               const rawLayout = parsed.data.dashboardLayout;
               if (rawLayout !== null && typeof rawLayout === "object" && !Array.isArray(rawLayout)) {
@@ -445,9 +482,31 @@ export function applyServerSyncRecords(
     return { state: prev, appliedCount: 0 };
   }
 
+  let nextEntries = entries.toArray();
+  if (deletedPhotoIds.size > 0 && nextEntries.some((e) => e.photoId !== undefined && deletedPhotoIds.has(e.photoId))) {
+    nextEntries = nextEntries.map((entry) =>
+      entry.photoId !== undefined && deletedPhotoIds.has(entry.photoId) ? stripPhotoId(entry) : entry,
+    );
+  }
+
+  if (deletedEntryPhotoIds.size > 0) {
+    const stillReferenced = new Set<string>();
+    for (const entry of nextEntries) {
+      if (entry.photoId && deletedEntryPhotoIds.has(entry.photoId)) {
+        stillReferenced.add(entry.photoId);
+      }
+    }
+    for (const photoId of deletedEntryPhotoIds) {
+      if (!stillReferenced.has(photoId) && !upsertedPhotoIds.has(photoId)) {
+        foodPhotos.delete(photoId);
+      }
+    }
+  }
+
   const nextState: FoodLogState = {
     ...prev,
-    entries: entries.toArray(),
+    entries: nextEntries,
+    foodPhotos: foodPhotos.toArray(),
     bowelEntries: bowelEntries.toSortedArray(compareBowelEntries),
     weightEntries: weightEntries.toSortedArray((a, b) => a.date.localeCompare(b.date)),
     bodyFatEntries: bodyFatEntries.toSortedArray((a, b) => a.date.localeCompare(b.date)),
@@ -469,6 +528,7 @@ export function applyServerSyncRecords(
     standardDrinkGrams,
     alcoholTrackingStartDate,
     showBowelTracking,
+    storeAiFoodPhotos,
     dashboardLayout,
     hiddenMealSignatures,
     dayFlags,

@@ -10,7 +10,9 @@ import {
   type SyncRecordEnvelope,
   type SyncServerRecord,
 } from "@diana/contracts";
-import { SyncOutboxQueue, type KeyValueStorage } from "./syncQueue";
+import { SyncOutboxQueue, utf8ByteLength, type KeyValueStorage } from "./syncQueue";
+
+export { utf8ByteLength };
 
 export const OWNER_ID_KEY = "diana.sync.ownerId";
 export const DEVICE_ID_KEY = "diana.sync.deviceId";
@@ -58,26 +60,17 @@ export type SyncEngineOptions = {
   pullCooldownMs?: number;
   backoffStepsMs?: readonly number[];
   isOnline?: () => boolean;
+  resolveFoodPhotoPayload?: (photoId: string) => Record<string, unknown> | null | undefined;
   onSyncComplete?: (info: { direction: "push" | "pull"; recordCount: number }) => void;
   onSyncError?: (info: { direction: "push" | "pull"; statusCode?: number; error?: unknown }) => void;
 };
 
-export function utf8ByteLength(str: string): number {
-  let bytes = 0;
-  for (let i = 0; i < str.length; i += 1) {
-    const code = str.charCodeAt(i);
-    if (code < 0x80) bytes += 1;
-    else if (code < 0x800) bytes += 2;
-    else if (code >= 0xd800 && code <= 0xdbff) {
-      bytes += 4;
-      i += 1;
-    } else bytes += 3;
-  }
-  return bytes;
-}
-
 function isPermanentPayloadRejection(status: number): boolean {
   return status === 400 || status === 413 || status === 422;
+}
+
+function isDeferredPhotoRecord(rec: SyncRecordEnvelope): boolean {
+  return rec.entityType === "food_photo" && rec.op === "upsert" && rec.payload?.__deferredPhoto === true;
 }
 
 /**
@@ -375,7 +368,14 @@ export class SyncEngine {
 
   enqueue(records: readonly SyncRecordEnvelope[]): void {
     if (records.length === 0) return;
-    this.queue.enqueueMany(records);
+    const toQueue = this.opts.resolveFoodPhotoPayload
+      ? records.map((rec) =>
+          rec.entityType === "food_photo" && rec.op === "upsert"
+            ? { ...rec, payload: { id: rec.recordId, __deferredPhoto: true } }
+            : rec,
+        )
+      : records;
+    this.queue.enqueueMany(toQueue);
     this.emitStatus();
     if (this.backoffTimer === null) {
       this.scheduleFlush();
@@ -472,7 +472,21 @@ export class SyncEngine {
     baseBody: Omit<SyncPushRequest, "records">,
     candidates: SyncRecordEnvelope[],
     maxBytes: number,
+    skipOversized = false,
   ): { records: SyncRecordEnvelope[]; serialized: string } {
+    if (skipOversized) {
+      const fitting: SyncRecordEnvelope[] = [];
+      let serialized = "";
+      for (const rec of candidates) {
+        const next = [...fitting, rec];
+        const nextSerialized = JSON.stringify({ ...baseBody, records: next });
+        if (utf8ByteLength(nextSerialized) <= maxBytes) {
+          fitting.push(rec);
+          serialized = nextSerialized;
+        }
+      }
+      return { records: fitting, serialized };
+    }
     let count = candidates.length;
     while (count > 1) {
       const slice = candidates.slice(0, count);
@@ -547,8 +561,41 @@ export class SyncEngine {
       while (this.queue.size > 0) {
         if (!this.isOnline()) break;
         const batchCap = this.batchLimitOverride ?? MAX_BATCH_RECORDS;
-        const candidates = this.queue.peekBatch(batchCap);
-        if (candidates.length === 0) break;
+        const rawCandidates = this.queue.peekBatch(batchCap);
+        if (rawCandidates.length === 0) break;
+
+        let candidates: SyncRecordEnvelope[] = rawCandidates;
+        if (this.opts.resolveFoodPhotoPayload) {
+          const staleMutationIds: string[] = [];
+          const hydrated: SyncRecordEnvelope[] = [];
+          for (const rec of rawCandidates) {
+            if (isDeferredPhotoRecord(rec)) {
+              const resolved = this.opts.resolveFoodPhotoPayload(rec.recordId);
+              if (resolved === null) {
+                staleMutationIds.push(rec.mutationId);
+                continue;
+              }
+              if (resolved === undefined) {
+                // Local store is not yet ready; keep stub queued without sending it.
+                continue;
+              }
+              hydrated.push({ ...rec, payload: resolved });
+            } else {
+              hydrated.push(rec);
+            }
+          }
+          if (staleMutationIds.length > 0) {
+            this.queue.removeAcked(staleMutationIds);
+            this.emitStatus();
+          }
+          candidates = hydrated;
+          if (candidates.length === 0) {
+            if (staleMutationIds.length > 0 && this.queue.size > 0) {
+              continue;
+            }
+            break;
+          }
+        }
 
         const controller = new AbortController();
         this.inflightController = controller;
@@ -569,7 +616,10 @@ export class SyncEngine {
             ...(this.opts.build ? { build: this.opts.build } : {}),
           };
 
-          const { records, serialized } = this.fitBatchToCap(baseBody, candidates, maxBytes);
+          const { records, serialized } = this.fitBatchToCap(baseBody, candidates, maxBytes, Boolean(opts.keepalive));
+          if (records.length === 0) {
+            break;
+          }
           const endpoint = `${this.opts.serverUrl().replace(/\/+$/, "")}/api/sync/push`;
           const token = this.resolveAuthToken();
 
@@ -760,6 +810,7 @@ export class SyncEngine {
         const SYNC_CAPABILITIES: readonly { cap: string; catchUpEntities: readonly SyncEntityType[] }[] = [
           { cap: "recipe", catchUpEntities: ["recipe"] },
           { cap: "bowel_entry", catchUpEntities: ["bowel_entry", "preferences"] },
+          { cap: "food_photo", catchUpEntities: ["food_photo", "food_entry", "preferences"] },
         ];
         const syncCapsParam = SYNC_CAPABILITIES.map((c) => c.cap).join(",");
 

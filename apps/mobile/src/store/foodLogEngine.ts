@@ -17,6 +17,7 @@ import {
   DEFAULT_SHOW_BOWEL_TRACKING,
   DEFAULT_SHOW_GLYCEMIC_INDEX,
   DEFAULT_STANDARD_DRINK_GRAMS,
+  DEFAULT_STORE_AI_FOOD_PHOTOS,
   HEALTH_PROFILE_IDS,
   HealthPreferencesSchema,
   inferUsualMealHours,
@@ -57,6 +58,7 @@ import {
   type EntryStatus,
   type FoodEntry,
   type FoodItem,
+  type FoodPhoto,
   type GoalPlan,
   type HealthPreferences,
   type HealthProfileId,
@@ -85,6 +87,7 @@ import { mergeWeightEntries, roundWeightKg, type WeightReplaceWindow } from "../
 
 export type FoodLogState = {
   entries: FoodEntry[];
+  foodPhotos: FoodPhoto[];
   recents: RecentFood[];
   customFoods: FoodItem[];
   savedMeals: SavedMeal[];
@@ -106,6 +109,7 @@ export type FoodLogState = {
   standardDrinkGrams: StandardDrinkGrams;
   alcoholTrackingStartDate: DateKey | null;
   showBowelTracking: boolean;
+  storeAiFoodPhotos: boolean;
   dashboardLayout: DashboardLayout;
   bowelEntries: BowelEntry[];
   weightEntries: WeightEntry[];
@@ -130,6 +134,7 @@ export const MAX_RECENTS = 100;
 export function createInitialFoodLogState(): FoodLogState {
   return {
     entries: [],
+    foodPhotos: [],
     recents: [],
     customFoods: [],
     savedMeals: [],
@@ -153,6 +158,7 @@ export function createInitialFoodLogState(): FoodLogState {
     standardDrinkGrams: DEFAULT_STANDARD_DRINK_GRAMS,
     alcoholTrackingStartDate: null,
     showBowelTracking: DEFAULT_SHOW_BOWEL_TRACKING,
+    storeAiFoodPhotos: DEFAULT_STORE_AI_FOOD_PHOTOS,
     dashboardLayout: normalizeDashboardLayout(DEFAULT_DASHBOARD_LAYOUT),
     bowelEntries: [],
     weightEntries: [],
@@ -254,6 +260,7 @@ export function logFoodItem(
     amount?: number;
     id?: string;
     nowIso?: string;
+    photoId?: string;
   },
 ): { state: FoodLogState; entry: FoodEntry } {
   const serving = resolveServing(input.food, input.servingId);
@@ -272,6 +279,7 @@ export function logFoodItem(
     ...(input.food.brand ? { brand: input.food.brand } : {}),
     source: input.food.source,
     ...(input.food.aiRecognized ? { aiRecognized: true } : {}),
+    ...(input.photoId ? { photoId: input.photoId } : {}),
     servingId: serving.id,
     servingLabel: serving.label,
     servingGrams: serving.grams,
@@ -315,6 +323,7 @@ export function logQuickAdd(
     name?: string;
     id?: string;
     nowIso?: string;
+    photoId?: string;
   },
 ): { state: FoodLogState; entry: FoodEntry } {
   const nowIso = input.nowIso ?? new Date().toISOString();
@@ -356,6 +365,7 @@ export function logQuickAdd(
     carbs,
     ...extended,
     ...(glycemicIndex !== undefined ? { glycemicIndex } : {}),
+    ...(input.photoId ? { photoId: input.photoId } : {}),
     loggedAt: nowIso,
   };
 
@@ -376,6 +386,7 @@ export type StagedMealItem =
       food: FoodItem;
       servingId: string;
       amount: number;
+      photoId?: string;
     }
   | {
       kind: "quick";
@@ -391,6 +402,7 @@ export type StagedMealItem =
       glycemicIndex?: number;
       alcohol?: number;
       name?: string;
+      photoId?: string;
     };
 
 export function logMealBatch(
@@ -402,6 +414,8 @@ export function logMealBatch(
     mealLabel?: string;
     mealId?: string;
     nowIso?: string;
+    photoId?: string;
+    photos?: readonly FoodPhoto[];
   },
 ): { state: FoodLogState; entries: FoodEntry[] } {
   if (input.items.length === 0) return { state, entries: [] };
@@ -417,6 +431,7 @@ export function logMealBatch(
 
   input.items.forEach((item, index) => {
     const nowIso = new Date(baseMs + index).toISOString();
+    const photoId = item.photoId ?? input.photoId;
     let entry: FoodEntry;
     if (item.kind === "food") {
       entry = logFoodItem(scratch, {
@@ -426,6 +441,7 @@ export function logMealBatch(
         servingId: item.servingId,
         amount: item.amount,
         nowIso,
+        ...(photoId ? { photoId } : {}),
       }).entry;
       touches.push({ food: item.food, servingId: entry.servingId, amount: entry.amount, nowIso });
     } else {
@@ -440,6 +456,7 @@ export function logMealBatch(
         ...(item.glycemicIndex !== undefined ? { glycemicIndex: item.glycemicIndex } : {}),
         name: item.name,
         nowIso,
+        ...(photoId ? { photoId } : {}),
       });
       entry = res.entry;
       const syntheticFood = res.state.recents[0]?.food;
@@ -448,10 +465,14 @@ export function logMealBatch(
     created.push({ ...entry, mealId, ...(mealLabel ? { mealLabel } : {}) });
   });
 
+  const nextFoodPhotos =
+    input.photos && input.photos.length > 0 ? upsertFoodPhotos(state.foodPhotos, input.photos) : state.foodPhotos;
+
   return {
     state: {
       ...state,
       entries: [...state.entries, ...created],
+      ...(nextFoodPhotos !== state.foodPhotos ? { foodPhotos: nextFoodPhotos } : {}),
       recents: upsertRecentsBatch(state.recents, touches),
     },
     entries: created,
@@ -630,23 +651,142 @@ export function updateEntry(state: FoodLogState, entryId: string, patch: EntryUp
   };
 }
 
+export function stripPhotoId<T extends { photoId?: string }>(item: T): T {
+  if (item.photoId === undefined) return item;
+  const { photoId: _photoId, ...rest } = item;
+  void _photoId;
+  return rest as T;
+}
+
+function upsertFoodPhotos(existing: FoodPhoto[], incoming: readonly FoodPhoto[]): FoodPhoto[] {
+  if (incoming.length === 0) return existing;
+  const next = [...existing];
+  const indexById = new Map<string, number>();
+  for (let i = 0; i < next.length; i += 1) {
+    indexById.set(next[i]!.id, i);
+  }
+  for (const photo of incoming) {
+    const idx = indexById.get(photo.id);
+    if (idx !== undefined) {
+      next[idx] = photo;
+    } else {
+      indexById.set(photo.id, next.length);
+      next.push(photo);
+    }
+  }
+  return next;
+}
+
+function pruneOrphanFoodPhotos(
+  foodPhotos: FoodPhoto[],
+  remainingEntries: readonly FoodEntry[],
+  candidatePhotoIds: ReadonlySet<string>,
+): FoodPhoto[] {
+  if (candidatePhotoIds.size === 0 || foodPhotos.length === 0) return foodPhotos;
+  const stillReferenced = new Set<string>();
+  for (const entry of remainingEntries) {
+    if (entry.photoId && candidatePhotoIds.has(entry.photoId)) {
+      stillReferenced.add(entry.photoId);
+    }
+  }
+  const orphans = new Set<string>();
+  for (const id of candidatePhotoIds) {
+    if (!stillReferenced.has(id)) orphans.add(id);
+  }
+  if (orphans.size === 0) return foodPhotos;
+  if (!foodPhotos.some((p) => orphans.has(p.id))) return foodPhotos;
+  return foodPhotos.filter((p) => !orphans.has(p.id));
+}
+
 export function deleteEntries(state: FoodLogState, entryIds: readonly string[]): FoodLogState {
   if (entryIds.length === 0) return state;
   const toDelete = new Set(entryIds);
+  const removedPhotoIds = new Set<string>();
+  const remainingEntries: FoodEntry[] = [];
+  let removedAny = false;
+  for (const entry of state.entries) {
+    if (toDelete.has(entry.id)) {
+      removedAny = true;
+      if (entry.photoId) removedPhotoIds.add(entry.photoId);
+    } else {
+      remainingEntries.push(entry);
+    }
+  }
+  if (!removedAny) return state;
+  const nextFoodPhotos = pruneOrphanFoodPhotos(state.foodPhotos, remainingEntries, removedPhotoIds);
   return {
     ...state,
-    entries: state.entries.filter((entry) => !toDelete.has(entry.id)),
+    entries: remainingEntries,
+    ...(nextFoodPhotos !== state.foodPhotos ? { foodPhotos: nextFoodPhotos } : {}),
   };
 }
 
-export function restoreEntries(state: FoodLogState, entries: readonly FoodEntry[]): FoodLogState {
-  if (entries.length === 0) return state;
-  const existing = new Set(state.entries.map((e) => e.id));
-  const missing = entries.filter((e) => !existing.has(e.id));
-  if (missing.length === 0) return state;
+export function addFoodPhoto(state: FoodLogState, photo: FoodPhoto): FoodLogState {
+  const existingIndex = state.foodPhotos.findIndex((p) => p.id === photo.id);
+  if (existingIndex !== -1) {
+    const nextPhotos = [...state.foodPhotos];
+    nextPhotos[existingIndex] = photo;
+    return { ...state, foodPhotos: nextPhotos };
+  }
   return {
     ...state,
-    entries: [...state.entries, ...missing],
+    foodPhotos: [...state.foodPhotos, photo],
+  };
+}
+
+export function removeFoodPhoto(state: FoodLogState, photoId: string): FoodLogState {
+  const hasPhoto = state.foodPhotos.some((p) => p.id === photoId);
+  const hasRef = state.entries.some((e) => e.photoId === photoId);
+  if (!hasPhoto && !hasRef) return state;
+  return {
+    ...state,
+    ...(hasPhoto ? { foodPhotos: state.foodPhotos.filter((p) => p.id !== photoId) } : {}),
+    ...(hasRef
+      ? {
+          entries: state.entries.map((entry) => (entry.photoId === photoId ? stripPhotoId(entry) : entry)),
+        }
+      : {}),
+  };
+}
+
+export function deleteAllFoodPhotos(state: FoodLogState): FoodLogState {
+  const hasPhotos = state.foodPhotos.length > 0;
+  const hasRefs = state.entries.some((e) => e.photoId !== undefined);
+  if (!hasPhotos && !hasRefs) return state;
+  return {
+    ...state,
+    ...(hasPhotos ? { foodPhotos: [] } : {}),
+    ...(hasRefs ? { entries: state.entries.map(stripPhotoId) } : {}),
+  };
+}
+
+export function setStoreAiFoodPhotos(state: FoodLogState, enabled: boolean): FoodLogState {
+  if (state.storeAiFoodPhotos === enabled) return state;
+  return {
+    ...state,
+    storeAiFoodPhotos: enabled,
+  };
+}
+
+export function restoreEntries(
+  state: FoodLogState,
+  entries: readonly FoodEntry[],
+  photos?: readonly FoodPhoto[],
+): FoodLogState {
+  const existingEntryIds = new Set(state.entries.map((e) => e.id));
+  const missingEntries = entries.filter((e) => !existingEntryIds.has(e.id));
+
+  let missingPhotos: FoodPhoto[] = [];
+  if (photos && photos.length > 0) {
+    const existingPhotoIds = new Set(state.foodPhotos.map((p) => p.id));
+    missingPhotos = photos.filter((p) => !existingPhotoIds.has(p.id));
+  }
+
+  if (missingEntries.length === 0 && missingPhotos.length === 0) return state;
+  return {
+    ...state,
+    ...(missingEntries.length > 0 ? { entries: [...state.entries, ...missingEntries] } : {}),
+    ...(missingPhotos.length > 0 ? { foodPhotos: [...state.foodPhotos, ...missingPhotos] } : {}),
   };
 }
 
@@ -714,7 +854,7 @@ export function copyEntriesWithIds(
       }
     }
     clones.push({
-      ...entry,
+      ...stripPhotoId(entry),
       id: makeId(),
       ...(nextMealId ? { mealId: nextMealId } : {}),
       date: targetDate,
@@ -2397,10 +2537,14 @@ export function applyPreparedMacroFactorImport(
 
   let baseEntries: FoodEntry[];
   let clearedDays = 0;
+  const removedPhotoIds = new Set<string>();
   const recentMap = new Map<string, RecentFood>();
 
   if (mode === "clear-all") {
     clearedDays = new Set(state.entries.map((e) => e.date)).size;
+    for (const entry of state.entries) {
+      if (entry.photoId) removedPhotoIds.add(entry.photoId);
+    }
     baseEntries = [];
   } else if (mode === "clear-imported-days") {
     const overlappingDates = new Set<DateKey>();
@@ -2408,6 +2552,7 @@ export function applyPreparedMacroFactorImport(
     for (const entry of state.entries) {
       if (importedDates.has(entry.date)) {
         overlappingDates.add(entry.date);
+        if (entry.photoId) removedPhotoIds.add(entry.photoId);
       } else {
         baseEntries.push(entry);
       }
@@ -2438,10 +2583,14 @@ export function applyPreparedMacroFactorImport(
     .sort((a, b) => b.lastUsedAt.localeCompare(a.lastUsedAt))
     .slice(0, MAX_RECENTS);
 
+  const nextEntries = [...baseEntries, ...importedEntries];
+  const nextFoodPhotos = pruneOrphanFoodPhotos(state.foodPhotos, nextEntries, removedPhotoIds);
+
   return {
     state: {
       ...state,
-      entries: [...baseEntries, ...importedEntries],
+      entries: nextEntries,
+      ...(nextFoodPhotos !== state.foodPhotos ? { foodPhotos: nextFoodPhotos } : {}),
       recents: nextRecents,
       ...(mode === "clear-all" ? { hiddenMealSignatures: [] } : {}),
     },
