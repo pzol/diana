@@ -1,7 +1,7 @@
 ---
 id: 0135-mobile-settings-pull-to-search
 title: Pull-down search bar on Settings to search all settings
-status: spec
+status: built
 created: 2026-12-29
 updated: 2026-12-29
 owner: pzol
@@ -80,12 +80,34 @@ RESULTS
 
 ## Requirements
 
-TBD (Stage 2 — `build`).
+- **Pure all-settings search catalog (`apps/mobile/src/features/settings/settingsSearchIndex.ts`):**
+  - Free of React Native imports so `tsx --test` runs directly in Node.
+  - Defines `SettingsRoute` (union of all 10 `/settings/*` routes), `SettingsSearchItem` (`id`, `title`, `section`, `description`, `route`, `icon: IconName`, `keywords`), `SETTINGS_SEARCH_ITEMS`, and `searchSettings(query, items?)`, reusing `normalizePolish` from `@diana/contracts` for diacritic- and punctuation-insensitive matching.
+  - Covers all 10 settings subscreens (`/settings/sync`, `/settings/ai-credits`, `/settings/weight`, `/settings/appearance`, `/settings/preferences`, `/settings/health-profiles`, `/settings/reminders`, `/settings/privacy`, `/settings/food-database`, `/settings/data`) and every individual setting, toggle, picker, and action inside them (including Color theme & palettes, Alcohol & Standard drink size & Streak start date, Bowel tracking & CSV export, Health Profiles & Allergies, all Reminder categories & Quiet Hours & Exact Timing, Usage Analytics & Error Reporting, Food Database online sources & Meal Nutri-Score & Glycemic Index, CSV Import/Export/Recipes & Clear All Logs, AI Credits & 7-day usage, Weight & Health Connect / Apple Health, Sync & Delete Account).
+  - Case- and diacritic-insensitive multi-token matching across `title`, `section`, `description`, and `keywords`, ranking exact/prefix title matches above substring title matches above description/section/keyword matches.
+  - Pure pull-down reveal helper `shouldRevealSettingsSearch({ offsetY, isDragging, pullDeltaY, alreadyOpen })` with a 36 px threshold (`SETTINGS_PULL_SEARCH_THRESHOLD = 36`), requiring `isDragging === true` for iOS overscroll so momentum bounce never opens search accidentally.
+  - Unit tests in `apps/mobile/src/features/settings/settingsSearchIndex.test.ts` verify route coverage across all 10 subscreens, unique IDs, ranking order, multi-word queries, punctuation & diacritic normalization (`gi/gl`, `apple-health`, `standard-drink`), synonym matching, empty/whitespace queries, and pull-down reveal threshold + `isDragging` behavior.
+- **Pull-down search bar & Enter navigation (`apps/mobile/src/features/settings/MoreHubScreen.tsx`):**
+  - Default resting state hides the search bar so `More & Settings` remains a compact hub.
+  - Pulling down at the top of the `ScrollView` reveals and auto-focuses the `@/ui` `TextField` search input (`leadingIcon="search"`, `clearable`, `autoFocus`, `returnKeyType="search"`, `placeholder="Search settings…"`):
+    - On iOS: `onScroll` detects active-drag top overscroll (`isDragging && contentOffset.y <= -36`).
+    - On Android / non-iOS touch: a `react-native-gesture-handler` `Gesture.Pan` running simultaneously with `Gesture.Native()` detects downward pull at scroll top (`scrollY <= 0` and `translationY >= 36`) while cancelling child row presses and working even when hub content overflows the viewport.
+    - Header also includes a compact `search` icon `Tappable` button next to the version badge for web/keyboard/accessibility access.
+  - Pressing **Enter / Search** (`onSubmitEditing`) navigates directly to the top-ranked matching setting's `route` when there is at least one match (closing/resetting search or dismissing keyboard cleanly); when there are zero matches or an empty query, pressing Enter dismisses the keyboard without navigating.
+  - Tapping **Cancel** dismisses the keyboard, clears the query, and collapses the search bar back to the default hub.
+  - While a non-empty query is active, renders the ranked `Matching Settings` card (highlighting the top result with a subtle `↵ Enter` badge) or an empty state (`No settings matching "…"`) with a `Clear search` button. When open with an empty query, keeps the normal hub cards visible beneath the search bar.
 
 ## Implementation plan
 
-TBD (Stage 2 — `build`).
+- [x] **Slice 1 — Pure settings search index, pull-down threshold helper, and unit tests.**
+  - **Files:** `apps/mobile/src/features/settings/settingsSearchIndex.ts`, `apps/mobile/src/features/settings/settingsSearchIndex.test.ts`.
+  - **Interfaces:** `SettingsRoute`, `SettingsSearchItem`, `SETTINGS_SEARCH_ITEMS`, `SETTINGS_PULL_SEARCH_THRESHOLD`, `searchSettings`, `shouldRevealSettingsSearch`.
+- [x] **Slice 2 — Pull-down search bar, Enter-to-open navigation, and filtered results UI in `MoreHubScreen`.**
+  - **Files:** `apps/mobile/src/features/settings/MoreHubScreen.tsx`.
+  - **Interfaces:** `MoreHubScreen` pull-down reveal (iOS overscroll + Android top-of-scroll drag + header search button), `@/ui` `TextField` with `returnKeyType="search"` and `onSubmitEditing`, `Cancel` collapse, and ranked `Matching Settings` result list / empty state.
 
 ## Shipped
 
-TBD (Stage 4 — `built`).
+- Added a pure, React-Native-free settings search catalog in `apps/mobile/src/features/settings/settingsSearchIndex.ts` indexing all 10 settings subscreens and 37 individual settings, toggles, pickers, and actions, reusing `normalizePolish` from `@diana/contracts` for diacritic- and punctuation-insensitive multi-token ranked matching plus `shouldRevealSettingsSearch` (36 px pull threshold with active-drag guard).
+- Added unit tests in `apps/mobile/src/features/settings/settingsSearchIndex.test.ts` covering all 10 routes, unique IDs, ranking precedence, multi-token queries, punctuation/diacritic queries (`gi/gl`, `apple-health`, `standard-drink`), and pull-down reveal threshold + `isDragging` behavior.
+- Added a pull-down-to-search bar to `apps/mobile/src/features/settings/MoreHubScreen.tsx` (hidden at rest, revealed and auto-focused on active iOS top overscroll, Android/non-iOS top-of-scroll `react-native-gesture-handler` simultaneous pan, or the compact header search icon fallback), with live ranked `Matching Settings` results, `Enter` key (`onSubmitEditing`) opening the top-ranked result directly, empty-state reset, and `Cancel` dismissal.

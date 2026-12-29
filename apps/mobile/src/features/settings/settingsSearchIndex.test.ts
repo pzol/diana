@@ -1,0 +1,130 @@
+import assert from "node:assert/strict";
+import { describe, it } from "node:test";
+import {
+  SETTINGS_PULL_SEARCH_THRESHOLD,
+  SETTINGS_SEARCH_ITEMS,
+  searchSettings,
+  shouldRevealSettingsSearch,
+  type SettingsRoute,
+  type SettingsSearchItem,
+} from "./settingsSearchIndex";
+
+const ALL_SETTINGS_ROUTES: readonly SettingsRoute[] = [
+  "/settings/sync",
+  "/settings/ai-credits",
+  "/settings/weight",
+  "/settings/appearance",
+  "/settings/preferences",
+  "/settings/health-profiles",
+  "/settings/reminders",
+  "/settings/privacy",
+  "/settings/food-database",
+  "/settings/data",
+];
+
+describe("settingsSearchIndex", () => {
+  it("covers all 10 settings routes with unique item IDs", () => {
+    const routes = new Set(SETTINGS_SEARCH_ITEMS.map((item) => item.route));
+    for (const route of ALL_SETTINGS_ROUTES) {
+      assert.ok(routes.has(route), `Missing route in SETTINGS_SEARCH_ITEMS: ${route}`);
+    }
+
+    const ids = SETTINGS_SEARCH_ITEMS.map((item) => item.id);
+    assert.equal(new Set(ids).size, ids.length, "All settings search item IDs must be unique");
+  });
+
+  it("returns an empty list for empty or whitespace-only queries", () => {
+    assert.deepEqual(searchSettings(""), []);
+    assert.deepEqual(searchSettings("   \t\n  "), []);
+  });
+
+  it("ranks exact and prefix title matches ahead of substring and keyword-only matches", () => {
+    const fixture: readonly SettingsSearchItem[] = [
+      {
+        id: "kw-only",
+        title: "Diagnostics",
+        section: "Privacy",
+        description: "Send logs",
+        route: "/settings/privacy",
+        icon: "settings",
+        keywords: ["theme"],
+      },
+      {
+        id: "title-contains",
+        title: "Color theme",
+        section: "Appearance",
+        description: "Pick a palette",
+        route: "/settings/appearance",
+        icon: "sun",
+        keywords: [],
+      },
+      {
+        id: "title-prefix",
+        title: "Theme mode",
+        section: "Appearance",
+        description: "System, Light, or Dark",
+        route: "/settings/appearance",
+        icon: "sun",
+        keywords: [],
+      },
+      {
+        id: "title-exact",
+        title: "Theme",
+        section: "Appearance",
+        description: "Exact title",
+        route: "/settings/appearance",
+        icon: "sun",
+        keywords: [],
+      },
+    ];
+
+    const results = searchSettings("theme", fixture);
+    assert.deepEqual(
+      results.map((item) => item.id),
+      ["title-exact", "title-prefix", "title-contains", "kw-only"],
+    );
+  });
+
+  it("matches multi-token queries across title, section, description, and keywords", () => {
+    const bowelCsv = searchSettings("bowel csv");
+    assert.equal(bowelCsv[0]?.id, "prefs-export-bowel-csv");
+    assert.equal(bowelCsv[0]?.route, "/settings/preferences");
+
+    const darkMode = searchSettings("dark mode");
+    assert.equal(darkMode[0]?.id, "appearance-mode");
+    assert.equal(darkMode[0]?.route, "/settings/appearance");
+
+    const offUs = searchSettings("open food facts us");
+    assert.equal(offUs[0]?.id, "fooddb-off-us");
+    assert.equal(offUs[0]?.route, "/settings/food-database");
+  });
+
+  it("handles punctuation, diacritics, and key domain synonyms via normalizePolish", () => {
+    assert.equal(searchSettings("nutri-score")[0]?.route, "/settings/food-database");
+    assert.equal(searchSettings("gi")[0]?.id, "fooddb-glycemic-index");
+    assert.equal(searchSettings("gi/gl")[0]?.id, "fooddb-glycemic-index");
+    assert.equal(searchSettings("apple-health")[0]?.route, "/settings/weight");
+    assert.equal(searchSettings("standard-drink")[0]?.id, "prefs-standard-drink-size");
+    assert.equal(searchSettings("bristol")[0]?.route, "/settings/preferences");
+    assert.equal(searchSettings("quiet")[0]?.id, "reminders-quiet-hours");
+    assert.equal(searchSettings("fatsecret")[0]?.id, "fooddb-fatsecret");
+    assert.equal(searchSettings("delete account")[0]?.id, "sync-delete-account");
+    assert.deepEqual(searchSettings("Żółć"), searchSettings("zolc"));
+  });
+
+  it("evaluates pull-down reveal threshold for active iOS drag, Android pullDeltaY, and alreadyOpen", () => {
+    assert.equal(SETTINGS_PULL_SEARCH_THRESHOLD, 36);
+
+    assert.equal(shouldRevealSettingsSearch({ offsetY: -36, isDragging: true, alreadyOpen: false }), true);
+    assert.equal(shouldRevealSettingsSearch({ offsetY: -35, isDragging: true, alreadyOpen: false }), false);
+    assert.equal(shouldRevealSettingsSearch({ offsetY: -50, isDragging: false, alreadyOpen: false }), false);
+    assert.equal(shouldRevealSettingsSearch({ offsetY: -50, alreadyOpen: false }), false);
+    assert.equal(shouldRevealSettingsSearch({ offsetY: -50, isDragging: true, alreadyOpen: true }), false);
+
+    assert.equal(shouldRevealSettingsSearch({ pullDeltaY: 36, alreadyOpen: false }), true);
+    assert.equal(shouldRevealSettingsSearch({ pullDeltaY: 35, alreadyOpen: false }), false);
+    assert.equal(shouldRevealSettingsSearch({ pullDeltaY: 60, alreadyOpen: true }), false);
+
+    assert.equal(shouldRevealSettingsSearch({ alreadyOpen: false }), false);
+  });
+});
