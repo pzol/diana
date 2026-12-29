@@ -1,7 +1,8 @@
 ---
 id: 0217-api-and-mobile-ai-credits-display-and-request
 title: AI credit balance below Ask AI and in-app credit top-up requests
-status: built
+status: release
+build: 64
 created: 2026-12-29
 updated: 2026-12-29
 owner: pzol

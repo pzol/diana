@@ -1,7 +1,8 @@
 ---
 id: 0141-mobile-add-food-portion-sheet-compact-tabs
 title: Compact AddFoodSheet portion screen with pinned warning strip and Health & Allergies tab
-status: built
+status: release
+build: 64
 created: 2026-12-29
 updated: 2026-12-29
 owner: pzol

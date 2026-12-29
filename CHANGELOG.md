@@ -1,6 +1,6 @@
 # Changelog
 
-## Build 64 — unpushed
+## Build 64 — 2026-12-29
 
 - Added remaining **AI Credits** directly below the **Ask AI (1 credit)** button on the **AI Food Photo** screen (with low-credit warning and inline **Request more** link), replaced the dead-end "Coming soon" placeholders in the 0-credit screen and **More & Settings → AI Credits** with a 1-tap **Request More Credits** flow (`+50` / `+100` / `+200` + optional note, persisted pending status, and **Refresh Balance**), and added a CSRF-protected 1-click **Pending AI Credit Requests** approval panel to `/diagnostics`.
 - Redesigned the **Add Food** portion screen (`AddFoodSheet`) to match the compact logged-entry details sheet (`EntryEditSheet`), with a pinned summary hero card, tappable allergen and health warning chips, a two-tab split (**Portion** and **Health & Allergies** with an attention counter), keyboard- and focus-aware hero collapse across mobile and web, and a pinned **Add to Meal Plate / Log** footer across both tabs.

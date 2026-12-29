@@ -1,7 +1,8 @@
 ---
 id: 0140-mobile-offline-ux-permissions-and-recipe-cleanup
 title: Offline connectivity UX, AI credits cache, system permissions diagnostics, food DB update feedback, and recipe CSV cleanup
-status: built
+status: release
+build: 64
 created: 2026-12-29
 updated: 2026-12-29
 owner: pzol
