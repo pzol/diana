@@ -4,6 +4,7 @@ import {
   FOOD_CONCEPT_FALLBACK_VISUALS,
   hasBundledFoodConceptImage,
   resolveFoodConceptAssetKey,
+  resolveFoodConceptImageKeyForFood,
   type BundledFoodConceptImageKey,
   type FoodConceptFallbackVisual,
 } from "./foodConceptAssetsCore";
@@ -40,6 +41,7 @@ export {
   FOOD_CONCEPT_FALLBACK_VISUALS,
   hasBundledFoodConceptImage,
   resolveFoodConceptAssetKey,
+  resolveFoodConceptImageKeyForFood,
   type BundledFoodConceptImageKey,
   type FoodConceptFallbackTone,
   type FoodConceptFallbackVisual,
@@ -54,6 +56,15 @@ export function getFoodConceptImage(
     return BUNDLED_CONCEPT_IMAGES[key];
   }
   return null;
+}
+
+export function getFoodConceptImageForFood(food: {
+  id: string;
+  name: string;
+  category?: string;
+}): ImageSourcePropType | null {
+  const key = resolveFoodConceptImageKeyForFood(food);
+  return getFoodConceptImage(key, food.category);
 }
 
 export function getFoodConceptFallbackVisual(

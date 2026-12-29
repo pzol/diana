@@ -1,4 +1,10 @@
-import { FOOD_CONCEPT_IMAGE_KEYS, normalizePolish, type FoodConceptImageKey } from "@diana/contracts";
+import {
+  BUNDLED_FOOD_CONCEPTS,
+  FOOD_CONCEPT_IMAGE_KEYS,
+  normalizePolish,
+  resolveFoodConceptId,
+  type FoodConceptImageKey,
+} from "@diana/contracts";
 
 export const BUNDLED_FOOD_CONCEPT_IMAGE_KEYS = FOOD_CONCEPT_IMAGE_KEYS;
 
@@ -6,6 +12,9 @@ export type BundledFoodConceptImageKey = (typeof BUNDLED_FOOD_CONCEPT_IMAGE_KEYS
 
 const BUNDLED_KEY_SET = new Set<string>(BUNDLED_FOOD_CONCEPT_IMAGE_KEYS);
 const ALL_KEY_SET = new Set<string>(FOOD_CONCEPT_IMAGE_KEYS);
+const CONCEPT_IMAGE_KEY_BY_ID = new Map<string, FoodConceptImageKey>(
+  BUNDLED_FOOD_CONCEPTS.map((c) => [c.id, c.imageKey]),
+);
 
 export type FoodConceptFallbackTone = "protein" | "fat" | "carbs" | "fiber" | "primary" | "muted";
 
@@ -60,4 +69,14 @@ export function resolveFoodConceptAssetKey(imageKey?: string | null, category?: 
   if (norm.includes("tluszcz") || norm.includes("orzech")) return "olive_oil";
   if (norm.includes("dani")) return "soup_dish";
   return "snack_drink";
+}
+
+export function resolveFoodConceptImageKeyForFood(food: {
+  id: string;
+  name: string;
+  category?: string;
+}): FoodConceptImageKey {
+  const conceptId = resolveFoodConceptId(food);
+  const conceptImageKey = conceptId ? CONCEPT_IMAGE_KEY_BY_ID.get(conceptId) : undefined;
+  return resolveFoodConceptAssetKey(conceptImageKey, food.category);
 }

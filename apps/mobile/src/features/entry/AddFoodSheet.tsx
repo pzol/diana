@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore, type ComponentRef } from "react";
-import { ActivityIndicator, Keyboard, Platform, ScrollView, TextInput, View } from "react-native";
+import { ActivityIndicator, Image, Keyboard, Platform, ScrollView, TextInput, View } from "react-native";
 import { router } from "expo-router";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 import {
@@ -64,6 +64,7 @@ import {
 } from "@/lib/aiFoodClient";
 import { useAuthSession } from "@/lib/auth/authStore";
 import { useCuratedFoodsOverlay } from "@/lib/curatedFoodsCache";
+import { getFoodConceptImageForFood } from "@/lib/foodConceptAssets";
 import { hydrateFoodGraphCache, refreshFoodGraph, useFoodGraphSnapshot } from "@/lib/foodGraphCache";
 import { lookupBarcodePolish, searchLocalPolishCatalog, searchRemotePolishFoods } from "@/lib/foodSearch";
 import { buildLoggedFoodCatalog, searchLoggedFoods } from "@/lib/historicFoods";
@@ -412,6 +413,27 @@ const useSt = themedStyles((c) => ({
   modeTabActive: {
     backgroundColor: c.surface,
   },
+  foodThumb: {
+    width: 40,
+    height: 40,
+    borderRadius: radius.sm,
+    backgroundColor: c.surfaceMuted,
+    flexShrink: 0,
+  },
+  portionHeroThumb: {
+    width: 46,
+    height: 46,
+    borderRadius: radius.sm,
+    backgroundColor: c.surfaceMuted,
+    flexShrink: 0,
+  },
+  portionSummaryLeftRow: {
+    flexDirection: "row",
+    alignItems: "center",
+    gap: space.sm,
+    flexShrink: 1,
+    minWidth: 0,
+  },
   aiPhotoBanner: {
     flexDirection: "row",
     alignItems: "center",
@@ -512,9 +534,11 @@ function FoodListRow({
   const totalGrams = computeTotalGrams(serving.grams, qty);
   const nutrition = computeEntryNutrition(food.per100g, totalGrams);
   const src = sourceBadgeLabel(food.source, food.aiRecognized);
+  const thumb = getFoodConceptImageForFood(food);
 
   return (
     <View style={[st.foodRow, stagedCount > 0 ? st.foodRowStaged : null]}>
+      {thumb ? <Image source={thumb} resizeMode="cover" style={st.foodThumb} /> : null}
       <Tappable
         label={`Configure portion for ${food.name}, ${nutrition.kcal} calories`}
         onPress={onSelect}
@@ -1666,13 +1690,19 @@ function AddFoodSheetContent({ date, initialHour, initialOpenScanner }: AddFoodS
         <View style={st.pinnedTop}>
           <Card tone="muted" style={st.portionSummaryCard}>
             <View style={st.portionSummaryRow}>
-              <View style={st.portionSummaryLeft}>
-                <Text variant="metric" tabular>
-                  {formatKcal(nutrition.kcal)} kcal
-                </Text>
-                <Text variant="small" color="textMuted" tabular>
-                  {formatGrams(totalGrams)} g total
-                </Text>
+              <View style={st.portionSummaryLeftRow}>
+                {(() => {
+                  const thumb = getFoodConceptImageForFood(food);
+                  return thumb ? <Image source={thumb} resizeMode="cover" style={st.portionHeroThumb} /> : null;
+                })()}
+                <View style={st.portionSummaryLeft}>
+                  <Text variant="metric" tabular>
+                    {formatKcal(nutrition.kcal)} kcal
+                  </Text>
+                  <Text variant="small" color="textMuted" tabular>
+                    {formatGrams(totalGrams)} g total
+                  </Text>
+                </View>
               </View>
               <View style={st.portionMacroBadges}>
                 <Badge label={`P ${formatGrams(nutrition.protein)}g`} tone="protein" />

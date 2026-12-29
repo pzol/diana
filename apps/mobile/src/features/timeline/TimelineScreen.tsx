@@ -43,6 +43,7 @@ import {
 } from "@/features/shared/MealInsightsSheet";
 import { NutriScoreBadge } from "@/features/shared/NutriScoreBadge";
 import { useTimedUndo } from "@/features/shared/useTimedUndo";
+import { getFoodConceptImageForFood } from "@/lib/foodConceptAssets";
 import { shareMealBundle } from "@/lib/mealShare";
 import { openAddFoodModal } from "@/store/addFoodModalStore";
 import {
@@ -340,6 +341,13 @@ const useSt = themedStyles((c) => ({
   entryInfo: {
     flex: 1,
     gap: 2,
+  },
+  entryThumb: {
+    width: 38,
+    height: 38,
+    borderRadius: radius.sm,
+    backgroundColor: c.surfaceMuted,
+    flexShrink: 0,
   },
   entryKcalCol: {
     alignItems: "flex-end",
@@ -1140,6 +1148,14 @@ export function TimelineScreen() {
                                     color={isChecked ? "primary" : "textSubtle"}
                                   />
                                 ) : null}
+                                {entry.source !== "quick-add"
+                                  ? (() => {
+                                      const thumb = getFoodConceptImageForFood({ id: entry.foodId, name: entry.name });
+                                      return thumb ? (
+                                        <Image source={thumb} resizeMode="cover" style={st.entryThumb} />
+                                      ) : null;
+                                    })()
+                                  : null}
                                 <View style={st.entryInfo}>
                                   <View
                                     style={{

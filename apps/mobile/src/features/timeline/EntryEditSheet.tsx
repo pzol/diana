@@ -40,6 +40,7 @@ import {
   isGramServing,
   useAutoCenterHourStrip,
 } from "@/features/shared/mealFormHelpers";
+import { getFoodConceptImageForFood } from "@/lib/foodConceptAssets";
 import type { EntryUpdatePatch } from "@/store/foodLogEngine";
 import { foodLogActions, useFoodLog } from "@/store/foodLogStore";
 import { Badge, Button, Card, Sheet, Tappable, Text, TextField, themedStyles, radius, space } from "@/ui";
@@ -72,6 +73,20 @@ const useSt = themedStyles((c) => ({
     gap: space.md,
   },
   summaryLeft: {
+    flexDirection: "row",
+    alignItems: "center",
+    gap: space.sm,
+    flexShrink: 1,
+    minWidth: 0,
+  },
+  summaryThumb: {
+    width: 46,
+    height: 46,
+    borderRadius: radius.sm,
+    backgroundColor: c.surfaceMuted,
+    flexShrink: 0,
+  },
+  summaryMetrics: {
     flexShrink: 1,
     minWidth: 0,
     gap: 2,
@@ -451,14 +466,22 @@ function EntryEditSheetContent({
         <Card tone="muted" style={st.summaryCard}>
           <View style={st.summaryRow}>
             <View style={st.summaryLeft}>
-              <Text variant="metric" tabular>
-                {formatKcal(previewKcal)} kcal
-              </Text>
-              {!isQuickAdd ? (
-                <Text variant="small" color="textMuted" tabular>
-                  {formatAmountLabel(parsedAmount, activeServing.label, nextTotalGrams)}
+              {!isQuickAdd
+                ? (() => {
+                    const thumb = getFoodConceptImageForFood({ id: entry.foodId, name: entry.name });
+                    return thumb ? <Image source={thumb} resizeMode="cover" style={st.summaryThumb} /> : null;
+                  })()
+                : null}
+              <View style={st.summaryMetrics}>
+                <Text variant="metric" tabular>
+                  {formatKcal(previewKcal)} kcal
                 </Text>
-              ) : null}
+                {!isQuickAdd ? (
+                  <Text variant="small" color="textMuted" tabular>
+                    {formatAmountLabel(parsedAmount, activeServing.label, nextTotalGrams)}
+                  </Text>
+                ) : null}
+              </View>
             </View>
             <View style={st.macroBadges}>
               <Badge label={`P ${formatGrams(previewP)}g`} tone="protein" />

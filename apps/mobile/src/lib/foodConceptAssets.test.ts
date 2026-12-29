@@ -8,6 +8,7 @@ import {
   FOOD_CONCEPT_FALLBACK_VISUALS,
   hasBundledFoodConceptImage,
   resolveFoodConceptAssetKey,
+  resolveFoodConceptImageKeyForFood,
 } from "./foodConceptAssetsCore";
 
 const ASSETS_DIR = path.resolve(import.meta.dirname, "../../assets/food-concepts");
@@ -38,4 +39,11 @@ void test("resolveFoodConceptAssetKey honors valid keys and falls back by Polish
   assert.equal(resolveFoodConceptAssetKey(undefined, "Tłuszcze i orzechy"), "olive_oil");
   assert.equal(resolveFoodConceptAssetKey(undefined, "Polskie dania"), "soup_dish");
   assert.equal(resolveFoodConceptAssetKey(undefined, undefined), "snack_drink");
+});
+
+void test("resolveFoodConceptImageKeyForFood resolves staples and English/Polish food names", () => {
+  assert.equal(resolveFoodConceptImageKeyForFood({ id: "borowki", name: "Borówki amerykańskie" }), "berries");
+  assert.equal(resolveFoodConceptImageKeyForFood({ id: "off-1", name: "Blueberries, Fresh" }), "berries");
+  assert.equal(resolveFoodConceptImageKeyForFood({ id: "off-2", name: "Skyr Naturalny" }), "yogurt");
+  assert.equal(resolveFoodConceptImageKeyForFood({ id: "off-3", name: "Chicken Breast" }), "poultry");
 });
