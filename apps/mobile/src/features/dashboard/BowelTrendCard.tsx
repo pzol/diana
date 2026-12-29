@@ -268,7 +268,7 @@ export function BowelTrendCard({
 }: BowelTrendCardProps) {
   const st = useSt();
   const c = useColors();
-  const [windowDays, setWindowDays] = useState<BowelWindow>(7);
+  const [windowDays, setWindowDays] = useState<BowelWindow>(30);
   const [selection, setSelection] = useState<{ anchor: DateKey; window: BowelWindow; idx: number } | null>(null);
   const [chartWidth, setChartWidth] = useState(300);
   const [heatmapOpen, setHeatmapOpen] = useState(false);
