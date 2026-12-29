@@ -454,4 +454,31 @@ describe("createDictationSessionController", () => {
     assert.equal(startCalls, 1);
     assert.equal(h.controller.getPhase(), "listening");
   });
+
+  it("does not abort while starting when AppState backgrounds for Android permission dialog", async () => {
+    const perm = createDeferred<DictationPermissionResult>();
+
+    const h = setup({
+      requestPermissions: () => perm.promise,
+    });
+
+    h.controller.toggle();
+    assert.equal(h.controller.getPhase(), "starting");
+
+    // Android permission dialog pauses MainActivity and emits AppState "background"
+    h.controller.handleAppBackground();
+    assert.equal(h.controller.getPhase(), "starting");
+    assert.equal(h.getCounts().abortCalls, 0);
+
+    // User grants permission -> native recognition must still start
+    perm.resolve({ granted: true, canAskAgain: true });
+    await flushMicrotasks(8);
+    assert.equal(h.getCounts().startCalls, 1);
+    assert.equal(h.controller.getPhase(), "listening");
+
+    // Backgrounding while actively listening still aborts cleanly
+    h.controller.handleAppBackground();
+    assert.equal(h.controller.getPhase(), "idle");
+    assert.equal(h.getCounts().abortCalls, 1);
+  });
 });

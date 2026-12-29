@@ -87,7 +87,7 @@ export function useVoiceDictation({
           onChangeTextRef.current(next);
         },
         requestPermissions: requestSpeechPermissions,
-        startNative: () => startSpeechRecognition(Platform.OS === "ios" ? {} : { locale: resolveDictationLocale() }),
+        startNative: () => startSpeechRecognition(Platform.OS === "web" ? { locale: resolveDictationLocale() } : {}),
         stopNative: stopSpeechRecognition,
         abortNative: abortSpeechRecognition,
         onPhaseChange: (nextPhase) => {
@@ -121,7 +121,7 @@ export function useVoiceDictation({
     const controller = getController();
     const subscription = AppState.addEventListener("change", (nextState) => {
       if (nextState === "background") {
-        controller.abort();
+        controller.handleAppBackground();
       }
     });
     return () => {

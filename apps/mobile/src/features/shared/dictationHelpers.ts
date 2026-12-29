@@ -33,6 +33,7 @@ export type DictationSessionController = {
   getPhase: () => DictationPhase;
   toggle: () => void;
   abort: () => void;
+  handleAppBackground: () => void;
   handleUserEdit: () => void;
   clearError: () => void;
   handleSpeechEvent: (event: DictationSpeechEvent) => void;
@@ -217,6 +218,15 @@ export function createDictationSessionController(deps: DictationSessionDeps): Di
     }
   };
 
+  const handleAppBackground = () => {
+    // On Android, the system runtime permission dialog pauses the host activity
+    // and emits AppState "background" while phase is still "starting". Only abort
+    // once native listening/stopping has actually begun.
+    if (phase === "listening" || phase === "stopping") {
+      abort();
+    }
+  };
+
   const handleUserEdit = () => {
     deps.onErrorChange(null);
     if (phase !== "idle") {
@@ -332,6 +342,7 @@ export function createDictationSessionController(deps: DictationSessionDeps): Di
     getPhase,
     toggle,
     abort,
+    handleAppBackground,
     handleUserEdit,
     clearError,
     handleSpeechEvent,
