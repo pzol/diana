@@ -1,0 +1,149 @@
+---
+id: 0134-mobile-bowel-tracking
+title: Opt-in bowel movement tracking (Bristol Stool Scale) with timeline, trends, and CSV export
+status: spec
+created: 2026-12-29
+updated: 2026-12-29
+owner: pzol
+tags: [mobile, api, contracts, bowel, gut-health, bristol-scale, timeline, dashboard, settings, csv, sync]
+---
+
+# Opt-in bowel movement tracking (Bristol Stool Scale) with timeline, trends, and CSV export
+
+ADRs: [ADR-0001](./ADR-0001-monorepo-and-local-first-data.md)
+
+## Brief
+
+### Why
+
+- **Users who want to connect their diet to digestion currently have to maintain two separate apps.** Nutrition trackers (MacroFactor, Cronometer, Diana today) omit bowel tracking, while dedicated IBS/gut diaries (Bowelle, Cara Care, mySymptoms) force users to re-log every meal in a second, slower food diary — causing rapid drop-off.
+- **Most bowel-tracking apps over-complicate daily logging or intrude on users who do not need it.** Multi-screen forms create friction during urgent moments, while always-on bathroom UI feels out of place for users who only want calorie and macro tracking.
+- **OS health hubs cannot bridge the gap.** Neither Apple HealthKit nor Android Health Connect provides a native bowel-movement or Bristol Stool Scale data type, so gut logs cannot be imported from another app into Diana's nutrition timeline.
+
+### What
+
+Add an **opt-in, local-first Bowel Tracking feature** controlled by a **Settings toggle (off by default)** in `More → Preferences`. When disabled, zero bowel-tracking UI appears anywhere in the app. When enabled, users get **1-tap Bristol Stool Scale (1–7) quick check-in** and an **Alcohol-style daily trend graph** on the Dashboard, 2-tap logging on the hourly Timeline, preceding 24h fiber/calorie context, cross-device sync, and a doctor-ready CSV export.
+
+#### 1. Preferences Toggle — Opt-In & Discreet (`apps/mobile`, `@diana/contracts`)
+
+- Add `showBowelTracking: boolean` (default **`false`**) to persisted user preferences in `foodLogStore` and the synced `preferences` payload.
+- Add a **Bowel tracking** section to `More → Preferences` (`PreferencesSettingsCard.tsx`):
+  ```text
+  More ──▶ Preferences
+  ┌──────────────────────────────────────────┐
+  │ Bowel tracking                           │
+  │ Enable bowel tracking               [○ ] │
+  │ Log Bristol Stool Scale entries on your  │
+  │ timeline and view gut trends on the      │
+  │ Dashboard. Turning this off hides the UI │
+  │ without deleting stored entries.         │
+  │                                          │
+  │ (Shown when enabled)                     │
+  │ [ Export bowel log (CSV)               ] │
+  └──────────────────────────────────────────┘
+  ```
+- When **disabled**: hides all bowel UI across `TimelineScreen`, `DashboardScreen`, and quick-add affordances. Stored entries remain intact locally and in sync so re-enabling restores full history.
+- Update the `Preferences` row subtitle on `MoreHubScreen` to reflect active preference toggles concisely.
+
+#### 2. Data Model, Bristol Scale & Analytics (`@diana/contracts`, `apps/api`)
+
+- Define `BowelEntrySchema` in `@diana/contracts`:
+  - `id: string`
+  - `date: DateKey` (`YYYY-MM-DD`)
+  - `hour: number` (`0..23`), optional `minute?: number` (`0..59`)
+  - `bristolType: 1 | 2 | 3 | 4 | 5 | 6 | 7`
+  - Optional secondary fields (never required):
+    - `volume?: "small" | "medium" | "large"`
+    - `urgency?: "normal" | "urgent" | "straining"`
+    - `symptoms?: ("bloating" | "cramps" | "gas" | "nausea")[]`
+    - `blood?: boolean`
+    - `mucus?: boolean`
+    - `note?: string` (trimmed, max 300 chars)
+  - `createdAt: string`, `updatedAt: string`
+- Define `BRISTOL_SCALE` clinical metadata (`1–2` = `"constipated"`, `3–4` = `"ideal"`, `5–7` = `"loose"`) with concise user-facing labels (e.g., `1 Hard lumps`, `2 Lumpy sausage`, `3 Cracked sausage`, `4 Smooth & soft`, `5 Soft blobs`, `6 Mushy`, `7 Watery`).
+- Extend `SyncEntityTypeSchema` with `"bowel_entry"` so bowel entries sync idempotently through the existing JSON-payload `sync_records` pipeline with zero database schema migration.
+- Pure analytics helpers in `@diana/contracts`:
+  - `computeBowelTrends(entries, days, endDate)` → daily points (`count`, `avgBristol`, `hasRedFlag`, `entries`), plus window summary (`totalCount`, `avgPerDay`, `avgBristol`, `idealPct`, `constipatedPct`, `loosePct`, `redFlagCount`, `daysSinceLast`).
+  - `computeBowelDietContext(bowelEntries, foodEntries)` → groups bowel entries by Bristol category (`constipated` 1–2, `ideal` 3–4, `loose` 5–7) and computes the mean preceding-24h **fiber (g)** and **calories (kcal)** across logged food days (only surfaced when `>= 5` bowel entries have preceding food logs).
+  - `exportBowelEntriesCsv(entries)` → RFC 4180 CSV with columns `Date,Time,Bristol Type,Category,Volume,Urgency,Symptoms,Blood,Mucus,Note`.
+
+#### Worked Example — Trend & 24h Fiber Context
+
+- Over a 7-day window (`2026-12-23` to `2026-12-29`), the user logs 6 bowel movements:
+  - Four `Type 4` (`ideal`), one `Type 2` (`constipated`), one `Type 6` (`loose`), zero blood/mucus.
+  - Summary: `totalCount = 6`, `avgPerDay = 0.9` (`Math.round((6 / 7) * 10) / 10`), `avgBristol = 4.0`, `idealPct = 67%` (`4/6`), `constipatedPct = 17%`, `loosePct = 17%`, `redFlagCount = 0`.
+  - Preceding-24h fiber average for `ideal` entries: `29.5 g` vs. `constipated` entry: `14.0 g` — surfaced as a compact informational readout (never a medical diagnosis).
+
+#### 3. 2-Tap Quick Logging & Timeline Integration (`apps/mobile`)
+
+- **Timeline (`TimelineScreen`, visible only when `showBowelTracking` is on):**
+  - Provide a discreet quick-log button in the timeline header/action bar to open `BowelLogSheet` defaulted to the viewed date and current hour/minute.
+  - Render logged bowel entries as compact, discreet inline pills inside their logged hour slot alongside meals (e.g., `● Bristol 4 · Ideal · 08:15`, plus a subtle red-flag indicator if `blood` or `mucus` is set). Tapping a pill opens `BowelLogSheet` in edit/delete mode.
+- **Quick Log Sheet (`BowelLogSheet`):**
+  ```text
+  Log bowel movement                        08:15  [−][+]
+  ───────────────────────────────────────────────────────
+  Bristol Stool Scale
+  ┌───┐ ┌───┐ ┌───┐ ┌───┐ ┌───┐ ┌───┐ ┌───┐
+  │ 1 │ │ 2 │ │ 3 │ │ 4 │ │ 5 │ │ 6 │ │ 7 │
+  └───┘ └───┘ └───┘ └───┘ └───┘ └───┘ └───┘
+  Type 4 · Smooth & soft (Ideal)
+
+  ▸ More details (volume, urgency, symptoms, flags, note)
+
+  [                     Save                     ]
+  ```
+  - **2-tap happy path:** Tap Bristol `1–7` → tap **Save**.
+  - **Progressive disclosure:** `More details` expands optional chips for **Volume** (`Small` / `Medium` / `Large`), **Urgency** (`Normal` / `Urgent` / `Straining`), **Symptoms** (`Bloating`, `Cramps`, `Gas`, `Nausea`), **Flags** (`Blood`, `Mucus`), and a single-line **Note**.
+  - In edit mode, includes a **Delete** button.
+
+#### 4. Dashboard Quick Check-In & Alcohol-Style Trend Graph (`apps/mobile`)
+
+- Render **`BowelTrendCard`** on `DashboardScreen` (modeled directly on `AlcoholTrendCard`) only when `showBowelTracking` is enabled:
+  ```text
+  Bowel                             [+ Log]  [7d][30d][90d]
+  Quick check-in (now)
+  [ 1 ] [ 2 ] [ 3 ] [ 4 ] [ 5 ] [ 6 ] [ 7 ]
+  Constipated    Ideal (3–4)        Loose
+
+  ┌───────────────────────────────────────────────────────┐
+  │ 3 │                                                   │
+  │ 2 │       █           █                               │
+  │ 1 │   █   █   █   █   █       █                       │
+  │ 0 └───┴───┴───┴───┴───┴───┴───┴───                    │
+  │       M   T   W   T   F   S   S                       │
+  └───────────────────────────────────────────────────────┘
+  Tue 24 Dec · 2 entries · 08:15 (Type 4), 19:40 (Type 4)
+
+  ┌───────────────────────┐ ┌─────────────────────────────┐
+  │ Total / Avg           │ │ Ideal (3–4)                 │
+  │ 6 · 0.9 / day         │ │ 67% · Avg Bristol 4.0       │
+  └───────────────────────┘ └─────────────────────────────┘
+  24h avg fiber · Ideal days: 29 g · Constipated: 14 g
+  [ Export CSV ]
+  ```
+- **Dashboard Quick Check-In:**
+  - Inline **1-tap Bristol `1–7` check-in bar** inside `BowelTrendCard` logs an entry immediately for today at the current hour/minute (tinted by bucket: amber `1–2`, green/success `3–4`, terracotta/danger `5–7`), with immediate chart update and a brief undo/edit affordance so users can log from the Dashboard in a single tap.
+  - A **`+ Log`** button in the card header opens `BowelLogSheet` when the user wants to backdate time or add optional details (volume, urgency, symptoms, blood/mucus, note).
+- **Alcohol-Style Graph & Day Inspector (mirroring `AlcoholTrendCard`):**
+  - `7d` / `30d` / `90d` segmented window selector.
+  - Daily SVG bar chart (`132 px` height, top-rounded bars via `topRoundedRectPath`, y-axis count ticks) where bar height = daily entry count and bar color = that day's average Bristol bucket (`1–2` amber/warning, `3–4` green/success, `5–7` terracotta/danger), plus a subtle red-flag dot if `blood` or `mucus` was logged that day.
+  - Interactive `7d` bottom date strip and bar tap-to-inspect across `7d / 30d / 90d`, listing the selected day's logged entries (time + Bristol type + flags) with tap-to-edit in `BowelLogSheet`.
+  - Summary stat boxes (`Total` / `Avg per day`, `% Ideal (3–4)` + `Avg Bristol`, and red-flag count when `> 0`) matching `AlcoholTrendCard`'s `statsGrid` layout.
+  - Compact **24h Fiber Context** strip when `>= 5` bowel entries overlap with logged food days (e.g., `24h avg fiber · Ideal days: 29 g · Constipated: 14 g`), plus an **Export CSV** action (shared with `PreferencesSettingsCard` via `CsvActionButtons`).
+
+### What it costs
+
+- **Low complexity, zero infrastructure cost.** Reuses the existing AsyncStorage local-first store, `sync_records` JSON table (no Turso/SQLite migration; only adds `"bowel_entry"` to `SyncEntityTypeSchema`), and existing CSV export flow. No new native dependencies, no external APIs, no AI calls, and zero UI footprint for users who leave the setting disabled.
+
+## Requirements
+
+_To be written in Stage 2 (`build`)._
+
+## Implementation plan
+
+_To be written in Stage 2 (`build`)._
+
+## Shipped
+
+_To be completed in Stage 4 (`built`)._
