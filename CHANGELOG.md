@@ -2,6 +2,7 @@
 
 ## Build 62 — unpushed
 
+- Added a pull-down search bar on **More & Settings** to search across all 10 settings subscreens and individual toggles, pickers, and actions (revealed by pulling down at the top of the screen or tapping the header search icon, with **Enter** opening the top-ranked match directly and **Cancel** collapsing back to the hub).
 - Patched dependency security alerts: updated `node-forge` to 1.6.0 (used by Expo code signing) and upgraded the API test runner to Vitest 4.1.12, which drops the vulnerable `tinypool` and `@vitest/mocker` versions.
 - Fixed developer tooling on Windows: the repository now checks out with LF line endings everywhere (so spec gates, spec indexes and Prettier behave the same as on macOS), and the workspace typecheck/lint runner and `worktree:start` can launch `npm` on Windows; an API database test no longer fails on Windows while cleaning up its locked temp file.
 
