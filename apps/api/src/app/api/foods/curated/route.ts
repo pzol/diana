@@ -1,27 +1,11 @@
 import { NextResponse } from "next/server";
 import { corsHeadersForRequest, jsonWithCors, optionsCors } from "@/lib/cors";
 import { getCuratedFoodsCatalog } from "@/lib/curatedFoodsDb";
+import { matchesIfNoneMatch } from "@/lib/etag";
 import { checkRateLimit, rateLimitedResponse } from "@/lib/rateLimit";
 import { getDefaultSyncDb } from "@/lib/syncDb";
 
 const CURATED_CACHE_CONTROL = "public, no-cache";
-
-function normalizeEtagValue(raw: string): string {
-  const trimmed = raw.trim();
-  return trimmed.startsWith("W/") || trimmed.startsWith("w/") ? trimmed.slice(2).trim() : trimmed;
-}
-
-function matchesIfNoneMatch(ifNoneMatch: string | null, currentEtag: string): boolean {
-  if (!ifNoneMatch) return false;
-  const target = normalizeEtagValue(currentEtag);
-  for (const part of ifNoneMatch.split(",")) {
-    const trimmed = part.trim();
-    if (!trimmed) continue;
-    if (trimmed === "*") return true;
-    if (normalizeEtagValue(trimmed) === target) return true;
-  }
-  return false;
-}
 
 export function OPTIONS(request?: Request) {
   return optionsCors(request);

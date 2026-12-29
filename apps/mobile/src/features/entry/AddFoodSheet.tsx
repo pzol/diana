@@ -4,6 +4,7 @@ import { router } from "expo-router";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 import {
   AI_DEFAULT_INITIAL_FREE_CREDITS,
+  buildPersonalCoOccurrenceIndex,
   computeEntryNutrition,
   computeRecipeNutrition,
   computeTotalGrams,
@@ -22,14 +23,18 @@ import {
   roundMacro,
   roundSalt,
   scaleExtendedNutrients,
+  suggestFoodPairings,
   sumMacros,
   toAnalyticsCountBucket,
   type DateKey,
   type FoodEntrySource,
   type FoodItem,
+  type FoodPairingSuggestion,
   type FoodPhoto,
   type Hour,
   type Macros,
+  type MealNutriScoreInput,
+  type NutriScoreGrade,
   type NutritionLabelConfidence,
   type ParsedNutritionLabel,
   type Recipe,
@@ -42,6 +47,7 @@ import { parseOptionalGlycemicIndex, resolveFoodItemGlycemic } from "@/features/
 import { GlycemicPill } from "@/features/shared/GlycemicPill";
 import { buildCompactHealthSignals, evaluateFoodItemHealth } from "@/features/shared/healthHelpers";
 import { HealthInsightsSection } from "@/features/shared/HealthInsightsSection";
+import { NutriScoreBadge } from "@/features/shared/NutriScoreBadge";
 import {
   DAYTIME_HOURS,
   formatOnlineFoodSources,
@@ -58,6 +64,7 @@ import {
 } from "@/lib/aiFoodClient";
 import { useAuthSession } from "@/lib/auth/authStore";
 import { useCuratedFoodsOverlay } from "@/lib/curatedFoodsCache";
+import { hydrateFoodGraphCache, refreshFoodGraph, useFoodGraphSnapshot } from "@/lib/foodGraphCache";
 import { lookupBarcodePolish, searchLocalPolishCatalog, searchRemotePolishFoods } from "@/lib/foodSearch";
 import { buildLoggedFoodCatalog, searchLoggedFoods } from "@/lib/historicFoods";
 import { getSyncApiUrl } from "@/lib/runtimeInfo";
@@ -94,6 +101,13 @@ import { AiFoodPhotoSheet } from "./AiFoodPhotoSheet";
 import { mapStagedItemsToCanonicalPhotos } from "./aiFoodHelpers";
 import type { PreparedStoragePhoto } from "./aiPhotoPrep";
 import { BarcodeScannerSheet } from "./BarcodeScannerSheet";
+import { FoodPairingGrid } from "./FoodPairingGrid";
+import {
+  EMPTY_PAIRING_GRID_PINS,
+  mergePinnedPairingSuggestions,
+  pinPairingSuggestion,
+  type PairingGridPins,
+} from "./foodPairingPinning";
 import { NutritionLabelScannerSheet } from "./NutritionLabelScannerSheet";
 import { isNutritionOcrSupported } from "../../../modules/diana-ocr";
 
@@ -304,8 +318,34 @@ const useSt = themedStyles((c) => ({
     justifyContent: "space-between",
     gap: space.sm,
   },
-  plateItemsScroll: {
-    maxHeight: 168,
+  plateExpandedScroll: {
+    maxHeight: 340,
+  },
+  plateExpandedContent: {
+    gap: space.sm,
+  },
+  plateNutriStrip: {
+    flexDirection: "row",
+    alignItems: "center",
+    justifyContent: "space-between",
+    gap: space.sm,
+    paddingHorizontal: space.sm,
+    paddingVertical: 6,
+    borderRadius: radius.md,
+    backgroundColor: c.surface,
+    borderWidth: 1,
+    borderColor: c.border,
+  },
+  plateNutriLeft: {
+    flexDirection: "row",
+    alignItems: "center",
+    gap: space.sm,
+    flex: 1,
+    minWidth: 0,
+  },
+  pairingSections: {
+    gap: space.md,
+    marginTop: space.xs,
   },
   plateItemRow: {
     flexDirection: "row",
@@ -418,6 +458,20 @@ function stagedItemLabel(item: StagedMealItem): { name: string; detail: string }
     name: item.food.name,
     detail: formatAmountLabel(item.amount, serving.label, grams),
   };
+}
+
+function formatPlateNutriSubtitle(
+  grade: NutriScoreGrade,
+  hasBoosters: boolean,
+  fiberGrams: number | undefined,
+): string {
+  const fiberPart = fiberGrams !== undefined ? `${formatGrams(fiberGrams)}g fiber` : null;
+  if (hasBoosters) {
+    return fiberPart ? `${fiberPart} · Tap + below to lift score` : "Tap + below to lift score";
+  }
+  const summary =
+    grade === "A" || grade === "B" ? "Balanced meal" : grade === "C" ? "Moderate balance" : "Low nutrient density";
+  return fiberPart ? `${summary} · ${fiberPart}` : summary;
 }
 
 function InlineAlcoholReadout({ alcohol, showAlcohol }: { alcohol?: number; showAlcohol: boolean }) {
@@ -595,10 +649,12 @@ function AddFoodSheetContent({ date, initialHour, initialOpenScanner }: AddFoodS
     fatSecretOnlineFoodDbEnabled,
     showGlycemicIndex,
     showAlcohol,
+    nutriScoreSystem,
     healthPreferences,
     storeAiFoodPhotos,
   } = logState;
   const curatedOverlay = useCuratedFoodsOverlay();
+  const foodGraph = useFoodGraphSnapshot();
   const mergedPolishCatalog = useMemo(
     () => mergeCuratedWithStaples(curatedOverlay.items, POLISH_FOOD_STAPLES),
     [curatedOverlay.items],
@@ -616,7 +672,7 @@ function AddFoodSheetContent({ date, initialHour, initialOpenScanner }: AddFoodS
   const [targetHour, setTargetHour] = useState<Hour>(initialHour);
   const [query, setQuery] = useState("");
   const [plate, setPlate] = useState<StagedMealItem[]>([]);
-  const [plateExpanded, setPlateExpanded] = useState(false);
+  const [plateExpanded, setPlateExpandedState] = useState(false);
   const [mealLabel, setMealLabel] = useState("");
   const [savedPlateNotice, setSavedPlateNotice] = useState(false);
 
@@ -672,6 +728,10 @@ function AddFoodSheetContent({ date, initialHour, initialOpenScanner }: AddFoodS
   }, []);
 
   useEffect(() => {
+    void hydrateFoodGraphCache().then(() => refreshFoodGraph({ onlineEnabled: onlineFoodDbEnabled }));
+  }, [onlineFoodDbEnabled]);
+
+  useEffect(() => {
     if (Platform.OS === "web" || !authSession.sessionToken || !authOwnerId) {
       return;
     }
@@ -691,15 +751,39 @@ function AddFoodSheetContent({ date, initialHour, initialOpenScanner }: AddFoodS
     source: FoodEntrySource;
   };
   const [selectedFood, setSelectedFoodState] = useState<SelectedFood | null>(null);
+  const [selectedFoodStack, setSelectedFoodStack] = useState<SelectedFood[]>([]);
   const [portionTab, setPortionTab] = useState<HealthTabKey>("primary");
+  const [detailPairingPins, setDetailPairingPins] = useState<PairingGridPins>(EMPTY_PAIRING_GRID_PINS);
+  const [platePairingPins, setPlatePairingPins] = useState<PairingGridPins>(EMPTY_PAIRING_GRID_PINS);
 
-  const setSelectedFood = (next: SelectedFood | null) => {
+  const setSelectedFood = (next: SelectedFood | null, options?: { preserveStack?: boolean }) => {
+    if (!options?.preserveStack) {
+      setSelectedFoodStack([]);
+    }
     if (next === null || next.food.id !== selectedFood?.food.id) {
       setPortionTab("primary");
+      setDetailPairingPins(EMPTY_PAIRING_GRID_PINS);
       clearPortionBlurTimer();
       setPortionInputFocused(false);
     }
     setSelectedFoodState(next);
+  };
+
+  const exitSelectedFood = () => {
+    const previous = selectedFoodStack[selectedFoodStack.length - 1];
+    if (previous) {
+      setSelectedFoodStack((stack) => stack.slice(0, -1));
+      setSelectedFood(previous, { preserveStack: true });
+      return;
+    }
+    setSelectedFood(null);
+  };
+
+  const setPlateExpanded = (next: boolean) => {
+    if (!next) {
+      setPlatePairingPins(EMPTY_PAIRING_GRID_PINS);
+    }
+    setPlateExpandedState(next);
   };
   const plateItemSourcesRef = useRef<Map<string, FoodEntrySource>>(new Map());
   const pendingStagedPhotosRef = useRef<Map<string, PreparedStoragePhoto>>(new Map());
@@ -881,6 +965,176 @@ function AddFoodSheetContent({ date, initialHour, initialOpenScanner }: AddFoodS
     return counts;
   }, [plate]);
 
+  const pairingRecentFoods = useMemo(
+    () =>
+      loggedFoodCatalog.map((item) => ({
+        food: item.food,
+        lastServingId: item.lastServingId,
+        lastAmount: item.lastAmount,
+      })),
+    [loggedFoodCatalog],
+  );
+
+  const stagedPairingItems = useMemo(
+    () =>
+      plate.flatMap((item) =>
+        item.kind === "food" ? [{ food: item.food, servingId: item.servingId, amount: item.amount }] : [],
+      ),
+    [plate],
+  );
+
+  const quickContextNutrition = useMemo<MealNutriScoreInput[]>(
+    () =>
+      plate.flatMap((item) =>
+        item.kind === "quick"
+          ? [
+              {
+                kcal: item.kcal,
+                protein: item.protein,
+                fat: item.fat,
+                carbs: item.carbs,
+                totalGrams: 100,
+                ...(item.fiber !== undefined ? { fiber: item.fiber } : {}),
+                ...(item.sugars !== undefined ? { sugars: item.sugars } : {}),
+                ...(item.saturatedFat !== undefined ? { saturatedFat: item.saturatedFat } : {}),
+                ...(item.salt !== undefined ? { salt: item.salt } : {}),
+              },
+            ]
+          : [],
+      ),
+    [plate],
+  );
+
+  const coOccurrenceIndex = useMemo(() => buildPersonalCoOccurrenceIndex(entries, date), [entries, date]);
+
+  const selectedFoodPairingsHidden = keyboardOpen || portionInputFocused || portionTab !== "primary";
+
+  const selectedFoodPairings = useMemo(() => {
+    if (
+      !selectedFood ||
+      selectedFoodPairingsHidden ||
+      scannerOpen ||
+      labelScannerOpen ||
+      aiPhotoOpen ||
+      Boolean(loggingRecipe)
+    ) {
+      return null;
+    }
+    const serving = resolveServing(selectedFood.food, selectedFood.servingId);
+    const amount = Math.max(0.1, Number(selectedFood.amountText.replace(",", ".")) || selectedFood.food.defaultAmount);
+    return suggestFoodPairings({
+      contextItems: [{ food: selectedFood.food, servingId: serving.id, amount }, ...stagedPairingItems],
+      quickContextNutrition,
+      entries,
+      coOccurrenceIndex,
+      catalogFoods: mergedPolishCatalog,
+      recentFoods: pairingRecentFoods,
+      customFoods,
+      graph: foodGraph,
+      nutriScoreSystem,
+      healthPreferences,
+      nowDate: date,
+    });
+  }, [
+    selectedFood,
+    selectedFoodPairingsHidden,
+    scannerOpen,
+    labelScannerOpen,
+    aiPhotoOpen,
+    loggingRecipe,
+    stagedPairingItems,
+    quickContextNutrition,
+    entries,
+    coOccurrenceIndex,
+    mergedPolishCatalog,
+    pairingRecentFoods,
+    customFoods,
+    foodGraph,
+    nutriScoreSystem,
+    healthPreferences,
+    date,
+  ]);
+
+  const platePairings = useMemo(() => {
+    if (
+      !plateExpanded ||
+      plate.length === 0 ||
+      selectedFood !== null ||
+      scannerOpen ||
+      labelScannerOpen ||
+      aiPhotoOpen ||
+      Boolean(loggingRecipe)
+    ) {
+      return null;
+    }
+    return suggestFoodPairings({
+      contextItems: stagedPairingItems,
+      quickContextNutrition,
+      entries,
+      coOccurrenceIndex,
+      catalogFoods: mergedPolishCatalog,
+      recentFoods: pairingRecentFoods,
+      customFoods,
+      graph: foodGraph,
+      nutriScoreSystem,
+      healthPreferences,
+      nowDate: date,
+      maxOftenWith: 2,
+      maxBoosters: 4,
+    });
+  }, [
+    plateExpanded,
+    plate.length,
+    stagedPairingItems,
+    quickContextNutrition,
+    selectedFood,
+    scannerOpen,
+    labelScannerOpen,
+    aiPhotoOpen,
+    loggingRecipe,
+    entries,
+    coOccurrenceIndex,
+    mergedPolishCatalog,
+    pairingRecentFoods,
+    customFoods,
+    foodGraph,
+    nutriScoreSystem,
+    healthPreferences,
+    date,
+  ]);
+
+  const displayedDetailOftenWith = useMemo(
+    () =>
+      selectedFoodPairings
+        ? mergePinnedPairingSuggestions(selectedFoodPairings.oftenWith, detailPairingPins.oftenWith, 4)
+        : [],
+    [selectedFoodPairings, detailPairingPins.oftenWith],
+  );
+
+  const displayedDetailBoosters = useMemo(
+    () =>
+      selectedFoodPairings
+        ? mergePinnedPairingSuggestions(selectedFoodPairings.nutriBoosters, detailPairingPins.nutriBoosters, 4)
+        : [],
+    [selectedFoodPairings, detailPairingPins.nutriBoosters],
+  );
+
+  const effectivePlatePins = plateExpanded && plate.length > 0 ? platePairingPins : EMPTY_PAIRING_GRID_PINS;
+
+  const displayedPlateOftenWith = useMemo(
+    () =>
+      platePairings ? mergePinnedPairingSuggestions(platePairings.oftenWith, effectivePlatePins.oftenWith, 2) : [],
+    [platePairings, effectivePlatePins.oftenWith],
+  );
+
+  const displayedPlateBoosters = useMemo(
+    () =>
+      platePairings
+        ? mergePinnedPairingSuggestions(platePairings.nutriBoosters, effectivePlatePins.nutriBoosters, 4)
+        : [],
+    [platePairings, effectivePlatePins.nutriBoosters],
+  );
+
   const similarTimeBundles = useMemo(
     () => extractSimilarTimeMealBundles(logState, targetHour, 2, 3),
     [logState, targetHour],
@@ -906,7 +1160,13 @@ function AddFoodSheetContent({ date, initialHour, initialOpenScanner }: AddFoodS
 
   const looksLikeBarcode = /^\d{6,14}$/.test(trimmedQuery);
 
-  const stageFoodItem = (food: FoodItem, servingId?: string, amount?: number, source: FoodEntrySource = "search") => {
+  const stageFoodItem = (
+    food: FoodItem,
+    servingId?: string,
+    amount?: number,
+    source: FoodEntrySource = "search",
+    options?: { focusSearch?: boolean },
+  ) => {
     searchDictation.abort();
     const serving = resolveServing(food, servingId ?? food.defaultServingId);
     const qty = Math.max(0.1, amount ?? food.defaultAmount);
@@ -926,7 +1186,31 @@ function AddFoodSheetContent({ date, initialHour, initialOpenScanner }: AddFoodS
     clearBlurTimer();
     if (query.length > 0) setQuery("");
     setBarcodeError(null);
-    searchInputRef.current?.focus();
+    if (options?.focusSearch !== false) {
+      searchInputRef.current?.focus();
+    }
+  };
+
+  const inspectPairingFood = (suggestion: FoodPairingSuggestion) => {
+    if (selectedFood !== null) {
+      setSelectedFoodStack((prev) => [...prev, selectedFood]);
+      setSelectedFood(
+        {
+          food: suggestion.food,
+          servingId: suggestion.servingId,
+          amountText: String(suggestion.amount),
+          source: "search",
+        },
+        { preserveStack: true },
+      );
+      return;
+    }
+    setSelectedFood({
+      food: suggestion.food,
+      servingId: suggestion.servingId,
+      amountText: String(suggestion.amount),
+      source: "search",
+    });
   };
 
   const removePlateItem = (key: string) => {
@@ -1027,6 +1311,10 @@ function AddFoodSheetContent({ date, initialHour, initialOpenScanner }: AddFoodS
       source,
       item_count: 1,
     });
+    if (selectedFoodStack.length > 0) {
+      exitSelectedFood();
+      return;
+    }
     if (plate.length > 0) {
       setSelectedFood(null);
       return;
@@ -1352,7 +1640,7 @@ function AddFoodSheetContent({ date, initialHour, initialOpenScanner }: AddFoodS
         onClose={closeAddFoodModal}
         title={food.name}
         subtitle={`${date} · ${formatHour(targetHour)}`}
-        headerRight={<Button title="Back" variant="ghost" size="sm" onPress={() => setSelectedFood(null)} />}
+        headerRight={<Button title="Back" variant="ghost" size="sm" onPress={exitSelectedFood} />}
         footer={
           <View style={{ flexDirection: "row", gap: space.sm }}>
             <Button
@@ -1360,8 +1648,8 @@ function AddFoodSheetContent({ date, initialHour, initialOpenScanner }: AddFoodS
               icon="plus"
               style={{ flex: 1 }}
               onPress={() => {
-                stageFoodItem(food, serving.id, amount, source);
-                setSelectedFood(null);
+                stageFoodItem(food, serving.id, amount, source, { focusSearch: selectedFoodStack.length === 0 });
+                exitSelectedFood();
               }}
             />
             <Button
@@ -1492,12 +1780,15 @@ function AddFoodSheetContent({ date, initialHour, initialOpenScanner }: AddFoodS
                         label={`Select serving ${opt.label}`}
                         selected={active}
                         onPress={() =>
-                          setSelectedFood({
-                            food,
-                            servingId: opt.id,
-                            amountText: opt.id === "g" ? "100" : "1",
-                            source,
-                          })
+                          setSelectedFood(
+                            {
+                              food,
+                              servingId: opt.id,
+                              amountText: opt.id === "g" ? "100" : "1",
+                              source,
+                            },
+                            { preserveStack: true },
+                          )
                         }
                         style={[st.presetChip, active ? st.presetChipActive : null]}
                       >
@@ -1514,7 +1805,9 @@ function AddFoodSheetContent({ date, initialHour, initialOpenScanner }: AddFoodS
                 <TextField
                   label={`Quantity (${serving.label})`}
                   value={amountText}
-                  onChangeText={(next) => setSelectedFood({ food, servingId: serving.id, amountText: next, source })}
+                  onChangeText={(next) =>
+                    setSelectedFood({ food, servingId: serving.id, amountText: next, source }, { preserveStack: true })
+                  }
                   onFocus={() => {
                     clearPortionBlurTimer();
                     setPortionInputFocused(true);
@@ -1538,7 +1831,10 @@ function AddFoodSheetContent({ date, initialHour, initialOpenScanner }: AddFoodS
                         label={`Set quantity to ${val}`}
                         selected={active}
                         onPress={() =>
-                          setSelectedFood({ food, servingId: serving.id, amountText: String(val), source })
+                          setSelectedFood(
+                            { food, servingId: serving.id, amountText: String(val), source },
+                            { preserveStack: true },
+                          )
                         }
                         style={[st.presetChip, active ? st.presetChipActive : null]}
                       >
@@ -1550,6 +1846,39 @@ function AddFoodSheetContent({ date, initialHour, initialOpenScanner }: AddFoodS
                   })}
                 </View>
               </View>
+
+              {!collapsePortionHero && selectedFoodPairings !== null ? (
+                <View style={st.pairingSections}>
+                  <FoodPairingGrid
+                    title="Often logged with"
+                    subtitle="Your history"
+                    suggestions={displayedDetailOftenWith}
+                    stagedCountsByFoodId={stagedCountsByFoodId}
+                    onQuickAdd={(s) => {
+                      setDetailPairingPins((prev) => ({
+                        ...prev,
+                        oftenWith: pinPairingSuggestion(prev.oftenWith, s, displayedDetailOftenWith),
+                      }));
+                      stageFoodItem(s.food, s.servingId, s.amount, "search", { focusSearch: false });
+                    }}
+                    onInspectFood={inspectPairingFood}
+                  />
+                  <FoodPairingGrid
+                    title="Boost Nutri-Score"
+                    subtitle="Pairs nicely"
+                    suggestions={displayedDetailBoosters}
+                    stagedCountsByFoodId={stagedCountsByFoodId}
+                    onQuickAdd={(s) => {
+                      setDetailPairingPins((prev) => ({
+                        ...prev,
+                        nutriBoosters: pinPairingSuggestion(prev.nutriBoosters, s, displayedDetailBoosters),
+                      }));
+                      stageFoodItem(s.food, s.servingId, s.amount, "search", { focusSearch: false });
+                    }}
+                    onInspectFood={inspectPairingFood}
+                  />
+                </View>
+              ) : null}
             </>
           )}
         </ScrollView>
@@ -2270,7 +2599,7 @@ function AddFoodSheetContent({ date, initialHour, initialOpenScanner }: AddFoodS
           <View style={st.plateCard}>
             <Tappable
               label={plateExpanded ? "Collapse meal plate" : "Expand meal plate"}
-              onPress={() => setPlateExpanded((v) => !v)}
+              onPress={() => setPlateExpanded(!plateExpanded)}
               style={st.plateHeader}
             >
               <View style={{ flex: 1, gap: 2 }}>
@@ -2295,48 +2624,109 @@ function AddFoodSheetContent({ date, initialHour, initialOpenScanner }: AddFoodS
                   placeholder="Optional meal name (e.g. Śniadanie, Obiad)"
                   clearable
                 />
-                <ScrollView style={st.plateItemsScroll} keyboardShouldPersistTaps="handled">
-                  {plate.map((item) => {
-                    const info = stagedItemLabel(item);
-                    const m = stagedItemMacros(item);
-                    return (
-                      <View key={item.key} style={st.plateItemRow}>
-                        <View style={{ flex: 1 }}>
-                          <Text variant="smallStrong" numberOfLines={1}>
-                            {info.name}
-                          </Text>
-                          <Text variant="caption" color="textMuted" tabular>
-                            {info.detail} · {formatKcal(m.kcal)} kcal
-                          </Text>
-                        </View>
-                        <View style={{ flexDirection: "row", alignItems: "center", gap: 2 }}>
-                          {item.kind === "food" ? (
-                            <>
-                              <IconButton
-                                icon="minus"
-                                label={`Decrease ${info.name}`}
-                                size={16}
-                                onPress={() => stepPlateItem(item.key, -1)}
-                              />
-                              <IconButton
-                                icon="plus"
-                                label={`Increase ${info.name}`}
-                                size={16}
-                                onPress={() => stepPlateItem(item.key, 1)}
-                              />
-                            </>
-                          ) : null}
-                          <IconButton
-                            icon="close"
-                            label={`Remove ${info.name}`}
-                            size={16}
-                            color="danger"
-                            onPress={() => removePlateItem(item.key)}
-                          />
-                        </View>
+                {platePairings?.currentMealNutriScore ? (
+                  <View style={st.plateNutriStrip}>
+                    <View style={st.plateNutriLeft}>
+                      <NutriScoreBadge
+                        grade={platePairings.currentMealNutriScore.grade}
+                        isEstimated={platePairings.currentMealNutriScore.isEstimated}
+                        size="sm"
+                      />
+                      <View style={{ flex: 1, minWidth: 0 }}>
+                        <Text variant="smallStrong" numberOfLines={1}>
+                          Live Meal Nutri-Score
+                        </Text>
+                        <Text variant="caption" color="textMuted" numberOfLines={1} tabular>
+                          {formatPlateNutriSubtitle(
+                            platePairings.currentMealNutriScore.grade,
+                            platePairings.nutriBoosters.length > 0,
+                            plateTotals.fiber,
+                          )}
+                        </Text>
                       </View>
-                    );
-                  })}
+                    </View>
+                  </View>
+                ) : null}
+                <ScrollView
+                  style={st.plateExpandedScroll}
+                  contentContainerStyle={st.plateExpandedContent}
+                  keyboardShouldPersistTaps="handled"
+                >
+                  <View>
+                    {plate.map((item) => {
+                      const info = stagedItemLabel(item);
+                      const m = stagedItemMacros(item);
+                      return (
+                        <View key={item.key} style={st.plateItemRow}>
+                          <View style={{ flex: 1 }}>
+                            <Text variant="smallStrong" numberOfLines={1}>
+                              {info.name}
+                            </Text>
+                            <Text variant="caption" color="textMuted" tabular>
+                              {info.detail} · {formatKcal(m.kcal)} kcal
+                            </Text>
+                          </View>
+                          <View style={{ flexDirection: "row", alignItems: "center", gap: 2 }}>
+                            {item.kind === "food" ? (
+                              <>
+                                <IconButton
+                                  icon="minus"
+                                  label={`Decrease ${info.name}`}
+                                  size={16}
+                                  onPress={() => stepPlateItem(item.key, -1)}
+                                />
+                                <IconButton
+                                  icon="plus"
+                                  label={`Increase ${info.name}`}
+                                  size={16}
+                                  onPress={() => stepPlateItem(item.key, 1)}
+                                />
+                              </>
+                            ) : null}
+                            <IconButton
+                              icon="close"
+                              label={`Remove ${info.name}`}
+                              size={16}
+                              color="danger"
+                              onPress={() => removePlateItem(item.key)}
+                            />
+                          </View>
+                        </View>
+                      );
+                    })}
+                  </View>
+                  {platePairings !== null ? (
+                    <View style={st.pairingSections}>
+                      <FoodPairingGrid
+                        title="Often finishes this meal"
+                        subtitle="Your history"
+                        suggestions={displayedPlateOftenWith}
+                        stagedCountsByFoodId={stagedCountsByFoodId}
+                        onQuickAdd={(s) => {
+                          setPlatePairingPins((prev) => ({
+                            ...prev,
+                            oftenWith: pinPairingSuggestion(prev.oftenWith, s, displayedPlateOftenWith),
+                          }));
+                          stageFoodItem(s.food, s.servingId, s.amount, "search", { focusSearch: false });
+                        }}
+                        onInspectFood={inspectPairingFood}
+                      />
+                      <FoodPairingGrid
+                        title="Push Nutri-Score higher"
+                        subtitle="Graph matches"
+                        suggestions={displayedPlateBoosters}
+                        stagedCountsByFoodId={stagedCountsByFoodId}
+                        onQuickAdd={(s) => {
+                          setPlatePairingPins((prev) => ({
+                            ...prev,
+                            nutriBoosters: pinPairingSuggestion(prev.nutriBoosters, s, displayedPlateBoosters),
+                          }));
+                          stageFoodItem(s.food, s.servingId, s.amount, "search", { focusSearch: false });
+                        }}
+                        onInspectFood={inspectPairingFood}
+                      />
+                    </View>
+                  ) : null}
                 </ScrollView>
               </>
             ) : (

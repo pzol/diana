@@ -1,0 +1,74 @@
+import { FOOD_CONCEPT_IMAGE_KEYS, normalizePolish, type FoodConceptImageKey } from "@diana/contracts";
+
+export const BUNDLED_FOOD_CONCEPT_IMAGE_KEYS = [
+  "rice",
+  "broccoli",
+  "olive_oil",
+  "buckwheat",
+  "poultry",
+  "avocado",
+  "cucumber",
+  "yogurt",
+  "berries",
+  "bread",
+] as const satisfies readonly FoodConceptImageKey[];
+
+export type BundledFoodConceptImageKey = (typeof BUNDLED_FOOD_CONCEPT_IMAGE_KEYS)[number];
+
+const BUNDLED_KEY_SET = new Set<string>(BUNDLED_FOOD_CONCEPT_IMAGE_KEYS);
+const ALL_KEY_SET = new Set<string>(FOOD_CONCEPT_IMAGE_KEYS);
+
+export type FoodConceptFallbackTone = "protein" | "fat" | "carbs" | "fiber" | "primary" | "muted";
+
+export type FoodConceptFallbackVisual = {
+  emoji: string;
+  tone: FoodConceptFallbackTone;
+};
+
+export const FOOD_CONCEPT_FALLBACK_VISUALS: Readonly<Record<FoodConceptImageKey, FoodConceptFallbackVisual>> = {
+  rice: { emoji: "🍚", tone: "carbs" },
+  broccoli: { emoji: "🥦", tone: "fiber" },
+  olive_oil: { emoji: "🫒", tone: "fat" },
+  buckwheat: { emoji: "🌾", tone: "carbs" },
+  poultry: { emoji: "🍗", tone: "protein" },
+  red_meat: { emoji: "🥩", tone: "protein" },
+  fish: { emoji: "🐟", tone: "protein" },
+  eggs: { emoji: "🥚", tone: "protein" },
+  yogurt: { emoji: "🥛", tone: "protein" },
+  cheese: { emoji: "🧀", tone: "fat" },
+  bread: { emoji: "🍞", tone: "carbs" },
+  oats: { emoji: "🥣", tone: "carbs" },
+  pasta: { emoji: "🍝", tone: "carbs" },
+  potato: { emoji: "🥔", tone: "carbs" },
+  leafy_greens: { emoji: "🥬", tone: "fiber" },
+  tomato: { emoji: "🍅", tone: "fiber" },
+  cucumber: { emoji: "🥒", tone: "fiber" },
+  berries: { emoji: "🫐", tone: "fiber" },
+  banana: { emoji: "🍌", tone: "carbs" },
+  avocado: { emoji: "🥑", tone: "fat" },
+  nuts: { emoji: "🥜", tone: "fat" },
+  legumes: { emoji: "🫘", tone: "fiber" },
+  soup_dish: { emoji: "🍲", tone: "primary" },
+  snack_drink: { emoji: "☕", tone: "muted" },
+};
+
+export function hasBundledFoodConceptImage(key: FoodConceptImageKey): key is BundledFoodConceptImageKey {
+  return BUNDLED_KEY_SET.has(key);
+}
+
+export function resolveFoodConceptAssetKey(imageKey?: string | null, category?: string | null): FoodConceptImageKey {
+  if (imageKey && ALL_KEY_SET.has(imageKey)) {
+    return imageKey as FoodConceptImageKey;
+  }
+
+  const norm = normalizePolish(category ?? "");
+  if (norm.includes("mieso") || norm.includes("ryb") || norm.includes("drob")) return "poultry";
+  if (norm.includes("nabial") || norm.includes("jaj")) return "yogurt";
+  if (norm.includes("pieczyw") || norm.includes("zboz") || norm.includes("piek") || norm.includes("mak"))
+    return "bread";
+  if (norm.includes("owoc")) return "berries";
+  if (norm.includes("warzyw")) return "broccoli";
+  if (norm.includes("tluszcz") || norm.includes("orzech")) return "olive_oil";
+  if (norm.includes("dani")) return "soup_dish";
+  return "snack_drink";
+}

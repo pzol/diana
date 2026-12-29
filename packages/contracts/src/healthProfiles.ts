@@ -78,6 +78,24 @@ export const ALLERGEN_IDS: ReadonlyArray<AllergenId> = [
   "sesame",
 ];
 
+/**
+ * Returns the effective set of active allergens for a user's health preferences,
+ * automatically including `"gluten"` whenever the `"celiac"` profile is enabled.
+ */
+export function resolveActiveAllergenSet(preferences?: HealthPreferences | null): ReadonlySet<AllergenId> {
+  if (!preferences) return new Set();
+  const active = new Set<AllergenId>();
+  for (const allergen of preferences.enabledAllergens) {
+    if (ALLERGEN_IDS.includes(allergen)) {
+      active.add(allergen);
+    }
+  }
+  if (preferences.enabledProfiles.includes("celiac")) {
+    active.add("gluten");
+  }
+  return active;
+}
+
 export const ALLERGEN_META: Readonly<Record<AllergenId, AllergenMeta>> = {
   "gluten": { id: "gluten", label: "Gluten / Wheat", shortLabel: "Gluten" },
   "dairy": { id: "dairy", label: "Dairy / Milk", shortLabel: "Dairy" },
@@ -1527,9 +1545,7 @@ export function evaluateMealHealth(input: EvaluateMealHealthInput): MealHealthSu
   const { summary: metadataSummary, hasUnverifiedItems } = buildMetadataSummary(resolvedItems);
 
   // Celiac automatically includes gluten allergen evaluation
-  const activeAllergens = enabledProfiles.includes("celiac")
-    ? uniqueOrdered([...enabledAllergens, "gluten"], ALLERGEN_IDS)
-    : enabledAllergens;
+  const activeAllergens = uniqueOrdered(resolveActiveAllergenSet(input.preferences), ALLERGEN_IDS);
 
   const allergenAlerts: MealAllergenAlert[] = activeAllergens.map((allergenId) => {
     const triggerItems: string[] = [];
