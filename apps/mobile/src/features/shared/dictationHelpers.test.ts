@@ -359,4 +359,99 @@ describe("createDictationSessionController", () => {
     assert.equal(hAskAgain.controller.getPhase(), "idle");
     assert.equal(hAskAgain.getError(), "Microphone permission is required for voice dictation.");
   });
+
+  it("ignores delayed native end events from an aborted session while a new session is starting", async () => {
+    const abortGate = createDeferred<void>();
+    const perm2 = createDeferred<DictationPermissionResult>();
+    let permCalls = 0;
+    let startCalls = 0;
+    let value = "photo 1";
+    const phases: DictationPhase[] = [];
+
+    const controller = createDictationSessionController({
+      isSupported: () => true,
+      isDisabled: () => false,
+      getValue: () => value,
+      getMode: () => "append",
+      getMaxLength: () => undefined,
+      onChangeText: (next) => {
+        value = next;
+      },
+      requestPermissions: () => {
+        permCalls += 1;
+        return permCalls === 1 ? Promise.resolve({ granted: true, canAskAgain: true }) : perm2.promise;
+      },
+      startNative: async () => {
+        startCalls += 1;
+      },
+      stopNative: async () => {},
+      abortNative: () => abortGate.promise,
+      onPhaseChange: (p) => phases.push(p),
+      onErrorChange: () => {},
+    });
+
+    // Photo 1 starts and enters listening
+    controller.toggle();
+    await flushMicrotasks();
+    assert.equal(controller.getPhase(), "listening");
+    assert.equal(startCalls, 1);
+
+    // Switch to photo 2: abort photo 1 and immediately start photo 2
+    controller.abort();
+    value = "";
+    controller.toggle();
+    assert.equal(controller.getPhase(), "starting");
+
+    // Delayed native "end" from photo 1 arrives while photo 2 is starting — must be ignored!
+    controller.handleSpeechEvent({ type: "end" });
+    assert.equal(controller.getPhase(), "starting");
+
+    // Photo 2 waits for photo 1's abortNative before starting native recording
+    perm2.resolve({ granted: true, canAskAgain: true });
+    await flushMicrotasks();
+    assert.equal(startCalls, 1);
+
+    abortGate.resolve();
+    await flushMicrotasks(8);
+    assert.equal(startCalls, 2);
+    assert.equal(controller.getPhase(), "listening");
+
+    // Photo 2 receives speech results cleanly
+    controller.handleSpeechEvent({ type: "result", transcript: "olive oil", isFinal: true });
+    assert.equal(value, "olive oil");
+  });
+
+  it("cancels a starting session and cleanly starts a new session on immediate switch", async () => {
+    const perm1 = createDeferred<DictationPermissionResult>();
+    const perm2 = createDeferred<DictationPermissionResult>();
+    let permCalls = 0;
+    let startCalls = 0;
+
+    const h = setup({
+      requestPermissions: () => {
+        permCalls += 1;
+        return permCalls === 1 ? perm1.promise : perm2.promise;
+      },
+      startNative: async () => {
+        startCalls += 1;
+      },
+    });
+
+    // Photo 1 is still starting (awaiting permission)
+    h.controller.toggle();
+    assert.equal(h.controller.getPhase(), "starting");
+
+    // Switch to photo 2: always abort then start photo 2
+    h.controller.abort();
+    assert.equal(h.controller.getPhase(), "idle");
+    h.controller.toggle();
+    assert.equal(h.controller.getPhase(), "starting");
+
+    perm1.resolve({ granted: true, canAskAgain: true });
+    perm2.resolve({ granted: true, canAskAgain: true });
+    await flushMicrotasks(8);
+
+    assert.equal(startCalls, 1);
+    assert.equal(h.controller.getPhase(), "listening");
+  });
 });

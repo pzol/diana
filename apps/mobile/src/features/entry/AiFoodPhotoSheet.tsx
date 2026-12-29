@@ -42,27 +42,61 @@ import {
   space,
 } from "@/ui";
 import {
+  MAX_AI_BATCH_PHOTOS,
   aiItemsToStagedMealItems,
-  buildEditableAiItems,
+  appendBatchPhotos,
+  buildSelectedBatchMealTitle,
+  collectSelectedBatchStoragePhotos,
   computeEditableItemMacros,
   detectAiLocale,
   formatCreditsRemainingCaption,
+  groupEditableItemsByPhoto,
+  hasEnoughCreditsForBatch,
+  mergeBatchRecognitionResults,
   parseEditableGrams,
   pickBoundedPictureSize,
+  remainingBatchPhotoSlots,
+  removeBatchPhoto,
   resolveAiSheetView,
   shouldDeleteSourcePhotoUri,
   summarizeSelectedAiItems,
+  updateBatchPhotoNote,
   updateEditableItemGrams,
   updateEditableItemMacro,
+  type AiBatchFailedPhoto,
+  type AiBatchFailureReason,
+  type AiBatchPhoto,
+  type AiBatchPhotoRecognitionResult,
+  type AiPhotoReviewMeta,
   type AiPhotoSource,
   type EditableAiFoodItem,
 } from "./aiFoodHelpers";
 import { preparePhotoForAiUpload, preparePhotoForStorage, type PreparedStoragePhoto } from "./aiPhotoPrep";
+import { toJpegDataUri } from "./aiPhotoPrepCore";
 
 const PRIVACY_DISCLOSURE_STORED =
   "Photos are sent to AI via Diana's server for analysis; when logged, a downscaled copy is saved with your meal and synced (opt out in Privacy settings).";
 const PRIVACY_DISCLOSURE_DISCARDED =
   "Photos are sent to AI for analysis and discarded immediately after (photo storage is turned off in Privacy settings).";
+
+function markRemainingPhotosFailed(
+  failedPhotos: AiBatchFailedPhoto[],
+  targets: readonly { photo: AiBatchPhoto; index: number }[],
+  startIndex: number,
+  reason: AiBatchFailureReason,
+  currentMessage: string,
+  skippedMessage = currentMessage,
+): void {
+  for (let j = startIndex; j < targets.length; j += 1) {
+    const entry = targets[j]!;
+    failedPhotos.push({
+      photo: entry.photo,
+      index: entry.index,
+      reason,
+      message: j === startIndex ? currentMessage : skippedMessage,
+    });
+  }
+}
 
 const useSt = themedStyles((c) => ({
   body: {
@@ -121,14 +155,32 @@ const useSt = themedStyles((c) => ({
     justifyContent: "center",
     gap: space.sm,
   },
-  previewBox: {
-    height: 240,
-    borderRadius: radius.xl,
+  previewCard: {
+    gap: space.sm,
+  },
+  previewCardHeader: {
+    flexDirection: "row",
+    alignItems: "center",
+    justifyContent: "space-between",
+    gap: space.sm,
+  },
+  previewBoxSingle: {
+    height: 210,
+    borderRadius: radius.lg,
     overflow: "hidden",
     backgroundColor: c.surfaceMuted,
     borderWidth: 1,
     borderColor: c.borderStrong,
-    position: "relative",
+    alignItems: "center",
+    justifyContent: "center",
+  },
+  previewBoxMulti: {
+    height: 180,
+    borderRadius: radius.lg,
+    overflow: "hidden",
+    backgroundColor: c.surfaceMuted,
+    borderWidth: 1,
+    borderColor: c.borderStrong,
     alignItems: "center",
     justifyContent: "center",
   },
@@ -136,14 +188,68 @@ const useSt = themedStyles((c) => ({
     width: "100%",
     height: "100%",
   },
-  previewBadge: {
+  cameraCountBadge: {
     position: "absolute",
     top: space.sm,
-    left: space.sm,
+    right: space.sm,
     paddingHorizontal: space.md,
     paddingVertical: 5,
     borderRadius: radius.pill,
     backgroundColor: c.overlay,
+  },
+  cameraTray: {
+    flexDirection: "row",
+    alignItems: "center",
+    gap: space.sm,
+    paddingVertical: space.xs,
+  },
+  cameraTrayScroll: {
+    flex: 1,
+  },
+  cameraTrayRow: {
+    flexDirection: "row",
+    alignItems: "center",
+    gap: space.xs,
+    paddingVertical: 4,
+    paddingRight: space.xs,
+  },
+  cameraThumbWrap: {
+    position: "relative",
+    width: 44,
+    height: 44,
+  },
+  cameraThumb: {
+    width: 44,
+    height: 44,
+    borderRadius: radius.md,
+    borderWidth: 1,
+    borderColor: c.borderStrong,
+    backgroundColor: c.surfaceMuted,
+  },
+  thumbRemoveBtn: {
+    position: "absolute",
+    top: -4,
+    right: -4,
+    width: 20,
+    height: 20,
+    borderRadius: radius.pill,
+    backgroundColor: c.overlay,
+    alignItems: "center",
+    justifyContent: "center",
+  },
+  photoGroupHeader: {
+    flexDirection: "row",
+    alignItems: "center",
+    gap: space.sm,
+    paddingTop: space.xs,
+  },
+  photoGroupThumb: {
+    width: 36,
+    height: 36,
+    borderRadius: radius.sm,
+    borderWidth: 1,
+    borderColor: c.borderStrong,
+    backgroundColor: c.surfaceMuted,
   },
   centerCard: {
     flex: 1,
@@ -208,22 +314,18 @@ const useSt = themedStyles((c) => ({
 
 type ViewState =
   | { kind: "camera" }
-  | { kind: "preview"; imageBase64: string; storagePhoto?: PreparedStoragePhoto }
-  | { kind: "analyzing" }
-  | {
-      kind: "retry";
-      message: string;
-      isEmpty?: boolean;
-      imageBase64?: string;
-      storagePhoto?: PreparedStoragePhoto;
-    }
+  | { kind: "preview" }
+  | { kind: "analyzing"; current: number; total: number }
+  | { kind: "retry"; message: string; isEmpty?: boolean }
   | { kind: "out_of_credits" }
   | {
       kind: "review";
       mealTitle: string;
       warnings: string[];
       items: EditableAiFoodItem[];
-      storagePhoto?: PreparedStoragePhoto;
+      photoMetaById: Record<string, AiPhotoReviewMeta>;
+      failedPhotos: AiBatchFailedPhoto[];
+      batchPhotos: AiBatchPhoto[];
     };
 
 export type AiFoodPhotoSheetProps = {
@@ -241,7 +343,7 @@ export type AiFoodPhotoSheetProps = {
     items: StagedMealItem[],
     mealTitle: string,
     mode: "stage" | "log",
-    storagePhoto?: PreparedStoragePhoto,
+    storagePhotosById?: Readonly<Record<string, PreparedStoragePhoto>>,
   ) => void;
 };
 
@@ -273,7 +375,9 @@ function AiFoodPhotoSheetContent({
   const [torch, setTorch] = useState(false);
   const [capturing, setCapturing] = useState(false);
   const [pictureSize, setPictureSize] = useState<string | undefined>(undefined);
-  const [note, setNote] = useState("");
+  const [batchPhotos, setBatchPhotos] = useState<AiBatchPhoto[]>([]);
+  const [dictationPhotoId, setDictationPhotoId] = useState<string | null>(null);
+  const [batchNotice, setBatchNotice] = useState<string | null>(null);
   const [refreshNonce, setRefreshNonce] = useState(0);
   const creditsFetchKey =
     visible && sessionToken && ownerId && Platform.OS !== "web" ? `${ownerId}:${sessionToken}:${refreshNonce}` : null;
@@ -288,6 +392,19 @@ function AiFoodPhotoSheetContent({
   const activeRef = useRef(visible);
   const trackedAuthGateRef = useRef(false);
   const submittingRef = useRef(false);
+  const batchSeqRef = useRef(0);
+  const batchPhotosRef = useRef<AiBatchPhoto[]>(batchPhotos);
+  const dictationPhotoIdRef = useRef<string | null>(null);
+  const pendingDictationStartRef = useRef<string | null>(null);
+
+  useEffect(() => {
+    batchPhotosRef.current = batchPhotos;
+  }, [batchPhotos]);
+
+  const nextBatchPhotoId = () => {
+    batchSeqRef.current += 1;
+    return `batch-${Date.now()}-${batchSeqRef.current}`;
+  };
 
   useEffect(() => {
     activeRef.current = visible;
@@ -337,27 +454,29 @@ function AiFoodPhotoSheetContent({
 
   const resolvedView = resolveAiSheetView(viewState.kind, Boolean(sessionToken), creditsRemaining);
 
-  const activePreparedImageBase64: string | null =
-    (resolvedView === "preview" || resolvedView === "retry") &&
-    (viewState.kind === "preview" || viewState.kind === "retry") &&
-    viewState.imageBase64
-      ? viewState.imageBase64
-      : null;
-
-  const activePreparedStoragePhoto: PreparedStoragePhoto | undefined =
-    storeAiFoodPhotos &&
-    (resolvedView === "preview" || resolvedView === "retry") &&
-    (viewState.kind === "preview" || viewState.kind === "retry")
-      ? viewState.storagePhoto
-      : undefined;
+  const showPreviewView = (resolvedView === "preview" || resolvedView === "retry") && batchPhotos.length > 0;
+  const dictationPhoto = dictationPhotoId ? (batchPhotos.find((photo) => photo.id === dictationPhotoId) ?? null) : null;
 
   const noteDictation = useVoiceDictation({
     mode: "append",
-    value: note,
-    onChangeText: setNote,
+    value: dictationPhoto?.note ?? "",
+    onChangeText: (nextNote) => {
+      const targetId = dictationPhotoIdRef.current;
+      if (!targetId) return;
+      setBatchPhotos((prev) => updateBatchPhotoNote(prev, targetId, nextNote, AI_PHOTO_MAX_NOTE_LENGTH));
+    },
     maxLength: AI_PHOTO_MAX_NOTE_LENGTH,
-    disabled: !activePreparedImageBase64 || capturing,
+    disabled: !showPreviewView || capturing,
   });
+
+  const { toggle: toggleNoteDictation } = noteDictation;
+
+  useEffect(() => {
+    if (!pendingDictationStartRef.current) return;
+    if (pendingDictationStartRef.current !== dictationPhotoId) return;
+    pendingDictationStartRef.current = null;
+    toggleNoteDictation();
+  }, [dictationPhotoId, toggleNoteDictation]);
 
   const handleCameraReady = () => {
     try {
@@ -378,21 +497,17 @@ function AiFoodPhotoSheetContent({
     }
   };
 
-  const preparePhotoToPreview = async ({
+  const prepareSingleBatchPhoto = async ({
     uri,
     width,
     height,
     source,
-    fallbackImageBase64,
-    fallbackStoragePhoto,
   }: {
     uri: string;
     width?: number | null;
     height?: number | null;
     source: AiPhotoSource;
-    fallbackImageBase64?: string;
-    fallbackStoragePhoto?: PreparedStoragePhoto;
-  }) => {
+  }): Promise<{ ok: true; photo: AiBatchPhoto } | { ok: false; message: string }> => {
     try {
       let prepared;
       let storagePhoto: PreparedStoragePhoto | null = null;
@@ -417,122 +532,246 @@ function AiFoodPhotoSheetContent({
       }
 
       if (!prepared.ok) {
-        if (!activeRef.current) return;
-        track("ai_photo_scan", { result: "error" });
-        setViewState({
-          kind: "retry",
+        return {
+          ok: false,
           message:
             prepared.reason === "too_large"
               ? "Photo is too large to upload. Try moving slightly back or choosing a smaller photo."
               : "Could not process photo. Please try again.",
-          ...(fallbackImageBase64 ? { imageBase64: fallbackImageBase64 } : {}),
-          ...(fallbackImageBase64 && fallbackStoragePhoto ? { storagePhoto: fallbackStoragePhoto } : {}),
-        });
-        return;
+        };
       }
 
-      if (!activeRef.current) return;
-      setViewState({
-        kind: "preview",
-        imageBase64: prepared.base64,
-        ...(storagePhoto ? { storagePhoto } : {}),
-      });
+      return {
+        ok: true,
+        photo: {
+          id: nextBatchPhotoId(),
+          imageBase64: prepared.base64,
+          note: "",
+          ...(storagePhoto ? { storagePhoto } : {}),
+        },
+      };
     } catch (err) {
-      if (!activeRef.current) return;
-      track("ai_photo_scan", { result: "error" });
-      setViewState({
-        kind: "retry",
+      return {
+        ok: false,
         message: err instanceof Error ? err.message : "Could not process photo. Please try again.",
-        ...(fallbackImageBase64 ? { imageBase64: fallbackImageBase64 } : {}),
-        ...(fallbackImageBase64 && fallbackStoragePhoto ? { storagePhoto: fallbackStoragePhoto } : {}),
-      });
-    } finally {
-      if (activeRef.current) {
-        setCapturing(false);
-      }
+      };
     }
   };
 
-  const submitPreparedPhotoForAi = async (imageBase64: string, storagePhoto?: PreparedStoragePhoto) => {
+  const stopDictation = () => {
+    pendingDictationStartRef.current = null;
     noteDictation.abort();
-    if (!sessionToken || capturing || submittingRef.current || viewState.kind === "analyzing") return;
-    if (creditsRemaining === 0) {
-      track("ai_photo_scan", { result: "insufficient_credits" });
-      setViewState({ kind: "out_of_credits" });
+  };
+
+  const reportBatchCaptureError = (message: string) => {
+    track("ai_photo_scan", { result: "error" });
+    if (batchPhotosRef.current.length > 0) {
+      setBatchNotice(message);
+    } else {
+      setViewState({ kind: "retry", message });
+    }
+  };
+
+  const handleTogglePhotoDictation = (photoId: string) => {
+    if (dictationPhotoId === photoId) {
+      pendingDictationStartRef.current = null;
+      noteDictation.toggle();
       return;
     }
+    noteDictation.abort();
+    noteDictation.clearError();
+    dictationPhotoIdRef.current = photoId;
+    pendingDictationStartRef.current = photoId;
+    setDictationPhotoId(photoId);
+  };
 
-    const preservedStoragePhoto = storeAiFoodPhotos ? storagePhoto : undefined;
+  const handleRemoveBatchPhoto = (photoId: string) => {
+    if (dictationPhotoIdRef.current === photoId) {
+      stopDictation();
+      dictationPhotoIdRef.current = null;
+      setDictationPhotoId(null);
+    }
+    noteDictation.clearError();
+    setBatchNotice(null);
+    const result = removeBatchPhoto(batchPhotosRef.current, photoId, 0);
+    setBatchPhotos(result.photos);
+    if (result.photos.length === 0 && (viewState.kind === "preview" || viewState.kind === "retry")) {
+      setViewState({ kind: "camera" });
+    }
+  };
+
+  const runBatchAnalysis = async (
+    photosToAnalyze: readonly { photo: AiBatchPhoto; index: number }[],
+    existingReview?: {
+      items: EditableAiFoodItem[];
+      warnings: string[];
+      photoMetaById: Record<string, AiPhotoReviewMeta>;
+      batchPhotos: AiBatchPhoto[];
+    },
+  ) => {
+    stopDictation();
+    if (!sessionToken || capturing || submittingRef.current || viewState.kind === "analyzing") return;
+    if (photosToAnalyze.length === 0) return;
+    if (creditsRemaining === 0) {
+      track("ai_photo_scan", { result: "insufficient_credits" });
+      if (!existingReview) {
+        setViewState({ kind: "out_of_credits" });
+      }
+      return;
+    }
+    if (!hasEnoughCreditsForBatch(creditsRemaining, photosToAnalyze.length)) return;
+
     submittingRef.current = true;
-    setViewState({ kind: "analyzing" });
+    setBatchNotice(null);
+
+    const allBatchPhotos = existingReview ? existingReview.batchPhotos : batchPhotosRef.current;
+    const total = photosToAnalyze.length;
+    const newlyRecognized: AiBatchPhotoRecognitionResult[] = [];
+    const failedPhotos: AiBatchFailedPhoto[] = [];
+    let hitOutOfCredits = false;
+    let authErrorMessage: string | null = null;
 
     try {
-      const trimmedNote = note.trim().slice(0, AI_PHOTO_MAX_NOTE_LENGTH);
-      const response = await recognizeFoodPhoto({
-        sessionToken,
-        imageBase64,
-        mimeType: "image/jpeg",
-        ...(trimmedNote ? { note: trimmedNote } : {}),
-        locale: detectAiLocale(),
-        baseUrl: getSyncApiUrl(),
-      });
+      for (let i = 0; i < photosToAnalyze.length; i += 1) {
+        const target = photosToAnalyze[i]!;
+        if (!activeRef.current) return;
+        setViewState({ kind: "analyzing", current: i + 1, total });
 
-      onCreditsChange(response.creditsRemaining);
+        try {
+          const trimmedNote = target.photo.note.trim().slice(0, AI_PHOTO_MAX_NOTE_LENGTH);
+          const response = await recognizeFoodPhoto({
+            sessionToken,
+            imageBase64: target.photo.imageBase64,
+            mimeType: "image/jpeg",
+            ...(trimmedNote ? { note: trimmedNote } : {}),
+            locale: detectAiLocale(),
+            baseUrl: getSyncApiUrl(),
+          });
+
+          onCreditsChange(response.creditsRemaining);
+          if (!activeRef.current) return;
+
+          if (response.items.length === 0) {
+            failedPhotos.push({
+              photo: target.photo,
+              index: target.index,
+              reason: "empty",
+              message: "No recognizable food items were found.",
+            });
+            continue;
+          }
+
+          newlyRecognized.push({
+            batchPhotoId: target.photo.id,
+            photoNumber: target.index + 1,
+            mealTitle: response.mealTitle,
+            imageBase64: target.photo.imageBase64,
+            items: response.items,
+            warnings: response.warnings,
+          });
+        } catch (err) {
+          if (err instanceof AiFoodClientError && err.code === "INSUFFICIENT_CREDITS") {
+            onCreditsChange(err.creditsRemaining ?? 0);
+            hitOutOfCredits = true;
+            markRemainingPhotosFailed(
+              failedPhotos,
+              photosToAnalyze,
+              i,
+              "insufficient_credits",
+              "Not enough AI credits remaining.",
+              "Skipped — not enough AI credits remaining.",
+            );
+            break;
+          }
+          if (err instanceof AiFoodClientError && err.code === "RATE_LIMITED") {
+            markRemainingPhotosFailed(
+              failedPhotos,
+              photosToAnalyze,
+              i,
+              "rate_limited",
+              err.message,
+              "Skipped — rate limit reached. Please wait a moment and retry.",
+            );
+            break;
+          }
+          if (err instanceof AiFoodClientError && err.code === "AUTH_REQUIRED") {
+            authErrorMessage = err.message;
+            markRemainingPhotosFailed(failedPhotos, photosToAnalyze, i, "auth", err.message);
+            break;
+          }
+          const message = err instanceof Error ? err.message : "Could not analyze food photo. Please try again.";
+          failedPhotos.push({
+            photo: target.photo,
+            index: target.index,
+            reason: "error",
+            message,
+          });
+        }
+      }
+
       if (!activeRef.current) return;
 
-      if (response.items.length === 0) {
-        track("ai_photo_scan", { result: "empty", item_count_bucket: "0" });
+      const merged = mergeBatchRecognitionResults({
+        batchPhotos: allBatchPhotos,
+        newlyRecognized,
+        failedPhotos,
+        ...(existingReview ? { existing: existingReview } : {}),
+      });
+
+      const allEmpty = failedPhotos.length > 0 && failedPhotos.every((f) => f.reason === "empty");
+
+      if (merged.items.length > 0) {
+        if (merged.newItemCount > 0) {
+          track("ai_photo_scan", {
+            result: "success",
+            item_count_bucket: toAnalyticsCountBucket(merged.newItemCount),
+          });
+        } else if (hitOutOfCredits) {
+          track("ai_photo_scan", { result: "insufficient_credits" });
+        } else if (authErrorMessage) {
+          track("ai_photo_scan", { result: "auth_required" });
+        } else if (allEmpty) {
+          track("ai_photo_scan", { result: "empty", item_count_bucket: "0" });
+        } else {
+          track("ai_photo_scan", { result: "error" });
+        }
         setViewState({
-          kind: "retry",
-          isEmpty: true,
-          message: "No recognizable food items were found. Try better lighting or a closer top-down photo.",
-          imageBase64,
-          ...(preservedStoragePhoto ? { storagePhoto: preservedStoragePhoto } : {}),
+          kind: "review",
+          mealTitle: merged.mealTitle,
+          warnings: merged.warnings,
+          items: merged.items,
+          photoMetaById: merged.photoMetaById,
+          failedPhotos: merged.failedPhotos,
+          batchPhotos: merged.batchPhotos,
         });
         return;
       }
 
-      track("ai_photo_scan", {
-        result: "success",
-        item_count_bucket: toAnalyticsCountBucket(response.items.length),
-      });
-      setViewState({
-        kind: "review",
-        mealTitle: response.mealTitle,
-        warnings: response.warnings,
-        items: buildEditableAiItems(response.items),
-        ...(preservedStoragePhoto ? { storagePhoto: preservedStoragePhoto } : {}),
-      });
-    } catch (err) {
-      if (err instanceof AiFoodClientError && err.code === "INSUFFICIENT_CREDITS") {
-        onCreditsChange(err.creditsRemaining ?? 0);
-        if (!activeRef.current) return;
+      if (hitOutOfCredits) {
         track("ai_photo_scan", { result: "insufficient_credits" });
         setViewState({ kind: "out_of_credits" });
         return;
       }
-      if (!activeRef.current) return;
-      if (err instanceof AiFoodClientError) {
-        if (err.code === "AUTH_REQUIRED") {
-          track("ai_photo_scan", { result: "auth_required" });
-          setViewState({ kind: "retry", message: err.message });
-          return;
-        }
-        track("ai_photo_scan", { result: "error" });
+      if (authErrorMessage) {
+        track("ai_photo_scan", { result: "auth_required" });
+        setViewState({ kind: "retry", message: authErrorMessage });
+        return;
+      }
+
+      if (allEmpty) {
+        track("ai_photo_scan", { result: "empty", item_count_bucket: "0" });
         setViewState({
           kind: "retry",
-          message: err.message,
-          ...(err.code !== "PAYLOAD_TOO_LARGE" ? { imageBase64 } : {}),
-          ...(err.code !== "PAYLOAD_TOO_LARGE" && preservedStoragePhoto ? { storagePhoto: preservedStoragePhoto } : {}),
+          isEmpty: true,
+          message: "No recognizable food items were found. Try better lighting, adding a note, or retaking the photo.",
         });
         return;
       }
+
       track("ai_photo_scan", { result: "error" });
       setViewState({
         kind: "retry",
-        message: err instanceof Error ? err.message : "Could not analyze food photo. Please try again.",
-        imageBase64,
-        ...(preservedStoragePhoto ? { storagePhoto: preservedStoragePhoto } : {}),
+        message: failedPhotos[0]?.message ?? "Could not analyze food photo. Please try again.",
       });
     } finally {
       submittingRef.current = false;
@@ -540,51 +779,65 @@ function AiFoodPhotoSheetContent({
   };
 
   const handleCapture = async () => {
-    if (!sessionToken || capturing || viewState.kind === "analyzing" || !cameraRef.current) return;
+    if (!sessionToken || capturing || submittingRef.current || viewState.kind === "analyzing" || !cameraRef.current) {
+      return;
+    }
     if (creditsRemaining === 0) {
       track("ai_photo_scan", { result: "insufficient_credits" });
       setViewState({ kind: "out_of_credits" });
       return;
     }
+    if (remainingBatchPhotoSlots(batchPhotosRef.current.length) <= 0) return;
 
     setCapturing(true);
-    let photo: { uri?: string; width?: number; height?: number } | undefined;
+    setBatchNotice(null);
     try {
-      photo = await cameraRef.current.takePictureAsync({
-        quality: 0.75,
-        skipProcessing: false,
-      });
-    } catch (err) {
-      if (activeRef.current) {
-        setCapturing(false);
-        track("ai_photo_scan", { result: "error" });
-        setViewState({
-          kind: "retry",
-          message: err instanceof Error ? err.message : "Could not capture photo. Please try again.",
+      let photo: { uri?: string; width?: number; height?: number } | undefined;
+      try {
+        photo = await cameraRef.current.takePictureAsync({
+          quality: 0.75,
+          skipProcessing: false,
         });
+      } catch (err) {
+        if (activeRef.current) {
+          reportBatchCaptureError(err instanceof Error ? err.message : "Could not capture photo. Please try again.");
+        }
+        return;
       }
-      return;
-    }
 
-    if (!photo?.uri) {
+      if (!photo?.uri) {
+        if (activeRef.current) {
+          reportBatchCaptureError("Could not capture photo. Please try again.");
+        }
+        return;
+      }
+
+      const prep = await prepareSingleBatchPhoto({
+        uri: photo.uri,
+        width: photo.width,
+        height: photo.height,
+        source: "camera",
+      });
+      if (!activeRef.current) return;
+
+      if (!prep.ok) {
+        reportBatchCaptureError(prep.message);
+        return;
+      }
+
+      setBatchPhotos((prev) => appendBatchPhotos(prev, [prep.photo]));
+      if (viewState.kind !== "camera") {
+        setViewState({ kind: "camera" });
+      }
+    } finally {
       if (activeRef.current) {
         setCapturing(false);
-        track("ai_photo_scan", { result: "error" });
-        setViewState({ kind: "retry", message: "Could not capture photo. Please try again." });
       }
-      return;
     }
-
-    await preparePhotoToPreview({
-      uri: photo.uri,
-      width: photo.width,
-      height: photo.height,
-      source: "camera",
-    });
   };
 
   const handlePickFromGallery = async () => {
-    noteDictation.abort();
+    stopDictation();
     if (!sessionToken || capturing || submittingRef.current || viewState.kind === "analyzing") return;
     if (creditsRemaining === 0) {
       track("ai_photo_scan", { result: "insufficient_credits" });
@@ -592,50 +845,96 @@ function AiFoodPhotoSheetContent({
       return;
     }
 
-    const fallbackImageBase64 = activePreparedImageBase64 ?? undefined;
-    const fallbackStoragePhoto = activePreparedStoragePhoto;
+    const slots = remainingBatchPhotoSlots(batchPhotosRef.current.length);
+    if (slots <= 0) return;
+
     setCapturing(true);
-    let result: ImagePicker.ImagePickerResult;
+    setBatchNotice(null);
     try {
-      result = await ImagePicker.launchImageLibraryAsync({
-        mediaTypes: ["images"],
-        quality: 0.85,
-        allowsMultipleSelection: false,
-      });
-    } catch (err) {
-      if (activeRef.current) {
-        setCapturing(false);
-        track("ai_photo_scan", { result: "error" });
-        setViewState({
-          kind: "retry",
-          message: err instanceof Error ? err.message : "Could not open photo library. Please try again.",
-          ...(fallbackImageBase64 ? { imageBase64: fallbackImageBase64 } : {}),
-          ...(fallbackImageBase64 && fallbackStoragePhoto ? { storagePhoto: fallbackStoragePhoto } : {}),
+      let result: ImagePicker.ImagePickerResult;
+      try {
+        result = await ImagePicker.launchImageLibraryAsync({
+          mediaTypes: ["images"],
+          quality: 0.85,
+          allowsMultipleSelection: true,
+          selectionLimit: slots,
         });
+      } catch (err) {
+        if (activeRef.current) {
+          reportBatchCaptureError(
+            err instanceof Error ? err.message : "Could not open photo library. Please try again.",
+          );
+        }
+        return;
       }
-      return;
-    }
 
-    const asset = result.canceled ? undefined : result.assets[0];
-    if (!asset?.uri) {
+      const assets = result.canceled ? [] : result.assets;
+      if (assets.length === 0) return;
+
+      const assetsToPrepare = assets.slice(0, slots);
+      const extraAssets = assets.slice(slots);
+      const preparedPhotos: AiBatchPhoto[] = [];
+      let skippedCount = 0;
+
+      for (const asset of assetsToPrepare) {
+        if (!asset.uri) {
+          skippedCount += 1;
+          continue;
+        }
+        const prep = await prepareSingleBatchPhoto({
+          uri: asset.uri,
+          width: asset.width,
+          height: asset.height,
+          source: "gallery",
+        });
+        if (prep.ok) {
+          preparedPhotos.push(prep.photo);
+        } else {
+          skippedCount += 1;
+        }
+      }
+
+      for (const extra of extraAssets) {
+        if (extra.uri && shouldDeleteSourcePhotoUri("gallery", extra.uri, Paths.cache?.uri)) {
+          try {
+            new File(extra.uri).delete();
+          } catch {
+            // Non-fatal temp photo cache cleanup error.
+          }
+        }
+      }
+
+      if (!activeRef.current) return;
+
+      const skippedNotice =
+        skippedCount > 0
+          ? `${skippedCount} ${skippedCount === 1 ? "photo" : "photos"} skipped (too large or unreadable)`
+          : null;
+
+      if (preparedPhotos.length === 0) {
+        reportBatchCaptureError(skippedNotice ?? "Could not process selected photo. Please try again.");
+        return;
+      }
+
+      setBatchPhotos((prev) => appendBatchPhotos(prev, preparedPhotos));
+      if (skippedNotice) {
+        setBatchNotice(skippedNotice);
+      }
+      setViewState({ kind: "preview" });
+    } finally {
       if (activeRef.current) {
         setCapturing(false);
       }
-      return;
     }
-
-    await preparePhotoToPreview({
-      uri: asset.uri,
-      width: asset.width,
-      height: asset.height,
-      source: "gallery",
-      ...(fallbackImageBase64 ? { fallbackImageBase64 } : {}),
-      ...(fallbackStoragePhoto ? { fallbackStoragePhoto } : {}),
-    });
   };
 
   const reviewSummary = useMemo(
     () => summarizeSelectedAiItems(viewState.kind === "review" ? viewState.items : []),
+    [viewState],
+  );
+
+  const reviewPhotoGroups = useMemo(
+    () => (viewState.kind === "review" ? groupEditableItemsByPhoto(viewState.items, viewState.photoMetaById) : []),
     [viewState],
   );
 
@@ -650,14 +949,18 @@ function AiFoodPhotoSheetContent({
   };
 
   const handleRetake = () => {
-    noteDictation.abort();
+    stopDictation();
+    dictationPhotoIdRef.current = null;
+    setDictationPhotoId(null);
     if (creditsRemaining === 0) {
+      if (viewState.kind === "review") return;
       track("ai_photo_scan", { result: "insufficient_credits" });
       setViewState({ kind: "out_of_credits" });
       return;
     }
+    setBatchNotice(null);
     if (viewState.kind === "review") {
-      setNote("");
+      setBatchPhotos([]);
     }
     setViewState({ kind: "camera" });
   };
@@ -666,15 +969,26 @@ function AiFoodPhotoSheetContent({
     if (viewState.kind !== "review") return;
     const staged = aiItemsToStagedMealItems(viewState.items);
     if (staged.length === 0) return;
-    onConfirmItems(staged, viewState.mealTitle, mode, storeAiFoodPhotos ? viewState.storagePhoto : undefined);
+    const confirmMealTitle = buildSelectedBatchMealTitle(viewState.items, viewState.photoMetaById);
+    const storagePhotosById = storeAiFoodPhotos
+      ? collectSelectedBatchStoragePhotos(viewState.items, viewState.batchPhotos)
+      : undefined;
+    onConfirmItems(
+      staged,
+      confirmMealTitle,
+      mode,
+      storagePhotosById && Object.keys(storagePhotosById).length > 0 ? storagePhotosById : undefined,
+    );
   };
 
   const creditsCaption = formatCreditsRemainingCaption(creditsRemaining, {
     loading: creditsLoading,
   });
+  const previewPhotoCount = batchPhotos.length;
+  const enoughCreditsForBatch = hasEnoughCreditsForBatch(creditsRemaining, previewPhotoCount);
   const canRequestCredits = Boolean(ownerId && sessionToken);
   const showInlineCreditRequestAction =
-    canRequestCredits && (creditsCaption.showRequestLink || Boolean(pendingRequest));
+    canRequestCredits && (creditsCaption.showRequestLink || Boolean(pendingRequest) || !enoughCreditsForBatch);
 
   const creditsBadgeLabel =
     creditsRemaining !== null ? `${creditsRemaining} ${creditsRemaining === 1 ? "credit" : "credits"}` : null;
@@ -705,7 +1019,14 @@ function AiFoodPhotoSheetContent({
         {hasStagedItems ? (
           <>
             <View style={st.footerRow}>
-              <Button title="Retake" icon="camera" variant="outline" size="sm" onPress={handleRetake} />
+              <Button
+                title="Retake"
+                icon="camera"
+                variant="outline"
+                size="sm"
+                disabled={creditsRemaining === 0}
+                onPress={handleRetake}
+              />
               <Button
                 title={`Add to Meal Plate (${reviewSummary.selectedCount} · ${formatKcal(reviewSummary.macros.kcal)} kcal)`}
                 icon="plus"
@@ -722,7 +1043,14 @@ function AiFoodPhotoSheetContent({
         ) : (
           <>
             <View style={st.footerRow}>
-              <Button title="Retake" icon="camera" variant="outline" size="sm" onPress={handleRetake} />
+              <Button
+                title="Retake"
+                icon="camera"
+                variant="outline"
+                size="sm"
+                disabled={creditsRemaining === 0}
+                onPress={handleRetake}
+              />
               <Button
                 title="Add to Meal Plate"
                 icon="plus"
@@ -763,9 +1091,9 @@ function AiFoodPhotoSheetContent({
       subtitle={
         resolvedView === "review"
           ? "Review & adjust portions before logging"
-          : activePreparedImageBase64
-            ? "Add optional context before asking AI"
-            : "Snap your plate, then add optional context"
+          : showPreviewView
+            ? "Add optional context for each photo before asking AI"
+            : `Snap up to ${MAX_AI_BATCH_PHOTOS} plates or pick from gallery`
       }
       headerRight={headerRight}
       footer={reviewFooter}
@@ -840,7 +1168,9 @@ function AiFoodPhotoSheetContent({
           <Card style={st.centerBox}>
             <ActivityIndicator size="large" color={c.primary} />
             <Text variant="h3" align="center">
-              Analyzing your plate with AI...
+              {viewState.kind === "analyzing" && viewState.total > 1
+                ? `Analyzing photo ${viewState.current} of ${viewState.total}...`
+                : "Analyzing your plate with AI..."}
             </Text>
             <Text variant="small" color="textMuted" align="center">
               Estimating foods, portion weights, and macros. {privacyDisclosure}
@@ -882,6 +1212,92 @@ function AiFoodPhotoSheetContent({
             </View>
           </Card>
 
+          {viewState.failedPhotos.length > 0 ? (
+            <Card style={st.warningCard}>
+              <View style={{ flexDirection: "row", alignItems: "center", gap: space.xs }}>
+                <Badge
+                  label={
+                    viewState.failedPhotos.length === 1
+                      ? "1 photo couldn't be analyzed"
+                      : `${viewState.failedPhotos.length} photos couldn't be analyzed`
+                  }
+                  tone="warning"
+                />
+              </View>
+              {viewState.failedPhotos.map((failed) => (
+                <Text key={failed.photo.id} variant="small" color="warning">
+                  Photo {failed.index + 1} couldn&apos;t be analyzed: {failed.message}
+                </Text>
+              ))}
+              {!hasEnoughCreditsForBatch(creditsRemaining, viewState.failedPhotos.length) &&
+              creditsRemaining !== null ? (
+                <>
+                  <Text variant="small" color="warning">
+                    Need {viewState.failedPhotos.length} {viewState.failedPhotos.length === 1 ? "credit" : "credits"} (
+                    {creditsRemaining} remaining) to retry failed{" "}
+                    {viewState.failedPhotos.length === 1 ? "photo" : "photos"}.
+                  </Text>
+                  {canRequestCredits ? (
+                    <View style={st.footerRow}>
+                      <Button
+                        title={
+                          pendingRequest
+                            ? requestCardOpen
+                              ? "Hide pending"
+                              : "Request pending"
+                            : requestCardOpen
+                              ? "Hide request"
+                              : "Request more"
+                        }
+                        variant="outline"
+                        size="sm"
+                        style={{ flex: 1 }}
+                        onPress={() => setRequestCardOpen((open) => !open)}
+                      />
+                      <Button
+                        title={creditsLoading ? "Checking..." : "Refresh"}
+                        icon="refresh"
+                        variant="ghost"
+                        size="sm"
+                        disabled={creditsLoading}
+                        onPress={() => setRefreshNonce((n) => n + 1)}
+                      />
+                    </View>
+                  ) : null}
+                  {requestCardOpen && ownerId && sessionToken ? (
+                    <AiCreditsRequestCard
+                      ownerId={ownerId}
+                      sessionToken={sessionToken}
+                      creditsRemaining={creditsRemaining}
+                      pendingRequest={pendingRequest}
+                      compact
+                    />
+                  ) : null}
+                </>
+              ) : null}
+              <Button
+                title={`Retry failed (${viewState.failedPhotos.length} ${viewState.failedPhotos.length === 1 ? "credit" : "credits"})`}
+                icon="refresh"
+                variant="secondary"
+                size="sm"
+                disabled={
+                  creditsRemaining === 0 || !hasEnoughCreditsForBatch(creditsRemaining, viewState.failedPhotos.length)
+                }
+                onPress={() =>
+                  void runBatchAnalysis(
+                    viewState.failedPhotos.map((f) => ({ photo: f.photo, index: f.index })),
+                    {
+                      items: viewState.items,
+                      warnings: viewState.warnings,
+                      photoMetaById: viewState.photoMetaById,
+                      batchPhotos: viewState.batchPhotos,
+                    },
+                  )
+                }
+              />
+            </Card>
+          ) : null}
+
           {viewState.warnings.length > 0 ? (
             <Card style={st.warningCard}>
               <View style={{ flexDirection: "row", alignItems: "center", gap: space.xs }}>
@@ -895,207 +1311,293 @@ function AiFoodPhotoSheetContent({
             </Card>
           ) : null}
 
-          {viewState.items.map((item) => {
-            const macros = computeEditableItemMacros(item);
-            const showWarningBadge = Boolean(item.atwaterWarning) || item.confidence === "low";
-            const itemGlycemic = (() => {
-              if (!showGlycemicIndex) return null;
-              const grams = parseEditableGrams(item.gramsText);
-              const availableCarbs = computeAvailableCarbs(macros.carbs, macros.fiber, "custom");
-              const resolved = resolveMealItemGi(
-                {
-                  name: item.name,
-                  totalGrams: grams,
-                  carbs: macros.carbs,
-                  ...(macros.fiber !== undefined ? { fiber: macros.fiber } : {}),
-                  ...(item.per100g.sugars !== undefined && grams > 0
-                    ? { sugars: (item.per100g.sugars * grams) / 100 }
-                    : {}),
-                  kcal: macros.kcal,
-                  protein: macros.protein,
-                  fat: macros.fat,
-                  source: "custom",
-                  ...(item.glycemicIndex !== undefined ? { glycemicIndex: item.glycemicIndex } : {}),
-                },
-                availableCarbs,
-              );
-              if (!resolved) return null;
-              const gl = computeFoodGlycemicLoad(resolved.gi, availableCarbs);
-              return {
-                gi: resolved.gi,
-                gl,
-                giBand: classifyGiBand(resolved.gi),
-                glBand: classifyFoodGlBand(gl),
-              };
-            })();
+          {reviewPhotoGroups.map((group) => (
+            <View key={group.batchPhotoId || `group-${group.photoNumber}`} style={{ gap: space.sm }}>
+              {reviewPhotoGroups.length > 1 || viewState.failedPhotos.length > 0 ? (
+                <View style={st.photoGroupHeader}>
+                  {group.imageBase64 ? (
+                    <Image
+                      source={{ uri: `data:image/jpeg;base64,${group.imageBase64}` }}
+                      style={st.photoGroupThumb}
+                      resizeMode="cover"
+                    />
+                  ) : null}
+                  <Text variant="smallStrong" color="textMuted" numberOfLines={1} style={{ flex: 1 }}>
+                    Photo {group.photoNumber} · {group.mealTitle}
+                  </Text>
+                </View>
+              ) : null}
+
+              {group.items.map((item) => {
+                const macros = computeEditableItemMacros(item);
+                const showWarningBadge = Boolean(item.atwaterWarning) || item.confidence === "low";
+                const itemGlycemic = (() => {
+                  if (!showGlycemicIndex) return null;
+                  const grams = parseEditableGrams(item.gramsText);
+                  const availableCarbs = computeAvailableCarbs(macros.carbs, macros.fiber, "custom");
+                  const resolved = resolveMealItemGi(
+                    {
+                      name: item.name,
+                      totalGrams: grams,
+                      carbs: macros.carbs,
+                      ...(macros.fiber !== undefined ? { fiber: macros.fiber } : {}),
+                      ...(item.per100g.sugars !== undefined && grams > 0
+                        ? { sugars: (item.per100g.sugars * grams) / 100 }
+                        : {}),
+                      kcal: macros.kcal,
+                      protein: macros.protein,
+                      fat: macros.fat,
+                      source: "custom",
+                      ...(item.glycemicIndex !== undefined ? { glycemicIndex: item.glycemicIndex } : {}),
+                    },
+                    availableCarbs,
+                  );
+                  if (!resolved) return null;
+                  const gl = computeFoodGlycemicLoad(resolved.gi, availableCarbs);
+                  return {
+                    gi: resolved.gi,
+                    gl,
+                    giBand: classifyGiBand(resolved.gi),
+                    glBand: classifyFoodGlBand(gl),
+                  };
+                })();
+                return (
+                  <Card key={item.id} style={[st.itemCard, !item.selected ? st.itemCardUnselected : null]}>
+                    <View style={st.itemTopRow}>
+                      <Tappable
+                        label={item.selected ? `Uncheck ${item.name}` : `Check ${item.name}`}
+                        onPress={() => transformReviewItem(item.id, (cur) => ({ ...cur, selected: !cur.selected }))}
+                      >
+                        <Icon
+                          name={item.selected ? "checkCircle" : "circleOutline"}
+                          size={24}
+                          color={item.selected ? "primary" : "textMuted"}
+                        />
+                      </Tappable>
+                      <View style={{ flex: 1 }}>
+                        <Text variant="smallStrong" color="primary" tabular>
+                          {formatKcal(macros.kcal)} kcal · P {formatGrams(macros.protein)}g · F{" "}
+                          {formatGrams(macros.fat)}g · C {formatGrams(macros.carbs)}g
+                          {(macros.fiber ?? 0) > 0 ? ` · Fi ${formatGrams(macros.fiber ?? 0)}g` : ""}
+                          {showAlcohol && (macros.alcohol ?? 0) > 0 ? ` · Alc ${roundMacro(macros.alcohol ?? 0)}g` : ""}
+                        </Text>
+                        <Text variant="caption" color="textSubtle" tabular>
+                          Per 100g: {formatKcal(item.per100g.kcal)} kcal · P {formatGrams(item.per100g.protein)}g · F{" "}
+                          {formatGrams(item.per100g.fat)}g · C {formatGrams(item.per100g.carbs)}g
+                          {(item.per100g.fiber ?? 0) > 0 ? ` · Fi ${formatGrams(item.per100g.fiber ?? 0)}g` : ""}
+                          {showAlcohol && (item.per100g.alcohol ?? 0) > 0
+                            ? ` · Alc ${roundMacro(item.per100g.alcohol ?? 0)}g`
+                            : ""}
+                        </Text>
+                      </View>
+                      {showWarningBadge ? (
+                        <Badge label={item.atwaterWarning ? "Check macros" : "Low confidence"} tone="warning" />
+                      ) : null}
+                    </View>
+
+                    {itemGlycemic ? (
+                      <View style={st.macroRow}>
+                        <GlycemicPill
+                          kind="gi"
+                          value={itemGlycemic.gi}
+                          band={itemGlycemic.giBand}
+                          isEstimated
+                          showBandLabel
+                          size="sm"
+                        />
+                        <GlycemicPill
+                          kind="gl"
+                          value={itemGlycemic.gl}
+                          band={itemGlycemic.glBand}
+                          isEstimated
+                          showBandLabel
+                          size="sm"
+                        />
+                      </View>
+                    ) : null}
+
+                    <View style={st.itemEditRow}>
+                      <TextField
+                        label="Food item"
+                        value={item.name}
+                        onChangeText={(next) => transformReviewItem(item.id, (cur) => ({ ...cur, name: next }))}
+                        style={{ flex: 2 }}
+                      />
+                      <TextField
+                        label="Weight"
+                        value={item.gramsText}
+                        onChangeText={(next) =>
+                          transformReviewItem(item.id, (cur) => updateEditableItemGrams(cur, next))
+                        }
+                        keyboardType="decimal-pad"
+                        suffix="g"
+                        style={{ flex: 1 }}
+                      />
+                    </View>
+
+                    <View style={st.itemMacroEditRow}>
+                      <TextField
+                        label="kcal"
+                        value={item.kcalText}
+                        onChangeText={(next) =>
+                          transformReviewItem(item.id, (cur) => updateEditableItemMacro(cur, "kcal", next))
+                        }
+                        keyboardType="numeric"
+                        style={{ flex: 1 }}
+                      />
+                      <TextField
+                        label="Fiber (g)"
+                        value={item.fiberText}
+                        placeholder="—"
+                        onChangeText={(next) =>
+                          transformReviewItem(item.id, (cur) => updateEditableItemMacro(cur, "fiber", next))
+                        }
+                        keyboardType="decimal-pad"
+                        style={{ flex: 1 }}
+                      />
+                      {showAlcohol ? (
+                        <TextField
+                          label="Alcohol (g)"
+                          value={item.alcoholText}
+                          placeholder="—"
+                          onChangeText={(next) =>
+                            transformReviewItem(item.id, (cur) => updateEditableItemMacro(cur, "alcohol", next))
+                          }
+                          keyboardType="decimal-pad"
+                          style={{ flex: 1 }}
+                        />
+                      ) : null}
+                    </View>
+
+                    <View style={st.itemMacroEditRow}>
+                      <TextField
+                        label="P (g)"
+                        value={item.proteinText}
+                        onChangeText={(next) =>
+                          transformReviewItem(item.id, (cur) => updateEditableItemMacro(cur, "protein", next))
+                        }
+                        keyboardType="decimal-pad"
+                        style={{ flex: 1 }}
+                      />
+                      <TextField
+                        label="F (g)"
+                        value={item.fatText}
+                        onChangeText={(next) =>
+                          transformReviewItem(item.id, (cur) => updateEditableItemMacro(cur, "fat", next))
+                        }
+                        keyboardType="decimal-pad"
+                        style={{ flex: 1 }}
+                      />
+                      <TextField
+                        label="C (g)"
+                        value={item.carbsText}
+                        onChangeText={(next) =>
+                          transformReviewItem(item.id, (cur) => updateEditableItemMacro(cur, "carbs", next))
+                        }
+                        keyboardType="decimal-pad"
+                        style={{ flex: 1 }}
+                      />
+                    </View>
+
+                    {item.notes ? (
+                      <Text variant="caption" color="textMuted">
+                        Note: {item.notes}
+                      </Text>
+                    ) : null}
+
+                    {item.atwaterWarning ? (
+                      <Text variant="caption" color="warning">
+                        {item.atwaterWarning}
+                      </Text>
+                    ) : null}
+                  </Card>
+                );
+              })}
+            </View>
+          ))}
+        </ScrollView>
+      ) : showPreviewView ? (
+        <ScrollView contentContainerStyle={st.scrollContent} keyboardShouldPersistTaps="handled">
+          {batchPhotos.map((photo, index) => {
+            const isDictationTarget = dictationPhotoId === photo.id;
+            const isPhotoListening = noteDictation.isListening && isDictationTarget;
             return (
-              <Card key={item.id} style={[st.itemCard, !item.selected ? st.itemCardUnselected : null]}>
-                <View style={st.itemTopRow}>
-                  <Tappable
-                    label={item.selected ? `Uncheck ${item.name}` : `Check ${item.name}`}
-                    onPress={() => transformReviewItem(item.id, (cur) => ({ ...cur, selected: !cur.selected }))}
-                  >
-                    <Icon
-                      name={item.selected ? "checkCircle" : "circleOutline"}
-                      size={24}
-                      color={item.selected ? "primary" : "textMuted"}
-                    />
-                  </Tappable>
-                  <View style={{ flex: 1 }}>
-                    <Text variant="smallStrong" color="primary" tabular>
-                      {formatKcal(macros.kcal)} kcal · P {formatGrams(macros.protein)}g · F {formatGrams(macros.fat)}g ·
-                      C {formatGrams(macros.carbs)}g
-                      {(macros.fiber ?? 0) > 0 ? ` · Fi ${formatGrams(macros.fiber ?? 0)}g` : ""}
-                      {showAlcohol && (macros.alcohol ?? 0) > 0 ? ` · Alc ${roundMacro(macros.alcohol ?? 0)}g` : ""}
-                    </Text>
-                    <Text variant="caption" color="textSubtle" tabular>
-                      Per 100g: {formatKcal(item.per100g.kcal)} kcal · P {formatGrams(item.per100g.protein)}g · F{" "}
-                      {formatGrams(item.per100g.fat)}g · C {formatGrams(item.per100g.carbs)}g
-                      {(item.per100g.fiber ?? 0) > 0 ? ` · Fi ${formatGrams(item.per100g.fiber ?? 0)}g` : ""}
-                      {showAlcohol && (item.per100g.alcohol ?? 0) > 0
-                        ? ` · Alc ${roundMacro(item.per100g.alcohol ?? 0)}g`
-                        : ""}
-                    </Text>
-                  </View>
-                  {showWarningBadge ? (
-                    <Badge label={item.atwaterWarning ? "Check macros" : "Low confidence"} tone="warning" />
-                  ) : null}
-                </View>
-
-                {itemGlycemic ? (
-                  <View style={st.macroRow}>
-                    <GlycemicPill
-                      kind="gi"
-                      value={itemGlycemic.gi}
-                      band={itemGlycemic.giBand}
-                      isEstimated
-                      showBandLabel
-                      size="sm"
-                    />
-                    <GlycemicPill
-                      kind="gl"
-                      value={itemGlycemic.gl}
-                      band={itemGlycemic.glBand}
-                      isEstimated
-                      showBandLabel
-                      size="sm"
-                    />
-                  </View>
-                ) : null}
-
-                <View style={st.itemEditRow}>
-                  <TextField
-                    label="Food item"
-                    value={item.name}
-                    onChangeText={(next) => transformReviewItem(item.id, (cur) => ({ ...cur, name: next }))}
-                    style={{ flex: 2 }}
-                  />
-                  <TextField
-                    label="Weight"
-                    value={item.gramsText}
-                    onChangeText={(next) => transformReviewItem(item.id, (cur) => updateEditableItemGrams(cur, next))}
-                    keyboardType="decimal-pad"
-                    suffix="g"
-                    style={{ flex: 1 }}
+              <Card key={photo.id} style={st.previewCard}>
+                <View style={st.previewCardHeader}>
+                  <Text variant="smallStrong" color="textMuted" tabular>
+                    {batchPhotos.length === 1 ? "Photo ready" : `Photo ${index + 1} of ${batchPhotos.length}`}
+                  </Text>
+                  <Button
+                    title="Remove"
+                    icon="trash"
+                    variant="ghost"
+                    size="sm"
+                    disabled={capturing}
+                    onPress={() => handleRemoveBatchPhoto(photo.id)}
                   />
                 </View>
 
-                <View style={st.itemMacroEditRow}>
-                  <TextField
-                    label="kcal"
-                    value={item.kcalText}
-                    onChangeText={(next) =>
-                      transformReviewItem(item.id, (cur) => updateEditableItemMacro(cur, "kcal", next))
-                    }
-                    keyboardType="numeric"
-                    style={{ flex: 1 }}
+                <View style={batchPhotos.length === 1 ? st.previewBoxSingle : st.previewBoxMulti}>
+                  <Image
+                    source={{ uri: toJpegDataUri(photo.imageBase64) }}
+                    style={st.previewImage}
+                    resizeMode="contain"
                   />
+                </View>
+
+                <View style={{ gap: space.xs }}>
                   <TextField
-                    label="Fiber (g)"
-                    value={item.fiberText}
-                    placeholder="—"
-                    onChangeText={(next) =>
-                      transformReviewItem(item.id, (cur) => updateEditableItemMacro(cur, "fiber", next))
-                    }
-                    keyboardType="decimal-pad"
-                    style={{ flex: 1 }}
-                  />
-                  {showAlcohol ? (
-                    <TextField
-                      label="Alcohol (g)"
-                      value={item.alcoholText}
-                      placeholder="—"
-                      onChangeText={(next) =>
-                        transformReviewItem(item.id, (cur) => updateEditableItemMacro(cur, "alcohol", next))
+                    label="Optional context note"
+                    value={photo.note}
+                    onChangeText={(next) => {
+                      if (isDictationTarget) {
+                        noteDictation.handleUserEdit();
                       }
-                      keyboardType="decimal-pad"
-                      style={{ flex: 1 }}
+                      setBatchPhotos((prev) => updateBatchPhotoNote(prev, photo.id, next, AI_PHOTO_MAX_NOTE_LENGTH));
+                    }}
+                    placeholder="e.g. cooked in olive oil, no sugar"
+                    clearable
+                    returnKeyType="done"
+                    listening={isPhotoListening}
+                    trailingAccessory={
+                      noteDictation.supported ? (
+                        <DictationButton
+                          isListening={isPhotoListening}
+                          idleLabel={`Dictate context note for photo ${index + 1}`}
+                          onPress={() => handleTogglePhotoDictation(photo.id)}
+                          disabled={capturing}
+                        />
+                      ) : undefined
+                    }
+                  />
+                  {isDictationTarget ? (
+                    <DictationStatusLine
+                      isListening={noteDictation.isListening}
+                      listeningLabel="Listening… tap stop when done"
+                      error={noteDictation.error}
                     />
                   ) : null}
                 </View>
-
-                <View style={st.itemMacroEditRow}>
-                  <TextField
-                    label="P (g)"
-                    value={item.proteinText}
-                    onChangeText={(next) =>
-                      transformReviewItem(item.id, (cur) => updateEditableItemMacro(cur, "protein", next))
-                    }
-                    keyboardType="decimal-pad"
-                    style={{ flex: 1 }}
-                  />
-                  <TextField
-                    label="F (g)"
-                    value={item.fatText}
-                    onChangeText={(next) =>
-                      transformReviewItem(item.id, (cur) => updateEditableItemMacro(cur, "fat", next))
-                    }
-                    keyboardType="decimal-pad"
-                    style={{ flex: 1 }}
-                  />
-                  <TextField
-                    label="C (g)"
-                    value={item.carbsText}
-                    onChangeText={(next) =>
-                      transformReviewItem(item.id, (cur) => updateEditableItemMacro(cur, "carbs", next))
-                    }
-                    keyboardType="decimal-pad"
-                    style={{ flex: 1 }}
-                  />
-                </View>
-
-                {item.notes ? (
-                  <Text variant="caption" color="textMuted">
-                    Note: {item.notes}
-                  </Text>
-                ) : null}
-
-                {item.atwaterWarning ? (
-                  <Text variant="caption" color="warning">
-                    {item.atwaterWarning}
-                  </Text>
-                ) : null}
               </Card>
             );
           })}
-        </ScrollView>
-      ) : activePreparedImageBase64 ? (
-        <ScrollView contentContainerStyle={st.scrollContent} keyboardShouldPersistTaps="handled">
-          <View style={st.previewBox}>
-            <Image
-              source={{ uri: `data:image/jpeg;base64,${activePreparedImageBase64}` }}
-              style={st.previewImage}
-              resizeMode="contain"
-            />
-            {viewState.kind === "preview" ? (
-              <View style={st.previewBadge}>
-                <Text variant="caption" color="onPrimary">
-                  Photo ready
-                </Text>
-              </View>
-            ) : null}
-            {processingOverlay}
-          </View>
+
+          {capturing ? (
+            <Card style={{ flexDirection: "row", alignItems: "center", justifyContent: "center", gap: space.sm }}>
+              <ActivityIndicator size="small" color={c.primary} />
+              <Text variant="smallStrong" color="textMuted">
+                Processing photo...
+              </Text>
+            </Card>
+          ) : null}
+
+          {batchNotice ? (
+            <Card style={st.warningCard}>
+              <Text variant="small" color="warning">
+                {batchNotice}
+              </Text>
+            </Card>
+          ) : null}
 
           {viewState.kind === "retry" ? (
             <Card style={{ gap: space.sm }}>
@@ -1106,61 +1608,45 @@ function AiFoodPhotoSheetContent({
             </Card>
           ) : null}
 
-          <View style={{ gap: space.xs }}>
-            <TextField
-              label="Optional context note"
-              value={note}
-              onChangeText={(next) => {
-                noteDictation.handleUserEdit();
-                setNote(next.slice(0, AI_PHOTO_MAX_NOTE_LENGTH));
-              }}
-              placeholder="e.g. cooked in olive oil, no sugar"
-              clearable
-              returnKeyType="done"
-              listening={noteDictation.isListening}
-              trailingAccessory={
-                noteDictation.supported ? (
-                  <DictationButton
-                    isListening={noteDictation.isListening}
-                    idleLabel="Dictate context note"
-                    onPress={noteDictation.toggle}
-                    disabled={capturing}
-                  />
-                ) : undefined
-              }
-            />
-            <DictationStatusLine
-              isListening={noteDictation.isListening}
-              listeningLabel="Listening… tap stop when done"
-              error={noteDictation.error}
-            />
-          </View>
-
           <View style={st.footerRow}>
             <Button
-              title="Retake"
+              title="+ Snap"
               icon="camera"
               variant="outline"
               style={{ flex: 1 }}
-              disabled={capturing}
-              onPress={handleRetake}
+              disabled={capturing || batchPhotos.length >= MAX_AI_BATCH_PHOTOS}
+              onPress={() => {
+                stopDictation();
+                setBatchNotice(null);
+                setViewState({ kind: "camera" });
+              }}
             />
             <Button
-              title="Gallery"
+              title="+ Gallery"
               icon="image"
               variant="outline"
               style={{ flex: 1 }}
-              disabled={capturing || creditsRemaining === 0}
+              disabled={capturing || creditsRemaining === 0 || batchPhotos.length >= MAX_AI_BATCH_PHOTOS}
               onPress={() => void handlePickFromGallery()}
             />
           </View>
 
+          {!enoughCreditsForBatch && creditsRemaining !== null ? (
+            <Card style={st.warningCard}>
+              <Text variant="small" color="warning">
+                Need {previewPhotoCount} credits ({creditsRemaining} remaining) — remove{" "}
+                {previewPhotoCount - creditsRemaining} {previewPhotoCount - creditsRemaining === 1 ? "photo" : "photos"}{" "}
+                or request more credits.
+              </Text>
+            </Card>
+          ) : null}
+
           <Button
-            title="Ask AI (1 credit)"
+            title={previewPhotoCount === 1 ? "Ask AI (1 credit)" : `Ask AI (${previewPhotoCount} credits)`}
             icon="sparkle"
             fullWidth
-            disabled={capturing || creditsRemaining === 0}
-            onPress={() => void submitPreparedPhotoForAi(activePreparedImageBase64, activePreparedStoragePhoto)}
+            disabled={capturing || creditsRemaining === 0 || !enoughCreditsForBatch}
+            onPress={() => void runBatchAnalysis(batchPhotos.map((photo, index) => ({ photo, index })))}
           />
 
           <View style={st.creditsCaptionRow}>
@@ -1230,7 +1716,7 @@ function AiFoodPhotoSheetContent({
                   title="Pick from Gallery"
                   icon="image"
                   variant="secondary"
-                  disabled={capturing || creditsRemaining === 0}
+                  disabled={capturing || creditsRemaining === 0 || batchPhotos.length >= MAX_AI_BATCH_PHOTOS}
                   onPress={() => void handlePickFromGallery()}
                 />
               </View>
@@ -1247,6 +1733,13 @@ function AiFoodPhotoSheetContent({
                 onCameraReady={handleCameraReady}
               />
               <View style={st.guideFrame} />
+              {batchPhotos.length > 0 ? (
+                <View style={st.cameraCountBadge}>
+                  <Text variant="caption" color="onPrimary" tabular>
+                    {batchPhotos.length} / {MAX_AI_BATCH_PHOTOS}
+                  </Text>
+                </View>
+              ) : null}
               <View style={st.guideHint}>
                 <Text variant="caption" color="onPrimary">
                   Center your plate in good lighting
@@ -1255,6 +1748,60 @@ function AiFoodPhotoSheetContent({
               {processingOverlay}
             </View>
           )}
+
+          {batchNotice ? (
+            <Card style={st.warningCard}>
+              <Text variant="small" color="warning">
+                {batchNotice}
+              </Text>
+            </Card>
+          ) : null}
+
+          {batchPhotos.length > 0 ? (
+            <View style={st.cameraTray}>
+              <ScrollView
+                horizontal
+                showsHorizontalScrollIndicator={false}
+                style={st.cameraTrayScroll}
+                contentContainerStyle={st.cameraTrayRow}
+              >
+                {batchPhotos.map((photo, index) => (
+                  <View key={photo.id} style={st.cameraThumbWrap}>
+                    <Tappable
+                      label={`Review photo ${index + 1}`}
+                      disabled={capturing}
+                      onPress={() => {
+                        setViewState({ kind: "preview" });
+                      }}
+                    >
+                      <Image
+                        source={{ uri: toJpegDataUri(photo.imageBase64) }}
+                        style={st.cameraThumb}
+                        resizeMode="cover"
+                      />
+                    </Tappable>
+                    <Tappable
+                      label={`Remove photo ${index + 1}`}
+                      disabled={capturing}
+                      onPress={() => handleRemoveBatchPhoto(photo.id)}
+                      style={st.thumbRemoveBtn}
+                    >
+                      <Icon name="close" size={12} color="onPrimary" />
+                    </Tappable>
+                  </View>
+                ))}
+              </ScrollView>
+              <Button
+                title={`Describe (${batchPhotos.length})`}
+                icon="chevronRight"
+                size="sm"
+                disabled={capturing}
+                onPress={() => {
+                  setViewState({ kind: "preview" });
+                }}
+              />
+            </View>
+          ) : null}
 
           {viewState.kind === "retry" ? (
             <Card style={{ gap: space.sm }}>
@@ -1267,7 +1814,7 @@ function AiFoodPhotoSheetContent({
                   title="Gallery"
                   icon="image"
                   variant="outline"
-                  disabled={capturing || creditsRemaining === 0}
+                  disabled={capturing || creditsRemaining === 0 || batchPhotos.length >= MAX_AI_BATCH_PHOTOS}
                   onPress={() => void handlePickFromGallery()}
                 />
                 <Button
@@ -1286,19 +1833,27 @@ function AiFoodPhotoSheetContent({
                   title="Gallery"
                   icon="image"
                   variant="outline"
-                  disabled={capturing || creditsRemaining === 0}
+                  disabled={capturing || creditsRemaining === 0 || batchPhotos.length >= MAX_AI_BATCH_PHOTOS}
                   onPress={() => void handlePickFromGallery()}
                 />
                 <Button
-                  title={capturing ? "Processing..." : "Snap Photo"}
+                  title={
+                    batchPhotos.length >= MAX_AI_BATCH_PHOTOS
+                      ? `${MAX_AI_BATCH_PHOTOS} / ${MAX_AI_BATCH_PHOTOS} Max`
+                      : capturing
+                        ? "Processing..."
+                        : "Snap Photo"
+                  }
                   icon="camera"
                   style={{ flex: 1 }}
-                  disabled={capturing || creditsRemaining === 0}
+                  disabled={capturing || creditsRemaining === 0 || batchPhotos.length >= MAX_AI_BATCH_PHOTOS}
                   onPress={() => void handleCapture()}
                 />
               </View>
               <Text variant="caption" color="textMuted" align="center">
-                Review the photo and add optional context before asking AI.
+                {batchPhotos.length >= MAX_AI_BATCH_PHOTOS
+                  ? "Batch full — tap Describe to add notes and ask AI."
+                  : "Snap multiple plates or pick from gallery, then add optional notes."}
               </Text>
             </View>
           ) : null}

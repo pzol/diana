@@ -91,6 +91,7 @@ import {
 } from "@/ui";
 import { LogRecipeSheet } from "@/features/recipes/LogRecipeSheet";
 import { AiFoodPhotoSheet } from "./AiFoodPhotoSheet";
+import { mapStagedItemsToCanonicalPhotos } from "./aiFoodHelpers";
 import type { PreparedStoragePhoto } from "./aiPhotoPrep";
 import { BarcodeScannerSheet } from "./BarcodeScannerSheet";
 import { NutritionLabelScannerSheet } from "./NutritionLabelScannerSheet";
@@ -1277,41 +1278,42 @@ function AddFoodSheetContent({ date, initialHour, initialOpenScanner }: AddFoodS
           closeAddFoodModal();
           router.push("/settings/sync");
         }}
-        onConfirmItems={(stagedItems, mealTitle, confirmMode, storagePhoto) => {
+        onConfirmItems={(stagedItems, mealTitle, confirmMode, storagePhotosById) => {
           if (stagedItems.length === 0) return;
+          const { items: mappedItems, photos: mappedPhotos } = mapStagedItemsToCanonicalPhotos(
+            stagedItems,
+            storeAiFoodPhotos ? storagePhotosById : undefined,
+            () => generateId("photo"),
+          );
+
           if (confirmMode === "log") {
-            let photoId: string | undefined;
-            let photo: FoodPhoto | undefined;
-            if (storagePhoto && storeAiFoodPhotos) {
-              photoId = generateId("photo");
-              photo = buildFoodPhotoRecord(photoId, date, storagePhoto, new Date().toISOString());
-            }
+            const createdAt = new Date().toISOString();
+            const photos: FoodPhoto[] = mappedPhotos.map(({ id, storagePhoto }) =>
+              buildFoodPhotoRecord(id, date, storagePhoto, createdAt),
+            );
             foodLogActions.logMealBatch({
               date,
               hour: targetHour,
-              items: stagedItems,
+              items: mappedItems,
               mealLabel: mealTitle.trim() || undefined,
-              ...(photoId ? { photoId } : {}),
-              ...(photo ? { photos: [photo] } : {}),
+              ...(photos.length > 0 ? { photos } : {}),
             });
             track("food_entry_add", {
               source: "ai_photo",
-              item_count: Math.max(1, Math.min(100, stagedItems.length)),
+              item_count: Math.max(1, Math.min(100, mappedItems.length)),
             });
             setAiPhotoOpen(false);
             closeAddFoodModal();
             return;
           }
-          let itemsToStage = stagedItems;
-          if (storagePhoto && storeAiFoodPhotos) {
-            const photoId = generateId("photo");
-            pendingStagedPhotosRef.current.set(photoId, storagePhoto);
-            itemsToStage = stagedItems.map((item) => ({ ...item, photoId }));
+
+          for (const { id, storagePhoto } of mappedPhotos) {
+            pendingStagedPhotosRef.current.set(id, storagePhoto);
           }
-          for (const item of itemsToStage) {
+          for (const item of mappedItems) {
             plateItemSourcesRef.current.set(item.key, "ai_photo");
           }
-          setPlate((prev) => [...prev, ...itemsToStage]);
+          setPlate((prev) => [...prev, ...mappedItems]);
           if (!mealLabel.trim() && mealTitle.trim()) {
             setMealLabel(mealTitle.trim());
           }

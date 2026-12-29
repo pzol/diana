@@ -184,6 +184,8 @@ export function formatDictationError(code: string, canAskAgain?: boolean): strin
 export function createDictationSessionController(deps: DictationSessionDeps): DictationSessionController {
   let phase: DictationPhase = "idle";
   let generation = 0;
+  let nativeStartGeneration = 0;
+  let pendingAbortPromise: Promise<void> | null = null;
   let baseText = "";
 
   const getPhase = (): DictationPhase => phase;
@@ -203,7 +205,15 @@ export function createDictationSessionController(deps: DictationSessionDeps): Di
     generation += 1;
     setPhase("idle");
     if (wasActive) {
-      void deps.abortNative().catch(() => {});
+      const abortOp = deps
+        .abortNative()
+        .catch(() => {})
+        .finally(() => {
+          if (pendingAbortPromise === abortOp) {
+            pendingAbortPromise = null;
+          }
+        });
+      pendingAbortPromise = abortOp;
     }
   };
 
@@ -251,7 +261,18 @@ export function createDictationSessionController(deps: DictationSessionDeps): Di
           return;
         }
 
+        if (pendingAbortPromise) {
+          await pendingAbortPromise;
+          if (gen !== generation || deps.isDisabled()) {
+            if (gen === generation) {
+              setPhase("idle");
+            }
+            return;
+          }
+        }
+
         deps.onStartHaptic?.();
+        nativeStartGeneration = gen;
         await deps.startNative();
 
         if (gen !== generation) {
@@ -278,7 +299,7 @@ export function createDictationSessionController(deps: DictationSessionDeps): Di
   };
 
   const handleSpeechEvent = (event: DictationSpeechEvent) => {
-    if (phase === "idle") return;
+    if (phase === "idle" || nativeStartGeneration !== generation) return;
 
     switch (event.type) {
       case "start":
