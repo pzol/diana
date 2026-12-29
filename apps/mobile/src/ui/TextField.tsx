@@ -51,6 +51,8 @@ export function TextField({
   autoFocus,
   returnKeyType,
   onSubmitEditing,
+  onFocus,
+  onBlur,
   clearable,
   suffix,
   trailingAccessory,
@@ -67,6 +69,8 @@ export function TextField({
   autoFocus?: boolean;
   returnKeyType?: "done" | "search" | "next" | "go";
   onSubmitEditing?: () => void;
+  onFocus?: () => void;
+  onBlur?: () => void;
   clearable?: boolean;
   suffix?: string;
   trailingAccessory?: ReactNode;
@@ -94,6 +98,8 @@ export function TextField({
           autoFocus={autoFocus}
           returnKeyType={returnKeyType}
           onSubmitEditing={onSubmitEditing}
+          onFocus={onFocus}
+          onBlur={onBlur}
           style={st.input}
           accessibilityLabel={accessibilityLabel ?? label ?? placeholder}
         />

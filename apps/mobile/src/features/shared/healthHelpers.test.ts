@@ -709,6 +709,7 @@ describe("healthHelpers", () => {
       );
 
       assert.equal(signals.attentionCount, 0);
+      assert.equal(signals.hasDanger, false);
       assert.deepEqual(signals.chips, [{ key: "supportive-ok", label: "✓ 3 OK", tone: "success" }]);
     });
 
@@ -751,14 +752,44 @@ describe("healthHelpers", () => {
         }),
       );
       assert.equal(signals.attentionCount, 1);
+      assert.equal(signals.hasDanger, false);
       assert.deepEqual(signals.chips, [
         { key: "allergen-unverified", label: "Check label: Gluten, Dairy, Eggs +2", tone: "warning" },
       ]);
     });
 
+    it("sets hasDanger to true when any allergen or profile chip has danger tone", () => {
+      const allergenDanger = buildCompactHealthSignals(
+        makeSummary({
+          allergenAlerts: [
+            { allergenId: "peanuts", label: "Peanuts", status: "contains", triggerItems: ["Bar"], unverifiedItems: [] },
+          ],
+        }),
+      );
+      assert.equal(allergenDanger.hasDanger, true);
+
+      const profileDanger = buildCompactHealthSignals(
+        makeSummary({
+          profileRatings: [
+            {
+              profileId: "celiac",
+              label: "Celiac (Gluten-free)",
+              shortLabel: "Celiac",
+              status: "avoid",
+              statusLabel: "Avoid",
+              drivers: [],
+              recommendations: [],
+            },
+          ],
+        }),
+      );
+      assert.equal(profileDanger.hasDanger, true);
+    });
+
     it("returns empty chips and zero attentionCount when summary has no alerts or profile ratings", () => {
       const signals = buildCompactHealthSignals(makeSummary());
       assert.equal(signals.attentionCount, 0);
+      assert.equal(signals.hasDanger, false);
       assert.deepEqual(signals.chips, []);
     });
   });

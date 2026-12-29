@@ -35,12 +35,12 @@ import {
   type RemoteSourceStatus,
 } from "@diana/contracts";
 import { track } from "@/features/analytics";
+import { CompactHealthStrip, HealthSegmentedTabs, type HealthTabKey } from "@/features/shared/CompactHealthTabs";
 import { formatCompactAlcohol, formatExtendedNutrientsSummary } from "@/features/shared/extendedNutrientsHelpers";
 import { parseOptionalGlycemicIndex, resolveFoodItemGlycemic } from "@/features/shared/glycemicHelpers";
 import { GlycemicPill } from "@/features/shared/GlycemicPill";
-import { evaluateFoodItemHealth } from "@/features/shared/healthHelpers";
+import { buildCompactHealthSignals, evaluateFoodItemHealth } from "@/features/shared/healthHelpers";
 import { HealthInsightsSection } from "@/features/shared/HealthInsightsSection";
-import { MealHealthPill } from "@/features/shared/MealHealthPill";
 import {
   DAYTIME_HOURS,
   formatOnlineFoodSources,
@@ -215,8 +215,53 @@ const useSt = themedStyles((c) => ({
     borderColor: c.primary,
     backgroundColor: c.primarySoft,
   },
-  macroSummaryRow: {
+  pinnedTop: {
+    paddingHorizontal: space.lg,
+    paddingTop: space.md,
+    paddingBottom: space.sm,
+    gap: space.sm,
+    flexShrink: 0,
+  },
+  portionScroll: {
+    flexShrink: 1,
+    minHeight: 0,
+  },
+  portionContent: {
+    paddingHorizontal: space.lg,
+    paddingTop: space.xs,
+    paddingBottom: space.lg,
+    gap: space.md,
+  },
+  portionSummaryCard: {
+    gap: space.xs,
+  },
+  portionSummaryRow: {
     flexDirection: "row",
+    alignItems: "center",
+    justifyContent: "space-between",
+    gap: space.md,
+  },
+  portionSummaryLeft: {
+    flexShrink: 1,
+    minWidth: 0,
+    gap: 2,
+  },
+  portionMacroBadges: {
+    flexDirection: "row",
+    justifyContent: "flex-end",
+    flexShrink: 1,
+    gap: space.xs,
+    flexWrap: "wrap",
+  },
+  portionMetaRow: {
+    borderTopWidth: 1,
+    borderTopColor: c.border,
+    paddingTop: space.xs,
+    gap: space.xs,
+  },
+  portionGlycemicRow: {
+    flexDirection: "row",
+    alignItems: "center",
     gap: space.xs,
     flexWrap: "wrap",
   },
@@ -590,12 +635,21 @@ function AddFoodSheetContent({ date, initialHour, initialOpenScanner }: AddFoodS
   const aiCredits = authOwnerId && authSession.sessionToken ? (cachedAiCredits?.balance ?? null) : null;
   const [keyboardOpen, setKeyboardOpen] = useState(false);
   const [searchFocused, setSearchFocused] = useState(false);
+  const [portionInputFocused, setPortionInputFocused] = useState(false);
   const blurTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const portionBlurTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
 
   const clearBlurTimer = () => {
     if (blurTimerRef.current) {
       clearTimeout(blurTimerRef.current);
       blurTimerRef.current = null;
+    }
+  };
+
+  const clearPortionBlurTimer = () => {
+    if (portionBlurTimerRef.current) {
+      clearTimeout(portionBlurTimerRef.current);
+      portionBlurTimerRef.current = null;
     }
   };
 
@@ -608,6 +662,7 @@ function AddFoodSheetContent({ date, initialHour, initialOpenScanner }: AddFoodS
       subShow.remove();
       subHide.remove();
       if (blurTimerRef.current) clearTimeout(blurTimerRef.current);
+      if (portionBlurTimerRef.current) clearTimeout(portionBlurTimerRef.current);
     };
   }, []);
 
@@ -624,12 +679,23 @@ function AddFoodSheetContent({ date, initialHour, initialOpenScanner }: AddFoodS
     });
   }, [authSession.sessionToken, authOwnerId]);
 
-  const [selectedFood, setSelectedFood] = useState<{
+  type SelectedFood = {
     food: FoodItem;
     servingId: string;
     amountText: string;
     source: FoodEntrySource;
-  } | null>(null);
+  };
+  const [selectedFood, setSelectedFoodState] = useState<SelectedFood | null>(null);
+  const [portionTab, setPortionTab] = useState<HealthTabKey>("primary");
+
+  const setSelectedFood = (next: SelectedFood | null) => {
+    if (next === null || next.food.id !== selectedFood?.food.id) {
+      setPortionTab("primary");
+      clearPortionBlurTimer();
+      setPortionInputFocused(false);
+    }
+    setSelectedFoodState(next);
+  };
   const plateItemSourcesRef = useRef<Map<string, FoodEntrySource>>(new Map());
   const localHitCountRef = useRef(0);
 
@@ -1211,6 +1277,10 @@ function AddFoodSheetContent({ date, initialHour, initialOpenScanner }: AddFoodS
       nutrition,
       preferences: healthPreferences,
     });
+    const compactHealth = foodHealth !== null ? buildCompactHealthSignals(foodHealth) : null;
+    const currentPortionTab: HealthTabKey = foodHealth !== null ? portionTab : "primary";
+    const hasDangerChip = compactHealth?.hasDanger ?? false;
+    const collapsePortionHero = keyboardOpen || portionInputFocused;
     const presets = serving.id === "g" ? [50, 100, 150, 200, 250] : [0.5, 1, 1.5, 2, 3];
 
     return (
@@ -1243,33 +1313,38 @@ function AddFoodSheetContent({ date, initialHour, initialOpenScanner }: AddFoodS
           </View>
         }
       >
-        <ScrollView contentContainerStyle={st.scrollContent}>
-          <Card tone="brand" style={{ gap: space.sm }}>
-            <View style={{ flexDirection: "row", justifyContent: "space-between", alignItems: "baseline" }}>
-              <Text variant="display" tabular>
-                {formatKcal(nutrition.kcal)} kcal
-              </Text>
-              <Text variant="smallStrong" color="textMuted" tabular>
-                {formatGrams(totalGrams)} g total
-              </Text>
+        <View style={st.pinnedTop}>
+          <Card tone="muted" style={st.portionSummaryCard}>
+            <View style={st.portionSummaryRow}>
+              <View style={st.portionSummaryLeft}>
+                <Text variant="metric" tabular>
+                  {formatKcal(nutrition.kcal)} kcal
+                </Text>
+                <Text variant="small" color="textMuted" tabular>
+                  {formatGrams(totalGrams)} g total
+                </Text>
+              </View>
+              <View style={st.portionMacroBadges}>
+                <Badge label={`P ${formatGrams(nutrition.protein)}g`} tone="protein" />
+                <Badge label={`F ${formatGrams(nutrition.fat)}g`} tone="fat" />
+                <Badge label={`C ${formatGrams(nutrition.carbs)}g`} tone="carbs" />
+                {nutrition.fiber !== undefined ? (
+                  <Badge label={`Fi ${formatGrams(nutrition.fiber)}g`} tone="fiber" />
+                ) : null}
+                {showAlcohol && (nutrition.alcohol ?? 0) > 0 ? (
+                  <Badge label={`Alc ${roundMacro(nutrition.alcohol ?? 0)}g`} tone="alcohol" />
+                ) : null}
+              </View>
             </View>
-            <View style={st.macroSummaryRow}>
-              <Badge label={`Protein ${formatGrams(nutrition.protein)}g`} tone="protein" />
-              <Badge label={`Fat ${formatGrams(nutrition.fat)}g`} tone="fat" />
-              <Badge label={`Carbs ${formatGrams(nutrition.carbs)}g`} tone="carbs" />
-              {showAlcohol && (nutrition.alcohol ?? 0) > 0 ? (
-                <Badge label={`Alcohol ${roundMacro(nutrition.alcohol ?? 0)}g`} tone="alcohol" />
-              ) : null}
-            </View>
-            {portionExtendedSummary !== null ? (
-              <Text variant="small" color="textBody" tabular>
-                {portionExtendedSummary}
-              </Text>
-            ) : null}
-            {foodGlycemic !== null || foodHealth !== null ? (
-              <View style={st.macroSummaryRow}>
+            {!collapsePortionHero ? (
+              <View style={st.portionMetaRow}>
+                {portionExtendedSummary !== null ? (
+                  <Text variant="caption" color="textMuted" tabular>
+                    {portionExtendedSummary}
+                  </Text>
+                ) : null}
                 {foodGlycemic !== null ? (
-                  <>
+                  <View style={st.portionGlycemicRow}>
                     <GlycemicPill
                       kind="gi"
                       value={foodGlycemic.gi}
@@ -1286,81 +1361,51 @@ function AddFoodSheetContent({ date, initialHour, initialOpenScanner }: AddFoodS
                       showBandLabel
                       size="sm"
                     />
-                  </>
+                  </View>
                 ) : null}
-                {foodHealth !== null ? <MealHealthPill badge={foodHealth.badge} /> : null}
+                <Text variant="caption" color="textMuted" tabular>
+                  Per 100g: {formatKcal(food.per100g.kcal)} kcal · P {formatGrams(food.per100g.protein)}g · F{" "}
+                  {formatGrams(food.per100g.fat)}g · C {formatGrams(food.per100g.carbs)}g
+                  {per100gExtendedSummary !== null ? ` · ${per100gExtendedSummary}` : ""}
+                  {showGlycemicIndex && food.glycemicIndex !== undefined
+                    ? ` · GI ${Math.round(food.glycemicIndex)}`
+                    : ""}
+                </Text>
               </View>
             ) : null}
-            <Text variant="caption" color="textMuted" tabular>
-              Per 100g: {formatKcal(food.per100g.kcal)} kcal · P {formatGrams(food.per100g.protein)}g · F{" "}
-              {formatGrams(food.per100g.fat)}g · C {formatGrams(food.per100g.carbs)}g
-              {per100gExtendedSummary !== null ? ` · ${per100gExtendedSummary}` : ""}
-              {showGlycemicIndex && food.glycemicIndex !== undefined ? ` · GI ${Math.round(food.glycemicIndex)}` : ""}
-            </Text>
+            {!collapsePortionHero && compactHealth !== null ? (
+              <CompactHealthStrip chips={compactHealth.chips} onPressHealth={() => setPortionTab("health")} />
+            ) : null}
           </Card>
 
-          <View style={{ gap: space.xs }}>
-            <Text variant="smallStrong" color="textMuted">
-              SERVING UNIT
-            </Text>
-            <View style={st.chipRow}>
-              {food.servings.map((opt) => {
-                const active = opt.id === serving.id;
-                return (
-                  <Tappable
-                    key={opt.id}
-                    label={`Select serving ${opt.label}`}
-                    selected={active}
-                    onPress={() =>
-                      setSelectedFood({
-                        food,
-                        servingId: opt.id,
-                        amountText: opt.id === "g" ? "100" : "1",
-                        source,
-                      })
-                    }
-                    style={[st.presetChip, active ? st.presetChipActive : null]}
-                  >
-                    <Text variant="smallStrong" color={active ? "primary" : "textBody"}>
-                      {formatServingChipLabel(opt)}
-                    </Text>
-                  </Tappable>
-                );
-              })}
-            </View>
-          </View>
-
-          <View style={{ gap: space.sm }}>
-            <TextField
-              label={`Quantity (${serving.label})`}
-              value={amountText}
-              onChangeText={(next) => setSelectedFood({ food, servingId: serving.id, amountText: next, source })}
-              keyboardType="decimal-pad"
-              suffix={serving.label}
-            />
-            <View style={st.chipRow}>
-              {presets.map((val) => {
-                const active = Math.abs(amount - val) < 0.01;
-                return (
-                  <Tappable
-                    key={val}
-                    label={`Set quantity to ${val}`}
-                    selected={active}
-                    onPress={() => setSelectedFood({ food, servingId: serving.id, amountText: String(val), source })}
-                    style={[st.presetChip, active ? st.presetChipActive : null]}
-                  >
-                    <Text variant="smallStrong" color={active ? "primary" : "textBody"} tabular>
-                      {serving.id === "g" ? `${val} g` : `${val}×`}
-                    </Text>
-                  </Tappable>
-                );
-              })}
-            </View>
-          </View>
-
           {foodHealth !== null ? (
+            <HealthSegmentedTabs
+              primaryLabel="Portion"
+              activeTab={currentPortionTab}
+              onSelectTab={(tab) => {
+                if (tab !== currentPortionTab) {
+                  clearPortionBlurTimer();
+                  setPortionInputFocused(false);
+                }
+                setPortionTab(tab);
+              }}
+              attentionCount={compactHealth?.attentionCount ?? 0}
+              hasDanger={hasDangerChip}
+            />
+          ) : null}
+        </View>
+
+        <ScrollView
+          key={currentPortionTab}
+          style={st.portionScroll}
+          contentContainerStyle={st.portionContent}
+          keyboardShouldPersistTaps="handled"
+        >
+          {currentPortionTab === "health" && foodHealth !== null ? (
             <HealthInsightsSection
               summary={foodHealth}
+              hideHeader
+              singleItem
               {...(plate.length === 0
                 ? {
                     onOpenSettings: () => {
@@ -1370,7 +1415,81 @@ function AddFoodSheetContent({ date, initialHour, initialOpenScanner }: AddFoodS
                   }
                 : {})}
             />
-          ) : null}
+          ) : (
+            <>
+              <View style={{ gap: space.xs }}>
+                <Text variant="smallStrong" color="textMuted">
+                  SERVING UNIT
+                </Text>
+                <View style={st.chipRow}>
+                  {food.servings.map((opt) => {
+                    const active = opt.id === serving.id;
+                    return (
+                      <Tappable
+                        key={opt.id}
+                        label={`Select serving ${opt.label}`}
+                        selected={active}
+                        onPress={() =>
+                          setSelectedFood({
+                            food,
+                            servingId: opt.id,
+                            amountText: opt.id === "g" ? "100" : "1",
+                            source,
+                          })
+                        }
+                        style={[st.presetChip, active ? st.presetChipActive : null]}
+                      >
+                        <Text variant="smallStrong" color={active ? "primary" : "textBody"}>
+                          {formatServingChipLabel(opt)}
+                        </Text>
+                      </Tappable>
+                    );
+                  })}
+                </View>
+              </View>
+
+              <View style={{ gap: space.sm }}>
+                <TextField
+                  label={`Quantity (${serving.label})`}
+                  value={amountText}
+                  onChangeText={(next) => setSelectedFood({ food, servingId: serving.id, amountText: next, source })}
+                  onFocus={() => {
+                    clearPortionBlurTimer();
+                    setPortionInputFocused(true);
+                  }}
+                  onBlur={() => {
+                    clearPortionBlurTimer();
+                    portionBlurTimerRef.current = setTimeout(() => {
+                      portionBlurTimerRef.current = null;
+                      setPortionInputFocused(false);
+                    }, 160);
+                  }}
+                  keyboardType="decimal-pad"
+                  suffix={serving.label}
+                />
+                <View style={st.chipRow}>
+                  {presets.map((val) => {
+                    const active = Math.abs(amount - val) < 0.01;
+                    return (
+                      <Tappable
+                        key={val}
+                        label={`Set quantity to ${val}`}
+                        selected={active}
+                        onPress={() =>
+                          setSelectedFood({ food, servingId: serving.id, amountText: String(val), source })
+                        }
+                        style={[st.presetChip, active ? st.presetChipActive : null]}
+                      >
+                        <Text variant="smallStrong" color={active ? "primary" : "textBody"} tabular>
+                          {serving.id === "g" ? `${val} g` : `${val}×`}
+                        </Text>
+                      </Tappable>
+                    );
+                  })}
+                </View>
+              </View>
+            </>
+          )}
         </ScrollView>
       </Sheet>
     );
