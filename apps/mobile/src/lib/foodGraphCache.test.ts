@@ -7,7 +7,7 @@ type FoodGraphCacheModule = typeof import("./foodGraphCache");
 type Loader = { _load: (request: string, ...rest: unknown[]) => unknown };
 
 const OVERLAY_SNAPSHOT: FoodGraphSnapshot = {
-  version: 1,
+  version: BUNDLED_FOOD_GRAPH_SNAPSHOT.version,
   updatedAt: "2026-12-29T12:00:00.000Z",
   concepts: [
     ...BUNDLED_FOOD_GRAPH_SNAPSHOT.concepts,

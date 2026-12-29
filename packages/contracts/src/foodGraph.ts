@@ -27,23 +27,47 @@ export const FOOD_CONCEPT_IMAGE_KEYS = [
   "buckwheat",
   "poultry",
   "red_meat",
+  "ham_deli",
   "fish",
+  "seafood",
   "eggs",
+  "tofu",
   "yogurt",
+  "cottage_cheese",
+  "milk",
+  "protein_shake",
   "cheese",
   "bread",
+  "tortilla",
   "oats",
   "pasta",
   "potato",
+  "sweet_potato",
   "leafy_greens",
   "tomato",
   "cucumber",
+  "carrots",
+  "mushrooms",
   "berries",
   "banana",
+  "citrus",
+  "grapes",
   "avocado",
+  "butter",
   "nuts",
+  "peanut_butter",
+  "honey",
   "legumes",
+  "hummus",
   "soup_dish",
+  "pierogi_dish",
+  "pancakes_waffles",
+  "pastry_dessert",
+  "savory_snack",
+  "coffee",
+  "juice_drink",
+  "wine_beer",
+  "flour_baking",
   "snack_drink",
 ] as const;
 
@@ -113,7 +137,7 @@ export const FoodGraphOverlaySchema = z.object({
 });
 export type FoodGraphOverlay = z.infer<typeof FoodGraphOverlaySchema>;
 
-export const BUNDLED_FOOD_GRAPH_VERSION = 1;
+export const BUNDLED_FOOD_GRAPH_VERSION = 2;
 
 export const BUNDLED_FOOD_CONCEPTS: ReadonlyArray<FoodConcept> = [
   // Proteins
@@ -164,7 +188,7 @@ export const BUNDLED_FOOD_CONCEPTS: ReadonlyArray<FoodConcept> = [
     flavorProfile: "savory",
     representativeFoodId: "pl-szynka-indyk",
     typicalPortionGrams: 45,
-    imageKey: "red_meat",
+    imageKey: "ham_deli",
     categoryFallback: "Mięso i ryby",
   },
   {
@@ -204,7 +228,7 @@ export const BUNDLED_FOOD_CONCEPTS: ReadonlyArray<FoodConcept> = [
     flavorProfile: "savory",
     representativeFoodId: "pl-krewetki",
     typicalPortionGrams: 120,
-    imageKey: "fish",
+    imageKey: "seafood",
     categoryFallback: "Mięso i ryby",
   },
   {
@@ -224,7 +248,7 @@ export const BUNDLED_FOOD_CONCEPTS: ReadonlyArray<FoodConcept> = [
     flavorProfile: "neutral",
     representativeFoodId: "pl-tofu-naturalne",
     typicalPortionGrams: 125,
-    imageKey: "legumes",
+    imageKey: "tofu",
     categoryFallback: "Mięso i ryby",
   },
 
@@ -246,7 +270,7 @@ export const BUNDLED_FOOD_CONCEPTS: ReadonlyArray<FoodConcept> = [
     flavorProfile: "neutral",
     representativeFoodId: "pl-kefir-naturalny",
     typicalPortionGrams: 250,
-    imageKey: "yogurt",
+    imageKey: "milk",
     categoryFallback: "Nabiał i jaja",
   },
   {
@@ -256,7 +280,7 @@ export const BUNDLED_FOOD_CONCEPTS: ReadonlyArray<FoodConcept> = [
     flavorProfile: "neutral",
     representativeFoodId: "pl-serek-wiejski",
     typicalPortionGrams: 200,
-    imageKey: "cheese",
+    imageKey: "cottage_cheese",
     categoryFallback: "Nabiał i jaja",
   },
   {
@@ -276,7 +300,7 @@ export const BUNDLED_FOOD_CONCEPTS: ReadonlyArray<FoodConcept> = [
     flavorProfile: "neutral",
     representativeFoodId: "pl-mleko-2",
     typicalPortionGrams: 250,
-    imageKey: "yogurt",
+    imageKey: "milk",
     categoryFallback: "Nabiał i jaja",
   },
   {
@@ -286,7 +310,7 @@ export const BUNDLED_FOOD_CONCEPTS: ReadonlyArray<FoodConcept> = [
     flavorProfile: "neutral",
     representativeFoodId: "pl-napoj-owsiany",
     typicalPortionGrams: 250,
-    imageKey: "yogurt",
+    imageKey: "milk",
     categoryFallback: "Nabiał i jaja",
   },
   {
@@ -306,7 +330,7 @@ export const BUNDLED_FOOD_CONCEPTS: ReadonlyArray<FoodConcept> = [
     flavorProfile: "sweet",
     representativeFoodId: "pl-bialko-wpc",
     typicalPortionGrams: 30,
-    imageKey: "snack_drink",
+    imageKey: "protein_shake",
     categoryFallback: "Nabiał i jaja",
   },
 
@@ -398,7 +422,7 @@ export const BUNDLED_FOOD_CONCEPTS: ReadonlyArray<FoodConcept> = [
     flavorProfile: "savory",
     representativeFoodId: "pl-tortilla-pszenna",
     typicalPortionGrams: 62,
-    imageKey: "bread",
+    imageKey: "tortilla",
     categoryFallback: "Pieczywo i zboża",
   },
   {
@@ -418,7 +442,7 @@ export const BUNDLED_FOOD_CONCEPTS: ReadonlyArray<FoodConcept> = [
     flavorProfile: "savory",
     representativeFoodId: "pl-bataty",
     typicalPortionGrams: 200,
-    imageKey: "potato",
+    imageKey: "sweet_potato",
     categoryFallback: "Owoce i warzywa",
   },
 
@@ -480,7 +504,7 @@ export const BUNDLED_FOOD_CONCEPTS: ReadonlyArray<FoodConcept> = [
     flavorProfile: "neutral",
     representativeFoodId: "pl-marchewka",
     typicalPortionGrams: 100,
-    imageKey: "broccoli",
+    imageKey: "carrots",
     categoryFallback: "Owoce i warzywa",
   },
   {
@@ -490,7 +514,7 @@ export const BUNDLED_FOOD_CONCEPTS: ReadonlyArray<FoodConcept> = [
     flavorProfile: "savory",
     representativeFoodId: "pl-cukinia",
     typicalPortionGrams: 150,
-    imageKey: "broccoli",
+    imageKey: "mushrooms",
     categoryFallback: "Owoce i warzywa",
   },
   {
@@ -520,7 +544,7 @@ export const BUNDLED_FOOD_CONCEPTS: ReadonlyArray<FoodConcept> = [
     flavorProfile: "savory",
     representativeFoodId: "pl-hummus",
     typicalPortionGrams: 50,
-    imageKey: "legumes",
+    imageKey: "hummus",
     categoryFallback: "Tłuszcze i orzechy",
   },
 
@@ -552,7 +576,7 @@ export const BUNDLED_FOOD_CONCEPTS: ReadonlyArray<FoodConcept> = [
     flavorProfile: "sweet",
     representativeFoodId: "pl-jablko",
     typicalPortionGrams: 160,
-    imageKey: "berries",
+    imageKey: "citrus",
     categoryFallback: "Owoce i warzywa",
   },
   {
@@ -562,7 +586,7 @@ export const BUNDLED_FOOD_CONCEPTS: ReadonlyArray<FoodConcept> = [
     flavorProfile: "sweet",
     representativeFoodId: "pl-winogrona",
     typicalPortionGrams: 120,
-    imageKey: "berries",
+    imageKey: "grapes",
     categoryFallback: "Owoce i warzywa",
   },
   {
@@ -594,7 +618,7 @@ export const BUNDLED_FOOD_CONCEPTS: ReadonlyArray<FoodConcept> = [
     flavorProfile: "neutral",
     representativeFoodId: "pl-maslo-82",
     typicalPortionGrams: 10,
-    imageKey: "olive_oil",
+    imageKey: "butter",
     categoryFallback: "Nabiał i jaja",
   },
   {
@@ -614,7 +638,7 @@ export const BUNDLED_FOOD_CONCEPTS: ReadonlyArray<FoodConcept> = [
     flavorProfile: "neutral",
     representativeFoodId: "pl-maslo-orzechowe",
     typicalPortionGrams: 20,
-    imageKey: "nuts",
+    imageKey: "peanut_butter",
     categoryFallback: "Tłuszcze i orzechy",
   },
   {
@@ -634,7 +658,7 @@ export const BUNDLED_FOOD_CONCEPTS: ReadonlyArray<FoodConcept> = [
     flavorProfile: "sweet",
     representativeFoodId: "pl-miod-pszczeli",
     typicalPortionGrams: 15,
-    imageKey: "snack_drink",
+    imageKey: "honey",
     categoryFallback: "Tłuszcze i orzechy",
   },
 
@@ -646,7 +670,7 @@ export const BUNDLED_FOOD_CONCEPTS: ReadonlyArray<FoodConcept> = [
     flavorProfile: "savory",
     representativeFoodId: "pl-pierogi-ruskie",
     typicalPortionGrams: 250,
-    imageKey: "soup_dish",
+    imageKey: "pierogi_dish",
     categoryFallback: "Polskie dania",
   },
   {
@@ -666,7 +690,7 @@ export const BUNDLED_FOOD_CONCEPTS: ReadonlyArray<FoodConcept> = [
     flavorProfile: "sweet",
     representativeFoodId: "pl-nalesniki-z-serem",
     typicalPortionGrams: 200,
-    imageKey: "soup_dish",
+    imageKey: "pancakes_waffles",
     categoryFallback: "Polskie dania",
   },
   {
@@ -676,7 +700,7 @@ export const BUNDLED_FOOD_CONCEPTS: ReadonlyArray<FoodConcept> = [
     flavorProfile: "sweet",
     representativeFoodId: "pl-czekolada-gorzka",
     typicalPortionGrams: 25,
-    imageKey: "snack_drink",
+    imageKey: "pastry_dessert",
     categoryFallback: "Przekąski i napoje",
   },
   {
@@ -686,7 +710,7 @@ export const BUNDLED_FOOD_CONCEPTS: ReadonlyArray<FoodConcept> = [
     flavorProfile: "savory",
     representativeFoodId: "pl-chipsy",
     typicalPortionGrams: 30,
-    imageKey: "snack_drink",
+    imageKey: "savory_snack",
     categoryFallback: "Przekąski i napoje",
   },
   {
@@ -696,7 +720,7 @@ export const BUNDLED_FOOD_CONCEPTS: ReadonlyArray<FoodConcept> = [
     flavorProfile: "neutral",
     representativeFoodId: "pl-kawa-czarna",
     typicalPortionGrams: 200,
-    imageKey: "snack_drink",
+    imageKey: "coffee",
     categoryFallback: "Przekąski i napoje",
   },
   {
@@ -706,7 +730,7 @@ export const BUNDLED_FOOD_CONCEPTS: ReadonlyArray<FoodConcept> = [
     flavorProfile: "sweet",
     representativeFoodId: "pl-sok-pomaranczowy",
     typicalPortionGrams: 250,
-    imageKey: "snack_drink",
+    imageKey: "juice_drink",
     categoryFallback: "Przekąski i napoje",
   },
   {
@@ -716,7 +740,7 @@ export const BUNDLED_FOOD_CONCEPTS: ReadonlyArray<FoodConcept> = [
     flavorProfile: "neutral",
     representativeFoodId: "pl-woda",
     typicalPortionGrams: 250,
-    imageKey: "snack_drink",
+    imageKey: "juice_drink",
     categoryFallback: "Pieczenie i mąki",
   },
   {
@@ -726,7 +750,7 @@ export const BUNDLED_FOOD_CONCEPTS: ReadonlyArray<FoodConcept> = [
     flavorProfile: "neutral",
     representativeFoodId: "pl-piwo-jasne",
     typicalPortionGrams: 330,
-    imageKey: "snack_drink",
+    imageKey: "wine_beer",
     categoryFallback: "Przekąski i napoje",
   },
   {
@@ -736,7 +760,7 @@ export const BUNDLED_FOOD_CONCEPTS: ReadonlyArray<FoodConcept> = [
     flavorProfile: "neutral",
     representativeFoodId: "pl-maka-pszenna-550",
     typicalPortionGrams: 50,
-    imageKey: "bread",
+    imageKey: "flour_baking",
     categoryFallback: "Pieczenie i mąki",
   },
   {
@@ -746,7 +770,7 @@ export const BUNDLED_FOOD_CONCEPTS: ReadonlyArray<FoodConcept> = [
     flavorProfile: "neutral",
     representativeFoodId: "pl-sol",
     typicalPortionGrams: 5,
-    imageKey: "snack_drink",
+    imageKey: "flour_baking",
     categoryFallback: "Pieczenie i mąki",
   },
 ];
