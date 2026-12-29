@@ -1,5 +1,9 @@
 # Changelog
 
+## Build 62 — unpushed
+
+- Patched dependency security alerts: updated `node-forge` to 1.6.0 (used by Expo code signing) and upgraded the API test runner to Vitest 4.1.12, which drops the vulnerable `tinypool` and `@vitest/mocker` versions.
+
 ## Build 61 — 2026-12-29
 
 - Added opt-in **Bowel Tracking** (**More & Settings → Preferences → Enable bowel tracking**, off by default) with 1-tap Bristol Stool Scale (`1–7`) quick check-in and auto-expiring **Undo** on the Dashboard, an Alcohol-style `7d / 30d / 90d` daily **Bowel** bar chart with quick delete, a GitHub-style `3M / 6M / 1Y / ALL` **Bowel Calendar** heatmap sheet, discreet inline Timeline pills and a 2-tap log/edit/delete sheet, 24h fiber context, live 2+ day gap scale-weight correlation on **Weight Trend** (without altering TDEE), cross-device sync, and doctor-ready CSV export.
