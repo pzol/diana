@@ -58,3 +58,4 @@
 0215-api-and-mobile-fatsecret-food-database	Add opt-in FatSecret Platform API food database	[api, mobile, contracts, food-database, fatsecret, oauth2, search, barcode, settings, sync]	0215-api-and-mobile-fatsecret-food-database.md
 0216-api-and-mobile-ai-food-photo-storage-and-sync	Downscaled AI food photo storage, sync, and privacy opt-out	[api, mobile, contracts, ai, camera, photos, privacy, sync, food-log]	0216-api-and-mobile-ai-food-photo-storage-and-sync.md
 0217-api-and-mobile-ai-credits-display-and-request	AI credit balance below Ask AI and in-app credit top-up requests	[api, mobile, contracts, diagnostics, ai, credits]	0217-api-and-mobile-ai-credits-display-and-request.md
+0218-api-and-mobile-food-pairing-graph-and-suggestions	Food ontology graph, personal co-logging pairings, and Nutri-Score booster cards	[api, mobile, contracts, food-database, food-graph, nutri-score, add-food, sqlite, turso, ux]	0218-api-and-mobile-food-pairing-graph-and-suggestions.md
