@@ -131,6 +131,41 @@ Add an **opt-in, local-first Bowel Tracking feature** controlled by a **Settings
   - Interactive `7d` bottom date strip and bar tap-to-inspect across `7d / 30d / 90d`, listing the selected day's logged entries (time + Bristol type + flags) with tap-to-edit in `BowelLogSheet`.
   - Summary stat boxes (`Total` / `Avg per day`, `% Ideal (3–4)` + `Avg Bristol`, and red-flag count when `> 0`) matching `AlcoholTrendCard`'s `statsGrid` layout.
   - Compact **24h Fiber Context** strip when `>= 5` bowel entries overlap with logged food days (e.g., `24h avg fiber · Ideal days: 29 g · Constipated: 14 g`), plus an **Export CSV** action (shared with `PreferencesSettingsCard` via `CsvActionButtons`).
+  - Tapping the summary **Ideal (3–4)** tile (or a `Calendar` button in the card) opens **`BowelHeatmapSheet`** (mirroring `AlcoholHeatmapSheet` from `spec/0127`).
+
+#### 5. Bowel Calendar Heatmap Sheet (`BowelHeatmapSheet`, mirroring `AlcoholHeatmapSheet`)
+
+- GitHub-style calendar heatmap bottom sheet opened from `BowelTrendCard`:
+  ```text
+  Bowel Calendar                                            ×
+  Last 52 weeks · tap any day
+  ───────────────────────────────────────────────────────────
+  [   3M   ]  [   6M   ]  [   1Y   ]  [   ALL   ]
+
+  ┌──────────────┐ ┌──────────────┐ ┌───────────────────────┐
+  │ Ideal streak │ │ Longest      │ │ Logged (1Y)           │
+  │ 9 days       │ │ 24 days      │ │ 298 days · 342 logs   │
+  └──────────────┘ └──────────────┘ └───────────────────────┘
+  ┌───────────────────────────┐ ┌───────────────────────────┐
+  │ Ideal (3–4)               │ │ Avg / week                │
+  │ 74% · Avg Bristol 3.8     │ │ 6.6 / wk · 0 red flags    │
+  └───────────────────────────┘ └───────────────────────────┘
+
+       May    Jun    Jul    Aug    Sep    Oct    Nov    Dec
+  M  □ ■ ■ ■ ■ ■ ■ ■ ■ ■ ■ ■ ■ ■ ■ ■ ■ ■ ■ ■ ■ ■ ■ ■ ■ ■ ■
+  W  ■ ■ □ ■ ■ ■ ■ ■ ■ ■ ■ ■ ■ ■ ■ ■ ■ ■ ■ ■ ■ ■ ■ ■ ■ ■ ■
+  F  ■ ■ ■ ■ ■ ■ ■ ■ ■ ■ ■ ■ ■ ■ ■ ■ ■ ■ ■ ■ ■ ■ ■ ■ ■ ■ ■
+  S  ■ ■ ■ ■ ■ □ ■ ■ ■ ■ ■ ■ ■ ■ ■ ■ ■ ■ ■ ■ ■ ■ ■ ■ ■ ■ ■
+  □ No log    ■ Constipated (1–2)   ■ Ideal (3–4)   ■ Loose (5–7)
+
+  ┌─────────────────────────────────────────────────────────┐
+  │ Thu, 10 Dec 2026                         [ Open Day > ] │
+  │ 2 entries · 08:15 (Type 4), 19:40 (Type 4)              │
+  └─────────────────────────────────────────────────────────┘
+  ```
+- **Range selector:** `3M` / `6M` / `1Y` / `ALL` (default `1Y`, horizontally scrollable week columns aligned Monday–Sunday with month labels above).
+- **Color-coded cells:** `No log` (muted outline), `Ideal (3–4)` (green/success), `Constipated (1–2)` (amber/warning), `Loose (5–7)` (terracotta/danger), with stronger fill opacity when multiple entries are logged on that day.
+- **Tap any day:** Updates the bottom inspector card with the date, entry count, times, Bristol types, and optional red flags, plus an **`Open Day >`** button that navigates directly to that date on `TimelineScreen`.
 
 ### What it costs
 
