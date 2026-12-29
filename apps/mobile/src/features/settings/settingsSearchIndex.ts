@@ -6,6 +6,7 @@ export type SettingsRoute =
   | "/settings/ai-credits"
   | "/settings/weight"
   | "/settings/appearance"
+  | "/settings/dashboard"
   | "/settings/preferences"
   | "/settings/health-profiles"
   | "/settings/reminders"
@@ -160,7 +161,31 @@ export const SETTINGS_SEARCH_ITEMS: readonly SettingsSearchItem[] = [
     keywords: ["live activity", "lock screen", "dynamic island", "widget", "notification", "ios", "android"],
   },
 
-  // 5. Preferences
+  // 5. Dashboard
+  {
+    id: "dashboard-cards-layout",
+    title: "Dashboard cards & order",
+    section: "Dashboard",
+    description: "Show, hide, and drag-to-reorder cards on your Dashboard",
+    route: "/settings/dashboard",
+    icon: "dashboard",
+    keywords: [
+      "dashboard",
+      "cards",
+      "layout",
+      "reorder",
+      "drag",
+      "hide",
+      "show",
+      "toggle",
+      "customize",
+      "customise",
+      "order",
+      "reset",
+    ],
+  },
+
+  // 6. Preferences
   {
     id: "prefs-show-alcohol",
     title: "Show alcohol",

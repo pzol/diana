@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useMemo, useState, type ReactNode } from "react";
 import { ScrollView, View } from "react-native";
 import { router, useLocalSearchParams } from "expo-router";
 import {
@@ -19,6 +19,7 @@ import {
   getTargetsForDate,
   parseDateKey,
   shiftDateKey,
+  type DashboardCardId,
   type DateKey,
 } from "@diana/contracts";
 import { track } from "@/features/analytics";
@@ -423,91 +424,80 @@ export function DashboardScreen() {
     router.navigate("/food-log");
   };
 
-  return (
-    <Screen>
-      <View style={st.header}>
-        <View style={{ flex: 1 }}>
-          <Heading level={1}>Dashboard</Heading>
-          <Text variant="small" color="textMuted">
-            {todayFormatted}
-          </Text>
-        </View>
-        <View style={{ flexDirection: "row", alignItems: "center", gap: space.xs }}>
-          <LoggingStreakPill streak={loggingStreak} onPress={() => setStreakSheetOpen(true)} />
-          <IconButton
-            icon="history"
-            label="Open Weekly Review"
-            variant="surface"
-            onPress={() => setWeeklyReviewOpen(true)}
-          />
-          <IconButton
-            icon="sparkle"
-            label="What should I eat? Macro-gap finder"
-            variant="surface"
-            onPress={() => setMacroGapOpen(true)}
-          />
-          <IconButton
-            icon="calendar"
-            label="Open full calorie calendar"
-            variant="surface"
-            onPress={() => router.push("/calendar")}
-          />
-        </View>
-      </View>
+  const hiddenCardIds = useMemo(
+    () => new Set<DashboardCardId>(state.dashboardLayout.hidden),
+    [state.dashboardLayout.hidden],
+  );
 
-      <ScrollView contentContainerStyle={st.content}>
-        {weeklyCheckInStore.hydrated && weeklyCheckIn.status === "due" ? (
-          <WeeklyCheckInCard
-            snapshot={weeklyCheckIn.snapshot}
-            todayKey={todayKey}
-            onReview={() => setCheckInSheetOpen(true)}
-          />
-        ) : null}
-
-        <Tappable label="Open today's food log" onPress={() => openFoodLogFor(todayKey)}>
-          <MacroSummaryCard totals={todayTotals} targets={todayTargets} dynamicTargetKcal={dynamicTargetKcal} />
-        </Tappable>
-
-        {showWeeklyReviewBanner ? (
-          <WeeklyReviewCard
-            summary={latestWeeklyReview}
-            onOpen={() => setWeeklyReviewOpen(true)}
-            onDismiss={() => foodLogActions.dismissWeeklyReview(latestCompletedWeek.weekKey)}
-          />
-        ) : activeWeekFocusProgress ? (
-          <WeeklyFocusCard progress={activeWeekFocusProgress} onOpenReview={() => setWeeklyReviewOpen(true)} />
-        ) : (
+  const renderDashboardCard = (cardId: DashboardCardId): ReactNode => {
+    switch (cardId) {
+      case "today_macros":
+        return (
+          <Tappable key="today_macros" label="Open today's food log" onPress={() => openFoodLogFor(todayKey)}>
+            <MacroSummaryCard totals={todayTotals} targets={todayTargets} dynamicTargetKcal={dynamicTargetKcal} />
+          </Tappable>
+        );
+      case "weekly_review":
+        if (showWeeklyReviewBanner) {
+          return (
+            <WeeklyReviewCard
+              key="weekly_review"
+              summary={latestWeeklyReview}
+              onOpen={() => setWeeklyReviewOpen(true)}
+              onDismiss={() => foodLogActions.dismissWeeklyReview(latestCompletedWeek.weekKey)}
+            />
+          );
+        }
+        if (activeWeekFocusProgress) {
+          return (
+            <WeeklyFocusCard
+              key="weekly_review"
+              progress={activeWeekFocusProgress}
+              onOpenReview={() => setWeeklyReviewOpen(true)}
+            />
+          );
+        }
+        return (
           <WeeklyReviewReentryCard
+            key="weekly_review"
             summary={latestWeeklyReview}
             claimedStampCount={latestWeekClaim ? latestWeekClaim.stampIds.length : undefined}
             onOpen={() => setWeeklyReviewOpen(true)}
           />
-        )}
-
-        <WeightTrendCard
-          weightEntries={state.weightEntries}
-          bodyFatEntries={state.bodyFatEntries}
-          leanBodyMassEntries={state.leanBodyMassEntries}
-          healthConnectEnabled={state.healthConnectEnabled}
-          lastSyncedAt={state.healthConnectLastSyncedAt}
-          bowelWeightCorrelation={bowelWeightCorrelation}
-          onPressManage={() => router.push("/settings/weight")}
-        />
-
-        {hasRecentActivity ? <ActivityCard entries={activity.entries} todayKey={todayKey} /> : null}
-
-        <DynamicTdeeCard
-          tdee={dynamicTdee}
-          entries={state.entries}
-          weightEntries={state.weightEntries}
-          todayKey={todayKey}
-          goalPlan={goalPlan}
-          dayFlags={state.dayFlags}
-          onPressSyncWeight={() => router.push("/settings/weight")}
-        />
-
-        {goalPlan && goalProgress ? (
-          <Card style={{ gap: space.sm }}>
+        );
+      case "weight_trend":
+        return (
+          <WeightTrendCard
+            key="weight_trend"
+            weightEntries={state.weightEntries}
+            bodyFatEntries={state.bodyFatEntries}
+            leanBodyMassEntries={state.leanBodyMassEntries}
+            healthConnectEnabled={state.healthConnectEnabled}
+            lastSyncedAt={state.healthConnectLastSyncedAt}
+            bowelWeightCorrelation={bowelWeightCorrelation}
+            onPressManage={() => router.push("/settings/weight")}
+          />
+        );
+      case "activity":
+        return hasRecentActivity ? (
+          <ActivityCard key="activity" entries={activity.entries} todayKey={todayKey} />
+        ) : null;
+      case "dynamic_tdee":
+        return (
+          <DynamicTdeeCard
+            key="dynamic_tdee"
+            tdee={dynamicTdee}
+            entries={state.entries}
+            weightEntries={state.weightEntries}
+            todayKey={todayKey}
+            goalPlan={goalPlan}
+            dayFlags={state.dayFlags}
+            onPressSyncWeight={() => router.push("/settings/weight")}
+          />
+        );
+      case "goal_plan":
+        return goalPlan && goalProgress ? (
+          <Card key="goal_plan" style={{ gap: space.sm }}>
             <View style={st.sectionRow}>
               <View style={{ flex: 1, gap: 2 }}>
                 <Text variant="caption" color="textMuted">
@@ -659,7 +649,7 @@ export function DashboardScreen() {
             </View>
           </Card>
         ) : (
-          <Card style={{ gap: space.sm }}>
+          <Card key="goal_plan" style={{ gap: space.sm }}>
             <View style={st.sectionRow}>
               <View style={{ flex: 1 }}>
                 <Heading level={3}>Weight & Calorie Goal Plan</Heading>
@@ -677,29 +667,36 @@ export function DashboardScreen() {
               />
             </View>
           </Card>
-        )}
-
-        <CalorieEmaChart
-          entries={state.entries}
-          endDateKey={todayKey}
-          targetKcal={state.targets.kcal}
-          targets={state.targets}
-          dayFlags={state.dayFlags}
-          weekTrend={weekTrend}
-          onSelectDate={openFoodLogFor}
-        />
-
-        <WeeklyMacrosChart
-          entries={state.entries}
-          targets={state.targets}
-          endDateKey={todayKey}
-          dayFlags={state.dayFlags}
-          showAlcohol={state.showAlcohol}
-          onSelectDate={openFoodLogFor}
-        />
-
-        {state.showAlcohol ? (
+        );
+      case "calorie_ema":
+        return (
+          <CalorieEmaChart
+            key="calorie_ema"
+            entries={state.entries}
+            endDateKey={todayKey}
+            targetKcal={state.targets.kcal}
+            targets={state.targets}
+            dayFlags={state.dayFlags}
+            weekTrend={weekTrend}
+            onSelectDate={openFoodLogFor}
+          />
+        );
+      case "weekly_macros":
+        return (
+          <WeeklyMacrosChart
+            key="weekly_macros"
+            entries={state.entries}
+            targets={state.targets}
+            endDateKey={todayKey}
+            dayFlags={state.dayFlags}
+            showAlcohol={state.showAlcohol}
+            onSelectDate={openFoodLogFor}
+          />
+        );
+      case "alcohol_trend":
+        return state.showAlcohol ? (
           <AlcoholTrendCard
+            key="alcohol_trend"
             entries={state.entries}
             endDateKey={todayKey}
             dayFlags={state.dayFlags}
@@ -708,17 +705,90 @@ export function DashboardScreen() {
             onSelectDate={openFoodLogFor}
             onPressStreakStart={() => setAlcoholStartSheetOpen(true)}
           />
-        ) : null}
-
-        {state.showBowelTracking ? (
+        ) : null;
+      case "bowel_trend":
+        return state.showBowelTracking ? (
           <BowelTrendCard
+            key="bowel_trend"
             bowelEntries={state.bowelEntries}
             foodEntries={state.entries}
             weightCorrelation={bowelWeightCorrelation}
             todayDate={todayKey}
             onOpenDay={openFoodLogFor}
           />
+        ) : null;
+    }
+  };
+
+  const renderedCards: ReactNode[] = [];
+  for (const cardId of state.dashboardLayout.order) {
+    if (hiddenCardIds.has(cardId)) continue;
+    const node = renderDashboardCard(cardId);
+    if (node !== null) {
+      renderedCards.push(node);
+    }
+  }
+
+  return (
+    <Screen>
+      <View style={st.header}>
+        <View style={{ flex: 1 }}>
+          <Heading level={1}>Dashboard</Heading>
+          <Text variant="small" color="textMuted">
+            {todayFormatted}
+          </Text>
+        </View>
+        <View style={{ flexDirection: "row", alignItems: "center", gap: space.xs }}>
+          <LoggingStreakPill streak={loggingStreak} onPress={() => setStreakSheetOpen(true)} />
+          <IconButton
+            icon="history"
+            label="Open Weekly Review"
+            variant="surface"
+            onPress={() => setWeeklyReviewOpen(true)}
+          />
+          <IconButton
+            icon="sparkle"
+            label="What should I eat? Macro-gap finder"
+            variant="surface"
+            onPress={() => setMacroGapOpen(true)}
+          />
+          <IconButton
+            icon="calendar"
+            label="Open full calorie calendar"
+            variant="surface"
+            onPress={() => router.push("/calendar")}
+          />
+        </View>
+      </View>
+
+      <ScrollView contentContainerStyle={st.content}>
+        {weeklyCheckInStore.hydrated && weeklyCheckIn.status === "due" ? (
+          <WeeklyCheckInCard
+            snapshot={weeklyCheckIn.snapshot}
+            todayKey={todayKey}
+            onReview={() => setCheckInSheetOpen(true)}
+          />
         ) : null}
+
+        {renderedCards.length > 0 ? (
+          renderedCards
+        ) : (
+          <Card style={{ gap: space.sm }}>
+            <Heading level={3}>No Dashboard cards shown</Heading>
+            <Text variant="small" color="textMuted">
+              Turn cards back on or reset your layout in Dashboard settings.
+            </Text>
+            <View style={{ alignSelf: "flex-start" }}>
+              <Button
+                title="Customize Dashboard"
+                icon="settings"
+                variant="secondary"
+                size="sm"
+                onPress={() => router.push("/settings/dashboard")}
+              />
+            </View>
+          </Card>
+        )}
       </ScrollView>
 
       <MacroGapSheet visible={macroGapOpen} date={todayKey} onClose={() => setMacroGapOpen(false)} />

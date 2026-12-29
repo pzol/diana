@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import Module, { createRequire } from "node:module";
 import { beforeEach, test } from "node:test";
-import { toDateKey } from "@diana/contracts";
+import { DEFAULT_DASHBOARD_CARD_ORDER, toDateKey } from "@diana/contracts";
 import type * as WidgetSnapshotModule from "@/lib/widgetSnapshot";
 import type * as FoodLogStoreModule from "./foodLogStore";
 
@@ -338,4 +338,63 @@ test("bowel tracking defaults off, hydrates defensively, returns created entry i
   store.foodLogActions.deleteBowelEntry(created.id);
   await settle();
   assert.equal(store.getFoodLogStateSnapshot().bowelEntries.length, 0);
+});
+
+test("dashboardLayout hydrates missing or malformed payloads safely and persists layout changes", async () => {
+  // Missing dashboardLayout in legacy persisted payload falls back to default
+  disk.set(STORAGE_KEY, JSON.stringify({ showAllHours: true }));
+  loadFreshStore();
+  await store.hydrateFoodLog();
+  assert.deepEqual(store.getFoodLogStateSnapshot().dashboardLayout, {
+    order: [...DEFAULT_DASHBOARD_CARD_ORDER],
+    hidden: [],
+  });
+
+  // Malformed dashboardLayout payload falls back safely / strips unknown IDs
+  disk.set(STORAGE_KEY, JSON.stringify({ dashboardLayout: "corrupt-value" }));
+  loadFreshStore();
+  await store.hydrateFoodLog();
+  assert.deepEqual(store.getFoodLogStateSnapshot().dashboardLayout, {
+    order: [...DEFAULT_DASHBOARD_CARD_ORDER],
+    hidden: [],
+  });
+
+  disk.set(
+    STORAGE_KEY,
+    JSON.stringify({
+      dashboardLayout: {
+        order: ["weight_trend", "unknown_future_card", "weight_trend"],
+        hidden: ["activity", "bogus_id"],
+      },
+    }),
+  );
+  loadFreshStore();
+  await store.hydrateFoodLog();
+  const hydratedPartial = store.getFoodLogStateSnapshot().dashboardLayout;
+  assert.equal(hydratedPartial.order[0], "weight_trend");
+  assert.equal(hydratedPartial.order.length, DEFAULT_DASHBOARD_CARD_ORDER.length);
+  assert.deepEqual(hydratedPartial.hidden, ["activity"]);
+
+  // Persists hide + reorder + reset round-trip
+  resetCalls();
+  store.foodLogActions.setDashboardCardVisible("dynamic_tdee", false);
+  store.foodLogActions.moveDashboardCard("weight_trend", "down");
+  await settle();
+  assert.equal(calls.persist, 2);
+  assert.equal(calls.syncDiff, 2);
+
+  loadFreshStore();
+  await store.hydrateFoodLog();
+  const reloaded = store.getFoodLogStateSnapshot().dashboardLayout;
+  assert.equal(reloaded.order[1], "weight_trend");
+  assert.deepEqual(reloaded.hidden, ["activity", "dynamic_tdee"]);
+
+  store.foodLogActions.resetDashboardLayout();
+  await settle();
+  loadFreshStore();
+  await store.hydrateFoodLog();
+  assert.deepEqual(store.getFoodLogStateSnapshot().dashboardLayout, {
+    order: [...DEFAULT_DASHBOARD_CARD_ORDER],
+    hidden: [],
+  });
 });

@@ -25,6 +25,7 @@ type SyncPreferencesPayload = {
   standardDrinkGrams: FoodLogState["standardDrinkGrams"];
   alcoholTrackingStartDate: DateKey | null;
   showBowelTracking: boolean;
+  dashboardLayout: FoodLogState["dashboardLayout"];
   hiddenMealSignatures: string[];
   dayFlags: Record<DateKey, DayLogFlag>;
   weeklyCheckIn?: WeeklyCheckInPreferences;
@@ -76,6 +77,10 @@ function extractPreferences(state: FoodLogState): SyncPreferencesPayload {
     standardDrinkGrams: state.standardDrinkGrams,
     alcoholTrackingStartDate: state.alcoholTrackingStartDate,
     showBowelTracking: state.showBowelTracking,
+    dashboardLayout: {
+      order: [...state.dashboardLayout.order],
+      hidden: [...state.dashboardLayout.hidden],
+    },
     hiddenMealSignatures: [...state.hiddenMealSignatures],
     dayFlags: { ...state.dayFlags },
     ...(state.weeklyCheckIn ? { weeklyCheckIn: state.weeklyCheckIn } : {}),

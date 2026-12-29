@@ -30,3 +30,4 @@ export * from "./aiFoodRecognition";
 export * from "./recipes";
 export * from "./recipeCsv";
 export * from "./bowel";
+export * from "./dashboardLayout";

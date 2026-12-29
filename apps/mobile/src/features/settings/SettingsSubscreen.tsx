@@ -27,11 +27,13 @@ export function SettingsSubscreen({
   title,
   right,
   fallbackHref = "/more",
+  scrollEnabled = true,
   children,
 }: {
   title: string;
   right?: ReactNode;
   fallbackHref?: "/" | "/more";
+  scrollEnabled?: boolean;
   children: ReactNode;
 }) {
   const st = useSt();
@@ -53,7 +55,7 @@ export function SettingsSubscreen({
         </Heading>
         {right ?? null}
       </View>
-      <ScrollView contentContainerStyle={st.content} keyboardShouldPersistTaps="handled">
+      <ScrollView scrollEnabled={scrollEnabled} contentContainerStyle={st.content} keyboardShouldPersistTaps="handled">
         {children}
       </ScrollView>
     </Screen>

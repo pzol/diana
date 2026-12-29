@@ -11,6 +11,7 @@ import {
   computeRecipeNutrition,
   computeTotalGrams,
   DEFAULT_DAILY_TARGETS,
+  DEFAULT_DASHBOARD_LAYOUT,
   DEFAULT_HEALTH_PREFERENCES,
   DEFAULT_NUTRI_SCORE_SYSTEM,
   DEFAULT_SHOW_BOWEL_TRACKING,
@@ -20,6 +21,8 @@ import {
   HealthPreferencesSchema,
   inferUsualMealHours,
   isValidCalendarDateKey,
+  moveDashboardCard as moveDashboardCardLayout,
+  normalizeDashboardLayout,
   normalizeGlycemicIndex,
   normalizePolish,
   NutriScoreSystemSchema,
@@ -27,11 +30,13 @@ import {
   pickExtendedNutrients,
   pickFoodHealthMetadata,
   recipeToFoodItem,
+  reorderDashboardCards as reorderDashboardCardsLayout,
   resolveGoalPlanMacroMode,
   resolveServing,
   roundKcal,
   roundMacro,
   scaleExtendedNutrients,
+  setDashboardCardVisible as setDashboardCardVisibleLayout,
   shiftDateKey,
   StandardDrinkGramsSchema,
   sumMacros,
@@ -44,6 +49,8 @@ import {
   type BowelVolume,
   type BristolType,
   type DailyTargets,
+  type DashboardCardId,
+  type DashboardLayout,
   type DateKey,
   type DayLogFlag,
   type DietaryTag,
@@ -99,6 +106,7 @@ export type FoodLogState = {
   standardDrinkGrams: StandardDrinkGrams;
   alcoholTrackingStartDate: DateKey | null;
   showBowelTracking: boolean;
+  dashboardLayout: DashboardLayout;
   bowelEntries: BowelEntry[];
   weightEntries: WeightEntry[];
   bodyFatEntries: BodyFatEntry[];
@@ -145,6 +153,7 @@ export function createInitialFoodLogState(): FoodLogState {
     standardDrinkGrams: DEFAULT_STANDARD_DRINK_GRAMS,
     alcoholTrackingStartDate: null,
     showBowelTracking: DEFAULT_SHOW_BOWEL_TRACKING,
+    dashboardLayout: normalizeDashboardLayout(DEFAULT_DASHBOARD_LAYOUT),
     bowelEntries: [],
     weightEntries: [],
     bodyFatEntries: [],
@@ -2906,4 +2915,42 @@ export function setShowBowelTracking(state: FoodLogState, enabled: boolean): Foo
     ...state,
     showBowelTracking: enabled,
   };
+}
+
+function isSameDashboardLayout(a: DashboardLayout, b: DashboardLayout): boolean {
+  return (
+    a.order.length === b.order.length &&
+    a.hidden.length === b.hidden.length &&
+    a.order.every((id, index) => id === b.order[index]) &&
+    a.hidden.every((id, index) => id === b.hidden[index])
+  );
+}
+
+export function setDashboardLayout(state: FoodLogState, layout: DashboardLayout): FoodLogState {
+  const next = normalizeDashboardLayout(layout);
+  if (isSameDashboardLayout(state.dashboardLayout, next)) return state;
+  return {
+    ...state,
+    dashboardLayout: next,
+  };
+}
+
+export function setDashboardCardVisible(state: FoodLogState, cardId: DashboardCardId, visible: boolean): FoodLogState {
+  return setDashboardLayout(state, setDashboardCardVisibleLayout(state.dashboardLayout, cardId, visible));
+}
+
+export function reorderDashboardCards(state: FoodLogState, fromIndex: number, toIndex: number): FoodLogState {
+  return setDashboardLayout(state, reorderDashboardCardsLayout(state.dashboardLayout, fromIndex, toIndex));
+}
+
+export function moveDashboardCard(
+  state: FoodLogState,
+  cardId: DashboardCardId,
+  direction: "up" | "down",
+): FoodLogState {
+  return setDashboardLayout(state, moveDashboardCardLayout(state.dashboardLayout, cardId, direction));
+}
+
+export function resetDashboardLayout(state: FoodLogState): FoodLogState {
+  return setDashboardLayout(state, DEFAULT_DASHBOARD_LAYOUT);
 }

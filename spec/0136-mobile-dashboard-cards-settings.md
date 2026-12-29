@@ -1,7 +1,7 @@
 ---
 id: 0136-mobile-dashboard-cards-settings
 title: Dashboard card visibility toggles and drag-to-reorder settings
-status: spec
+status: built
 created: 2026-12-29
 updated: 2026-12-29
 owner: pzol
@@ -89,12 +89,42 @@ Drag the handle to change order.
 
 ## Requirements
 
-TBD (Stage 2 — `build`).
+- **Card registry & layout normalization (`packages/contracts`):**
+  - `DASHBOARD_CARD_IDS` / `DEFAULT_DASHBOARD_CARD_ORDER` defines all 10 customizable Dashboard cards in default order: `today_macros`, `weekly_review`, `weight_trend`, `activity`, `dynamic_tdee`, `goal_plan`, `calorie_ema`, `weekly_macros`, `alcohol_trend`, `bowel_trend`.
+  - `DashboardLayoutSchema` validates `{ order: DashboardCardId[], hidden: DashboardCardId[] }`; `normalizeDashboardLayout(raw)` deduplicates IDs, ignores unknown IDs, and appends any missing default card IDs at the end so future cards appear automatically without resetting customizations.
+  - Pure helpers (`setDashboardCardVisible`, `reorderDashboardCards`, `moveDashboardCard`, `isDefaultDashboardLayout`, `formatDashboardLayoutSubtitle`) maintain invariants across all inputs.
+- **Persistence & cross-device sync (`apps/mobile/src/store/` & `apps/mobile/src/lib/sync/`):**
+  - `FoodLogState` includes `dashboardLayout: DashboardLayout`, initialized to `DEFAULT_DASHBOARD_LAYOUT`.
+  - `foodLogActions` exposes `setDashboardLayout`, `setDashboardCardVisible`, `reorderDashboardCards`, and `resetDashboardLayout`.
+  - Local hydration normalizes stored `dashboardLayout` safely (falling back to defaults if absent or malformed), and `syncDiff.ts` / `syncPull.ts` include `dashboardLayout` in the `preferences` sync entity.
+- **Dashboard settings subscreen (`/settings/dashboard`):**
+  - Registered in `apps/mobile/src/app/_layout.tsx` (stack screen + `RouteTelemetryTracker` `"settings_dashboard"`), linked from `MoreHubScreen.tsx` under **PREFERENCES** with a dynamic summary subtitle (`Default layout · All 10 cards`, `N of 10 cards shown`, or `N of 10 cards · Custom order`).
+  - Renders all 10 cards with a left drag handle (`react-native-gesture-handler` + `react-native-reanimated` vertical drag-to-reorder with elevation and `expo-haptics` feedback), title + concise description + subtle feature-gate badge (`When data exists`, `Off in Preferences`), accessible move-up / move-down buttons, and a right-aligned `Switch` toggle.
+  - Header **Reset** button restores the default order and turns all cards on (disabled when already at default).
+  - Includes a concise note that `WeeklyCheckInCard` stays pinned at the top whenever a check-in is due.
+- **Dashboard rendering (`DashboardScreen.tsx`):**
+  - `WeeklyCheckInCard` stays pinned at the top when due.
+  - Remaining cards render in `state.dashboardLayout.order`, omitting cards in `state.dashboardLayout.hidden` while preserving existing conditional guards (`hasRecentActivity`, `state.showAlcohol`, `state.showBowelTracking`).
+  - When zero cards are visible, renders a compact empty-state card with a **Customize Dashboard** button navigating to `/settings/dashboard`.
 
 ## Implementation plan
 
-TBD (Stage 2 — `build`).
+- [x] **Slice 1 — Contracts schema, normalization, and layout helpers.**
+  - **Files:** `packages/contracts/src/dashboardLayout.ts`, `packages/contracts/src/dashboardLayout.test.ts`, `packages/contracts/src/index.ts`
+  - **Interfaces:** `DASHBOARD_CARD_IDS`, `DEFAULT_DASHBOARD_CARD_ORDER`, `DashboardCardId`, `DashboardCardIdSchema`, `DashboardLayout`, `DashboardLayoutSchema`, `DEFAULT_DASHBOARD_LAYOUT`, `normalizeDashboardLayout`, `setDashboardCardVisible`, `reorderDashboardCards`, `moveDashboardCard`, `isDefaultDashboardLayout`, `formatDashboardLayoutSubtitle`.
+
+- [x] **Slice 2 — Food log store persistence and preferences sync.**
+  - **Files:** `apps/mobile/src/store/foodLogEngine.ts`, `apps/mobile/src/store/foodLogEngine.test.ts`, `apps/mobile/src/store/foodLogStore.ts`, `apps/mobile/src/store/foodLogSqliteCore.ts`, `apps/mobile/src/lib/sync/syncDiff.ts`, `apps/mobile/src/lib/sync/syncPull.ts`, `apps/mobile/src/lib/sync/sync.test.ts`
+  - **Interfaces:** `FoodLogState.dashboardLayout`, `setDashboardLayout`, `setDashboardCardVisible`, `reorderDashboardCards`, `resetDashboardLayout` on `foodLogEngine` and `foodLogActions`; `preferences` sync payload `dashboardLayout` field in `syncDiff` and `syncPull`.
+
+- [x] **Slice 3 — Dashboard settings subscreen, More hub wiring, and dynamic Dashboard renderer.**
+  - **Files:** `apps/mobile/src/ui/Icon.tsx`, `apps/mobile/src/features/settings/SettingsSubscreen.tsx`, `apps/mobile/src/features/dashboard/dashboardCardMeta.ts`, `apps/mobile/src/features/settings/DashboardSettingsCard.tsx`, `apps/mobile/src/app/settings/dashboard.tsx`, `apps/mobile/src/app/_layout.tsx`, `apps/mobile/src/features/settings/MoreHubScreen.tsx`, `apps/mobile/src/features/dashboard/DashboardScreen.tsx`
+  - **Interfaces:** `DASHBOARD_CARD_META` metadata table, `DashboardSettingsCard` drag-to-reorder & toggle list, `/settings/dashboard` route, `IconName` drag-handle/chevron-up glyphs, and ordered card rendering + empty-state fallback in `DashboardScreen`.
 
 ## Shipped
 
-TBD (Stage 4 — `built`).
+- Added `DASHBOARD_CARD_IDS`, `DEFAULT_DASHBOARD_CARD_ORDER`, `DashboardLayoutSchema`, forward-compatible `normalizeDashboardLayout`, `setDashboardCardVisible`, `reorderDashboardCards`, `moveDashboardCard`, `isDefaultDashboardLayout`, and `formatDashboardLayoutSubtitle` (plus unit tests) in `packages/contracts/src/dashboardLayout.ts`.
+- Wired `dashboardLayout` into `FoodLogState`, `foodLogEngine`, `foodLogStore`, `foodLogSqliteCore`, and the `preferences` sync payload (`syncDiff.ts` / `syncPull.ts` with reference stability on identical pulls), covered by engine, AsyncStorage hydration, SQLite round-trip, and sync tests.
+- Added the `/settings/dashboard` subscreen (`apps/mobile/src/app/settings/dashboard.tsx` and `DashboardSettingsCard.tsx`) with `react-native-gesture-handler` + `react-native-reanimated` + `react-native-worklets` (`scheduleOnRN`) vertical drag-to-reorder, `expo-haptics` feedback, accessible move-up/down buttons, visibility switches, feature-gate badges (`When data exists`, `Off in Preferences`), scroll-locking during drag, and a header **Reset** action.
+- Registered `/settings/dashboard` in `_layout.tsx` (stack + telemetry) and linked it from `MoreHubScreen.tsx` under **PREFERENCES** with a dynamic layout summary subtitle.
+- Updated `DashboardScreen.tsx` to keep `WeeklyCheckInCard` pinned when due, render all other cards in `state.dashboardLayout.order` while respecting hidden toggles and existing conditional guards (`hasRecentActivity`, `showAlcohol`, `showBowelTracking`), and display a **Customize Dashboard** empty-state card when no cards are shown.
