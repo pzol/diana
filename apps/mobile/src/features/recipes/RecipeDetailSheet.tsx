@@ -43,7 +43,6 @@ export type RecipeDetailSheetProps = {
   onClose: () => void;
   onLog: (recipe: Recipe) => void;
   onEdit: (recipe: Recipe) => void;
-  onExportCsv: (recipe: Recipe) => void;
   onDuplicate: (recipe: Recipe) => void;
   onDelete: (recipeId: string) => void;
   onSaveScaled?: (recipe: StandardRecipe) => void;
@@ -230,7 +229,6 @@ function RecipeDetailSheetContent({
   onClose,
   onLog,
   onEdit,
-  onExportCsv,
   onDuplicate,
   onDelete,
   onSaveScaled,
@@ -252,7 +250,6 @@ function RecipeDetailSheetContent({
         onClose={onClose}
         onLog={onLog}
         onEdit={onEdit}
-        onExportCsv={onExportCsv}
         onDuplicate={onDuplicate}
         onRequestDelete={() => setConfirmDelete(true)}
         onCancelDelete={() => setConfirmDelete(false)}
@@ -270,7 +267,6 @@ function RecipeDetailSheetContent({
       onClose={onClose}
       onLog={onLog}
       onEdit={onEdit}
-      onExportCsv={onExportCsv}
       onDuplicate={onDuplicate}
       onRequestDelete={() => setConfirmDelete(true)}
       onCancelDelete={() => setConfirmDelete(false)}
@@ -320,7 +316,6 @@ function StandardRecipeDetail({
   onClose,
   onLog,
   onEdit,
-  onExportCsv,
   onDuplicate,
   onRequestDelete,
   onCancelDelete,
@@ -333,7 +328,6 @@ function StandardRecipeDetail({
   onClose: () => void;
   onLog: (recipe: Recipe) => void;
   onEdit: (recipe: Recipe) => void;
-  onExportCsv: (recipe: Recipe) => void;
   onDuplicate: (recipe: Recipe) => void;
   onRequestDelete: () => void;
   onCancelDelete: () => void;
@@ -412,7 +406,6 @@ function StandardRecipeDetail({
     >
       <ScrollView contentContainerStyle={st.content} keyboardShouldPersistTaps="handled">
         <View style={st.actionStrip}>
-          <Button title="Export CSV" icon="download" variant="outline" size="sm" onPress={() => onExportCsv(recipe)} />
           <Button title="Duplicate" icon="copy" variant="outline" size="sm" onPress={() => onDuplicate(recipe)} />
           <Button title="Delete" icon="trash" variant="danger" size="sm" onPress={onRequestDelete} />
         </View>
@@ -623,7 +616,6 @@ function BakersRecipeDetail({
   onClose,
   onLog,
   onEdit,
-  onExportCsv,
   onDuplicate,
   onRequestDelete,
   onCancelDelete,
@@ -635,7 +627,6 @@ function BakersRecipeDetail({
   onClose: () => void;
   onLog: (recipe: Recipe) => void;
   onEdit: (recipe: Recipe) => void;
-  onExportCsv: (recipe: Recipe) => void;
   onDuplicate: (recipe: Recipe) => void;
   onRequestDelete: () => void;
   onCancelDelete: () => void;
@@ -791,13 +782,6 @@ function BakersRecipeDetail({
       <ScrollView contentContainerStyle={st.content} keyboardShouldPersistTaps="handled">
         <View style={st.formulaHeaderRow}>
           <View style={st.actionStrip}>
-            <Button
-              title="Export CSV"
-              icon="download"
-              variant="outline"
-              size="sm"
-              onPress={() => onExportCsv(recipe)}
-            />
             <Button title="Duplicate" icon="copy" variant="outline" size="sm" onPress={() => onDuplicate(recipe)} />
             <Button title="Delete" icon="trash" variant="danger" size="sm" onPress={onRequestDelete} />
           </View>

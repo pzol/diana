@@ -2861,3 +2861,263 @@ describe("dashboardLayout preferences sync", () => {
     }
   });
 });
+
+describe("SyncEngine offline gating", () => {
+  it("skips push and pull cleanly while offline without calling fetch or setting lastError, then flushes and pulls when online", async (t) => {
+    const storage = createMemoryStorage();
+    let online = false;
+    let fetchCalls = 0;
+    let errorCallbacks = 0;
+    const pushedMutationIds: string[] = [];
+
+    const engine = new SyncEngine({
+      storage,
+      serverUrl: () => "https://diana.example.com",
+      platform: "ios",
+      randomUUID: makeCounterId("offline-id"),
+      idleDebounceMs: 60_000,
+      maxWaitMs: 60_000,
+      isOnline: () => online,
+      onSyncError: () => {
+        errorCallbacks += 1;
+      },
+      fetchFn: async (input, init) => {
+        fetchCalls += 1;
+        const url = typeof input === "string" ? input : input instanceof URL ? input.toString() : input.url;
+        if (url.includes("/api/sync/push")) {
+          const parsed = SyncPushRequestSchema.parse(JSON.parse(String(init?.body ?? "{}")));
+          const acked = parsed.records.map((r) => r.mutationId);
+          pushedMutationIds.push(...acked);
+          return Response.json({
+            ok: true,
+            ownerId: parsed.ownerId,
+            ackedMutationIds: acked,
+            applied: acked.length,
+            ignoredStale: 0,
+            serverSeq: 1,
+            serverTime: "2026-12-25T10:00:00.000Z",
+          });
+        }
+        const ownerId = new URL(url).searchParams.get("ownerId") ?? "owner-1";
+        return Response.json({
+          ownerId,
+          serverSeq: 2,
+          hasMore: false,
+          records: [
+            {
+              ownerId,
+              entityType: "food_entry",
+              recordId: "pulled-after-reconnect",
+              op: "upsert",
+              dateKey: "2026-12-25",
+              payload: sampleFoodEntry("pulled-after-reconnect", 420) as unknown as Record<string, unknown>,
+              clientUpdatedAt: "2026-12-25T10:00:00.000Z",
+              serverSeq: 2,
+              deviceId: "dev-other",
+              updatedAt: "2026-12-25T10:00:00.000Z",
+            },
+          ],
+        });
+      },
+    });
+    t.after(() => engine.dispose());
+
+    await engine.init();
+    engine.enqueue([
+      makeEnvelope({
+        ownerId: engine.getOwnerId(),
+        entityType: "food_entry",
+        recordId: "offline-entry-1",
+        mutationId: "mut-offline-1",
+      }),
+    ]);
+
+    assert.equal(engine.getQueueSize(), 1);
+
+    // Offline flush must not call fetchFn, must not set lastError, and must preserve queued records.
+    await engine.flush({ drainAll: true });
+    assert.equal(fetchCalls, 0);
+    assert.equal(errorCallbacks, 0);
+    assert.equal(engine.getStatus().lastError, null);
+    assert.equal(engine.getQueueSize(), 1);
+
+    // Offline pull must not call fetchFn, must not set lastError, and must return 0 pulled.
+    const offlinePull = await engine.pullIfNewer(() => 0, { force: true });
+    assert.deepEqual(offlinePull, { pulled: 0, serverSeq: 0 });
+    assert.equal(fetchCalls, 0);
+    assert.equal(errorCallbacks, 0);
+    assert.equal(engine.getStatus().lastError, null);
+
+    // Transitioning online via handleOnline pushes queued records and pulls fresh records cleanly.
+    online = true;
+    const pulledIds: string[] = [];
+    await engine.handleOnline((records) => {
+      pulledIds.push(...records.map((r) => r.recordId));
+      return records.length;
+    });
+
+    assert.equal(engine.getQueueSize(), 0);
+    assert.deepEqual(pushedMutationIds, ["mut-offline-1"]);
+    assert.deepEqual(pulledIds, ["pulled-after-reconnect"]);
+    assert.equal(engine.getStatus().lastError, null);
+    assert.equal(errorCallbacks, 0);
+    assert.equal(engine.getLastServerSeq(), 2);
+  });
+
+  it("M1: dropping offline mid-push and mid-pull leaves lastError null, skips onSyncError, and preserves queue/retry", async (t) => {
+    const storage = createMemoryStorage();
+    let online = true;
+    let errorCallbacks = 0;
+    let pullAttempts = 0;
+
+    const engine = new SyncEngine({
+      storage,
+      serverUrl: () => "https://diana.example.com",
+      platform: "ios",
+      randomUUID: makeCounterId("m1-id"),
+      idleDebounceMs: 60_000,
+      maxWaitMs: 60_000,
+      backoffStepsMs: [50],
+      isOnline: () => online,
+      onSyncError: () => {
+        errorCallbacks += 1;
+      },
+      fetchFn: async (input) => {
+        const url = typeof input === "string" ? input : input instanceof URL ? input.toString() : input.url;
+        if (url.includes("/api/sync/push")) {
+          // Drop offline mid-push before fetch rejects with a network error.
+          online = false;
+          throw new TypeError("Network request failed");
+        }
+        pullAttempts += 1;
+        if (pullAttempts === 1) {
+          // Drop offline mid-pull before fetch rejects with a network error.
+          online = false;
+          throw new TypeError("Network request failed");
+        }
+        const ownerId = new URL(url).searchParams.get("ownerId") ?? "owner-1";
+        return Response.json({
+          ownerId,
+          serverSeq: 3,
+          hasMore: false,
+          records: [
+            {
+              ownerId,
+              entityType: "food_entry",
+              recordId: "pulled-after-retry",
+              op: "upsert",
+              dateKey: "2026-12-25",
+              payload: sampleFoodEntry("pulled-after-retry", 300) as unknown as Record<string, unknown>,
+              clientUpdatedAt: "2026-12-25T10:00:00.000Z",
+              serverSeq: 3,
+              deviceId: "dev-other",
+              updatedAt: "2026-12-25T10:00:00.000Z",
+            },
+          ],
+        });
+      },
+    });
+    t.after(() => engine.dispose());
+
+    await engine.init();
+    engine.enqueue([
+      makeEnvelope({
+        ownerId: engine.getOwnerId(),
+        entityType: "food_entry",
+        recordId: "mid-push-entry",
+        mutationId: "mut-mid-push",
+      }),
+    ]);
+
+    // Mid-push offline failure must not set lastError, must not call onSyncError, and must preserve the queue.
+    await engine.flush({ drainAll: true });
+    assert.equal(engine.getStatus().lastError, null);
+    assert.equal(errorCallbacks, 0);
+    assert.equal(engine.getQueueSize(), 1);
+
+    // Mid-pull offline failure must not set lastError, must not call onSyncError, and must keep pullNeedsRetry set.
+    online = true;
+    const failedPull = await engine.pullIfNewer(() => 0, { force: true });
+    assert.deepEqual(failedPull, { pulled: 0, serverSeq: 0 });
+    assert.equal(engine.getStatus().lastError, null);
+    assert.equal(errorCallbacks, 0);
+
+    // Because pullNeedsRetry remained true, a non-forced pull once online again retries immediately.
+    online = true;
+    const retriedPull = await engine.pullIfNewer((records) => records.length);
+    assert.equal(retriedPull.pulled, 1);
+    assert.equal(retriedPull.serverSeq, 3);
+    assert.equal(errorCallbacks, 0);
+  });
+
+  it("L1: handleOnline waits for an in-flight failing pull and then executes a fresh pull", async (t) => {
+    const storage = createMemoryStorage();
+    let pullAttempts = 0;
+    const firstPullControl: { reject?: (err: Error) => void } = {};
+
+    const engine = new SyncEngine({
+      storage,
+      serverUrl: () => "https://diana.example.com",
+      platform: "ios",
+      randomUUID: makeCounterId("l1-id"),
+      idleDebounceMs: 60_000,
+      maxWaitMs: 60_000,
+      isOnline: () => true,
+      fetchFn: async (input) => {
+        const url = typeof input === "string" ? input : input instanceof URL ? input.toString() : input.url;
+        pullAttempts += 1;
+        if (pullAttempts === 1) {
+          return await new Promise<Response>((_resolve, reject) => {
+            firstPullControl.reject = reject;
+          });
+        }
+        const ownerId = new URL(url).searchParams.get("ownerId") ?? "owner-1";
+        return Response.json({
+          ownerId,
+          serverSeq: 7,
+          hasMore: false,
+          records: [
+            {
+              ownerId,
+              entityType: "food_entry",
+              recordId: "fresh-after-inflight-fail",
+              op: "upsert",
+              dateKey: "2026-12-25",
+              payload: sampleFoodEntry("fresh-after-inflight-fail", 510) as unknown as Record<string, unknown>,
+              clientUpdatedAt: "2026-12-25T10:00:00.000Z",
+              serverSeq: 7,
+              deviceId: "dev-other",
+              updatedAt: "2026-12-25T10:00:00.000Z",
+            },
+          ],
+        });
+      },
+    });
+    t.after(() => engine.dispose());
+
+    await engine.init();
+
+    // Start an initial pull that will hang and then fail.
+    const firstPullPromise = engine.pullIfNewer(() => 0, { force: true });
+    while (!firstPullControl.reject) {
+      await new Promise((r) => setImmediate(r));
+    }
+
+    // Reconnect arrives while the first pull is still in flight.
+    const pulledIds: string[] = [];
+    const reconnectPromise = engine.handleOnline((records) => {
+      pulledIds.push(...records.map((r) => r.recordId));
+      return records.length;
+    });
+
+    // Now the stale in-flight pull fails.
+    firstPullControl.reject(new TypeError("Stale socket closed"));
+    await firstPullPromise;
+    await reconnectPromise;
+
+    assert.equal(pullAttempts, 2);
+    assert.deepEqual(pulledIds, ["fresh-after-inflight-fail"]);
+    assert.equal(engine.getLastServerSeq(), 7);
+    assert.equal(engine.getStatus().lastError, null);
+  });
+});

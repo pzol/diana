@@ -618,6 +618,7 @@ export type FoodDatabaseStatus = {
   updatedAt: string | null;
   checkedAt: string;
   onlineReachable: boolean;
+  curatedRefreshStatus?: "ok" | "not-modified" | "skipped" | "error";
 };
 
 export async function getPolishFoodDatabaseStats(options?: {
@@ -627,16 +628,20 @@ export async function getPolishFoodDatabaseStats(options?: {
   const forceRefresh = Boolean(options?.forceRefresh);
   const onlineEnabled = options?.onlineEnabled ?? true;
 
+  let curatedRefreshStatus: FoodDatabaseStatus["curatedRefreshStatus"];
   if (forceRefresh) {
     // A refresh can reload the on-device DB, so it outdates both entries and any check still in flight.
     statsCache.clear();
     statsGeneration += 1;
     if (onlineEnabled) {
-      await refreshCuratedFoodsCache({
+      const curatedResult = await refreshCuratedFoodsCache({
         force: true,
         onlineEnabled,
         apiBaseUrl: resolveApiBaseUrl(),
       });
+      curatedRefreshStatus = curatedResult.status;
+    } else {
+      curatedRefreshStatus = "skipped";
     }
   } else {
     const cached = statsCache.get(onlineEnabled);
@@ -644,7 +649,8 @@ export async function getPolishFoodDatabaseStats(options?: {
   }
 
   const generation = statsGeneration;
-  const status = await loadPolishFoodDatabaseStats(forceRefresh, onlineEnabled);
+  const loaded = await loadPolishFoodDatabaseStats(forceRefresh, onlineEnabled);
+  const status: FoodDatabaseStatus = curatedRefreshStatus !== undefined ? { ...loaded, curatedRefreshStatus } : loaded;
   // "staples-only" means nothing was reachable; keep retrying instead of remembering the failure.
   if (status.source !== "staples-only" && generation === statsGeneration) {
     statsCache.set(onlineEnabled, status);

@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { Alert, AppState, Platform } from "react-native";
+import { Alert, AppState, Platform, View } from "react-native";
 import AsyncStorage from "@react-native-async-storage/async-storage";
 import {
   DarkTheme,
@@ -48,10 +48,12 @@ import {
 } from "@/lib/healthConnectSync";
 import { subscribeReminderTap } from "@/lib/localReminders";
 import { preloadLocalSqliteFoods } from "@/lib/localSqliteFoods";
+import { initNetworkMonitor, subscribeReconnect, useNetworkState } from "@/lib/networkState";
 import { hydratePrivacyPrefs } from "@/lib/privacyClient";
 import { reconcileRemindersNow, scheduleReminderReconciliation } from "@/lib/reminderReconciler";
 import {
   handleSyncAppStateChange,
+  handleSyncOnline,
   handleSyncWebVisibilityChange,
   initMobileSync,
   maybeInitialBackfill,
@@ -67,7 +69,16 @@ import {
   syncFoodLogWidget,
 } from "@/store/foodLogStore";
 import { remindersStoreActions } from "@/store/remindersStore";
-import { ThemeProvider, useAppFonts, useAppearance, useColors, useScheme, type Palette, type Scheme } from "@/ui";
+import {
+  ConnectivityBanner,
+  ThemeProvider,
+  useAppFonts,
+  useAppearance,
+  useColors,
+  useScheme,
+  type Palette,
+  type Scheme,
+} from "@/ui";
 
 const HEALTH_PERMISSIONS_PROMPT_DISMISSED_KEY = "diana.healthPermissionsPromptDismissed.v1";
 
@@ -171,6 +182,7 @@ function RouteTelemetryTracker() {
 function AppStack({ onWhatsNewSettled }: { onWhatsNewSettled: () => void }) {
   const palette = useColors();
   const scheme = useScheme();
+  const { bannerPhase } = useNetworkState();
   const navTheme = useMemo(() => navigationTheme(scheme, palette), [scheme, palette]);
 
   useEffect(() => {
@@ -179,27 +191,34 @@ function AppStack({ onWhatsNewSettled }: { onWhatsNewSettled: () => void }) {
 
   return (
     <>
-      <StatusBar style={scheme === "dark" ? "light" : "dark"} />
+      <StatusBar
+        style={bannerPhase !== "hidden" ? (scheme === "dark" ? "dark" : "light") : scheme === "dark" ? "light" : "dark"}
+      />
       <NavigationTheme value={navTheme}>
         <RouteTelemetryTracker />
-        <Stack screenOptions={{ headerShown: false }}>
-          <Stack.Screen name="(tabs)" />
-          <Stack.Screen name="calendar" />
-          <Stack.Screen name="goal-plan" />
-          <Stack.Screen name="add-food" options={{ animation: "none" }} />
-          <Stack.Screen name="share/[shareId]" />
-          <Stack.Screen name="settings/sync" />
-          <Stack.Screen name="settings/ai-credits" />
-          <Stack.Screen name="settings/weight" />
-          <Stack.Screen name="settings/appearance" />
-          <Stack.Screen name="settings/dashboard" />
-          <Stack.Screen name="settings/preferences" />
-          <Stack.Screen name="settings/health-profiles" />
-          <Stack.Screen name="settings/food-database" />
-          <Stack.Screen name="settings/data" />
-          <Stack.Screen name="settings/privacy" />
-          <Stack.Screen name="settings/reminders" />
-        </Stack>
+        <View style={{ flex: 1, backgroundColor: palette.page }}>
+          <ConnectivityBanner />
+          <View style={{ flex: 1 }}>
+            <Stack screenOptions={{ headerShown: false }}>
+              <Stack.Screen name="(tabs)" />
+              <Stack.Screen name="calendar" />
+              <Stack.Screen name="goal-plan" />
+              <Stack.Screen name="add-food" options={{ animation: "none" }} />
+              <Stack.Screen name="share/[shareId]" />
+              <Stack.Screen name="settings/sync" />
+              <Stack.Screen name="settings/ai-credits" />
+              <Stack.Screen name="settings/weight" />
+              <Stack.Screen name="settings/appearance" />
+              <Stack.Screen name="settings/dashboard" />
+              <Stack.Screen name="settings/preferences" />
+              <Stack.Screen name="settings/health-profiles" />
+              <Stack.Screen name="settings/food-database" />
+              <Stack.Screen name="settings/data" />
+              <Stack.Screen name="settings/privacy" />
+              <Stack.Screen name="settings/reminders" />
+            </Stack>
+          </View>
+        </View>
       </NavigationTheme>
       <AddFoodSheet />
       <WhatsNewModal onSettled={onWhatsNewSettled} />
@@ -224,6 +243,7 @@ export default function RootLayout() {
 
   useEffect(() => {
     const uninstallGlobalErrors = installGlobalErrorHandlers();
+    const stopNetworkMonitor = initNetworkMonitor();
     registerFoodLogReminderReconciler(scheduleReminderReconciliation);
     void (async () => {
       await hydratePrivacyPrefs();
@@ -234,6 +254,11 @@ export default function RootLayout() {
 
     resetDatesToToday();
     let startupHydrated = false;
+    const stopReconnectListener = subscribeReconnect(() => {
+      if (!startupHydrated) return;
+      void handleSyncOnline(applyPulledSyncRecords);
+      void refreshCuratedFoodsCache({ onlineEnabled: getFoodLogStateSnapshot().onlineFoodDbEnabled });
+    });
     void (async () => {
       try {
         await completePendingAccountWipeIfNeeded();
@@ -296,6 +321,8 @@ export default function RootLayout() {
       registerFoodLogReminderReconciler(null);
       sub.remove();
       removeWebVisibility?.();
+      stopReconnectListener();
+      stopNetworkMonitor();
       uninstallGlobalErrors();
     };
   }, []);

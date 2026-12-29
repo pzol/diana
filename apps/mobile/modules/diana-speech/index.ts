@@ -34,6 +34,7 @@ type NativeSubscription = {
 
 type DianaSpeechNativeModule = {
   isSupported?: () => boolean;
+  getPermissions?: () => Promise<RawPermissionResult>;
   requestPermissions(): Promise<RawPermissionResult>;
   start(locale: string | null): Promise<void>;
   stop(): Promise<void>;
@@ -50,6 +51,17 @@ export function isSpeechRecognitionSupported(): boolean {
   } catch {
     return false;
   }
+}
+
+export async function getSpeechPermissions(): Promise<SpeechPermissionResult> {
+  if (!nativeModule || typeof nativeModule.getPermissions !== "function") {
+    return { granted: false, canAskAgain: false };
+  }
+  const raw = await nativeModule.getPermissions();
+  return {
+    granted: Boolean(raw?.granted),
+    canAskAgain: Boolean(raw?.canAskAgain),
+  };
 }
 
 export async function requestSpeechPermissions(): Promise<SpeechPermissionResult> {

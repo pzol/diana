@@ -77,6 +77,25 @@ export function isSpeechRecognitionSupported(): boolean {
   return getSpeechRecognitionConstructor() !== null;
 }
 
+export async function getSpeechPermissions(): Promise<SpeechPermissionResult> {
+  try {
+    const permissions = globalThis.navigator?.permissions;
+    if (!permissions || typeof permissions.query !== "function") {
+      return { granted: false, canAskAgain: true };
+    }
+    const status = await permissions.query({ name: "microphone" as PermissionName });
+    if (status.state === "granted") {
+      return { granted: true, canAskAgain: true };
+    }
+    if (status.state === "denied") {
+      return { granted: false, canAskAgain: false };
+    }
+    return { granted: false, canAskAgain: true };
+  } catch {
+    return { granted: false, canAskAgain: true };
+  }
+}
+
 export async function requestSpeechPermissions(): Promise<SpeechPermissionResult> {
   if (!isSpeechRecognitionSupported()) {
     return { granted: false, canAskAgain: false };

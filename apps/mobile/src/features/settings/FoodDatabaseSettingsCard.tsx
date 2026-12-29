@@ -3,6 +3,7 @@ import { Switch, View } from "react-native";
 import { formatKcal, mergeCuratedWithStaples, POLISH_FOOD_STAPLES, type NutriScoreSystem } from "@diana/contracts";
 import { useCuratedFoodsOverlay } from "@/lib/curatedFoodsCache";
 import { getPolishFoodDatabaseStats, resolveApiBaseUrl, type FoodDatabaseStatus } from "@/lib/foodSearch";
+import { checkIsOnlineNow, useNetworkState } from "@/lib/networkState";
 import { foodLogActions, useFoodLog } from "@/store/foodLogStore";
 import { Badge, Button, Card, Heading, Icon, Tappable, Text, radius, space, themedStyles, useColors } from "@/ui";
 
@@ -55,6 +56,30 @@ const useSt = themedStyles((c) => ({
   dbStatCol: {
     flex: 1,
     gap: 2,
+  },
+  feedbackSuccessBox: {
+    borderRadius: radius.sm,
+    paddingHorizontal: space.sm,
+    paddingVertical: space.xs,
+    backgroundColor: c.successBg,
+    borderWidth: 1,
+    borderColor: c.success,
+  },
+  feedbackWarningBox: {
+    borderRadius: radius.sm,
+    paddingHorizontal: space.sm,
+    paddingVertical: space.xs,
+    backgroundColor: c.warningBg,
+    borderWidth: 1,
+    borderColor: c.warning,
+  },
+  feedbackDangerBox: {
+    borderRadius: radius.sm,
+    paddingHorizontal: space.sm,
+    paddingVertical: space.xs,
+    backgroundColor: c.dangerBg,
+    borderWidth: 1,
+    borderColor: c.danger,
   },
   scoreOptionList: {
     gap: space.xs,
@@ -121,15 +146,31 @@ export function FoodDatabaseSettingsCard() {
   const st = useSt();
   const c = useColors();
   const { state } = useFoodLog();
+  const { isOnline, lastChangedAtMs } = useNetworkState();
   const curatedOverlay = useCuratedFoodsOverlay();
   const [dbStatus, setDbStatus] = useState<FoodDatabaseStatus | null>(null);
   const [dbRefreshing, setDbRefreshing] = useState(false);
+  const [updateFeedback, setUpdateFeedback] = useState<{
+    tone: "success" | "warning" | "danger";
+    message: string;
+    networkEpoch: number | null;
+  } | null>(null);
   const dbReqSeqRef = useRef(0);
   const dbRefreshSeqRef = useRef(0);
+
+  const visibleFeedback = updateFeedback && updateFeedback.networkEpoch === lastChangedAtMs ? updateFeedback : null;
 
   const handleRefreshFoodDb = async () => {
     const seq = ++dbReqSeqRef.current;
     const refreshSeq = ++dbRefreshSeqRef.current;
+    const networkEpoch = lastChangedAtMs;
+    setUpdateFeedback(null);
+
+    const onlineNow = await checkIsOnlineNow();
+    if (!onlineNow) {
+      return;
+    }
+
     setDbRefreshing(true);
     try {
       const next = await getPolishFoodDatabaseStats({
@@ -138,6 +179,39 @@ export function FoodDatabaseSettingsCard() {
       });
       if (dbReqSeqRef.current === seq) {
         setDbStatus(next);
+        if (!state.onlineFoodDbEnabled) {
+          setUpdateFeedback({
+            tone: "success",
+            message: `Local food database checked · ${formatKcal(next.productCount)} products (online search is off).`,
+            networkEpoch,
+          });
+        } else if (next.curatedRefreshStatus === "error" || !next.onlineReachable) {
+          setUpdateFeedback({
+            tone: "warning",
+            message: `Could not reach the Diana food server — using local database (${formatKcal(next.productCount)} products).`,
+            networkEpoch,
+          });
+        } else if (next.curatedRefreshStatus === "not-modified") {
+          setUpdateFeedback({
+            tone: "success",
+            message: `Food database is up to date · ${formatKcal(next.productCount)} products.`,
+            networkEpoch,
+          });
+        } else {
+          setUpdateFeedback({
+            tone: "success",
+            message: `Food database updated · ${formatKcal(next.productCount)} products.`,
+            networkEpoch,
+          });
+        }
+      }
+    } catch (err) {
+      if (dbReqSeqRef.current === seq) {
+        setUpdateFeedback({
+          tone: "danger",
+          message: err instanceof Error ? err.message : "Could not update the food database. Please try again.",
+          networkEpoch,
+        });
       }
     } finally {
       if (dbRefreshSeqRef.current === refreshSeq) {
@@ -216,8 +290,31 @@ export function FoodDatabaseSettingsCard() {
             variant="secondary"
             size="sm"
             loading={dbRefreshing}
+            disabled={dbRefreshing || !isOnline}
             onPress={() => void handleRefreshFoodDb()}
           />
+
+          {!isOnline ? (
+            <View style={st.feedbackWarningBox}>
+              <Text variant="caption" color="warning">
+                You&apos;re offline — connect to the internet to check for food database updates.
+              </Text>
+            </View>
+          ) : visibleFeedback ? (
+            <View
+              style={
+                visibleFeedback.tone === "success"
+                  ? st.feedbackSuccessBox
+                  : visibleFeedback.tone === "warning"
+                    ? st.feedbackWarningBox
+                    : st.feedbackDangerBox
+              }
+            >
+              <Text variant="caption" color={visibleFeedback.tone}>
+                {visibleFeedback.message}
+              </Text>
+            </View>
+          ) : null}
         </View>
 
         <View style={st.rowBetween}>
