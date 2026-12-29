@@ -1190,4 +1190,124 @@ describe("Diana MCP server", () => {
     expect(log.entries[0]?.alcohol).toBe(14.3);
     expect(log.entries[1]?.alcohol).toBe(15.5);
   });
+
+  it("tombstones orphaned food_photo on delete_food_entry only when no other entry references it", async () => {
+    const ownerId = "owner-photo-cleanup";
+    const date = "2026-12-29";
+    const photoId = "photo-shared-meal";
+    const auth = { mode: "session" as const, ownerId };
+
+    const makeFoodEntry = (id: string, name: string): FoodEntry => ({
+      id,
+      date,
+      hour: 13,
+      foodId: `food-${id}`,
+      name,
+      source: "custom",
+      photoId,
+      servingId: "g-100",
+      servingLabel: "100 g",
+      servingGrams: 100,
+      amount: 1,
+      totalGrams: 100,
+      kcal: 250,
+      protein: 20,
+      fat: 10,
+      carbs: 20,
+      loggedAt: "2026-12-29T13:00:00.000Z",
+    });
+
+    await applySyncPush(client, {
+      schemaVersion: SYNC_SCHEMA_VERSION,
+      ownerId,
+      deviceId: "test-device",
+      platform: "ios",
+      records: [
+        {
+          mutationId: "mut-photo-upsert",
+          ownerId,
+          entityType: "food_photo",
+          recordId: photoId,
+          op: "upsert",
+          updatedAt: "2026-12-29T13:00:00.000Z",
+          dateKey: date,
+          payload: {
+            id: photoId,
+            date,
+            mimeType: "image/jpeg",
+            width: 480,
+            height: 360,
+            imageBase64: "/9j/4AAQSkZJRg==",
+            createdAt: "2026-12-29T13:00:00.000Z",
+          },
+        },
+        {
+          mutationId: "mut-entry-1",
+          ownerId,
+          entityType: "food_entry",
+          recordId: "entry-photo-1",
+          op: "upsert",
+          updatedAt: "2026-12-29T13:00:00.000Z",
+          dateKey: date,
+          payload: makeFoodEntry("entry-photo-1", "Chicken") as unknown as Record<string, unknown>,
+        },
+        {
+          mutationId: "mut-entry-2",
+          ownerId,
+          entityType: "food_entry",
+          recordId: "entry-photo-2",
+          op: "upsert",
+          updatedAt: "2026-12-29T13:00:00.000Z",
+          dateKey: date,
+          payload: makeFoodEntry("entry-photo-2", "Rice") as unknown as Record<string, unknown>,
+        },
+      ],
+    });
+
+    // Deleting the first entry leaves entry-photo-2 referencing photoId -> photo stays upserted.
+    const delFirst = await handleMcpRpc(
+      client,
+      "sqlite",
+      {
+        jsonrpc: "2.0",
+        id: 201,
+        method: "tools/call",
+        params: { name: "delete_food_entry", arguments: { entryId: "entry-photo-1" } },
+      },
+      new Date("2026-12-29T14:00:00.000Z"),
+      auth,
+    );
+    expect((delFirst?.result as { isError: boolean }).isError).toBe(false);
+
+    const photoAfterFirst = await client.execute({
+      sql: `SELECT op, payload_json FROM sync_records WHERE owner_id = ? AND entity_type = 'food_photo' AND record_id = ?`,
+      args: [ownerId, photoId],
+    });
+    expect(photoAfterFirst.rows).toHaveLength(1);
+    expect(String(photoAfterFirst.rows[0]?.op)).toBe("upsert");
+    expect(photoAfterFirst.rows[0]?.payload_json).not.toBeNull();
+
+    // Deleting the last referencing entry -> photo is tombstoned.
+    const delSecond = await handleMcpRpc(
+      client,
+      "sqlite",
+      {
+        jsonrpc: "2.0",
+        id: 202,
+        method: "tools/call",
+        params: { name: "delete_food_entry", arguments: { entryId: "entry-photo-2" } },
+      },
+      new Date("2026-12-29T14:05:00.000Z"),
+      auth,
+    );
+    expect((delSecond?.result as { isError: boolean }).isError).toBe(false);
+
+    const photoAfterSecond = await client.execute({
+      sql: `SELECT op, payload_json FROM sync_records WHERE owner_id = ? AND entity_type = 'food_photo' AND record_id = ?`,
+      args: [ownerId, photoId],
+    });
+    expect(photoAfterSecond.rows).toHaveLength(1);
+    expect(String(photoAfterSecond.rows[0]?.op)).toBe("delete");
+    expect(photoAfterSecond.rows[0]?.payload_json).toBeNull();
+  });
 });

@@ -8,6 +8,7 @@ import {
   DayLogFlagSchema,
   FoodEntrySchema,
   FoodItemSchema,
+  FoodPhotoSchema,
   GoalPlanSchema,
   HealthPreferencesSchema,
   HourSchema,
@@ -35,6 +36,7 @@ import {
   type DayLogFlag,
   type FoodEntry,
   type FoodItem,
+  type FoodPhoto,
   type GoalPlan,
   type HealthProfileId,
   type Hour,
@@ -52,7 +54,7 @@ import {
   type WeightEntry,
 } from "@diana/contracts";
 import { z } from "zod";
-import { enqueueStateDiff } from "@/lib/sync/syncClient";
+import { enqueueStateDiff, setFoodPhotoPayloadResolver } from "@/lib/sync/syncClient";
 import { applyServerSyncRecords, filterValidDateKeyRecord } from "@/lib/sync/syncPull";
 import type { WeightReplaceWindow } from "@/lib/weightSync";
 import {
@@ -69,6 +71,7 @@ import { createFoodLogRuntime } from "./foodLogRuntime";
 import { createNativeFoodLogPersistence } from "./foodLogSqlite";
 import { setWeeklyCheckInLocalChangeHandler, weeklyCheckInStoreActions } from "./weeklyCheckInStore";
 import {
+  addFoodPhoto as engineAddFoodPhoto,
   applyGoalPlan as engineApplyGoalPlan,
   applyPreparedMacroFactorImport as engineApplyPreparedMacroFactorImport,
   claimWeeklyReview as engineClaimWeeklyReview,
@@ -78,6 +81,7 @@ import {
   copyEntriesWithIds as engineCopyEntriesWithIds,
   copyHour as engineCopyHour,
   createInitialFoodLogState,
+  deleteAllFoodPhotos as engineDeleteAllFoodPhotos,
   deleteBowelEntry as engineDeleteBowelEntry,
   deleteEntries as engineDeleteEntries,
   deleteRecipe as engineDeleteRecipe,
@@ -87,6 +91,7 @@ import {
   importMacroFactorRows as engineImportMacroFactorRows,
   importSharedMeal as engineImportSharedMeal,
   prepareMacroFactorImportAsync as enginePrepareMacroFactorImportAsync,
+  removeFoodPhoto as engineRemoveFoodPhoto,
   removeFrequentMeals as engineRemoveFrequentMeals,
   restoreFrequentMeals as engineRestoreFrequentMeals,
   unhideFrequentMeal as engineUnhideFrequentMeal,
@@ -122,6 +127,7 @@ import {
   setShowAlcohol as engineSetShowAlcohol,
   setShowBowelTracking as engineSetShowBowelTracking,
   setStandardDrinkGrams as engineSetStandardDrinkGrams,
+  setStoreAiFoodPhotos as engineSetStoreAiFoodPhotos,
   setAlcoholTrackingStartDate as engineSetAlcoholTrackingStartDate,
   setWeeklyCheckInPreferences as engineSetWeeklyCheckInPreferences,
   syncWeightToGoalPlan as engineSyncWeightToGoalPlan,
@@ -201,6 +207,7 @@ function parsePersistedStateDefensively(rawJson: unknown): FoodLogState | null {
   return {
     ...base,
     entries: filterValidItems(obj.entries, FoodEntrySchema),
+    foodPhotos: filterValidItems(obj.foodPhotos, FoodPhotoSchema),
     recents: filterValidItems(obj.recents, RecentFoodSchema),
     customFoods: filterValidItems(obj.customFoods, FoodItemSchema),
     savedMeals: filterValidItems(obj.savedMeals, SavedMealSchema),
@@ -227,6 +234,7 @@ function parsePersistedStateDefensively(rawJson: unknown): FoodLogState | null {
     standardDrinkGrams: parsedStandardDrinkGrams.success ? parsedStandardDrinkGrams.data : base.standardDrinkGrams,
     alcoholTrackingStartDate,
     showBowelTracking: typeof obj.showBowelTracking === "boolean" ? obj.showBowelTracking : base.showBowelTracking,
+    storeAiFoodPhotos: typeof obj.storeAiFoodPhotos === "boolean" ? obj.storeAiFoodPhotos : base.storeAiFoodPhotos,
     dashboardLayout: normalizeDashboardLayout(obj.dashboardLayout),
     bowelEntries: filterValidItems(obj.bowelEntries, BowelEntrySchema),
     weightEntries: filterValidItems(obj.weightEntries, WeightEntrySchema),
@@ -322,6 +330,7 @@ export function syncFoodLogWidget(): void {
 
 const nativePersistence = createNativeFoodLogPersistence({
   readLegacyRaw: () => AsyncStorage.getItem(STORAGE_KEY),
+  writeLegacyRaw: (payload) => AsyncStorage.setItem(STORAGE_KEY, payload),
   removeLegacyRaw: () => AsyncStorage.removeItem(STORAGE_KEY),
   parseLegacyState: parsePersistedStateDefensively,
 });
@@ -356,6 +365,8 @@ function hasWidgetOrReminderRelevantChange(prev: FoodLogState, next: FoodLogStat
   return hasWidgetRelevantChange(prev, next) || hasReminderRelevantChange(prev, next);
 }
 
+let photosLoadedCleanly = false;
+
 const runtime = createFoodLogRuntime<FoodLogState, SyncServerRecord>({
   ...(nativePersistence
     ? {
@@ -374,6 +385,9 @@ const runtime = createFoodLogRuntime<FoodLogState, SyncServerRecord>({
   enqueueStateDiff,
   getState: () => snapshot.state,
   setState: (state, options) => {
+    if (options?.photosLoadedCleanly !== undefined) {
+      photosLoadedCleanly = options.photosLoadedCleanly;
+    }
     snapshot = {
       ...snapshot,
       ...(options?.loading !== undefined ? { loading: options.loading } : {}),
@@ -389,6 +403,13 @@ function commit(updater: (prev: FoodLogState) => FoodLogState, replayUpdater?: (
 
 setWeeklyCheckInLocalChangeHandler((prefs) => {
   commit((prev) => engineSetWeeklyCheckInPreferences(prev, prefs));
+});
+
+setFoodPhotoPayloadResolver((photoId) => {
+  if (snapshot.loading) return undefined;
+  const photo = snapshot.state.foodPhotos.find((p) => p.id === photoId);
+  if (photo) return { ...photo };
+  return photosLoadedCleanly ? null : undefined;
 });
 
 /**
@@ -473,11 +494,37 @@ function commitCopyWithIds(runCopy: (prev: FoodLogState) => { state: FoodLogStat
 
 export const foodLogActions = {
   setSelectedDate,
-  logFoodItem(input: { food: FoodItem; date: DateKey; hour: Hour; servingId?: string; amount?: number }) {
+  logFoodItem(input: {
+    food: FoodItem;
+    date: DateKey;
+    hour: Hour;
+    servingId?: string;
+    amount?: number;
+    photoId?: string;
+  }) {
     commit((prev) => engineLogFoodItem(prev, input).state);
   },
-  logMealBatch(input: { date: DateKey; hour: Hour; items: readonly StagedMealItem[]; mealLabel?: string }) {
+  logMealBatch(input: {
+    date: DateKey;
+    hour: Hour;
+    items: readonly StagedMealItem[];
+    mealLabel?: string;
+    photoId?: string;
+    photos?: readonly FoodPhoto[];
+  }) {
     commit((prev) => engineLogMealBatch(prev, input).state);
+  },
+  addFoodPhoto(photo: FoodPhoto) {
+    commit((prev) => engineAddFoodPhoto(prev, photo));
+  },
+  removeFoodPhoto(photoId: string) {
+    commit((prev) => engineRemoveFoodPhoto(prev, photoId));
+  },
+  deleteAllFoodPhotos() {
+    commit((prev) => engineDeleteAllFoodPhotos(prev));
+  },
+  setStoreAiFoodPhotos(enabled: boolean) {
+    commit((prev) => engineSetStoreAiFoodPhotos(prev, enabled));
   },
   planMealBundle(input: { date: DateKey; bundle: FrequentMealBundle; hour?: Hour }): string[] {
     let createdEntries: FoodEntry[] = [];
@@ -539,8 +586,8 @@ export const foodLogActions = {
   deleteEntries(entryIds: readonly string[]) {
     commit((prev) => engineDeleteEntries(prev, entryIds));
   },
-  restoreEntries(entries: readonly FoodEntry[]) {
-    commit((prev) => engineRestoreEntries(prev, entries));
+  restoreEntries(entries: readonly FoodEntry[], photos?: readonly FoodPhoto[]) {
+    commit((prev) => engineRestoreEntries(prev, entries, photos));
   },
   moveEntries(entryIds: readonly string[], targetDate: DateKey, targetHour: Hour | "keep") {
     commit((prev) => engineMoveEntries(prev, entryIds, targetDate, targetHour));
@@ -685,7 +732,14 @@ export const foodLogActions = {
     commit((prev) => engineDeleteBowelEntry(prev, id));
   },
   clearAllLogs() {
-    commit((prev) => ({ ...prev, entries: [], recents: [], hiddenMealSignatures: [], dayFlags: {} }));
+    commit((prev) => ({
+      ...prev,
+      entries: [],
+      foodPhotos: [],
+      recents: [],
+      hiddenMealSignatures: [],
+      dayFlags: {},
+    }));
   },
   setDayFlag(date: DateKey, flag: DayLogFlag | null) {
     commit((prev) => engineSetDayFlag(prev, date, flag));

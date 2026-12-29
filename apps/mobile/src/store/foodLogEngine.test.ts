@@ -13,6 +13,7 @@ import {
   DEFAULT_SHOW_BOWEL_TRACKING,
   DEFAULT_SHOW_GLYCEMIC_INDEX,
   DEFAULT_STANDARD_DRINK_GRAMS,
+  DEFAULT_STORE_AI_FOOD_PHOTOS,
   parseMacroFactorCsv,
   POLISH_FOOD_STAPLES,
   shiftDateKey,
@@ -21,6 +22,7 @@ import {
   type DateKey,
   type FoodEntry,
   type FoodItem,
+  type FoodPhoto,
   type Hour,
   type StandardRecipe,
   type SyncServerRecord,
@@ -28,6 +30,7 @@ import {
 import { diffFoodLogState } from "../lib/sync/syncDiff";
 import { applyServerSyncRecords } from "../lib/sync/syncPull";
 import {
+  addFoodPhoto,
   applyGoalPlan,
   applyPreparedMacroFactorImport,
   bowelEntriesForDate,
@@ -45,6 +48,7 @@ import {
   dayMacros,
   dayPlannedCaloriesMap,
   dayPlannedMacros,
+  deleteAllFoodPhotos,
   deleteBowelEntry,
   deleteEntries,
   deleteRecipe,
@@ -60,6 +64,7 @@ import {
   groupEntriesByHour,
   hideFrequentMeal,
   importSharedMeal,
+  removeFoodPhoto,
   removeFrequentMeals,
   restoreFrequentMeals,
   importMacroFactorRows,
@@ -88,6 +93,7 @@ import {
   setDashboardLayout,
   setDayFlag,
   setHealthPreferences,
+  setStoreAiFoodPhotos,
   setLeaderboardSettings,
   setNutriScoreSystem,
   setShowGlycemicIndex,
@@ -2731,5 +2737,188 @@ describe("foodLogEngine", () => {
     // Reset restores default order and clears hidden cards
     const reset = resetDashboardLayout(normalized);
     assert.deepEqual(reset.dashboardLayout, DEFAULT_DASHBOARD_LAYOUT);
+  });
+
+  test("foodPhotos lifecycle, photoId propagation, privacy toggle, and orphan cleanup", () => {
+    const initial = createInitialFoodLogState();
+    assert.deepEqual(initial.foodPhotos, []);
+    assert.equal(initial.storeAiFoodPhotos, DEFAULT_STORE_AI_FOOD_PHOTOS);
+    assert.equal(initial.storeAiFoodPhotos, true);
+
+    // No-op operations preserve state reference
+    assert.equal(removeFoodPhoto(initial, "missing"), initial);
+    assert.equal(deleteAllFoodPhotos(initial), initial);
+    assert.equal(setStoreAiFoodPhotos(initial, true), initial);
+
+    const foodA = POLISH_FOOD_STAPLES[0]!;
+    const foodB = POLISH_FOOD_STAPLES[1]!;
+
+    const photo1: FoodPhoto = {
+      id: "photo-1",
+      date: "2026-12-29",
+      mimeType: "image/jpeg",
+      width: 480,
+      height: 360,
+      imageBase64: "/9j/4AAQSkZJRg==",
+      createdAt: "2026-12-29T12:00:00.000Z",
+    };
+    const photo2: FoodPhoto = {
+      id: "photo-2",
+      date: "2026-12-29",
+      mimeType: "image/jpeg",
+      width: 320,
+      height: 240,
+      imageBase64: "/9j/4AAQSkZJRgAB",
+      createdAt: "2026-12-29T18:00:00.000Z",
+    };
+
+    // addFoodPhoto inserts and upserts by id
+    let state = addFoodPhoto(initial, photo1);
+    assert.equal(state.foodPhotos.length, 1);
+    state = addFoodPhoto(state, { ...photo1, width: 400 });
+    assert.equal(state.foodPhotos.length, 1);
+    assert.equal(state.foodPhotos[0]?.width, 400);
+
+    // Log a meal batch where 2 items share photo-1
+    const batch = logMealBatch(state, {
+      date: "2026-12-29",
+      hour: 12,
+      items: [
+        { kind: "food", key: "k1", food: foodA, servingId: foodA.defaultServingId, amount: 1, photoId: "photo-1" },
+        { kind: "food", key: "k2", food: foodB, servingId: foodB.defaultServingId, amount: 1, photoId: "photo-1" },
+      ],
+      mealLabel: "Lunch",
+    });
+    state = batch.state;
+    assert.equal(batch.entries.length, 2);
+    assert.equal(batch.entries[0]?.photoId, "photo-1");
+    assert.equal(batch.entries[1]?.photoId, "photo-1");
+
+    // Log an unrelated entry without photoId, and add photo-2 before its entries exist
+    const unrelated = logFoodItem(state, { food: foodA, date: "2026-12-29", hour: 8, id: "e-unrelated" });
+    state = addFoodPhoto(unrelated.state, photo2);
+    assert.equal(state.foodPhotos.length, 2);
+
+    // Deleting an unrelated entry does NOT delete photo-2 (which has no entries yet)
+    state = deleteEntries(state, ["e-unrelated"]);
+    assert.deepEqual(
+      state.foodPhotos.map((p) => p.id),
+      ["photo-1", "photo-2"],
+    );
+
+    // updateEntry and moveEntries preserve photoId
+    const entry1Id = batch.entries[0]!.id;
+    const entry2Id = batch.entries[1]!.id;
+    state = updateEntry(state, entry1Id, { amount: 2 });
+    state = moveEntries(state, [entry1Id], "2026-12-29", 13);
+    assert.equal(state.entries.find((e) => e.id === entry1Id)?.photoId, "photo-1");
+
+    // Deleting 1 of 2 sharing entries preserves photo-1
+    state = deleteEntries(state, [entry1Id]);
+    assert.equal(
+      state.foodPhotos.some((p) => p.id === "photo-1"),
+      true,
+    );
+
+    // Deleting the last entry referencing photo-1 cleans up orphaned photo-1
+    state = deleteEntries(state, [entry2Id]);
+    assert.equal(
+      state.foodPhotos.some((p) => p.id === "photo-1"),
+      false,
+    );
+    assert.deepEqual(
+      state.foodPhotos.map((p) => p.id),
+      ["photo-2"],
+    );
+
+    // Attach photo-2 to an entry, then removeFoodPhoto removes photo AND strips photoId
+    const loggedWithPhoto2 = logFoodItem(state, {
+      food: foodA,
+      date: "2026-12-29",
+      hour: 18,
+      id: "e-p2",
+      photoId: "photo-2",
+    });
+    state = loggedWithPhoto2.state;
+    assert.equal(state.entries.find((e) => e.id === "e-p2")?.photoId, "photo-2");
+
+    state = removeFoodPhoto(state, "photo-2");
+    assert.deepEqual(state.foodPhotos, []);
+    assert.equal(state.entries.find((e) => e.id === "e-p2")?.photoId, undefined);
+
+    // deleteAllFoodPhotos clears all photos and strips photoId from all entries
+    state = addFoodPhoto(state, photo1);
+    state = addFoodPhoto(state, photo2);
+    state = logFoodItem(state, { food: foodA, date: "2026-12-29", hour: 19, id: "e-all-1", photoId: "photo-1" }).state;
+    state = logQuickAdd(state, { date: "2026-12-29", hour: 20, kcal: 200, id: "e-all-2", photoId: "photo-2" }).state;
+    assert.equal(state.foodPhotos.length, 2);
+    state = deleteAllFoodPhotos(state);
+    assert.deepEqual(state.foodPhotos, []);
+    assert.equal(
+      state.entries.every((e) => e.photoId === undefined),
+      true,
+    );
+
+    // setStoreAiFoodPhotos toggles privacy setting
+    state = setStoreAiFoodPhotos(state, false);
+    assert.equal(state.storeAiFoodPhotos, false);
+    assert.equal(setStoreAiFoodPhotos(state, false), state);
+    state = setStoreAiFoodPhotos(state, true);
+    assert.equal(state.storeAiFoodPhotos, true);
+  });
+
+  test("delete -> undo restores both deleted entry and its orphaned FoodPhoto, and copyEntries strips photoId while moveEntries keeps it", () => {
+    const food = POLISH_FOOD_STAPLES[0]!;
+    const photo: FoodPhoto = {
+      id: "photo-undo-1",
+      date: "2026-12-29",
+      mimeType: "image/jpeg",
+      width: 480,
+      height: 360,
+      imageBase64: "/9j/4AAQSkZJRg==",
+      createdAt: "2026-12-29T12:00:00.000Z",
+    };
+
+    // Atomic logMealBatch with photos upserts photo and entries together
+    const logged = logMealBatch(createInitialFoodLogState(), {
+      date: "2026-12-29",
+      hour: 12,
+      items: [{ kind: "food", key: "k1", food, servingId: food.defaultServingId, amount: 1 }],
+      photoId: photo.id,
+      photos: [photo],
+    });
+    let state = logged.state;
+    const entry = logged.entries[0]!;
+    assert.equal(state.foodPhotos.length, 1);
+    assert.equal(entry.photoId, photo.id);
+
+    // copyEntries strips photoId so copied meals do not carry yesterday's photo
+    const copiedState = copyEntries(state, [entry.id], "2026-12-30", 12, {
+      idFactory: () => "copied-entry-1",
+      todayKey: "2026-12-29",
+      currentHour: 12,
+    });
+    const copiedEntry = copiedState.entries.find((e) => e.id === "copied-entry-1")!;
+    assert.equal(copiedEntry.photoId, undefined);
+
+    // moveEntries preserves photoId
+    const movedState = moveEntries(state, [entry.id], "2026-12-29", 14);
+    assert.equal(movedState.entries.find((e) => e.id === entry.id)?.photoId, photo.id);
+
+    // Deleting the sole referencing entry prunes the orphaned photo
+    const capturedPhoto = state.foodPhotos.find((p) => p.id === entry.photoId)!;
+    state = deleteEntries(state, [entry.id]);
+    assert.equal(state.entries.length, 0);
+    assert.equal(state.foodPhotos.length, 0);
+
+    // Undo restores both the entry and its FoodPhoto
+    state = restoreEntries(state, [entry], [capturedPhoto]);
+    assert.equal(state.entries.length, 1);
+    assert.equal(state.entries[0]?.id, entry.id);
+    assert.equal(state.entries[0]?.photoId, photo.id);
+    assert.deepEqual(state.foodPhotos, [capturedPhoto]);
+
+    // Calling restoreEntries again is a no-op
+    assert.equal(restoreEntries(state, [entry], [capturedPhoto]), state);
   });
 });

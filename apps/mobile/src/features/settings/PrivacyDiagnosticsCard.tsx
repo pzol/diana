@@ -1,8 +1,11 @@
-import { useState } from "react";
+import { useMemo, useState } from "react";
 import { Switch, View } from "react-native";
 import { flushAnalytics, useAnalyticsDebugSnapshot } from "@/features/analytics";
+import { estimateBase64ByteSize, formatPhotoStorageSize } from "@/features/entry/aiPhotoPrepCore";
+import { confirmDestructiveAction } from "@/features/shared/confirmDestructiveAction";
 import { flushTelemetry, useTelemetryDebugSnapshot } from "@/features/telemetry";
 import { setAnalyticsEnabled, setErrorReportingEnabled, usePrivacyPrefs } from "@/lib/privacyClient";
+import { foodLogActions, useFoodLog } from "@/store/foodLogStore";
 import { Badge, Button, Card, Heading, Icon, Tappable, Text, themedStyles, useColors, radius, space } from "@/ui";
 
 const useSt = themedStyles((c) => ({
@@ -65,6 +68,8 @@ export function PrivacyDiagnosticsCard() {
   const st = useSt();
   const c = useColors();
   const privacy = usePrivacyPrefs();
+  const { state: foodLogState } = useFoodLog();
+  const { storeAiFoodPhotos, foodPhotos } = foodLogState;
   const analyticsDebug = useAnalyticsDebugSnapshot();
   const telemetryDebug = useTelemetryDebugSnapshot();
 
@@ -72,6 +77,23 @@ export function PrivacyDiagnosticsCard() {
   const [flushingNow, setFlushingNow] = useState(false);
 
   const showDebugFooter = isDiagnosticsFooterVisible();
+
+  const photoCount = foodPhotos.length;
+  const totalPhotoBytes = useMemo(
+    () => foodPhotos.reduce((sum, photo) => sum + estimateBase64ByteSize(photo.imageBase64), 0),
+    [foodPhotos],
+  );
+
+  const handleDeleteAllPhotos = () => {
+    if (photoCount === 0) return;
+    const message = `Delete all ${photoCount} saved AI meal ${photoCount === 1 ? "photo" : "photos"} (${formatPhotoStorageSize(totalPhotoBytes)}) from this device and synced devices? Your logged food entries will stay intact.`;
+    confirmDestructiveAction({
+      title: "Delete saved AI photos?",
+      message,
+      confirmLabel: "Delete All",
+      onConfirm: () => foodLogActions.deleteAllFoodPhotos(),
+    });
+  };
 
   const handleFlushNow = async () => {
     if (flushingNow) return;
@@ -124,6 +146,44 @@ export function PrivacyDiagnosticsCard() {
           disabled={privacy.loading}
           onValueChange={(value) => void setErrorReportingEnabled(value)}
           trackColor={{ false: c.borderStrong, true: c.primary }}
+        />
+      </View>
+
+      <View style={st.divider} />
+
+      <View style={st.rowBetween}>
+        <View style={{ flex: 1, gap: 2 }}>
+          <Text variant="bodyStrong">Store AI Food Photos</Text>
+          <Text variant="small" color="textMuted">
+            Save downscaled meal photos with AI-logged entries and sync them across your devices.
+          </Text>
+        </View>
+        <Switch
+          accessibilityLabel="Store AI Food Photos"
+          value={storeAiFoodPhotos}
+          onValueChange={(value) => foodLogActions.setStoreAiFoodPhotos(value)}
+          trackColor={{ false: c.borderStrong, true: c.primary }}
+        />
+      </View>
+
+      <View style={st.divider} />
+
+      <View style={st.rowBetween}>
+        <View style={{ flex: 1, gap: 2 }}>
+          <Text variant="bodyStrong">Saved AI Photos</Text>
+          <Text variant="small" color="textMuted" tabular>
+            {photoCount > 0
+              ? `${photoCount} ${photoCount === 1 ? "photo" : "photos"} · ${formatPhotoStorageSize(totalPhotoBytes)} synced`
+              : "No photos stored"}
+          </Text>
+        </View>
+        <Button
+          title="Delete All"
+          icon="trash"
+          variant="outline"
+          size="sm"
+          disabled={photoCount === 0}
+          onPress={handleDeleteAllPhotos}
         />
       </View>
 

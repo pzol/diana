@@ -6,15 +6,19 @@ import {
   POLISH_FOOD_STAPLES,
   type FoodEntry,
   type FoodItem,
+  type FoodPhoto,
   type StandardRecipe,
 } from "@diana/contracts";
 import {
+  addFoodPhoto,
   claimWeeklyReview,
   createInitialFoodLogState,
+  deleteAllFoodPhotos,
   deleteEntries,
   deleteRecipe,
   dismissWeeklyReview,
   logFoodItem,
+  removeFoodPhoto,
   reorderDashboardCards,
   saveRecipe,
   setDashboardCardVisible,
@@ -23,6 +27,7 @@ import {
   setShowGlycemicIndex,
   setShowAlcohol,
   setStandardDrinkGrams,
+  setStoreAiFoodPhotos,
   setAlcoholTrackingStartDate,
   toggleAllergen,
   toggleHealthProfile,
@@ -1266,6 +1271,178 @@ describe("foodLogSqliteCore", () => {
     assert.equal(reloaded.state.dashboardLayout.order[0], "weight_trend");
     assert.deepEqual(reloaded.state.dashboardLayout.hidden, ["activity"]);
     assert.equal(reloaded.state.entries.length, 1);
+    db.close();
+  });
+
+  it("persists foodPhotos in dedicated table, entry.photoId, and storeAiFoodPhotos with differential updates", async () => {
+    const db = new DatabaseSync(":memory:");
+    const { adapter, stats } = createNodeSqliteAdapter(db);
+    const legacy = makeLegacyBridge(null).bridge;
+    const store1 = createSqliteFoodLogPersistence(adapter, legacy);
+
+    const initialLoad = await store1.loadState();
+    assert.equal(initialLoad.status, "empty");
+
+    const food = POLISH_FOOD_STAPLES[0]!;
+    const photo1: FoodPhoto = {
+      id: "photo-sql-1",
+      date: "2026-12-29",
+      mimeType: "image/jpeg",
+      width: 480,
+      height: 360,
+      imageBase64: "/9j/4AAQSkZJRg==",
+      createdAt: "2026-12-29T12:00:00.000Z",
+    };
+    const photo2: FoodPhoto = {
+      id: "photo-sql-2",
+      date: "2026-12-29",
+      mimeType: "image/jpeg",
+      width: 320,
+      height: 240,
+      imageBase64: "/9j/4AAQSkZJRgAB",
+      createdAt: "2026-12-29T18:00:00.000Z",
+    };
+
+    let state = createInitialFoodLogState();
+    state = addFoodPhoto(state, photo1);
+    state = logFoodItem(state, { food, date: "2026-12-29", hour: 12, id: "e-p1", photoId: photo1.id }).state;
+    await store1.persistState(state);
+
+    // kv_meta must NOT store foodPhotos base64
+    const metaRow = (await adapter.getFirst<{ value: string }>("SELECT value FROM kv_meta WHERE key = ?", [
+      "meta_v1",
+    ]))!;
+    assert.equal(metaRow.value.includes("foodPhotos"), false);
+    assert.equal(metaRow.value.includes("/9j/4AAQSkZJRg=="), false);
+
+    // Adding a second photo only writes that photo + migrated flag (no entry or kv_meta rewrite)
+    stats.runs = 0;
+    state = addFoodPhoto(state, photo2);
+    await store1.persistState(state);
+    assert.equal(stats.runs, 2); // 1 photo upsert + 1 migrated flag
+
+    // Toggling storeAiFoodPhotos only writes kv_meta + migrated flag (no entry or photo rewrite)
+    stats.runs = 0;
+    state = setStoreAiFoodPhotos(state, false);
+    await store1.persistState(state);
+    assert.equal(stats.runs, 2); // 1 kv_meta upsert + 1 migrated flag
+
+    // Removing photo2 only deletes that photo + migrated flag
+    stats.runs = 0;
+    state = removeFoodPhoto(state, photo2.id);
+    await store1.persistState(state);
+    assert.equal(stats.runs, 2); // 1 photo delete + 1 migrated flag
+
+    // Reload from a fresh persistence instance
+    const store2 = createSqliteFoodLogPersistence(adapter, legacy);
+    const reloaded = await store2.loadState();
+    assert.equal(reloaded.status, "ok");
+    assert.equal(reloaded.state.storeAiFoodPhotos, false);
+    assert.deepEqual(reloaded.state.foodPhotos, [photo1]);
+    assert.equal(reloaded.state.entries[0]?.photoId, photo1.id);
+
+    // deleteAllFoodPhotos clears food_photos table and strips entry.photoId
+    state = deleteAllFoodPhotos(reloaded.state);
+    await store2.persistState(state);
+    const store3 = createSqliteFoodLogPersistence(adapter, legacy);
+    const reloadedAfterDelete = await store3.loadState();
+    assert.equal(reloadedAfterDelete.status, "ok");
+    assert.deepEqual(reloadedAfterDelete.state.foodPhotos, []);
+    assert.equal(reloadedAfterDelete.state.entries[0]?.photoId, undefined);
+    db.close();
+  });
+
+  it("migrates existing SQLite DB lacking entries.photo_id and food_photos table", async () => {
+    const db = new DatabaseSync(":memory:");
+    // Simulate an older schema without photo_id column and without food_photos table
+    db.exec(`
+      CREATE TABLE entries (
+        id TEXT PRIMARY KEY,
+        date TEXT NOT NULL,
+        hour INTEGER NOT NULL,
+        status TEXT,
+        meal_id TEXT,
+        meal_label TEXT,
+        food_id TEXT NOT NULL,
+        name TEXT NOT NULL,
+        brand TEXT,
+        source TEXT NOT NULL,
+        serving_id TEXT NOT NULL,
+        serving_label TEXT NOT NULL,
+        serving_grams REAL NOT NULL,
+        amount REAL NOT NULL,
+        total_grams REAL NOT NULL,
+        kcal REAL NOT NULL,
+        protein REAL NOT NULL,
+        fat REAL NOT NULL,
+        carbs REAL NOT NULL,
+        logged_at TEXT NOT NULL
+      );
+      CREATE TABLE kv_meta (
+        key TEXT PRIMARY KEY,
+        value TEXT NOT NULL
+      );
+    `);
+    db.prepare(
+      `INSERT INTO entries (id, date, hour, food_id, name, source, serving_id, serving_label, serving_grams, amount, total_grams, kcal, protein, fat, carbs, logged_at)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+    ).run(
+      "old-entry-1",
+      "2026-12-20",
+      9,
+      "f-1",
+      "Jajko",
+      "polish-staples",
+      "100g",
+      "100 g",
+      100,
+      1,
+      100,
+      155,
+      13,
+      11,
+      1,
+      "2026-12-20T09:00:00.000Z",
+    );
+    const oldMeta = { targets: { kcal: 2000, protein: 150, fat: 65, carbs: 200 } };
+    db.prepare("INSERT INTO kv_meta (key, value) VALUES (?, ?)").run("meta_v1", JSON.stringify(oldMeta));
+    db.prepare("INSERT INTO kv_meta (key, value) VALUES (?, ?)").run("migrated_from_async_v1", "1");
+
+    const { adapter } = createNodeSqliteAdapter(db);
+    const legacy = makeLegacyBridge(null).bridge;
+    const store = createSqliteFoodLogPersistence(adapter, legacy);
+
+    const loaded = await store.loadState();
+    assert.equal(loaded.status, "ok");
+    assert.equal(loaded.state.storeAiFoodPhotos, true); // defaults to true when missing
+    assert.deepEqual(loaded.state.foodPhotos, []);
+    assert.equal(loaded.state.entries.length, 1);
+    assert.equal(loaded.state.entries[0]?.photoId, undefined);
+
+    // Persisting a new photo + entry with photoId succeeds on the migrated DB
+    const photo: FoodPhoto = {
+      id: "photo-mig-1",
+      date: "2026-12-29",
+      mimeType: "image/jpeg",
+      width: 480,
+      height: 360,
+      imageBase64: "/9j/4AAQSkZJRgAC",
+      createdAt: "2026-12-29T10:00:00.000Z",
+    };
+    const next = logFoodItem(addFoodPhoto(loaded.state, photo), {
+      food: POLISH_FOOD_STAPLES[0]!,
+      date: "2026-12-29",
+      hour: 10,
+      id: "new-entry-1",
+      photoId: photo.id,
+    }).state;
+    await store.persistState(next);
+
+    const store2 = createSqliteFoodLogPersistence(adapter, legacy);
+    const reloaded = await store2.loadState();
+    assert.equal(reloaded.status, "ok");
+    assert.deepEqual(reloaded.state.foodPhotos, [photo]);
+    assert.equal(reloaded.state.entries.find((e) => e.id === "new-entry-1")?.photoId, photo.id);
     db.close();
   });
 });

@@ -1,5 +1,5 @@
 import { useMemo, useRef, useState, type ComponentRef } from "react";
-import { Alert, ScrollView, View, type NativeScrollEvent, type NativeSyntheticEvent } from "react-native";
+import { Alert, Image, ScrollView, View, type NativeScrollEvent, type NativeSyntheticEvent } from "react-native";
 import { router } from "expo-router";
 import {
   aggregateMealNutriScoreInput,
@@ -23,12 +23,15 @@ import {
   type DateKey,
   type DayLogFlag,
   type FoodEntry,
+  type FoodPhoto,
   type Hour,
 } from "@diana/contracts";
 import { track } from "@/features/analytics";
+import { toJpegDataUri } from "@/features/entry/aiPhotoPrepCore";
 import { BowelLogSheet, type BowelLogSheetSaveInput } from "@/features/bowel/BowelLogSheet";
 import { bristolBucketColors, bristolCategoryLabel } from "@/features/bowel/bowelColors";
 import { EditMealSheet, type EditMealDraft } from "@/features/plan/EditMealSheet";
+import { FoodPhotoLightbox } from "@/features/shared/FoodPhotoLightbox";
 import { toGlycemicMealItems } from "@/features/shared/glycemicHelpers";
 import { GlycemicPill } from "@/features/shared/GlycemicPill";
 import { evaluateMealHealthForItems, hasActiveHealthPreferences } from "@/features/shared/healthHelpers";
@@ -85,7 +88,9 @@ import { RepeatDayCard } from "./RepeatDayCard";
 import { areAllDayEntriesSelected, getSelectedDayIds, toggleSelectAllDayEntries } from "./selectionHelpers";
 import { SwipeToDeleteRow } from "./SwipeToDeleteRow";
 
-type UndoBanner = { kind: "delete"; entry: FoodEntry } | { kind: "copy-day"; label: string; createdIds: string[] };
+type UndoBanner =
+  | { kind: "delete"; entries: FoodEntry[]; photos: FoodPhoto[] }
+  | { kind: "copy-day"; label: string; createdIds: string[] };
 
 type BowelSheetState = { mode: "create"; hour: Hour; minute: number } | { mode: "edit"; entry: BowelEntry };
 
@@ -265,6 +270,24 @@ const useSt = themedStyles((c) => ({
     alignItems: "center",
     gap: 4,
   },
+  hourPhotoRow: {
+    flexDirection: "row",
+    flexWrap: "wrap",
+    gap: space.xs,
+  },
+  hourPhotoThumb: {
+    width: 44,
+    height: 44,
+    borderRadius: radius.sm,
+    overflow: "hidden",
+    borderWidth: 1,
+    borderColor: c.borderStrong,
+    backgroundColor: c.surfaceMuted,
+  },
+  hourPhotoThumbImage: {
+    width: "100%",
+    height: "100%",
+  },
   miniIconBtn: {
     minWidth: 32,
     minHeight: 32,
@@ -402,6 +425,7 @@ export function TimelineScreen() {
   const currentHour = clampHour(new Date().getHours());
 
   const [editingEntry, setEditingEntry] = useState<FoodEntry | null>(null);
+  const [lightboxPhoto, setLightboxPhoto] = useState<{ photo: FoodPhoto; title?: string } | null>(null);
   const [bowelSheet, setBowelSheet] = useState<BowelSheetState | null>(null);
   const [mealDraft, setMealDraft] = useState<EditMealDraft | null>(null);
   const [sharingHour, setSharingHour] = useState<Hour | null>(null);
@@ -443,9 +467,13 @@ export function TimelineScreen() {
   };
 
   const deleteWithUndo = (entry: FoodEntry) => {
+    const deletedPhoto = entry.photoId
+      ? getFoodLogStateSnapshot().foodPhotos.find((p) => p.id === entry.photoId)
+      : undefined;
+    const photos = deletedPhoto ? [deletedPhoto] : [];
     foodLogActions.deleteEntries([entry.id]);
     track("food_entry_delete", { count: 1 });
-    showUndoBanner({ kind: "delete", entry });
+    showUndoBanner({ kind: "delete", entries: [entry], photos });
   };
 
   const handleRepeatDay = (option: RepeatDayOption) => {
@@ -492,6 +520,13 @@ export function TimelineScreen() {
     return computeMealNutriScore(aggregateMealNutriScoreInput(eaten), state.nutriScoreSystem);
   }, [dayEntries, state.nutriScoreSystem]);
   const byHour = useMemo(() => groupEntriesByHour(dayEntries), [dayEntries]);
+  const foodPhotosById = useMemo(() => {
+    const map = new Map<string, FoodPhoto>();
+    for (const photo of state.foodPhotos) {
+      map.set(photo.id, photo);
+    }
+    return map;
+  }, [state.foodPhotos]);
   const bowelByHour = useMemo(() => {
     const map = new Map<Hour, BowelEntry[]>();
     if (!state.showBowelTracking) return map;
@@ -872,6 +907,18 @@ export function TimelineScreen() {
                 healthSummary: hourHealthSummary,
               });
             const plannedInHour = items.filter((e) => e.status === "planned");
+            const hourPhotos: FoodPhoto[] = [];
+            if (items.length > 0 && foodPhotosById.size > 0) {
+              const seenPhotoIds = new Set<string>();
+              for (const entry of items) {
+                if (!entry.photoId || seenPhotoIds.has(entry.photoId)) continue;
+                const photo = foodPhotosById.get(entry.photoId);
+                if (photo) {
+                  seenPhotoIds.add(entry.photoId);
+                  hourPhotos.push(photo);
+                }
+              }
+            }
             const isCurrentHour = selectedDate === todayKey && hour === currentHour;
             const inferredCopySuggestion =
               !selectionMode && items.length === 0 ? inferredMealCopyByHour.get(hour) : undefined;
@@ -1036,6 +1083,25 @@ export function TimelineScreen() {
                           </View>
                         ) : null}
                       </View>
+
+                      {hourPhotos.length > 0 ? (
+                        <View style={st.hourPhotoRow}>
+                          {hourPhotos.map((photo) => (
+                            <Tappable
+                              key={photo.id}
+                              label={`View meal photo for ${hourScoreTitle}`}
+                              onPress={() => setLightboxPhoto({ photo, title: hourScoreTitle })}
+                              style={st.hourPhotoThumb}
+                            >
+                              <Image
+                                source={{ uri: toJpegDataUri(photo.imageBase64) }}
+                                style={st.hourPhotoThumbImage}
+                                resizeMode="cover"
+                              />
+                            </Tappable>
+                          ))}
+                        </View>
+                      ) : null}
 
                       {items.map((entry) => {
                         const isChecked = selectedIds.has(entry.id);
@@ -1302,7 +1368,11 @@ export function TimelineScreen() {
       ) : undoBanner ? (
         <View style={st.undoBar}>
           <Text variant="smallStrong" numberOfLines={1} style={{ flex: 1 }}>
-            {undoBanner.kind === "delete" ? `Deleted ${undoBanner.entry.name}` : undoBanner.label}
+            {undoBanner.kind === "delete"
+              ? undoBanner.entries.length === 1
+                ? `Deleted ${undoBanner.entries[0]!.name}`
+                : `Deleted ${undoBanner.entries.length} items`
+              : undoBanner.label}
           </Text>
           <Button
             title="Undo"
@@ -1310,7 +1380,7 @@ export function TimelineScreen() {
             size="sm"
             onPress={() => {
               if (undoBanner.kind === "delete") {
-                foodLogActions.restoreEntries([undoBanner.entry]);
+                foodLogActions.restoreEntries(undoBanner.entries, undoBanner.photos);
               } else {
                 foodLogActions.deleteEntries(undoBanner.createdIds);
               }
@@ -1403,6 +1473,12 @@ export function TimelineScreen() {
         visible={mealInsightsSheet !== null}
         data={mealInsightsSheet}
         onClose={() => setMealInsightsSheet(null)}
+      />
+
+      <FoodPhotoLightbox
+        photo={lightboxPhoto?.photo ?? null}
+        title={lightboxPhoto?.title}
+        onClose={() => setLightboxPhoto(null)}
       />
 
       {state.showBowelTracking ? (

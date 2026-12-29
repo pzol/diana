@@ -1043,6 +1043,91 @@ describe("authDb", () => {
       expect(bobAccessTokens.rows).toHaveLength(1);
     });
 
+    it("deletes food_photo rows from sync_records for the target owner while preserving other owners' photos", async () => {
+      await ensureSyncSchema(client);
+
+      await bindGoogleAccountAndCreateSession(
+        client,
+        { sub: "sub-alice-photo", email: "alice-photo@example.com" },
+        { currentOwnerId: "owner-alice-photo", deviceId: "alice-phone" },
+      );
+      await bindGoogleAccountAndCreateSession(
+        client,
+        { sub: "sub-bob-photo", email: "bob-photo@example.com" },
+        { currentOwnerId: "owner-bob-photo", deviceId: "bob-phone" },
+      );
+
+      await applySyncPush(client, {
+        schemaVersion: SYNC_SCHEMA_VERSION,
+        ownerId: "owner-alice-photo",
+        deviceId: "alice-phone",
+        platform: "ios",
+        records: [
+          {
+            mutationId: "mut-alice-photo-1",
+            ownerId: "owner-alice-photo",
+            entityType: "food_photo",
+            recordId: "photo-a1",
+            op: "upsert",
+            updatedAt: "2026-12-29T10:00:00.000Z",
+            dateKey: "2026-12-29",
+            payload: {
+              id: "photo-a1",
+              date: "2026-12-29",
+              mimeType: "image/jpeg",
+              width: 480,
+              height: 360,
+              imageBase64: "/9j/4AAQSkZJRgABAQAAAQABAAD/alice==",
+              createdAt: "2026-12-29T10:00:00.000Z",
+            },
+          },
+        ],
+      });
+      await applySyncPush(client, {
+        schemaVersion: SYNC_SCHEMA_VERSION,
+        ownerId: "owner-bob-photo",
+        deviceId: "bob-phone",
+        platform: "android",
+        records: [
+          {
+            mutationId: "mut-bob-photo-1",
+            ownerId: "owner-bob-photo",
+            entityType: "food_photo",
+            recordId: "photo-b1",
+            op: "upsert",
+            updatedAt: "2026-12-29T10:05:00.000Z",
+            dateKey: "2026-12-29",
+            payload: {
+              id: "photo-b1",
+              date: "2026-12-29",
+              mimeType: "image/jpeg",
+              width: 480,
+              height: 360,
+              imageBase64: "/9j/4AAQSkZJRgABAQAAAQABAAD/bob==",
+              createdAt: "2026-12-29T10:05:00.000Z",
+            },
+          },
+        ],
+      });
+
+      const result = await deleteAccountByOwnerId(client, "owner-alice-photo");
+      expect(result.ok).toBe(true);
+      expect(result.deleted.syncRecords).toBe(1);
+
+      const alicePhotos = await client.execute({
+        sql: `SELECT * FROM sync_records WHERE owner_id = ? AND entity_type = 'food_photo'`,
+        args: ["owner-alice-photo"],
+      });
+      expect(alicePhotos.rows).toHaveLength(0);
+
+      const bobPhotos = await client.execute({
+        sql: `SELECT * FROM sync_records WHERE owner_id = ? AND entity_type = 'food_photo'`,
+        args: ["owner-bob-photo"],
+      });
+      expect(bobPhotos.rows).toHaveLength(1);
+      expect(String(bobPhotos.rows[0]?.record_id)).toBe("photo-b1");
+    });
+
     it("records a hashed deleted_owners tombstone, rejects anonymous sync with 401, and refuses re-adoption", async () => {
       const alice = await bindGoogleAccountAndCreateSession(
         client,

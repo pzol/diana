@@ -27,6 +27,7 @@ import {
   type DateKey,
   type FoodEntrySource,
   type FoodItem,
+  type FoodPhoto,
   type Hour,
   type Macros,
   type NutritionLabelConfidence,
@@ -66,6 +67,7 @@ import {
   extractSimilarTimeMealBundles,
   generateId,
   stagedItemsToSavedMealItems,
+  stripPhotoId,
   type FrequentMealBundle,
   type FrequentMealItemSnapshot,
   type StagedMealItem,
@@ -89,6 +91,7 @@ import {
 } from "@/ui";
 import { LogRecipeSheet } from "@/features/recipes/LogRecipeSheet";
 import { AiFoodPhotoSheet } from "./AiFoodPhotoSheet";
+import type { PreparedStoragePhoto } from "./aiPhotoPrep";
 import { BarcodeScannerSheet } from "./BarcodeScannerSheet";
 import { NutritionLabelScannerSheet } from "./NutritionLabelScannerSheet";
 import { isNutritionOcrSupported } from "../../../modules/diana-ocr";
@@ -592,6 +595,7 @@ function AddFoodSheetContent({ date, initialHour, initialOpenScanner }: AddFoodS
     showGlycemicIndex,
     showAlcohol,
     healthPreferences,
+    storeAiFoodPhotos,
   } = logState;
   const curatedOverlay = useCuratedFoodsOverlay();
   const mergedPolishCatalog = useMemo(
@@ -697,6 +701,7 @@ function AddFoodSheetContent({ date, initialHour, initialOpenScanner }: AddFoodS
     setSelectedFoodState(next);
   };
   const plateItemSourcesRef = useRef<Map<string, FoodEntrySource>>(new Map());
+  const pendingStagedPhotosRef = useRef<Map<string, PreparedStoragePhoto>>(new Map());
   const localHitCountRef = useRef(0);
 
   const searchDictation = useVoiceDictation({
@@ -927,7 +932,17 @@ function AddFoodSheetContent({ date, initialHour, initialOpenScanner }: AddFoodS
     plateItemSourcesRef.current.delete(key);
     setPlate((prev) => {
       const next = prev.filter((item) => item.key !== key);
-      if (next.length === 0) setPlateExpanded(false);
+      if (next.length === 0) {
+        setPlateExpanded(false);
+        pendingStagedPhotosRef.current.clear();
+      } else {
+        const activePhotoIds = new Set(next.map((item) => item.photoId).filter((id): id is string => Boolean(id)));
+        for (const photoId of pendingStagedPhotosRef.current.keys()) {
+          if (!activePhotoIds.has(photoId)) {
+            pendingStagedPhotosRef.current.delete(photoId);
+          }
+        }
+      }
       return next;
     });
   };
@@ -943,13 +958,42 @@ function AddFoodSheetContent({ date, initialHour, initialOpenScanner }: AddFoodS
     );
   };
 
+  const buildFoodPhotoRecord = (
+    photoId: string,
+    photoDate: DateKey,
+    storagePhoto: PreparedStoragePhoto,
+    createdAt: string,
+  ): FoodPhoto => ({
+    id: photoId,
+    date: photoDate,
+    mimeType: storagePhoto.mimeType,
+    width: storagePhoto.width,
+    height: storagePhoto.height,
+    imageBase64: storagePhoto.imageBase64,
+    createdAt,
+  });
+
   const handleLogWholeMeal = () => {
     if (plate.length === 0) return;
+    const referencedPhotoIds = new Set(plate.map((item) => item.photoId).filter((id): id is string => Boolean(id)));
+    const photosToCommit: FoodPhoto[] = [];
+    if (storeAiFoodPhotos) {
+      const createdAt = new Date().toISOString();
+      for (const photoId of referencedPhotoIds) {
+        const pendingPhoto = pendingStagedPhotosRef.current.get(photoId);
+        if (pendingPhoto) {
+          photosToCommit.push(buildFoodPhotoRecord(photoId, date, pendingPhoto, createdAt));
+        }
+      }
+    }
+    pendingStagedPhotosRef.current.clear();
+    const itemsToLog = storeAiFoodPhotos ? plate : plate.map(stripPhotoId);
     foodLogActions.logMealBatch({
       date,
       hour: targetHour,
-      items: plate,
+      items: itemsToLog,
       mealLabel: mealLabel.trim() || undefined,
+      ...(photosToCommit.length > 0 ? { photos: photosToCommit } : {}),
     });
     const countsBySource = new Map<FoodEntrySource, number>();
     for (const item of plate) {
@@ -1233,14 +1277,22 @@ function AddFoodSheetContent({ date, initialHour, initialOpenScanner }: AddFoodS
           closeAddFoodModal();
           router.push("/settings/sync");
         }}
-        onConfirmItems={(stagedItems, mealTitle, confirmMode) => {
+        onConfirmItems={(stagedItems, mealTitle, confirmMode, storagePhoto) => {
           if (stagedItems.length === 0) return;
           if (confirmMode === "log") {
+            let photoId: string | undefined;
+            let photo: FoodPhoto | undefined;
+            if (storagePhoto && storeAiFoodPhotos) {
+              photoId = generateId("photo");
+              photo = buildFoodPhotoRecord(photoId, date, storagePhoto, new Date().toISOString());
+            }
             foodLogActions.logMealBatch({
               date,
               hour: targetHour,
               items: stagedItems,
               mealLabel: mealTitle.trim() || undefined,
+              ...(photoId ? { photoId } : {}),
+              ...(photo ? { photos: [photo] } : {}),
             });
             track("food_entry_add", {
               source: "ai_photo",
@@ -1250,10 +1302,16 @@ function AddFoodSheetContent({ date, initialHour, initialOpenScanner }: AddFoodS
             closeAddFoodModal();
             return;
           }
-          for (const item of stagedItems) {
+          let itemsToStage = stagedItems;
+          if (storagePhoto && storeAiFoodPhotos) {
+            const photoId = generateId("photo");
+            pendingStagedPhotosRef.current.set(photoId, storagePhoto);
+            itemsToStage = stagedItems.map((item) => ({ ...item, photoId }));
+          }
+          for (const item of itemsToStage) {
             plateItemSourcesRef.current.set(item.key, "ai_photo");
           }
-          setPlate((prev) => [...prev, ...stagedItems]);
+          setPlate((prev) => [...prev, ...itemsToStage]);
           if (!mealLabel.trim() && mealTitle.trim()) {
             setMealLabel(mealTitle.trim());
           }

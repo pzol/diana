@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import type { Client, Transaction } from "@libsql/client";
+import type { Client, InStatement, Transaction } from "@libsql/client";
 import { SYNC_SCHEMA_VERSION, type SyncPushRequest } from "@diana/contracts";
 import {
   applySyncPush,
@@ -843,5 +843,363 @@ describe("syncDb", () => {
       records: Array<{ entityType: string; recordId: string }>;
     };
     expect(explicitRecipeBody.records.map((r) => r.entityType)).toEqual(["recipe"]);
+  });
+
+  it("pushes, pulls, tombstones, and isolates food_photo records across owners", async () => {
+    const photoPayloadA = {
+      id: "photo-shared-id",
+      date: "2026-12-29",
+      mimeType: "image/jpeg",
+      width: 480,
+      height: 360,
+      imageBase64: "/9j/4AAQSkZJRgABAQAAAQABAAD/ownerA==",
+      createdAt: "2026-12-29T10:00:00.000Z",
+    };
+    const photoPayloadB = {
+      id: "photo-shared-id",
+      date: "2026-12-29",
+      mimeType: "image/jpeg",
+      width: 320,
+      height: 240,
+      imageBase64: "/9j/4AAQSkZJRgABAQAAAQABAAD/ownerB==",
+      createdAt: "2026-12-29T10:05:00.000Z",
+    };
+
+    const pushA = await applySyncPush(
+      client,
+      makePushRequest("owner-a", [
+        {
+          mutationId: "mut-photo-a-1",
+          ownerId: "owner-a",
+          entityType: "food_photo",
+          recordId: "photo-shared-id",
+          op: "upsert",
+          updatedAt: "2026-12-29T10:00:00.000Z",
+          dateKey: "2026-12-29",
+          payload: photoPayloadA,
+        },
+      ]),
+    );
+    expect(pushA.applied).toBe(1);
+
+    const pushB = await applySyncPush(
+      client,
+      makePushRequest("owner-b", [
+        {
+          mutationId: "mut-photo-b-1",
+          ownerId: "owner-b",
+          entityType: "food_photo",
+          recordId: "photo-shared-id",
+          op: "upsert",
+          updatedAt: "2026-12-29T10:05:00.000Z",
+          dateKey: "2026-12-29",
+          payload: photoPayloadB,
+        },
+      ]),
+    );
+    expect(pushB.applied).toBe(1);
+
+    const pullA = await pullSyncRecords(client, { ownerId: "owner-a", entityType: "food_photo" });
+    expect(pullA.records).toHaveLength(1);
+    expect(pullA.records[0]?.entityType).toBe("food_photo");
+    expect(pullA.records[0]?.payload).toEqual(photoPayloadA);
+
+    const pullB = await pullSyncRecords(client, { ownerId: "owner-b", entityType: "food_photo" });
+    expect(pullB.records).toHaveLength(1);
+    expect(pullB.records[0]?.payload).toEqual(photoPayloadB);
+
+    // Delete owner-a's photo with a tombstone; owner-b's photo remains intact
+    const delA = await applySyncPush(
+      client,
+      makePushRequest("owner-a", [
+        {
+          mutationId: "mut-photo-a-del",
+          ownerId: "owner-a",
+          entityType: "food_photo",
+          recordId: "photo-shared-id",
+          op: "delete",
+          updatedAt: "2026-12-29T11:00:00.000Z",
+          dateKey: "2026-12-29",
+        },
+      ]),
+    );
+    expect(delA.applied).toBe(1);
+
+    const pullAAfterDelete = await pullSyncRecords(client, { ownerId: "owner-a", entityType: "food_photo" });
+    expect(pullAAfterDelete.records).toHaveLength(1);
+    expect(pullAAfterDelete.records[0]?.op).toBe("delete");
+    expect(pullAAfterDelete.records[0]?.payload).toBeNull();
+
+    const pullBAfterADelete = await pullSyncRecords(client, { ownerId: "owner-b", entityType: "food_photo" });
+    expect(pullBAfterADelete.records).toHaveLength(1);
+    expect(pullBAfterADelete.records[0]?.op).toBe("upsert");
+    expect(pullBAfterADelete.records[0]?.payload).toEqual(photoPayloadB);
+  });
+
+  it("excludes food_photo from GET /api/sync/pull unless syncCaps=food_photo or entityType=food_photo", async () => {
+    process.env.DIANA_SYNC_DB_URL = ":memory:";
+    const pushRes = await pushPost(
+      new Request("http://localhost:8000/api/sync/push", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(
+          makePushRequest("owner-photo-caps", [
+            {
+              mutationId: "pc-food-1",
+              ownerId: "owner-photo-caps",
+              entityType: "food_entry",
+              recordId: "food-pc1",
+              op: "upsert",
+              updatedAt: "2026-12-29T10:00:00.000Z",
+              dateKey: "2026-12-29",
+              payload: { name: "Kefir", kcal: 150 },
+            },
+            {
+              mutationId: "pc-photo-1",
+              ownerId: "owner-photo-caps",
+              entityType: "food_photo",
+              recordId: "photo-pc1",
+              op: "upsert",
+              updatedAt: "2026-12-29T10:01:00.000Z",
+              dateKey: "2026-12-29",
+              payload: {
+                id: "photo-pc1",
+                date: "2026-12-29",
+                mimeType: "image/jpeg",
+                width: 480,
+                height: 360,
+                imageBase64: "/9j/4AAQSkZJRg==",
+                createdAt: "2026-12-29T10:01:00.000Z",
+              },
+            },
+          ]),
+        ),
+      }),
+    );
+    expect(pushRes.status).toBe(200);
+
+    const legacyRes = await pullGet(new Request("http://localhost:8000/api/sync/pull?ownerId=owner-photo-caps"));
+    expect(legacyRes.status).toBe(200);
+    const legacyBody = (await legacyRes.json()) as { records: Array<{ entityType: string; recordId: string }> };
+    expect(legacyBody.records.map((r) => r.entityType)).toEqual(["food_entry"]);
+
+    const capsRes = await pullGet(
+      new Request("http://localhost:8000/api/sync/pull?ownerId=owner-photo-caps&syncCaps=food_photo"),
+    );
+    expect(capsRes.status).toBe(200);
+    const capsBody = (await capsRes.json()) as { records: Array<{ entityType: string; recordId: string }> };
+    expect(capsBody.records.map((r) => r.entityType)).toEqual(["food_entry", "food_photo"]);
+
+    const explicitRes = await pullGet(
+      new Request("http://localhost:8000/api/sync/pull?ownerId=owner-photo-caps&entityType=food_photo"),
+    );
+    expect(explicitRes.status).toBe(200);
+    const explicitBody = (await explicitRes.json()) as { records: Array<{ entityType: string; recordId: string }> };
+    expect(explicitBody.records.map((r) => r.entityType)).toEqual(["food_photo"]);
+  });
+
+  it("preserves existing storeAiFoodPhotos privacy opt-out when older clients push preferences without it", async () => {
+    await applySyncPush(
+      client,
+      makePushRequest("owner-privacy", [
+        {
+          mutationId: "pref-opt-out",
+          ownerId: "owner-privacy",
+          entityType: "preferences",
+          recordId: "singleton",
+          op: "upsert",
+          updatedAt: "2026-12-29T10:00:00.000Z",
+          payload: { showAllHours: false, storeAiFoodPhotos: false },
+        },
+      ]),
+    );
+
+    // Older build pushes preferences without storeAiFoodPhotos -> must preserve false
+    await applySyncPush(
+      client,
+      makePushRequest("owner-privacy", [
+        {
+          mutationId: "pref-legacy-update",
+          ownerId: "owner-privacy",
+          entityType: "preferences",
+          recordId: "singleton",
+          op: "upsert",
+          updatedAt: "2026-12-29T11:00:00.000Z",
+          payload: { showAllHours: true },
+        },
+      ]),
+    );
+
+    const afterLegacy = await pullSyncRecords(client, { ownerId: "owner-privacy", entityType: "preferences" });
+    expect(afterLegacy.records).toHaveLength(1);
+    expect(afterLegacy.records[0]?.payload).toEqual({ showAllHours: true, storeAiFoodPhotos: false });
+
+    // Explicit opt-in updates storeAiFoodPhotos to true
+    await applySyncPush(
+      client,
+      makePushRequest("owner-privacy", [
+        {
+          mutationId: "pref-explicit-opt-in",
+          ownerId: "owner-privacy",
+          entityType: "preferences",
+          recordId: "singleton",
+          op: "upsert",
+          updatedAt: "2026-12-29T12:00:00.000Z",
+          payload: { showAllHours: true, storeAiFoodPhotos: true },
+        },
+      ]),
+    );
+
+    const afterOptIn = await pullSyncRecords(client, { ownerId: "owner-privacy", entityType: "preferences" });
+    expect(afterOptIn.records).toHaveLength(1);
+    expect(afterOptIn.records[0]?.payload).toEqual({ showAllHours: true, storeAiFoodPhotos: true });
+  });
+
+  it("paginates large food_photo batches across multiple pages under maxBytes without deadlocking", async () => {
+    const chunkBase64 = "/9j/" + "A".repeat(400);
+    await applySyncPush(
+      client,
+      makePushRequest(
+        "owner-bytes",
+        [1, 2, 3, 4].map((n) => ({
+          mutationId: `mut-big-photo-${n}`,
+          ownerId: "owner-bytes",
+          entityType: "food_photo" as const,
+          recordId: `photo-${n}`,
+          op: "upsert" as const,
+          updatedAt: `2026-12-29T10:0${n}:00.000Z`,
+          dateKey: "2026-12-29",
+          payload: {
+            id: `photo-${n}`,
+            date: "2026-12-29",
+            mimeType: "image/jpeg",
+            width: 480,
+            height: 360,
+            imageBase64: chunkBase64,
+            createdAt: `2026-12-29T10:0${n}:00.000Z`,
+          },
+        })),
+      ),
+    );
+
+    // Each payload_json is ~550 bytes; maxBytes=1200 fits 2 records per page.
+    const pulledIds: string[] = [];
+    let sinceSeq = 0;
+    let pages = 0;
+    for (;;) {
+      const page = await pullSyncRecords(client, {
+        ownerId: "owner-bytes",
+        sinceSeq,
+        entityType: "food_photo",
+        maxBytes: 1200,
+      });
+      pages += 1;
+      pulledIds.push(...page.records.map((r) => r.recordId));
+      sinceSeq = page.serverSeq;
+      if (!page.hasMore) break;
+    }
+
+    expect(pages).toBe(2);
+    expect(pulledIds).toEqual(["photo-1", "photo-2", "photo-3", "photo-4"]);
+
+    // Even when a single record exceeds maxBytes, pull always includes at least the first record and advances.
+    const tinyBudgetPage1 = await pullSyncRecords(client, {
+      ownerId: "owner-bytes",
+      sinceSeq: 0,
+      entityType: "food_photo",
+      maxBytes: 100,
+    });
+    expect(tinyBudgetPage1.records.map((r) => r.recordId)).toEqual(["photo-1"]);
+    expect(tinyBudgetPage1.hasMore).toBe(true);
+    expect(tinyBudgetPage1.serverSeq).toBe(1);
+  });
+
+  it("uses a two-step query in pullSyncRecords so payload_json is only fetched for rows fitting in maxBytes", async () => {
+    const chunkBase64 = "/9j/" + "B".repeat(400);
+    await applySyncPush(
+      client,
+      makePushRequest(
+        "owner-two-step",
+        [1, 2, 3, 4].map((n) => ({
+          mutationId: `mut-two-step-${n}`,
+          ownerId: "owner-two-step",
+          entityType: "food_photo" as const,
+          recordId: `photo-${n}`,
+          op: "upsert" as const,
+          updatedAt: `2026-12-29T10:0${n}:00.000Z`,
+          dateKey: "2026-12-29",
+          payload: {
+            id: `photo-${n}`,
+            date: "2026-12-29",
+            mimeType: "image/jpeg",
+            width: 480,
+            height: 360,
+            imageBase64: chunkBase64,
+            createdAt: `2026-12-29T10:0${n}:00.000Z`,
+          },
+        })),
+      ),
+    );
+
+    const executed: Array<{ sql: string; args: unknown[]; columns: string[]; rowCount: number }> = [];
+    const origExecute = client.execute.bind(client);
+    const executeSpy = vi.spyOn(client, "execute").mockImplementation(async (stmt: InStatement) => {
+      const res = await origExecute(stmt);
+      const sql = typeof stmt === "string" ? stmt : stmt.sql;
+      const args = typeof stmt === "string" ? [] : Array.isArray(stmt.args) ? stmt.args : [];
+      executed.push({ sql, args, columns: res.columns, rowCount: res.rows.length });
+      return res;
+    });
+
+    // Page 1: maxBytes=1200 fits 2 of the 4 records (~550 bytes each).
+    const page1 = await pullSyncRecords(client, {
+      ownerId: "owner-two-step",
+      sinceSeq: 0,
+      entityType: "food_photo",
+      maxBytes: 1200,
+    });
+    expect(page1.records.map((r) => r.recordId)).toEqual(["photo-1", "photo-2"]);
+    expect(page1.hasMore).toBe(true);
+    expect(page1.serverSeq).toBe(2);
+
+    expect(executed).toHaveLength(2);
+    // First query must only select server_seq and payload_bytes (never raw payload_json).
+    expect(executed[0]?.columns).toEqual(["server_seq", "payload_bytes"]);
+    expect(executed[0]?.rowCount).toBe(4);
+    // Second query fetches full rows only for the 2 rows that fit in maxBytes.
+    expect(executed[1]?.columns).toContain("payload_json");
+    expect(executed[1]?.rowCount).toBe(2);
+    expect(executed[1]?.args.slice(-1)).toEqual([2]);
+
+    // Page 2: drains remaining 2 records.
+    executed.length = 0;
+    const page2 = await pullSyncRecords(client, {
+      ownerId: "owner-two-step",
+      sinceSeq: page1.serverSeq,
+      entityType: "food_photo",
+      maxBytes: 1200,
+    });
+    expect(page2.records.map((r) => r.recordId)).toEqual(["photo-3", "photo-4"]);
+    expect(page2.hasMore).toBe(false);
+    expect(page2.serverSeq).toBe(4);
+    expect(executed).toHaveLength(2);
+    expect(executed[0]?.columns).toEqual(["server_seq", "payload_bytes"]);
+    expect(executed[1]?.rowCount).toBe(2);
+
+    // Empty page: skips the second query entirely.
+    executed.length = 0;
+    const emptyPage = await pullSyncRecords(client, {
+      ownerId: "owner-two-step",
+      sinceSeq: page2.serverSeq,
+      entityType: "food_photo",
+      maxBytes: 1200,
+    });
+    expect(emptyPage.records).toEqual([]);
+    expect(emptyPage.hasMore).toBe(false);
+    expect(emptyPage.serverSeq).toBe(4);
+    expect(executed).toHaveLength(1);
+    expect(executed[0]?.columns).toEqual(["server_seq", "payload_bytes"]);
+
+    executeSpy.mockRestore();
   });
 });

@@ -1,7 +1,7 @@
 ---
 id: 0216-api-and-mobile-ai-food-photo-storage-and-sync
 title: Downscaled AI food photo storage, sync, and privacy opt-out
-status: spec
+status: built
 created: 2026-12-29
 updated: 2026-12-29
 owner: pzol
@@ -80,12 +80,55 @@ apps/api (POST /api/sync/push & GET /api/sync/pull)
 
 ## Requirements
 
-_To be written in Stage 2 (`build`)._
+- **Shared contracts (`@diana/contracts`):**
+  - Defines `FOOD_PHOTO_MAX_EDGE = 480`, `FOOD_PHOTO_STORAGE_QUALITY = 0.65`, `FOOD_PHOTO_MAX_BASE64_LENGTH = 110_000`, `DEFAULT_STORE_AI_FOOD_PHOTOS = true`, and `FoodPhotoSchema` (`id`, `date`, `mimeType: "image/jpeg"`, `width`, `height`, `imageBase64` bounded by `FOOD_PHOTO_MAX_BASE64_LENGTH`, `createdAt`).
+  - Adds optional `photoId: z.string().min(1).optional()` to `FoodEntrySchema` (backward-compatible with existing entries and older builds).
+  - Adds `"food_photo"` to `SyncEntityTypeSchema`.
+
+- **Server sync & account deletion (`@diana/api`):**
+  - `POST /api/sync/push` validates every `food_photo` upsert payload against `FoodPhotoSchema` (rejecting oversized or non-JPEG payloads with `400`).
+  - `syncDb.ts` persists `food_photo` upserts and delete tombstones in `sync_records` scoped to `owner_id`, replicates them via `GET /api/sync/pull`, and `deleteOwnerAccount` (`authDb.ts`) deletes all `food_photo` records alongside other `sync_records`.
+  - `POST /api/ai/recognize-food` continues to discard uploaded images in memory without writing them to disk or SQLite.
+
+- **Mobile local storage, state actions & sync (`@diana/mobile`):**
+  - `FoodLogState` includes `foodPhotos: FoodPhoto[]` and `storeAiFoodPhotos: boolean` (default `true`).
+  - `foodLogEngine.ts` and `foodLogStore.ts` support attaching `photoId` to logged entries, adding/removing a `FoodPhoto`, deleting all `FoodPhoto`s (clearing `photoId` references), toggling `storeAiFoodPhotos`, and automatically removing orphaned `FoodPhoto` records when the last referencing `FoodEntry` is deleted.
+  - `foodLogSqliteCore.ts` persists `foodPhotos` in a dedicated `food_photos` SQLite table (with differential upserts/deletes so `kv_meta` stays compact), migrates `photo_id TEXT` onto `entries`, and persists `storeAiFoodPhotos` in `kv_meta` (and AsyncStorage/JSON fallback via `foodLogRuntime.ts`).
+  - `syncDiff.ts` and `syncPull.ts` diff, snapshot, and merge `"food_photo"` records and `storeAiFoodPhotos` in `preferences`.
+
+- **Mobile photo capture, timeline/detail viewing & privacy opt-out (`@diana/mobile`):**
+  - `aiPhotoPrep.ts` provides `preparePhotoForStorage` that downscales a photo to `≤ 480 px` longest edge JPEG (`q = 0.65`, stepping down quality/edge if needed to fit `≤ 110_000` base64 chars) and cleans up temporary files.
+  - `AiFoodPhotoSheet.tsx` dynamically reflects `storeAiFoodPhotos` in its privacy disclosure copy and passes a downscaled storage photo on confirm only when `storeAiFoodPhotos` is `true` (discarding on cancel, retake, or when opted out).
+  - `AddFoodSheet.tsx` persists one `FoodPhoto` per AI snap and attaches its `photoId` to all logged entries (both for **Log Now** and when committing a staged **Meal Plate**).
+  - `TimelineScreen.tsx` renders a compact deduplicated thumbnail per unique `photoId` in a meal/hour group; tapping it opens `FoodPhotoLightbox`.
+  - `EntryEditSheet.tsx` displays the stored photo preview when `entry.photoId` resolves to a `FoodPhoto`, supports tapping to expand in `FoodPhotoLightbox`, and offers **Remove photo** (deleting the photo and clearing `photoId` on referencing entries).
+  - `PrivacyDiagnosticsCard.tsx` exposes the **Store AI Food Photos** toggle (ON by default) and a **Saved AI Photos** summary + **Delete All** button (with confirmation) that removes all stored photos locally and queues delete tombstones for sync.
 
 ## Implementation plan
 
-_To be written in Stage 2 (`build`)._
+### Slice 1: Shared photo & sync contracts (`@diana/contracts`)
+**Files:** `packages/contracts/src/schemas.ts`, `packages/contracts/src/sync.ts`, `packages/contracts/src/sync.test.ts`
+**Interfaces:** `FOOD_PHOTO_MAX_EDGE`, `FOOD_PHOTO_STORAGE_QUALITY`, `FOOD_PHOTO_MAX_BASE64_LENGTH`, `DEFAULT_STORE_AI_FOOD_PHOTOS`, `FoodPhotoSchema`, `FoodPhoto`, `FoodEntry.photoId`, `SyncEntityType` (`"food_photo"`)
+- [x] Add `FoodPhotoSchema` (with JPEG `/9j/` base64 validation), size/default constants, optional `FoodEntry.photoId`, and `"food_photo"` in `SyncEntityTypeSchema`, with unit tests.
+
+### Slice 2: Server sync validation, capability gating & deletion tests (`@diana/api`)
+**Files:** `apps/api/src/app/api/sync/push/route.ts`, `apps/api/src/app/api/sync/push/route.test.ts`, `apps/api/src/app/api/sync/pull/route.ts`, `apps/api/src/lib/syncDb.ts`, `apps/api/src/lib/syncDb.test.ts`, `apps/api/src/lib/authDb.test.ts`, `apps/api/src/lib/mcpServer.ts`, `apps/api/src/lib/mcpServer.test.ts`
+**Interfaces:** `POST /api/sync/push` (`food_photo` payload validation via `FoodPhotoSchema`), `GET /api/sync/pull` (`food_photo` `syncCaps` gating + `MAX_PULL_PAGE_BYTES`), `applySyncPush` (`storeAiFoodPhotos` preservation on legacy preference writes), `delete_food_entry` (orphan photo tombstoning), `deleteOwnerAccount` (`food_photo` cleanup)
+- [x] Validate `food_photo` upsert payloads in `POST /api/sync/push`, add `food_photo` capability gating + pull byte budget + opt-out preservation + MCP orphan photo cleanup, and add API tests.
+
+### Slice 3: Mobile store, SQLite/Web persistence & bidirectional sync (`@diana/mobile`)
+**Files:** `apps/mobile/src/store/foodLogEngine.ts`, `apps/mobile/src/store/foodLogEngine.test.ts`, `apps/mobile/src/store/foodLogStore.ts`, `apps/mobile/src/store/foodLogSqliteCore.ts`, `apps/mobile/src/store/foodLogSqliteCore.test.ts`, `apps/mobile/src/store/foodLogSqlite.web.ts`, `apps/mobile/src/store/foodLogWebPersistence.ts`, `apps/mobile/src/store/foodLogWebPersistence.test.ts`, `apps/mobile/src/lib/sync/syncDiff.ts`, `apps/mobile/src/lib/sync/syncPull.ts`, `apps/mobile/src/lib/sync/syncEngine.ts`, `apps/mobile/src/lib/sync/syncQueue.ts`, `apps/mobile/src/lib/sync/sync.test.ts`
+**Interfaces:** `FoodLogState.foodPhotos`, `FoodLogState.storeAiFoodPhotos`, `StagedMealItem.photoId`, `addFoodPhoto`, `removeFoodPhoto`, `deleteAllFoodPhotos`, `setStoreAiFoodPhotos`, `logMealBatch(..., photos?)`, `restoreEntries(..., photos?)`, orphan photo GC on local & pulled deletes, `food_photos` SQLite table + web IndexedDB persistence, `food_photo` sync capability & byte-bounded outbox chunking
+- [x] Extend `FoodLogState`, engine actions, SQLite/web IndexedDB persistence, and `syncDiff`/`syncPull`/`syncEngine`/`syncQueue` to store, sync, and clean up `food_photo` records and `storeAiFoodPhotos`, with unit tests.
+
+### Slice 4: Mobile downscaling, capture/staging wiring, Timeline/Entry UI & Privacy opt-out (`@diana/mobile`)
+**Files:** `apps/mobile/src/features/entry/aiPhotoPrepCore.ts`, `apps/mobile/src/features/entry/aiPhotoPrep.ts`, `apps/mobile/src/features/entry/aiPhotoPrep.test.ts`, `apps/mobile/src/features/entry/AiFoodPhotoSheet.tsx`, `apps/mobile/src/features/entry/AddFoodSheet.tsx`, `apps/mobile/src/features/shared/FoodPhotoLightbox.tsx`, `apps/mobile/src/features/shared/confirmDestructiveAction.ts`, `apps/mobile/src/features/timeline/TimelineScreen.tsx`, `apps/mobile/src/features/timeline/EntryEditSheet.tsx`, `apps/mobile/src/features/settings/PrivacyDiagnosticsCard.tsx`, `apps/mobile/src/features/settings/settingsSearchIndex.ts`
+**Interfaces:** `preparePhotoForStorage`, `AiFoodPhotoSheet` (dynamic disclosure + storage photo callback), `AddFoodSheet` (atomic photo + meal commit), `FoodPhotoLightbox`, `TimelineScreen` deduplicated meal thumbnails + undo photo restore, `EntryEditSheet` photo preview + inline lightbox + Remove photo, `PrivacyDiagnosticsCard` Store AI Food Photos toggle + Delete All, `SETTINGS_SEARCH_ITEMS`
+- [x] Implement downscaled storage photo preparation, wire capture/staging/logging, render thumbnails and lightbox in Timeline & EntryEditSheet, and add the Privacy opt-out toggle, Delete All control, and settings search entries.
 
 ## Shipped
 
-_To be completed in Stage 4 (`built`)._
+- Added `FoodPhotoSchema` (with strict JPEG `/9j/` base64 validation and `480 px` / `q = 0.65` / `110_000` base64 char caps), `DEFAULT_STORE_AI_FOOD_PHOTOS`, optional `FoodEntry.photoId`, and `"food_photo"` in `SyncEntityTypeSchema` (`@diana/contracts`).
+- Added server-side `food_photo` payload validation on `POST /api/sync/push`, `food_photo` `syncCaps` gating on `GET /api/sync/pull`, two-step SQL byte-bounded pagination (`2 MB`/page) in `pullSyncRecords`, server-side preservation of `storeAiFoodPhotos` across legacy client preference writes, MCP `delete_food_entry` orphan photo tombstoning, and verified account-deletion cleanup (`@diana/api`).
+- Extended `FoodLogState`, engine actions (`logMealBatch` with atomic `photos`, `removeFoodPhoto`, `deleteAllFoodPhotos`, `setStoreAiFoodPhotos`, `restoreEntries` with undo photo restore, `copyEntries` photo stripping, and local/pulled orphan photo GC), native SQLite `food_photos` table + `entries.photo_id` migration, web IndexedDB photo persistence with degraded-load safety, and deferred `__deferredPhoto` sync outbox hydration with chunk write rollback, orphan chunk sweep, and failed-read recovery (`@diana/mobile`).
+- Implemented downscaled storage photo preparation (`preparePhotoForStorage`), wired `AiFoodPhotoSheet` (with dynamic disclosure text) and `AddFoodSheet` (atomic commit on **Log Now** and **Meal Plate**), rendered deduplicated meal photo thumbnails on `TimelineScreen` and photo preview + inline `FoodPhotoLightbox` + **Remove photo** in `EntryEditSheet`, and added **Store AI Food Photos** toggle + **Saved AI Photos** (`Delete All`) in **Settings → Privacy & Diagnostics** and settings search (`@diana/mobile`).

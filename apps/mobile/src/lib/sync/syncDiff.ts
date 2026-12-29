@@ -25,6 +25,7 @@ type SyncPreferencesPayload = {
   standardDrinkGrams: FoodLogState["standardDrinkGrams"];
   alcoholTrackingStartDate: DateKey | null;
   showBowelTracking: boolean;
+  storeAiFoodPhotos: boolean;
   dashboardLayout: FoodLogState["dashboardLayout"];
   hiddenMealSignatures: string[];
   dayFlags: Record<DateKey, DayLogFlag>;
@@ -77,6 +78,7 @@ function extractPreferences(state: FoodLogState): SyncPreferencesPayload {
     standardDrinkGrams: state.standardDrinkGrams,
     alcoholTrackingStartDate: state.alcoholTrackingStartDate,
     showBowelTracking: state.showBowelTracking,
+    storeAiFoodPhotos: state.storeAiFoodPhotos,
     dashboardLayout: {
       order: [...state.dashboardLayout.order],
       hidden: [...state.dashboardLayout.hidden],
@@ -161,6 +163,16 @@ export function diffFoodLogState(
   const records: SyncRecordEnvelope[] = [];
 
   diffCollection(prev.entries, next.entries, "food_entry", ownerId, nowIso, makeMutationId, records, (x) => x.date);
+  diffCollection(
+    prev.foodPhotos,
+    next.foodPhotos,
+    "food_photo",
+    ownerId,
+    nowIso,
+    makeMutationId,
+    records,
+    (x) => x.date,
+  );
   diffCollection(
     prev.bowelEntries,
     next.bowelEntries,
@@ -270,6 +282,19 @@ export function snapshotAllSyncRecords(
       mutationId: makeMutationId(),
       ownerId,
       entityType: "food_entry",
+      recordId: item.id,
+      op: "upsert",
+      updatedAt: nowIso,
+      dateKey: item.date,
+      payload: toPayload(item),
+    });
+  }
+
+  for (const item of state.foodPhotos) {
+    records.push({
+      mutationId: makeMutationId(),
+      ownerId,
+      entityType: "food_photo",
       recordId: item.id,
       op: "upsert",
       updatedAt: nowIso,
@@ -404,6 +429,7 @@ export function snapshotAllSyncRecords(
 export function hasSyncableUserData(state: FoodLogState): boolean {
   return (
     state.entries.length > 0 ||
+    state.foodPhotos.length > 0 ||
     state.bowelEntries.length > 0 ||
     state.weightEntries.length > 0 ||
     state.bodyFatEntries.length > 0 ||

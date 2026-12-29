@@ -1,9 +1,63 @@
-import { SYNC_MAX_BATCH_BYTES, SyncPushRequestSchema, SyncPushResponseSchema } from "@diana/contracts";
+import {
+  FoodPhotoSchema,
+  SYNC_MAX_BATCH_BYTES,
+  SyncPushRequestSchema,
+  SyncPushResponseSchema,
+  type SyncPushRequest,
+} from "@diana/contracts";
 import { authorizeSyncRequest } from "@/lib/authDb";
 import { jsonWithCors, optionsCors } from "@/lib/cors";
 import { withOtelRoute } from "@/lib/otel";
 import { checkRateLimit, rateLimitedResponse } from "@/lib/rateLimit";
 import { applySyncPush, DeletedOwnerError, getDefaultSyncDb } from "@/lib/syncDb";
+
+interface FoodPhotoValidationIssue {
+  path: Array<string | number>;
+  message: string;
+}
+
+function validateFoodPhotoUpserts(records: SyncPushRequest["records"]): FoodPhotoValidationIssue[] {
+  const issues: FoodPhotoValidationIssue[] = [];
+
+  for (let i = 0; i < records.length; i += 1) {
+    const rec = records[i];
+    if (!rec || rec.entityType !== "food_photo" || rec.op !== "upsert") {
+      continue;
+    }
+
+    const photoParsed = FoodPhotoSchema.safeParse(rec.payload);
+    if (!photoParsed.success) {
+      for (const issue of photoParsed.error.issues) {
+        issues.push({
+          path: [
+            "records",
+            i,
+            "payload",
+            ...issue.path.map((segment) => (typeof segment === "symbol" ? String(segment) : segment)),
+          ],
+          message: issue.message,
+        });
+      }
+      continue;
+    }
+
+    if (photoParsed.data.id !== rec.recordId) {
+      issues.push({
+        path: ["records", i, "payload", "id"],
+        message: "Food photo payload id must match recordId",
+      });
+    }
+
+    if (rec.dateKey !== undefined && rec.dateKey !== photoParsed.data.date) {
+      issues.push({
+        path: ["records", i, "dateKey"],
+        message: "Food photo record dateKey must match payload date",
+      });
+    }
+  }
+
+  return issues;
+}
 
 export function OPTIONS(request?: Request) {
   return optionsCors(request);
@@ -62,6 +116,19 @@ export async function POST(request: Request) {
             ok: false,
             error: "Invalid sync push payload",
             issues: parsed?.error.issues ?? [],
+          },
+          400,
+          request,
+        );
+      }
+
+      const foodPhotoIssues = validateFoodPhotoUpserts(parsed.data.records);
+      if (foodPhotoIssues.length > 0) {
+        return jsonWithCors(
+          {
+            ok: false,
+            error: "Invalid food_photo payload",
+            issues: foodPhotoIssues,
           },
           400,
           request,

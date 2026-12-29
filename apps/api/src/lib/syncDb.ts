@@ -35,10 +35,12 @@ export interface PullSyncOptions {
   dateFrom?: string;
   dateTo?: string;
   limit?: number;
+  maxBytes?: number;
 }
 
 const DEFAULT_PULL_LIMIT = 500;
 const MAX_PULL_LIMIT = 1000;
+export const MAX_PULL_PAGE_BYTES = 2 * 1024 * 1024;
 export const META_LAST_SERVER_SEQ_KEY = "last_server_seq";
 const PREFETCH_KEY_CHUNK_SIZE = 200;
 const LOCAL_SQLITE_BUSY_TIMEOUT_MS = 5000;
@@ -379,7 +381,25 @@ export async function applySyncPush(client: Client, req: SyncPushRequest): Promi
     for (const record of req.records) {
       const key = syncRecordKey(record.entityType, record.recordId);
       const existingRow = existingRows.get(key);
-      const payloadJson = record.op === "delete" ? null : JSON.stringify(record.payload ?? {});
+      let effectivePayload = record.op === "delete" ? null : (record.payload ?? {});
+      if (
+        record.op === "upsert" &&
+        record.entityType === "preferences" &&
+        effectivePayload !== null &&
+        typeof effectivePayload.storeAiFoodPhotos !== "boolean" &&
+        existingRow &&
+        existingRow.op !== "delete" &&
+        existingRow.payloadJson !== null
+      ) {
+        const existingPayload = parsePayloadJson(existingRow.payloadJson);
+        if (typeof existingPayload.storeAiFoodPhotos === "boolean") {
+          effectivePayload = {
+            ...effectivePayload,
+            storeAiFoodPhotos: existingPayload.storeAiFoodPhotos,
+          };
+        }
+      }
+      const payloadJson = effectivePayload === null ? null : JSON.stringify(effectivePayload);
       const dateKey = record.dateKey ?? null;
 
       if (existingRow) {
@@ -491,42 +511,83 @@ export async function pullSyncRecords(client: Client, opts: PullSyncOptions): Pr
   const rawLimit =
     opts.limit !== undefined && Number.isFinite(opts.limit) ? Math.floor(opts.limit) : DEFAULT_PULL_LIMIT;
   const limit = Math.min(MAX_PULL_LIMIT, Math.max(1, rawLimit));
+  const maxBytes =
+    opts.maxBytes !== undefined && Number.isFinite(opts.maxBytes) && opts.maxBytes > 0
+      ? Math.floor(opts.maxBytes)
+      : MAX_PULL_PAGE_BYTES;
 
-  const conditions: string[] = ["owner_id = ?", "server_seq > ?"];
-  const args: InValue[] = [opts.ownerId, sinceSeq];
+  const filterConditions: string[] = [];
+  const filterArgs: InValue[] = [];
 
   if (opts.entityType !== undefined) {
-    conditions.push("entity_type = ?");
-    args.push(opts.entityType);
+    filterConditions.push("entity_type = ?");
+    filterArgs.push(opts.entityType);
   }
   if (opts.excludeEntityTypes && opts.excludeEntityTypes.length > 0) {
     const placeholders = opts.excludeEntityTypes.map(() => "?").join(", ");
-    conditions.push(`entity_type NOT IN (${placeholders})`);
-    args.push(...opts.excludeEntityTypes);
+    filterConditions.push(`entity_type NOT IN (${placeholders})`);
+    filterArgs.push(...opts.excludeEntityTypes);
   }
   if (opts.dateFrom !== undefined) {
-    conditions.push("date_key IS NOT NULL AND date_key >= ?");
-    args.push(opts.dateFrom);
+    filterConditions.push("date_key IS NOT NULL AND date_key >= ?");
+    filterArgs.push(opts.dateFrom);
   }
   if (opts.dateTo !== undefined) {
-    conditions.push("date_key IS NOT NULL AND date_key <= ?");
-    args.push(opts.dateTo);
+    filterConditions.push("date_key IS NOT NULL AND date_key <= ?");
+    filterArgs.push(opts.dateTo);
   }
 
-  const queryArgs: InValue[] = [...args, limit + 1];
-  const result = await client.execute({
+  // Step 1: fetch only server_seq and UTF-8 byte lengths so remote libSQL/Turso never transfers
+  // oversized payload_json blobs for rows that will be trimmed by maxBytes.
+  const sizeWhere = ["owner_id = ?", "server_seq > ?", ...filterConditions].join(" AND ");
+  const sizeResult = await client.execute({
+    sql: `SELECT server_seq, LENGTH(CAST(COALESCE(payload_json, '') AS BLOB)) AS payload_bytes
+          FROM sync_records
+          WHERE ${sizeWhere}
+          ORDER BY server_seq ASC
+          LIMIT ?`,
+    args: [opts.ownerId, sinceSeq, ...filterArgs, limit + 1],
+  });
+
+  let hasMore = sizeResult.rows.length > limit;
+  const candidateRows = hasMore ? sizeResult.rows.slice(0, limit) : sizeResult.rows;
+  const selectedSeqs: number[] = [];
+  let cumulativeBytes = 0;
+
+  for (const row of candidateRows) {
+    const rowBytes = Number(row.payload_bytes ?? 0);
+    if (selectedSeqs.length > 0 && cumulativeBytes + rowBytes > maxBytes) {
+      hasMore = true;
+      break;
+    }
+    selectedSeqs.push(Number(row.server_seq));
+    cumulativeBytes += rowBytes;
+  }
+
+  const firstSeq = selectedSeqs[0];
+  const lastSeq = selectedSeqs[selectedSeqs.length - 1];
+  if (firstSeq === undefined || lastSeq === undefined) {
+    return {
+      ownerId: opts.ownerId,
+      serverSeq: sinceSeq,
+      hasMore: false,
+      records: [],
+    };
+  }
+
+  // Step 2: fetch full rows (including payload_json) only for the byte-bounded page range.
+  const pageWhere = ["owner_id = ?", "server_seq >= ?", "server_seq <= ?", ...filterConditions].join(" AND ");
+  const pageResult = await client.execute({
     sql: `SELECT owner_id, entity_type, record_id, op, date_key, payload_json,
                  client_updated_at, server_seq, device_id, updated_at
           FROM sync_records
-          WHERE ${conditions.join(" AND ")}
+          WHERE ${pageWhere}
           ORDER BY server_seq ASC
           LIMIT ?`,
-    args: queryArgs,
+    args: [opts.ownerId, firstSeq, lastSeq, ...filterArgs, selectedSeqs.length],
   });
 
-  const hasMore = result.rows.length > limit;
-  const pageRows = hasMore ? result.rows.slice(0, limit) : result.rows;
-  const records = pageRows.map(rowToServerRecord);
+  const records = pageResult.rows.map(rowToServerRecord);
 
   // Derive cursor strictly from the fetched page so concurrent pushes after the query are never skipped.
   const lastRecord = records[records.length - 1];

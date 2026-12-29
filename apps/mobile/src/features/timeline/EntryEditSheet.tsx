@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useState } from "react";
-import { Keyboard, Platform, ScrollView, View } from "react-native";
+import { Image, Keyboard, Platform, ScrollView, View } from "react-native";
 import { router } from "expo-router";
 import {
   classifyFoodGlBand,
@@ -21,7 +21,10 @@ import {
   type ServingOption,
 } from "@diana/contracts";
 import { track } from "@/features/analytics";
+import { estimateBase64ByteSize, formatPhotoStorageSize, toJpegDataUri } from "@/features/entry/aiPhotoPrepCore";
 import { CompactHealthStrip, HealthSegmentedTabs, type HealthTabKey } from "@/features/shared/CompactHealthTabs";
+import { confirmDestructiveAction } from "@/features/shared/confirmDestructiveAction";
+import { FoodPhotoLightbox } from "@/features/shared/FoodPhotoLightbox";
 import {
   formatExtendedNutrientsSummary,
   resolveEntryExtendedNutrients,
@@ -38,7 +41,7 @@ import {
   useAutoCenterHourStrip,
 } from "@/features/shared/mealFormHelpers";
 import type { EntryUpdatePatch } from "@/store/foodLogEngine";
-import { useFoodLog } from "@/store/foodLogStore";
+import { foodLogActions, useFoodLog } from "@/store/foodLogStore";
 import { Badge, Button, Card, Sheet, Tappable, Text, TextField, themedStyles, radius, space } from "@/ui";
 
 const useSt = themedStyles((c) => ({
@@ -117,6 +120,37 @@ const useSt = themedStyles((c) => ({
     flexDirection: "row",
     gap: space.xs,
   },
+  photoCard: {
+    gap: space.xs,
+  },
+  photoBox: {
+    height: 140,
+    borderRadius: radius.lg,
+    overflow: "hidden",
+    backgroundColor: c.surfaceMuted,
+    borderWidth: 1,
+    borderColor: c.borderStrong,
+    position: "relative",
+  },
+  photoImage: {
+    width: "100%",
+    height: "100%",
+  },
+  photoOverlayBadge: {
+    position: "absolute",
+    right: space.xs,
+    bottom: space.xs,
+    paddingHorizontal: space.sm,
+    paddingVertical: 4,
+    borderRadius: radius.pill,
+    backgroundColor: c.overlay,
+  },
+  photoMetaRow: {
+    flexDirection: "row",
+    alignItems: "center",
+    justifyContent: "space-between",
+    gap: space.sm,
+  },
 }));
 
 type EntryEditProps = {
@@ -150,6 +184,37 @@ function EntryEditSheetContent({
   const st = useSt();
   const { state: foodLogState } = useFoodLog();
   const showAlcohol = foodLogState.showAlcohol;
+  const entryPhoto = useMemo(
+    () => (entry.photoId ? foodLogState.foodPhotos.find((p) => p.id === entry.photoId) : undefined),
+    [entry.photoId, foodLogState.foodPhotos],
+  );
+  const linkedEntryCount = useMemo(() => {
+    if (!entryPhoto) return 0;
+    let count = 0;
+    for (const item of foodLogState.entries) {
+      if (item.photoId === entryPhoto.id) count += 1;
+    }
+    return count;
+  }, [entryPhoto, foodLogState.entries]);
+  const [lightboxOpen, setLightboxOpen] = useState(false);
+
+  const confirmRemovePhoto = () => {
+    if (!entryPhoto) return;
+    const photoId = entryPhoto.id;
+    const message =
+      linkedEntryCount > 1
+        ? `This photo is linked to ${linkedEntryCount} items in this meal. Removing it deletes the photo from all linked items and synced devices.`
+        : "This deletes the saved photo from this entry and across your synced devices.";
+    confirmDestructiveAction({
+      title: "Remove photo?",
+      message,
+      confirmLabel: "Remove",
+      onConfirm: () => {
+        setLightboxOpen(false);
+        foodLogActions.removeFoodPhoto(photoId);
+      },
+    });
+  };
   const servingOptions = useMemo(() => buildServingOptions(entry, recents, customFoods), [entry, recents, customFoods]);
   const [selectedServingId, setSelectedServingId] = useState(entry.servingId);
   const [amountText, setAmountText] = useState(String(entry.amount));
@@ -377,7 +442,7 @@ function EntryEditSheetContent({
   return (
     <Sheet
       visible
-      onClose={onClose}
+      onClose={lightboxOpen ? () => setLightboxOpen(false) : onClose}
       title={entry.name}
       subtitle={entry.brand ? `${entry.brand} · ${formatHour(entry.hour)}` : formatHour(entry.hour)}
       footer={<Button title="Save Changes" icon="check" fullWidth disabled={hasValidationError} onPress={handleSave} />}
@@ -469,6 +534,34 @@ function EntryEditSheetContent({
           />
         ) : (
           <>
+            {entryPhoto ? (
+              <View style={st.photoCard}>
+                <Tappable
+                  label={`Expand meal photo for ${entry.name}`}
+                  onPress={() => setLightboxOpen(true)}
+                  style={st.photoBox}
+                >
+                  <Image
+                    source={{ uri: toJpegDataUri(entryPhoto.imageBase64) }}
+                    style={st.photoImage}
+                    resizeMode="cover"
+                  />
+                  <View style={st.photoOverlayBadge}>
+                    <Text variant="caption" color="onPrimary" tabular>
+                      {entryPhoto.width}×{entryPhoto.height} ·{" "}
+                      {formatPhotoStorageSize(estimateBase64ByteSize(entryPhoto.imageBase64))} · Expand
+                    </Text>
+                  </View>
+                </Tappable>
+                <View style={st.photoMetaRow}>
+                  <Text variant="caption" color="textMuted">
+                    {linkedEntryCount > 1 ? `Linked to ${linkedEntryCount} items` : "Saved AI meal photo"}
+                  </Text>
+                  <Button title="Remove photo" icon="trash" variant="outline" size="sm" onPress={confirmRemovePhoto} />
+                </View>
+              </View>
+            ) : null}
+
             {isQuickAdd ? (
               <View style={{ gap: space.md }}>
                 <TextField label="Label" value={name} onChangeText={setName} />
@@ -683,6 +776,15 @@ function EntryEditSheetContent({
           </>
         )}
       </ScrollView>
+      {lightboxOpen && entryPhoto ? (
+        <FoodPhotoLightbox
+          inline
+          photo={entryPhoto}
+          title={entry.name}
+          onClose={() => setLightboxOpen(false)}
+          onRemove={confirmRemovePhoto}
+        />
+      ) : null}
     </Sheet>
   );
 }

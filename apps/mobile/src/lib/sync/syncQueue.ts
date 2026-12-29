@@ -1,10 +1,58 @@
 import { SyncRecordEnvelopeSchema, type SyncRecordEnvelope } from "@diana/contracts";
 
 export const CHUNK_SIZE = 20;
+export const MAX_CHUNK_BYTES = 256 * 1024;
+
+export function utf8ByteLength(str: string): number {
+  let bytes = 0;
+  for (let i = 0; i < str.length; i += 1) {
+    const code = str.charCodeAt(i);
+    if (code < 0x80) bytes += 1;
+    else if (code < 0x800) bytes += 2;
+    else if (code >= 0xd800 && code <= 0xdbff) {
+      bytes += 4;
+      i += 1;
+    } else bytes += 3;
+  }
+  return bytes;
+}
+
+/**
+ * Splits records into chunks bounded by both `CHUNK_SIZE` and `MAX_CHUNK_BYTES` (UTF-8).
+ * Always places at least 1 record in each chunk so a single oversized record never loops infinitely.
+ */
+function partitionIntoChunks(items: readonly SyncRecordEnvelope[]): { count: number; body: string }[] {
+  const chunks: { count: number; body: string }[] = [];
+  let i = 0;
+  while (i < items.length) {
+    const first = items[i]!;
+    const firstJson = JSON.stringify(first);
+    const chunkParts: string[] = [firstJson];
+    // Account for enclosing `[` and `]` (2 bytes)
+    let chunkBytes = 2 + utf8ByteLength(firstJson);
+    i += 1;
+
+    while (i < items.length && chunkParts.length < CHUNK_SIZE) {
+      const nextJson = JSON.stringify(items[i]!);
+      // +1 byte for the `,` separator
+      const addedBytes = 1 + utf8ByteLength(nextJson);
+      if (chunkBytes + addedBytes > MAX_CHUNK_BYTES) {
+        break;
+      }
+      chunkParts.push(nextJson);
+      chunkBytes += addedBytes;
+      i += 1;
+    }
+
+    chunks.push({ count: chunkParts.length, body: `[${chunkParts.join(",")}]` });
+  }
+  return chunks;
+}
 
 const INDEX_KEY = "diana.sync.q.index";
 const KEY_PREFIX = "diana.sync.q.";
-const chunkKey = (id: number) => `diana.sync.q.c.${id}`;
+const CHUNK_KEY_PREFIX = "diana.sync.q.c.";
+const chunkKey = (id: number) => `${CHUNK_KEY_PREFIX}${id}`;
 
 export type KeyValueStorage = {
   getItem: (key: string) => Promise<string | null>;
@@ -29,6 +77,7 @@ export class SyncOutboxQueue {
   private items: SyncRecordEnvelope[] = [];
   private indexByKey = new Map<string, number>();
   private chunkIds: number[] = [];
+  private chunkSizes: number[] = [];
   private nextChunkId = 1;
   private generation = 0;
   private hydrated = false;
@@ -127,15 +176,43 @@ export class SyncOutboxQueue {
     }
   }
 
-  private async readStoredIndexIds(): Promise<number[]> {
-    const rawIndex = await this.storage.getItem(INDEX_KEY).catch(() => null);
-    if (!rawIndex) return [];
+  private async readStoredIndexIds(): Promise<
+    { status: "ok"; ids: number[] } | { status: "empty" } | { status: "error" }
+  > {
+    let rawIndex: string | null;
+    try {
+      rawIndex = await this.storage.getItem(INDEX_KEY);
+    } catch {
+      return { status: "error" };
+    }
+    if (rawIndex === null) return { status: "empty" };
     try {
       const ids = JSON.parse(rawIndex) as unknown;
-      if (!Array.isArray(ids)) return [];
-      return ids.filter((x): x is number => typeof x === "number" && Number.isInteger(x));
+      if (!Array.isArray(ids)) return { status: "error" };
+      const validIds = ids.filter((x): x is number => typeof x === "number" && Number.isInteger(x));
+      if (validIds.length !== ids.length) return { status: "error" };
+      return { status: "ok", ids: validIds };
     } catch {
-      return [];
+      return { status: "error" };
+    }
+  }
+
+  private async recoverChunkIdsFromKeys(): Promise<number[] | null> {
+    if (!this.storage.getAllKeys) return null;
+    try {
+      const keys = await this.storage.getAllKeys();
+      const ids: number[] = [];
+      for (const key of keys) {
+        if (!key.startsWith(CHUNK_KEY_PREFIX)) continue;
+        const suffix = key.slice(CHUNK_KEY_PREFIX.length);
+        if (!/^\d+$/.test(suffix)) continue;
+        const id = Number(suffix);
+        if (Number.isInteger(id) && id > 0) ids.push(id);
+      }
+      ids.sort((a, b) => a - b);
+      return ids;
+    } catch {
+      return null;
     }
   }
 
@@ -144,27 +221,61 @@ export class SyncOutboxQueue {
     this.persistChain = this.persistChain.then(async () => {
       if (gen !== this.generation) return;
       try {
-        const validIds = await this.readStoredIndexIds();
+        let indexResult = await this.readStoredIndexIds();
         if (gen !== this.generation) return;
+        let recoveredFromKeys = false;
+        if (indexResult.status === "error") {
+          // Retry once, then fall back to scanning chunk keys so a transient or corrupt index
+          // read never overwrites or orphans existing on-disk chunks on the next enqueue.
+          indexResult = await this.readStoredIndexIds();
+          if (gen !== this.generation) return;
+        }
+        if (indexResult.status === "error") {
+          const scannedIds = await this.recoverChunkIdsFromKeys();
+          if (gen !== this.generation) return;
+          if (scannedIds === null) {
+            // Cannot verify on-disk chunks safely; stay unhydrated so writes do not overwrite c.1/index.
+            return;
+          }
+          recoveredFromKeys = true;
+          indexResult = scannedIds.length > 0 ? { status: "ok", ids: scannedIds } : { status: "empty" };
+        }
+        const validIds = indexResult.status === "ok" ? indexResult.ids : [];
         if (validIds.length === 0) {
           this.hydrated = true;
           if (this.items.length > 0) {
             await this.persistFullNow(gen);
           }
+          if (!recoveredFromKeys) {
+            await this.sweepOrphanChunks(gen);
+          }
           return;
         }
 
         // Tracks whether the on-disk layout differs from what persistFullNow would write: missing,
-        // corrupted or invalid items, or chunks that are not exactly CHUNK_SIZE (except the last).
-        // Tail persists assume chunk i holds items [i*CHUNK_SIZE, (i+1)*CHUNK_SIZE).
-        let needsRewrite = false;
+        // corrupted or invalid items, or chunks exceeding CHUNK_SIZE / MAX_CHUNK_BYTES.
+        let needsRewrite = recoveredFromKeys;
         const loaded: SyncRecordEnvelope[] = [];
-        for (const [chunkIdx, id] of validIds.entries()) {
-          const raw = await this.storage.getItem(chunkKey(id)).catch(() => null);
+        const loadedChunkSizes: number[] = [];
+        for (const id of validIds) {
+          let raw: string | null;
+          try {
+            raw = await this.storage.getItem(chunkKey(id));
+          } catch {
+            try {
+              raw = await this.storage.getItem(chunkKey(id));
+            } catch {
+              // Storage read failed for an active chunk: stay unhydrated so we never rewrite or sweep it.
+              return;
+            }
+          }
           if (gen !== this.generation) return;
           if (!raw) {
             needsRewrite = true;
             continue;
+          }
+          if (utf8ByteLength(raw) > MAX_CHUNK_BYTES) {
+            needsRewrite = true;
           }
           let validInChunk = 0;
           try {
@@ -186,15 +297,16 @@ export class SyncOutboxQueue {
             // Ignore corrupted chunk.
             needsRewrite = true;
           }
-          const isLast = chunkIdx === validIds.length - 1;
-          if (isLast ? validInChunk === 0 || validInChunk > CHUNK_SIZE : validInChunk !== CHUNK_SIZE) {
+          if (validInChunk === 0 || validInChunk > CHUNK_SIZE) {
             needsRewrite = true;
           }
+          loadedChunkSizes.push(validInChunk);
         }
 
         if (gen !== this.generation) return;
 
         this.chunkIds = validIds;
+        this.chunkSizes = loadedChunkSizes;
         this.nextChunkId = Math.max(this.nextChunkId, ...validIds) + 1;
 
         // Merge persisted items first, then apply any newer in-memory items enqueued during startup.
@@ -223,11 +335,23 @@ export class SyncOutboxQueue {
         if (hadInMemoryItems || needsRewrite || merged.length !== loaded.length) {
           await this.persistFullNow(gen);
         }
+        await this.sweepOrphanChunks(gen);
       } catch {
         this.hydrated = true;
       }
     });
     await this.persistChain;
+  }
+
+  private async sweepOrphanChunks(gen: number): Promise<void> {
+    if (gen !== this.generation || !this.storage.getAllKeys) return;
+    const allKeys = await this.storage.getAllKeys().catch(() => null);
+    if (!allKeys || gen !== this.generation) return;
+    const activeKeys = new Set(this.chunkIds.map((id) => chunkKey(id)));
+    const orphans = allKeys.filter((k) => k.startsWith(CHUNK_KEY_PREFIX) && !activeKeys.has(k));
+    if (orphans.length > 0) {
+      await Promise.all(orphans.map((k) => this.storage.removeItem(k).catch(() => {})));
+    }
   }
 
   async clear(options?: { throwOnError?: boolean }): Promise<void> {
@@ -238,8 +362,10 @@ export class SyncOutboxQueue {
     const oldIds = [...this.chunkIds];
     const maxAllocatedId = this.nextChunkId;
     this.chunkIds = [];
+    this.chunkSizes = [];
     const clearOp = this.persistChain.then(async () => {
-      const storedIds = await this.readStoredIndexIds();
+      const indexResult = await this.readStoredIndexIds();
+      const storedIds = indexResult.status === "ok" ? indexResult.ids : [];
       const allIds = new Set<number>([...oldIds, ...storedIds]);
       const highestId = Math.max(maxAllocatedId, ...allIds, 0);
       const sweepUpper = Math.min(highestId, 1000);
@@ -284,32 +410,61 @@ export class SyncOutboxQueue {
       if (len === 0 || from === Infinity) return;
       this.dirtyFrom = Infinity;
 
-      const startChunkIdx = Math.floor(Math.min(from, len - 1) / CHUNK_SIZE);
-      const endChunkIdx = Math.floor((len - 1) / CHUNK_SIZE);
-      if (this.chunkIds.length < startChunkIdx) {
+      const clampedFrom = Math.min(from, len - 1);
+      if (this.chunkIds.length !== this.chunkSizes.length) {
         await this.persistFullNow(gen);
         return;
+      }
+
+      // Locate the first persisted chunk whose item range touches `clampedFrom`.
+      let startChunkIdx = 0;
+      let tailItemStart = 0;
+      while (startChunkIdx < this.chunkSizes.length) {
+        const size = this.chunkSizes[startChunkIdx]!;
+        if (tailItemStart + size > clampedFrom) break;
+        tailItemStart += size;
+        startChunkIdx += 1;
+      }
+      // If appending right after the last chunk, include the last chunk so it can still pack up to CHUNK_SIZE / MAX_CHUNK_BYTES.
+      if (startChunkIdx === this.chunkSizes.length && startChunkIdx > 0) {
+        startChunkIdx -= 1;
+        tailItemStart -= this.chunkSizes[startChunkIdx]!;
       }
 
       // Crash-safe atomic swap: allocate fresh chunk IDs for all rewritten chunks, write
       // chunk bodies first, then flip INDEX_KEY, and only then delete replaced chunk IDs.
       const oldChunkIds = [...this.chunkIds];
       const keptPrefixIds = oldChunkIds.slice(0, startChunkIdx);
+      const keptPrefixSizes = this.chunkSizes.slice(0, startChunkIdx);
       const replacedIds = oldChunkIds.slice(startChunkIdx);
+      const partitionedTail = partitionIntoChunks(this.items.slice(tailItemStart));
       const newTailIds: number[] = [];
+      const newTailSizes: number[] = [];
       const slices: [number, string][] = [];
 
-      for (let ci = startChunkIdx; ci <= endChunkIdx; ci += 1) {
+      for (const chunk of partitionedTail) {
         const id = this.nextChunkId++;
         newTailIds.push(id);
-        const slice = this.items.slice(ci * CHUNK_SIZE, (ci + 1) * CHUNK_SIZE);
-        slices.push([id, JSON.stringify(slice)]);
+        newTailSizes.push(chunk.count);
+        slices.push([id, chunk.body]);
       }
 
       const nextChunkIds = [...keptPrefixIds, ...newTailIds];
-      await Promise.all(slices.map(([id, body]) => this.storage.setItem(chunkKey(id), body)));
-      await this.storage.setItem(INDEX_KEY, JSON.stringify(nextChunkIds));
+      const writtenNewKeys: string[] = [];
+      try {
+        for (const [id, body] of slices) {
+          const key = chunkKey(id);
+          await this.storage.setItem(key, body);
+          writtenNewKeys.push(key);
+        }
+        await this.storage.setItem(INDEX_KEY, JSON.stringify(nextChunkIds));
+      } catch {
+        this.dirtyFrom = Math.min(this.dirtyFrom, clampedFrom);
+        await Promise.all(writtenNewKeys.map((key) => this.storage.removeItem(key).catch(() => {})));
+        return;
+      }
       this.chunkIds = nextChunkIds;
+      this.chunkSizes = [...keptPrefixSizes, ...newTailSizes];
       await Promise.all(replacedIds.map((id) => this.storage.removeItem(chunkKey(id)).catch(() => {})));
     } catch {
       // Storage errors are non-fatal.
@@ -321,25 +476,42 @@ export class SyncOutboxQueue {
     try {
       this.dirtyFrom = Infinity;
       const snapshot = [...this.items];
-      const neededChunks = Math.ceil(snapshot.length / CHUNK_SIZE);
+      const partitioned = partitionIntoChunks(snapshot);
       const oldChunkIds = [...this.chunkIds];
       const nextIds: number[] = [];
+      const nextSizes: number[] = [];
       const slices: [number, string][] = [];
 
-      for (let i = 0; i < neededChunks; i += 1) {
+      for (const chunk of partitioned) {
         const id = this.nextChunkId++;
         nextIds.push(id);
-        slices.push([id, JSON.stringify(snapshot.slice(i * CHUNK_SIZE, (i + 1) * CHUNK_SIZE))]);
+        nextSizes.push(chunk.count);
+        slices.push([id, chunk.body]);
       }
 
       // Crash-safe commit order: write new chunk payloads first, then flip INDEX_KEY, then delete old chunks.
-      await Promise.all(slices.map(([id, body]) => this.storage.setItem(chunkKey(id), body)));
-      if (nextIds.length > 0) {
-        await this.storage.setItem(INDEX_KEY, JSON.stringify(nextIds));
-      } else {
-        await this.storage.removeItem(INDEX_KEY);
+      // If any write fails (e.g. quota exceeded), roll back all newly written chunks so no orphans remain.
+      const writtenNewKeys: string[] = [];
+      try {
+        for (const [id, body] of slices) {
+          const key = chunkKey(id);
+          await this.storage.setItem(key, body);
+          writtenNewKeys.push(key);
+        }
+        if (nextIds.length > 0) {
+          await this.storage.setItem(INDEX_KEY, JSON.stringify(nextIds));
+        } else {
+          await this.storage.removeItem(INDEX_KEY);
+        }
+      } catch {
+        if (this.items.length > 0) {
+          this.dirtyFrom = 0;
+        }
+        await Promise.all(writtenNewKeys.map((key) => this.storage.removeItem(key).catch(() => {})));
+        return;
       }
       this.chunkIds = nextIds;
+      this.chunkSizes = nextSizes;
       await Promise.all(oldChunkIds.map((stale) => this.storage.removeItem(chunkKey(stale)).catch(() => {})));
     } catch {
       // Storage errors are non-fatal.
