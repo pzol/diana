@@ -95,7 +95,7 @@ Add an **opt-in, local-first Bowel Tracking feature** controlled by a **Settings
   ```
   - **2-tap happy path:** Tap Bristol `1–7` → tap **Save**.
   - **Progressive disclosure:** `More details` expands optional chips for **Volume** (`Small` / `Medium` / `Large`), **Urgency** (`Normal` / `Urgent` / `Straining`), **Symptoms** (`Bloating`, `Cramps`, `Gas`, `Nausea`), **Flags** (`Blood`, `Mucus`), and a single-line **Note**.
-  - In edit mode, includes a **Delete** button.
+  - **Edit & Delete:** Tapping any logged entry (from the Timeline pill, Dashboard day inspector, or Bowel Calendar sheet) opens `BowelLogSheet` in edit mode with a prominent **Delete** action that removes the entry immediately and enqueues a `"delete"` tombstone on `"bowel_entry"` sync so accidental logs never reappear across devices.
 
 #### 4. Dashboard Quick Check-In & Alcohol-Style Trend Graph (`apps/mobile`)
 
@@ -122,9 +122,10 @@ Add an **opt-in, local-first Bowel Tracking feature** controlled by a **Settings
   24h avg fiber · Ideal days: 29 g · Constipated: 14 g
   [ Export CSV ]
   ```
-- **Dashboard Quick Check-In:**
-  - Inline **1-tap Bristol `1–7` check-in bar** inside `BowelTrendCard` logs an entry immediately for today at the current hour/minute (tinted by bucket: amber `1–2`, green/success `3–4`, terracotta/danger `5–7`), with immediate chart update and a brief undo/edit affordance so users can log from the Dashboard in a single tap.
+- **Dashboard Quick Check-In & Accidental-Log Deletion:**
+  - Inline **1-tap Bristol `1–7` check-in bar** inside `BowelTrendCard` logs an entry immediately for today at the current hour/minute (tinted by bucket: amber `1–2`, green/success `3–4`, terracotta/danger `5–7`), with immediate chart update and an inline **`Undo`** banner (`Logged Type X · Undo`) that deletes the accidental log in 1 tap.
   - A **`+ Log`** button in the card header opens `BowelLogSheet` when the user wants to backdate time or add optional details (volume, urgency, symptoms, blood/mucus, note).
+  - Every entry pill in the Dashboard day inspector can be tapped to edit or delete in `BowelLogSheet` (and includes a quick delete `×` action on each inspected entry so accidental logs can be removed even after the `Undo` banner disappears).
 - **Alcohol-Style Graph & Day Inspector (mirroring `AlcoholTrendCard`):**
   - `7d` / `30d` / `90d` segmented window selector.
   - Daily SVG bar chart (`132 px` height, top-rounded bars via `topRoundedRectPath`, y-axis count ticks) where bar height = daily entry count and bar color = that day's average Bristol bucket (`1–2` amber/warning, `3–4` green/success, `5–7` terracotta/danger), plus a subtle red-flag dot if `blood` or `mucus` was logged that day.
@@ -165,7 +166,7 @@ Add an **opt-in, local-first Bowel Tracking feature** controlled by a **Settings
   ```
 - **Range selector:** `3M` / `6M` / `1Y` / `ALL` (default `1Y`, horizontally scrollable week columns aligned Monday–Sunday with month labels above).
 - **Color-coded cells:** `No log` (muted outline), `Ideal (3–4)` (green/success), `Constipated (1–2)` (amber/warning), `Loose (5–7)` (terracotta/danger), with stronger fill opacity when multiple entries are logged on that day.
-- **Tap any day:** Updates the bottom inspector card with the date, entry count, times, Bristol types, and optional red flags, plus an **`Open Day >`** button that navigates directly to that date on `TimelineScreen`.
+- **Tap any day:** Updates the bottom inspector card with the date, entry count, times, Bristol types, and optional red flags — tapping an entry opens `BowelLogSheet` to edit or delete it — plus an **`Open Day >`** button that navigates directly to that date on `TimelineScreen`.
 
 ### What it costs
 
