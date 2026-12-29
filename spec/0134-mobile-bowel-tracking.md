@@ -1,7 +1,8 @@
 ---
 id: 0134-mobile-bowel-tracking
 title: Opt-in bowel movement tracking (Bristol Stool Scale) with timeline, trends, and CSV export
-status: built
+status: release
+build: 61
 created: 2026-12-29
 updated: 2026-12-29
 owner: pzol

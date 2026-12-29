@@ -1,6 +1,6 @@
 # Changelog
 
-## Build 61 — unpushed
+## Build 61 — 2026-12-29
 
 - Added opt-in **Bowel Tracking** (**More & Settings → Preferences → Enable bowel tracking**, off by default) with 1-tap Bristol Stool Scale (`1–7`) quick check-in and auto-expiring **Undo** on the Dashboard, an Alcohol-style `7d / 30d / 90d` daily **Bowel** bar chart with quick delete, a GitHub-style `3M / 6M / 1Y / ALL` **Bowel Calendar** heatmap sheet, discreet inline Timeline pills and a 2-tap log/edit/delete sheet, 24h fiber context, live 2+ day gap scale-weight correlation on **Weight Trend** (without altering TDEE), cross-device sync, and doctor-ready CSV export.
 - Moved the **Health & Allergies** section to the bottom of the **Meal Insights** sheet and the **Add Food** portion card so nutrition scores, glycemic breakdown, and serving/quantity controls stay at the top.

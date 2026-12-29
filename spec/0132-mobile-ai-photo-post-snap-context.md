@@ -1,9 +1,10 @@
 ---
 id: 0132-mobile-ai-photo-post-snap-context
 title: Post-snap photo preview and context step with Ask AI button
-status: built
+status: release
+build: 61
 created: 2026-12-28
-updated: 2026-12-28
+updated: 2026-12-29
 owner: pzol
 tags: [mobile, ai, camera, gallery, food-log, ux]
 ---

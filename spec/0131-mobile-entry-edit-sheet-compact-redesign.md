@@ -1,9 +1,10 @@
 ---
 id: 0131-mobile-entry-edit-sheet-compact-redesign
 title: Compact EntryEditSheet redesign with pinned warning strip and two-tab split
-status: built
+status: release
+build: 61
 created: 2026-12-28
-updated: 2026-12-28
+updated: 2026-12-29
 owner: pzol
 tags: [mobile, food-log, timeline, health-profiles, allergens, ux]
 ---
