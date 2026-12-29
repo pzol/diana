@@ -18,10 +18,9 @@ import {
 } from "@diana/contracts";
 import { BowelLogSheet, type BowelLogSheetSaveInput } from "@/features/bowel/BowelLogSheet";
 import { bristolBucketColors } from "@/features/bowel/bowelColors";
-import { exportBowelLogCsv } from "@/features/bowel/exportBowelCsv";
 import { useTimedUndo } from "@/features/shared/useTimedUndo";
 import { foodLogActions } from "@/store/foodLogStore";
-import { Button, Card, Heading, Icon, Tappable, Text, themedStyles, useColors, radius, space } from "@/ui";
+import { Card, Heading, Icon, Tappable, Text, themedStyles, useColors, radius, space } from "@/ui";
 import { BowelHeatmapSheet } from "./BowelHeatmapSheet";
 import { topRoundedRectPath } from "./weeklyMacrosMath";
 
@@ -237,13 +236,6 @@ const useSt = themedStyles((c) => ({
   contextSection: {
     gap: 4,
   },
-  exportRow: {
-    flexDirection: "row",
-    alignItems: "center",
-    justifyContent: "space-between",
-    gap: space.sm,
-    flexWrap: "wrap",
-  },
 }));
 
 function formatInspectorDate(dateKey: DateKey): string {
@@ -286,8 +278,6 @@ export function BowelTrendCard({
     scheduleUndo: scheduleQuickUndo,
     clearUndo: clearQuickUndo,
   } = useTimedUndo<{ id: string; bristolType: BristolType }>();
-  const [exportStatus, setExportStatus] = useState<string | null>(null);
-  const [exporting, setExporting] = useState(false);
 
   const trend = useMemo(
     () => computeBowelTrends(bowelEntries, windowDays, todayDate),
@@ -412,21 +402,6 @@ export function BowelTrendCard({
     foodLogActions.deleteBowelEntry(id);
     if (lastQuickLog?.id === id) {
       clearQuickUndo();
-    }
-  };
-
-  const handleExportCsv = async () => {
-    if (exporting) return;
-    setExporting(true);
-    try {
-      const result = await exportBowelLogCsv(bowelEntries, todayDate);
-      if (!result.ok && result.cancelled) {
-        setExportStatus(null);
-      } else {
-        setExportStatus(result.message);
-      }
-    } finally {
-      setExporting(false);
     }
   };
 
@@ -785,24 +760,6 @@ export function BowelTrendCard({
           ) : null}
         </View>
       ) : null}
-
-      <View style={st.exportRow}>
-        <Button
-          title={exporting ? "Exporting…" : "Export CSV"}
-          icon="download"
-          variant="secondary"
-          size="sm"
-          disabled={exporting || bowelEntries.length === 0}
-          onPress={() => {
-            void handleExportCsv();
-          }}
-        />
-        {exportStatus ? (
-          <Text variant="caption" color="textMuted" style={{ flex: 1 }}>
-            {exportStatus}
-          </Text>
-        ) : null}
-      </View>
 
       <BowelLogSheet
         visible={bowelSheet !== null}
