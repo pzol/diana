@@ -1,5 +1,7 @@
 import {
   BodyFatEntrySchema,
+  BowelEntrySchema,
+  compareBowelEntries,
   DailyTargetsSchema,
   DateKeySchema,
   DayLogFlagsMapSchema,
@@ -18,6 +20,7 @@ import {
   WeeklyReviewFocusRecordSchema,
   WeightEntrySchema,
   type BodyFatEntry,
+  type BowelEntry,
   type DateKey,
   type FoodEntry,
   type FoodItem,
@@ -47,6 +50,7 @@ const PreferencesPayloadSchema = z.object({
   showAlcohol: z.boolean().optional(),
   standardDrinkGrams: z.unknown().optional(),
   alcoholTrackingStartDate: z.unknown().optional(),
+  showBowelTracking: z.boolean().optional(),
   hiddenMealSignatures: z.array(z.string()).optional(),
   dayFlags: DayLogFlagsMapSchema.optional(),
   weeklyCheckIn: WeeklyCheckInPreferencesSchema.optional(),
@@ -140,6 +144,7 @@ export function applyServerSyncRecords(
   }
 
   const entries = new CollectionMerger<FoodEntry>(prev.entries);
+  const bowelEntries = new CollectionMerger<BowelEntry>(prev.bowelEntries);
   const weightEntries = new CollectionMerger<WeightEntry>(prev.weightEntries);
   const bodyFatEntries = new CollectionMerger<BodyFatEntry>(prev.bodyFatEntries);
   const leanBodyMassEntries = new CollectionMerger<LeanBodyMassEntry>(prev.leanBodyMassEntries);
@@ -160,6 +165,7 @@ export function applyServerSyncRecords(
   let showAlcohol = prev.showAlcohol;
   let standardDrinkGrams = prev.standardDrinkGrams;
   let alcoholTrackingStartDate = prev.alcoholTrackingStartDate;
+  let showBowelTracking = prev.showBowelTracking;
   let hiddenMealSignatures = prev.hiddenMealSignatures;
   let dayFlags = prev.dayFlags;
   let weeklyCheckIn: WeeklyCheckInPreferences | undefined = prev.weeklyCheckIn;
@@ -182,6 +188,19 @@ export function applyServerSyncRecords(
           const parsed = FoodEntrySchema.safeParse(rec.payload);
           if (parsed.success) {
             entries.upsert(parsed.data);
+            appliedCount += 1;
+          }
+        }
+        break;
+      }
+      case "bowel_entry": {
+        if (rec.op === "delete") {
+          bowelEntries.delete(rec.recordId);
+          appliedCount += 1;
+        } else if (rec.payload) {
+          const parsed = BowelEntrySchema.safeParse(rec.payload);
+          if (parsed.success) {
+            bowelEntries.upsert(parsed.data);
             appliedCount += 1;
           }
         }
@@ -344,6 +363,9 @@ export function applyServerSyncRecords(
                 alcoholTrackingStartDate = parsed.data.alcoholTrackingStartDate;
               }
             }
+            if (parsed.data.showBowelTracking !== undefined) {
+              showBowelTracking = parsed.data.showBowelTracking;
+            }
             if (parsed.data.hiddenMealSignatures !== undefined) {
               hiddenMealSignatures = parsed.data.hiddenMealSignatures;
             }
@@ -405,6 +427,7 @@ export function applyServerSyncRecords(
   const nextState: FoodLogState = {
     ...prev,
     entries: entries.toArray(),
+    bowelEntries: bowelEntries.toSortedArray(compareBowelEntries),
     weightEntries: weightEntries.toSortedArray((a, b) => a.date.localeCompare(b.date)),
     bodyFatEntries: bodyFatEntries.toSortedArray((a, b) => a.date.localeCompare(b.date)),
     leanBodyMassEntries: leanBodyMassEntries.toSortedArray((a, b) => a.date.localeCompare(b.date)),
@@ -424,6 +447,7 @@ export function applyServerSyncRecords(
     showAlcohol,
     standardDrinkGrams,
     alcoholTrackingStartDate,
+    showBowelTracking,
     hiddenMealSignatures,
     dayFlags,
   };

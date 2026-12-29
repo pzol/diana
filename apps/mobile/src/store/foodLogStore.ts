@@ -2,6 +2,7 @@ import { useEffect, useSyncExternalStore } from "react";
 import AsyncStorage from "@react-native-async-storage/async-storage";
 import {
   BodyFatEntrySchema,
+  BowelEntrySchema,
   DailyTargetsSchema,
   DateKeySchema,
   DayLogFlagSchema,
@@ -25,6 +26,7 @@ import {
   WeightEntrySchema,
   type AllergenId,
   type BodyFatEntry,
+  type BowelEntry,
   type DailyTargets,
   type DateKey,
   type DayLogFlag,
@@ -73,6 +75,7 @@ import {
   copyEntriesWithIds as engineCopyEntriesWithIds,
   copyHour as engineCopyHour,
   createInitialFoodLogState,
+  deleteBowelEntry as engineDeleteBowelEntry,
   deleteEntries as engineDeleteEntries,
   deleteRecipe as engineDeleteRecipe,
   deleteSavedMeal as engineDeleteSavedMeal,
@@ -84,6 +87,7 @@ import {
   removeFrequentMeals as engineRemoveFrequentMeals,
   restoreFrequentMeals as engineRestoreFrequentMeals,
   unhideFrequentMeal as engineUnhideFrequentMeal,
+  logBowelEntry as engineLogBowelEntry,
   logFoodItem as engineLogFoodItem,
   logManualWeight as engineLogManualWeight,
   logMealBatch as engineLogMealBatch,
@@ -108,12 +112,14 @@ import {
   setNutriScoreSystem as engineSetNutriScoreSystem,
   setShowGlycemicIndex as engineSetShowGlycemicIndex,
   setShowAlcohol as engineSetShowAlcohol,
+  setShowBowelTracking as engineSetShowBowelTracking,
   setStandardDrinkGrams as engineSetStandardDrinkGrams,
   setAlcoholTrackingStartDate as engineSetAlcoholTrackingStartDate,
   setWeeklyCheckInPreferences as engineSetWeeklyCheckInPreferences,
   syncWeightToGoalPlan as engineSyncWeightToGoalPlan,
   toggleAllergen as engineToggleAllergen,
   toggleHealthProfile as engineToggleHealthProfile,
+  updateBowelEntry as engineUpdateBowelEntry,
   updateEntry as engineUpdateEntry,
   updateTargets as engineUpdateTargets,
   updateTimelinePrefs as engineUpdateTimelinePrefs,
@@ -212,6 +218,8 @@ function parsePersistedStateDefensively(rawJson: unknown): FoodLogState | null {
     showAlcohol: typeof obj.showAlcohol === "boolean" ? obj.showAlcohol : base.showAlcohol,
     standardDrinkGrams: parsedStandardDrinkGrams.success ? parsedStandardDrinkGrams.data : base.standardDrinkGrams,
     alcoholTrackingStartDate,
+    showBowelTracking: typeof obj.showBowelTracking === "boolean" ? obj.showBowelTracking : base.showBowelTracking,
+    bowelEntries: filterValidItems(obj.bowelEntries, BowelEntrySchema),
     weightEntries: filterValidItems(obj.weightEntries, WeightEntrySchema),
     bodyFatEntries: filterValidItems(obj.bodyFatEntries, BodyFatEntrySchema),
     leanBodyMassEntries: filterValidItems(obj.leanBodyMassEntries, LeanBodyMassEntrySchema),
@@ -627,6 +635,30 @@ export const foodLogActions = {
   },
   setAlcoholTrackingStartDate(date: DateKey | null) {
     commit((prev) => engineSetAlcoholTrackingStartDate(prev, date));
+  },
+  setShowBowelTracking(enabled: boolean) {
+    commit((prev) => engineSetShowBowelTracking(prev, enabled));
+  },
+  logBowelEntry(input: Parameters<typeof engineLogBowelEntry>[1], nowIso?: string): BowelEntry {
+    let created: BowelEntry | undefined;
+    commit(
+      (prev) => {
+        const res = engineLogBowelEntry(prev, input, nowIso);
+        created = res.entry;
+        return res.state;
+      },
+      (prev) =>
+        created
+          ? engineLogBowelEntry(prev, { ...input, id: created.id }, created.createdAt).state
+          : engineLogBowelEntry(prev, input, nowIso).state,
+    );
+    return created!;
+  },
+  updateBowelEntry(id: string, patch: Parameters<typeof engineUpdateBowelEntry>[2], nowIso?: string) {
+    commit((prev) => engineUpdateBowelEntry(prev, id, patch, nowIso));
+  },
+  deleteBowelEntry(id: string) {
+    commit((prev) => engineDeleteBowelEntry(prev, id));
   },
   clearAllLogs() {
     commit((prev) => ({ ...prev, entries: [], recents: [], hiddenMealSignatures: [], dayFlags: {} }));

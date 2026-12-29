@@ -5,6 +5,7 @@ import {
   buildUpdatedGoalPlanFromCheckIn,
   buildWeeklyReviewSummary,
   computeActivityWindowSummary,
+  computeBowelWeightCorrelation,
   computeCurrentWeekFocusProgress,
   computeDailySeriesWithEma,
   computeDynamicTdee,
@@ -45,6 +46,7 @@ import {
 import { ActivityCard } from "./ActivityCard";
 import { AlcoholStreakStartSheet } from "./AlcoholStreakStartSheet";
 import { AlcoholTrendCard } from "./AlcoholTrendCard";
+import { BowelTrendCard } from "./BowelTrendCard";
 import { CalorieEmaChart } from "./CalorieEmaChart";
 import { DynamicTdeeCard } from "./DynamicTdeeCard";
 import { computeGoalPlanProgress, type GoalPlanProgressTone } from "./goalPlanProgress";
@@ -222,6 +224,18 @@ export function DashboardScreen() {
   );
   const emaLatestKcal = weekTrend.latestEmaKcal;
   const weightTrend = useMemo(() => computeWeightTrend(state.weightEntries), [state.weightEntries]);
+  const bowelWeightCorrelation = useMemo(() => {
+    if (!state.showBowelTracking) return undefined;
+    return computeBowelWeightCorrelation(
+      state.bowelEntries,
+      weightTrend.points.map((pt) => ({
+        date: pt.date,
+        scaleKg: pt.scaleWeightKg,
+        trendKg: pt.trendWeightKg,
+      })),
+      todayKey,
+    );
+  }, [state.showBowelTracking, state.bowelEntries, weightTrend.points, todayKey]);
   const dynamicTdee = useMemo(
     () =>
       computeDynamicTdee({
@@ -476,6 +490,7 @@ export function DashboardScreen() {
           leanBodyMassEntries={state.leanBodyMassEntries}
           healthConnectEnabled={state.healthConnectEnabled}
           lastSyncedAt={state.healthConnectLastSyncedAt}
+          bowelWeightCorrelation={bowelWeightCorrelation}
           onPressManage={() => router.push("/settings/weight")}
         />
 
@@ -692,6 +707,16 @@ export function DashboardScreen() {
             alcoholTrackingStartDate={state.alcoholTrackingStartDate}
             onSelectDate={openFoodLogFor}
             onPressStreakStart={() => setAlcoholStartSheetOpen(true)}
+          />
+        ) : null}
+
+        {state.showBowelTracking ? (
+          <BowelTrendCard
+            bowelEntries={state.bowelEntries}
+            foodEntries={state.entries}
+            weightCorrelation={bowelWeightCorrelation}
+            todayDate={todayKey}
+            onOpenDay={openFoodLogFor}
           />
         ) : null}
       </ScrollView>

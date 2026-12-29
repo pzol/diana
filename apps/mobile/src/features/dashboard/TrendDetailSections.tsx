@@ -90,9 +90,18 @@ const useSt = themedStyles((c) => ({
     gap: space.xs,
     paddingVertical: 4,
   },
+  historyRowSelected: {
+    backgroundColor: c.surface,
+    borderRadius: radius.xs,
+    paddingHorizontal: space.xs,
+    marginHorizontal: -space.xs,
+  },
   historyRowBorder: {
     borderTopWidth: 1,
     borderTopColor: c.border,
+  },
+  historyRowNote: {
+    paddingBottom: 4,
   },
   historyDateCol: {
     flex: 1.1,
@@ -319,11 +328,17 @@ export function TrendHistoryCard({
   items,
   formatValue,
   formatDelta,
+  selectedDate,
+  onSelectDate,
+  noteByDate,
 }: {
   title: string;
   items: readonly TrendHistoryItem[];
   formatValue: (val: number) => string;
   formatDelta: (delta: number | null) => string;
+  selectedDate?: string | null;
+  onSelectDate?: (date: string) => void;
+  noteByDate?: Readonly<Record<string, string>>;
 }) {
   const st = useSt();
   const isIos = Platform.OS === "ios";
@@ -335,28 +350,56 @@ export function TrendHistoryCard({
       <Text variant="caption" color="textMuted">
         {title}
       </Text>
-      {items.map((item, idx) => (
-        <View key={item.date} style={[st.historyRow, idx > 0 ? st.historyRowBorder : null]}>
-          <Text variant="small" color="textMuted" numberOfLines={1} style={st.historyDateCol}>
-            {formatShortDate(item.date)}
-          </Text>
-          <Text variant="small" tabular numberOfLines={1} style={st.historyValueCol}>
-            {formatValue(item.value)}
-          </Text>
-          <Text
-            variant="small"
-            color={getSignedDeltaColor(item.deltaFromPrev)}
-            tabular
-            numberOfLines={1}
-            style={st.historyDeltaCol}
+      {items.map((item, idx) => {
+        const isSelected = selectedDate === item.date;
+        const note = noteByDate?.[item.date];
+        const rowContent = (
+          <View style={st.historyRow}>
+            <Text variant="small" color="textMuted" numberOfLines={1} style={st.historyDateCol}>
+              {formatShortDate(item.date)}
+            </Text>
+            <Text variant="small" tabular numberOfLines={1} style={st.historyValueCol}>
+              {formatValue(item.value)}
+            </Text>
+            <Text
+              variant="small"
+              color={getSignedDeltaColor(item.deltaFromPrev)}
+              tabular
+              numberOfLines={1}
+              style={st.historyDeltaCol}
+            >
+              {formatDelta(item.deltaFromPrev)}
+            </Text>
+            <Text variant="caption" color="textSubtle" align="right" numberOfLines={1} style={st.historySourceCol}>
+              {formatWeightSourceLabel(item.source, isIos)}
+            </Text>
+          </View>
+        );
+
+        return (
+          <View
+            key={item.date}
+            style={[idx > 0 ? st.historyRowBorder : null, isSelected ? st.historyRowSelected : null]}
           >
-            {formatDelta(item.deltaFromPrev)}
-          </Text>
-          <Text variant="caption" color="textSubtle" align="right" numberOfLines={1} style={st.historySourceCol}>
-            {formatWeightSourceLabel(item.source, isIos)}
-          </Text>
-        </View>
-      ))}
+            {onSelectDate ? (
+              <Tappable
+                label={`Inspect ${formatShortDate(item.date)}, ${formatValue(item.value)}`}
+                selected={isSelected}
+                onPress={() => onSelectDate(item.date)}
+              >
+                {rowContent}
+              </Tappable>
+            ) : (
+              rowContent
+            )}
+            {note ? (
+              <Text variant="caption" color="textMuted" style={st.historyRowNote}>
+                {note}
+              </Text>
+            ) : null}
+          </View>
+        );
+      })}
     </View>
   );
 }

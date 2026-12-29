@@ -202,9 +202,13 @@ export function MoreHubScreen() {
     return `${modeLabel}${colorThemePart} · ${hoursLabel}${liveActivityPart}`;
   })();
 
-  const preferencesSubtitle = state.showAlcohol
-    ? `Alcohol display on · ${state.standardDrinkGrams} g standard drink`
-    : "Alcohol display off";
+  const preferencesSubtitle = state.showBowelTracking
+    ? state.showAlcohol
+      ? `Alcohol on · ${state.standardDrinkGrams} g · Bowel on`
+      : "Alcohol off · Bowel on"
+    : state.showAlcohol
+      ? `Alcohol display on · ${state.standardDrinkGrams} g standard drink`
+      : "Alcohol display off";
 
   const healthProfilesSubtitle = (() => {
     const profileCount = state.healthPreferences.enabledProfiles.length;

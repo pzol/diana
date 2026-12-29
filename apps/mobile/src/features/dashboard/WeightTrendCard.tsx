@@ -1,7 +1,13 @@
 import { useEffect, useMemo, useState } from "react";
 import { Platform, View } from "react-native";
 import Svg, { Circle, Line, Path, Text as SvgText } from "react-native-svg";
-import { daysBetweenDateKeys, type BodyFatEntry, type LeanBodyMassEntry, type WeightEntry } from "@diana/contracts";
+import {
+  daysBetweenDateKeys,
+  type BodyFatEntry,
+  type BowelWeightCorrelation,
+  type LeanBodyMassEntry,
+  type WeightEntry,
+} from "@diana/contracts";
 import { computeBodyFatTrend } from "@/lib/bodyCompositionSync";
 import { computeWeightTrend } from "@/lib/weightSync";
 import { Badge, Card, Heading, Tappable, Text, themedStyles, useColors, radius, space } from "@/ui";
@@ -79,6 +85,23 @@ const useSt = themedStyles((c) => ({
     height: 7,
     borderRadius: 4,
   },
+  bowelContextPill: {
+    flexDirection: "row",
+    alignItems: "center",
+    gap: 6,
+    paddingHorizontal: space.sm,
+    paddingVertical: 6,
+    borderRadius: radius.md,
+    backgroundColor: c.surfaceMuted,
+    borderWidth: 1,
+    borderColor: c.border,
+  },
+  bowelContextDot: {
+    width: 6,
+    height: 6,
+    borderRadius: 3,
+    backgroundColor: c.warning,
+  },
 }));
 
 export function WeightTrendCard({
@@ -87,6 +110,7 @@ export function WeightTrendCard({
   leanBodyMassEntries = [],
   healthConnectEnabled,
   lastSyncedAt,
+  bowelWeightCorrelation,
   onPressManage,
 }: {
   weightEntries: readonly WeightEntry[];
@@ -94,6 +118,7 @@ export function WeightTrendCard({
   leanBodyMassEntries?: readonly LeanBodyMassEntry[];
   healthConnectEnabled: boolean;
   lastSyncedAt?: string;
+  bowelWeightCorrelation?: BowelWeightCorrelation;
   onPressManage: () => void;
 }) {
   const st = useSt();
@@ -296,6 +321,16 @@ export function WeightTrendCard({
         </View>
       </View>
 
+      {bowelWeightCorrelation?.liveAlert ? (
+        <View style={st.bowelContextPill}>
+          <View style={st.bowelContextDot} />
+          <Text variant="caption" color="textMuted" numberOfLines={1} tabular style={{ flex: 1 }}>
+            No bowel log for {bowelWeightCorrelation.liveAlert.gapDays}d · scale +
+            {bowelWeightCorrelation.liveAlert.residualKg.toFixed(1)} kg vs trend
+          </Text>
+        </View>
+      ) : null}
+
       {chartPoints.length >= 2 ? (
         <View
           style={st.chartWrap}
@@ -405,6 +440,7 @@ export function WeightTrendCard({
         visible={scaleWeightSheetOpen}
         onClose={() => setScaleWeightSheetOpen(false)}
         weightEntries={weightEntries}
+        bowelWeightCorrelation={bowelWeightCorrelation}
         onPressManage={onPressManage}
       />
     </Card>

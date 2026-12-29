@@ -34,6 +34,48 @@ export const GlycemicIndexSchema = z.number().int().min(0).max(100);
 
 export const DEFAULT_SHOW_GLYCEMIC_INDEX = true;
 
+export const DEFAULT_SHOW_BOWEL_TRACKING = false;
+
+export const BristolTypeSchema = z.union([
+  z.literal(1),
+  z.literal(2),
+  z.literal(3),
+  z.literal(4),
+  z.literal(5),
+  z.literal(6),
+  z.literal(7),
+]);
+export type BristolType = z.infer<typeof BristolTypeSchema>;
+
+export const BristolCategorySchema = z.enum(["constipated", "ideal", "loose"]);
+export type BristolCategory = z.infer<typeof BristolCategorySchema>;
+
+export const BowelVolumeSchema = z.enum(["small", "medium", "large"]);
+export type BowelVolume = z.infer<typeof BowelVolumeSchema>;
+
+export const BowelUrgencySchema = z.enum(["normal", "urgent", "straining"]);
+export type BowelUrgency = z.infer<typeof BowelUrgencySchema>;
+
+export const BowelSymptomSchema = z.enum(["bloating", "cramps", "gas", "nausea"]);
+export type BowelSymptom = z.infer<typeof BowelSymptomSchema>;
+
+export const BowelEntrySchema = z.object({
+  id: z.string().min(1),
+  date: DateKeySchema,
+  hour: HourSchema,
+  minute: z.number().int().min(0).max(59).optional(),
+  bristolType: BristolTypeSchema,
+  volume: BowelVolumeSchema.optional(),
+  urgency: BowelUrgencySchema.optional(),
+  symptoms: z.array(BowelSymptomSchema).optional(),
+  blood: z.boolean().optional(),
+  mucus: z.boolean().optional(),
+  note: z.string().trim().max(300).optional(),
+  createdAt: z.string().min(1),
+  updatedAt: z.string().min(1),
+});
+export type BowelEntry = z.infer<typeof BowelEntrySchema>;
+
 export const HealthProfileIdSchema = z.enum(["hashimoto", "insulin-resistance", "ibs", "hypertension", "celiac"]);
 export type HealthProfileId = z.infer<typeof HealthProfileIdSchema>;
 

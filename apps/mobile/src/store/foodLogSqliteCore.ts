@@ -3,6 +3,7 @@ import {
   DateKeySchema,
   DEFAULT_HEALTH_PREFERENCES,
   DEFAULT_NUTRI_SCORE_SYSTEM,
+  DEFAULT_SHOW_BOWEL_TRACKING,
   DEFAULT_SHOW_GLYCEMIC_INDEX,
   DEFAULT_STANDARD_DRINK_GRAMS,
   DietaryTagSchema,
@@ -351,6 +352,8 @@ function hasMetaChanged(prev: FoodLogState | null, next: FoodLogState): boolean 
     prev.showAlcohol !== next.showAlcohol ||
     prev.standardDrinkGrams !== next.standardDrinkGrams ||
     prev.alcoholTrackingStartDate !== next.alcoholTrackingStartDate ||
+    prev.showBowelTracking !== next.showBowelTracking ||
+    prev.bowelEntries !== next.bowelEntries ||
     prev.weightEntries !== next.weightEntries ||
     prev.bodyFatEntries !== next.bodyFatEntries ||
     prev.leanBodyMassEntries !== next.leanBodyMassEntries ||
@@ -571,6 +574,8 @@ export function createSqliteFoodLogPersistence(
         ? parsedStandardDrinkGrams.data
         : DEFAULT_STANDARD_DRINK_GRAMS,
       alcoholTrackingStartDate,
+      showBowelTracking:
+        typeof baseState.showBowelTracking === "boolean" ? baseState.showBowelTracking : DEFAULT_SHOW_BOWEL_TRACKING,
       entries,
     };
     lastPersistedState = state;

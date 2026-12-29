@@ -3,6 +3,7 @@ import {
   SyncEntityTypeSchema,
   SyncPullResponseSchema,
   SyncPushResponseSchema,
+  type SyncEntityType,
   type SyncPlatform,
   type SyncPushRequest,
   type SyncPushResponse,
@@ -742,47 +743,57 @@ export class SyncEngine {
       this.pulling = true;
       this.emitStatus();
       try {
+        const SYNC_CAPABILITIES: readonly { cap: string; catchUpEntities: readonly SyncEntityType[] }[] = [
+          { cap: "recipe", catchUpEntities: ["recipe"] },
+          { cap: "bowel_entry", catchUpEntities: ["bowel_entry", "preferences"] },
+        ];
+        const syncCapsParam = SYNC_CAPABILITIES.map((c) => c.cap).join(",");
+
         const initialCursor = forceFullPull ? 0 : this.lastServerSeq;
-        const needsRecipeCatchUp = initialCursor > 0 && !this.grantedCaps.has("recipe");
-        const recipeCollected: SyncServerRecord[] = [];
-        let recipeHasMore = false;
+        const missingCaps = initialCursor > 0 ? SYNC_CAPABILITIES.filter((c) => !this.grantedCaps.has(c.cap)) : [];
+        const catchUpEntities = Array.from(new Set(missingCaps.flatMap((c) => c.catchUpEntities)));
+        const catchUpCollected: SyncServerRecord[] = [];
+        let catchUpHasMore = false;
 
-        if (needsRecipeCatchUp) {
-          let recipeCursor = 0;
-          recipeHasMore = true;
-          let recipePages = 0;
+        for (const entityType of catchUpEntities) {
+          let entityCursor = 0;
+          let entityHasMore = true;
+          let entityPages = 0;
 
-          while (recipeHasMore && recipePages < 200) {
+          while (entityHasMore && entityPages < 200) {
             if (pullEpoch !== this.ownerEpoch) return { pulled: 0, serverSeq: this.lastServerSeq };
-            recipePages += 1;
-            const recipeController = new AbortController();
-            const recipeUrl = `${baseUrl}/api/sync/pull?ownerId=${encodeURIComponent(pullOwnerId)}&entityType=recipe&sinceSeq=${recipeCursor}&limit=500`;
-            const recipeRes = await this.fetchWithTimeout(recipeUrl, { method: "GET", headers }, recipeController);
+            entityPages += 1;
+            const entityController = new AbortController();
+            const entityUrl = `${baseUrl}/api/sync/pull?ownerId=${encodeURIComponent(pullOwnerId)}&entityType=${encodeURIComponent(entityType)}&sinceSeq=${entityCursor}&limit=500`;
+            const entityRes = await this.fetchWithTimeout(entityUrl, { method: "GET", headers }, entityController);
             if (pullEpoch !== this.ownerEpoch) return { pulled: 0, serverSeq: this.lastServerSeq };
-            if (!recipeRes.ok) {
-              this.lastStatus = recipeRes.status;
-              this.lastError = `Pull HTTP ${recipeRes.status}`;
-              this.opts.onSyncError?.({ direction: "pull", statusCode: recipeRes.status });
+            if (!entityRes.ok) {
+              this.lastStatus = entityRes.status;
+              this.lastError = `Pull HTTP ${entityRes.status}`;
+              this.opts.onSyncError?.({ direction: "pull", statusCode: entityRes.status });
               return { pulled: 0, serverSeq: this.lastServerSeq };
             }
 
-            const rawRecipePull: unknown = await recipeRes.json().catch(() => null);
-            const parsedRecipePull = SyncPullResponseSchema.safeParse(filterKnownPullResponseRecords(rawRecipePull));
+            const rawEntityPull: unknown = await entityRes.json().catch(() => null);
+            const parsedEntityPull = SyncPullResponseSchema.safeParse(filterKnownPullResponseRecords(rawEntityPull));
             if (pullEpoch !== this.ownerEpoch) return { pulled: 0, serverSeq: this.lastServerSeq };
-            if (!parsedRecipePull.success) {
-              this.lastStatus = recipeRes.status;
+            if (!parsedEntityPull.success) {
+              this.lastStatus = entityRes.status;
               this.lastError = "Invalid pull response";
-              this.opts.onSyncError?.({ direction: "pull", statusCode: recipeRes.status });
+              this.opts.onSyncError?.({ direction: "pull", statusCode: entityRes.status });
               return { pulled: 0, serverSeq: this.lastServerSeq };
             }
 
-            recipeCollected.push(...parsedRecipePull.data.records);
-            if (parsedRecipePull.data.serverSeq > recipeCursor) {
-              recipeCursor = parsedRecipePull.data.serverSeq;
-            } else if (parsedRecipePull.data.hasMore) {
+            catchUpCollected.push(...parsedEntityPull.data.records);
+            if (parsedEntityPull.data.serverSeq > entityCursor) {
+              entityCursor = parsedEntityPull.data.serverSeq;
+            } else if (parsedEntityPull.data.hasMore) {
               break;
             }
-            recipeHasMore = parsedRecipePull.data.hasMore;
+            entityHasMore = parsedEntityPull.data.hasMore;
+          }
+          if (entityHasMore) {
+            catchUpHasMore = true;
           }
         }
 
@@ -795,7 +806,7 @@ export class SyncEngine {
           if (pullEpoch !== this.ownerEpoch) return { pulled: 0, serverSeq: this.lastServerSeq };
           pages += 1;
           const pullController = new AbortController();
-          const pullUrl = `${baseUrl}/api/sync/pull?ownerId=${encodeURIComponent(pullOwnerId)}&sinceSeq=${cursor}&limit=500&syncCaps=recipe`;
+          const pullUrl = `${baseUrl}/api/sync/pull?ownerId=${encodeURIComponent(pullOwnerId)}&sinceSeq=${cursor}&limit=500&syncCaps=${encodeURIComponent(syncCapsParam)}`;
           const pullRes = await this.fetchWithTimeout(pullUrl, { method: "GET", headers }, pullController);
           if (pullEpoch !== this.ownerEpoch) return { pulled: 0, serverSeq: this.lastServerSeq };
           if (!pullRes.ok) {
@@ -829,14 +840,14 @@ export class SyncEngine {
         }
 
         let collected: SyncServerRecord[];
-        if (recipeCollected.length > 0 && incrementalCollected.length > 0) {
+        if (catchUpCollected.length > 0 && incrementalCollected.length > 0) {
           const incrementalKeys = new Set(incrementalCollected.map((r) => `${r.entityType}:${r.recordId}`));
           collected = [
-            ...recipeCollected.filter((r) => !incrementalKeys.has(`${r.entityType}:${r.recordId}`)),
+            ...catchUpCollected.filter((r) => !incrementalKeys.has(`${r.entityType}:${r.recordId}`)),
             ...incrementalCollected,
           ];
-        } else if (recipeCollected.length > 0) {
-          collected = recipeCollected;
+        } else if (catchUpCollected.length > 0) {
+          collected = catchUpCollected;
         } else {
           collected = incrementalCollected;
         }
@@ -848,11 +859,13 @@ export class SyncEngine {
           await this.opts.storage.setItem(this.lastServerSeqKeyFor(pullOwnerId), String(cursor)).catch(() => {});
         }
         if (pullEpoch !== this.ownerEpoch) return { pulled: 0, serverSeq: this.lastServerSeq };
-        if (!hasMore && !recipeHasMore) {
-          if (needsRecipeCatchUp || initialCursor === 0) {
-            await this.persistStoredCap(pullOwnerId, "recipe");
+        if (!hasMore && !catchUpHasMore) {
+          const capsToPersist =
+            initialCursor === 0 ? SYNC_CAPABILITIES.map((c) => c.cap) : missingCaps.map((c) => c.cap);
+          for (const cap of capsToPersist) {
+            await this.persistStoredCap(pullOwnerId, cap);
+            if (pullEpoch !== this.ownerEpoch) return { pulled: 0, serverSeq: this.lastServerSeq };
           }
-          if (pullEpoch !== this.ownerEpoch) return { pulled: 0, serverSeq: this.lastServerSeq };
           this.lastStatus = 200;
           this.lastError = null;
           this.lastPullCompletedAt = this.now();

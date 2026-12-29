@@ -24,6 +24,7 @@ type SyncPreferencesPayload = {
   showAlcohol: boolean;
   standardDrinkGrams: FoodLogState["standardDrinkGrams"];
   alcoholTrackingStartDate: DateKey | null;
+  showBowelTracking: boolean;
   hiddenMealSignatures: string[];
   dayFlags: Record<DateKey, DayLogFlag>;
   weeklyCheckIn?: WeeklyCheckInPreferences;
@@ -74,6 +75,7 @@ function extractPreferences(state: FoodLogState): SyncPreferencesPayload {
     showAlcohol: state.showAlcohol,
     standardDrinkGrams: state.standardDrinkGrams,
     alcoholTrackingStartDate: state.alcoholTrackingStartDate,
+    showBowelTracking: state.showBowelTracking,
     hiddenMealSignatures: [...state.hiddenMealSignatures],
     dayFlags: { ...state.dayFlags },
     ...(state.weeklyCheckIn ? { weeklyCheckIn: state.weeklyCheckIn } : {}),
@@ -154,6 +156,16 @@ export function diffFoodLogState(
   const records: SyncRecordEnvelope[] = [];
 
   diffCollection(prev.entries, next.entries, "food_entry", ownerId, nowIso, makeMutationId, records, (x) => x.date);
+  diffCollection(
+    prev.bowelEntries,
+    next.bowelEntries,
+    "bowel_entry",
+    ownerId,
+    nowIso,
+    makeMutationId,
+    records,
+    (x) => x.date,
+  );
   diffCollection(
     prev.weightEntries,
     next.weightEntries,
@@ -253,6 +265,19 @@ export function snapshotAllSyncRecords(
       mutationId: makeMutationId(),
       ownerId,
       entityType: "food_entry",
+      recordId: item.id,
+      op: "upsert",
+      updatedAt: nowIso,
+      dateKey: item.date,
+      payload: toPayload(item),
+    });
+  }
+
+  for (const item of state.bowelEntries) {
+    records.push({
+      mutationId: makeMutationId(),
+      ownerId,
+      entityType: "bowel_entry",
       recordId: item.id,
       op: "upsert",
       updatedAt: nowIso,
@@ -374,6 +399,7 @@ export function snapshotAllSyncRecords(
 export function hasSyncableUserData(state: FoodLogState): boolean {
   return (
     state.entries.length > 0 ||
+    state.bowelEntries.length > 0 ||
     state.weightEntries.length > 0 ||
     state.bodyFatEntries.length > 0 ||
     state.leanBodyMassEntries.length > 0 ||

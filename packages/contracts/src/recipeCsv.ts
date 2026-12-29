@@ -1,3 +1,4 @@
+import { escapeCsvCell as sharedEscapeCsvCell, stripCsvFormulaGuard } from "./csvEscape";
 import { parseCsvRecords } from "./macroFactorCsv";
 import {
   PrefermentTypeSchema,
@@ -20,7 +21,6 @@ const MAX_CSV_NUMERIC_VALUE = 1_000_000;
 const MAX_CSV_ROWS = 10_000;
 const MAX_CSV_CELL_CHARS = 64 * 1024;
 const MAX_RECIPE_ID_LENGTH = 120;
-const FORMULA_TRIGGER_RE = /^[=+\-@\t\r]/;
 
 export const RECIPE_CSV_HEADERS = [
   "Recipe ID",
@@ -81,20 +81,8 @@ export type RecipeCsvParseResult = {
 // CSV Formatting & Parsing Helpers
 // ---------------------------------------------------------------------------
 
-function neutralizeCsvFormula(value: string): string {
-  return FORMULA_TRIGGER_RE.test(value) ? `'${value}` : value;
-}
-
-function stripCsvFormulaGuard(value: string): string {
-  if (value.startsWith("'") && FORMULA_TRIGGER_RE.test(value.slice(1))) {
-    return value.slice(1);
-  }
-  return value;
-}
-
 function escapeCsvCell(value: string): string {
-  const safe = neutralizeCsvFormula(value);
-  return `"${safe.replace(/"/g, '""')}"`;
+  return sharedEscapeCsvCell(value, { alwaysQuote: true });
 }
 
 function formatNum(value: number | undefined): string {

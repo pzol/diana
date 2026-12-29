@@ -1,6 +1,6 @@
 import { useMemo, useState } from "react";
 import { ScrollView, View } from "react-native";
-import type { WeightEntry } from "@diana/contracts";
+import type { BowelWeightCorrelation, DateKey, WeightEntry } from "@diana/contracts";
 import { computeWeightTrend, roundWeightKg } from "@/lib/weightSync";
 import { Button, Sheet, Text, themedStyles, useColors, radius, space } from "@/ui";
 import { formatShortDate, formatSignedKg } from "./formatters";
@@ -33,22 +33,33 @@ const useSt = themedStyles((c) => ({
     backgroundColor: c.surfaceMuted,
     gap: 2,
   },
+  gapNoteBox: {
+    paddingHorizontal: space.sm,
+    paddingVertical: space.xs,
+    borderRadius: radius.md,
+    backgroundColor: c.surfaceMuted,
+    borderWidth: 1,
+    borderColor: c.border,
+  },
 }));
 
 export function ScaleWeightTrendSheet({
   visible,
   onClose,
   weightEntries,
+  bowelWeightCorrelation,
   onPressManage,
 }: {
   visible: boolean;
   onClose: () => void;
   weightEntries: readonly WeightEntry[];
+  bowelWeightCorrelation?: BowelWeightCorrelation;
   onPressManage: () => void;
 }) {
   const st = useSt();
   const c = useColors();
   const [range, setRange] = useState<TrendRangeDays>(30);
+  const [selectedDate, setSelectedDate] = useState<DateKey | null>(null);
 
   // Hidden on every Dashboard render, so skip trend/window/history derivations until the sheet is open.
   const trend = useMemo(() => computeWeightTrend(visible ? weightEntries : []), [visible, weightEntries]);
@@ -68,10 +79,23 @@ export function ScaleWeightTrendSheet({
     () => buildRecentTrendHistory(allPoints, chartPoints, roundWeightKg, 10),
     [allPoints, chartPoints],
   );
+  const bowelGapNoteByDate = useMemo(() => {
+    const map: Record<string, string> = {};
+    if (!bowelWeightCorrelation) return map;
+    for (const [date, gapDays] of Object.entries(bowelWeightCorrelation.gapDaysByDate)) {
+      if (gapDays >= 2) {
+        map[date] = `${gapDays}d since last bowel log`;
+      }
+    }
+    return map;
+  }, [bowelWeightCorrelation]);
 
   if (!visible || trend.latestScaleKg === null || trend.latestTrendKg === null || !trend.latestEntry) {
     return null;
   }
+
+  const activeSelectedDate = selectedDate ?? trend.latestEntry.date;
+  const selectedGapDays = bowelWeightCorrelation?.gapDaysByDate[activeSelectedDate];
 
   const deltaColor = getSignedDeltaColor(trend.delta7dKg);
   const firstPoint = chartPoints[0];
@@ -149,11 +173,22 @@ export function ScaleWeightTrendSheet({
           formatDelta={formatSignedKg}
         />
 
+        {selectedGapDays !== undefined && selectedGapDays >= 2 ? (
+          <View style={st.gapNoteBox}>
+            <Text variant="caption" color="textMuted" tabular>
+              {formatShortDate(activeSelectedDate)} · {selectedGapDays}d since last bowel log
+            </Text>
+          </View>
+        ) : null}
+
         <TrendHistoryCard
           title="RECENT WEIGH-INS"
           items={recentHistory}
           formatValue={formatKgValue}
           formatDelta={formatSignedKg}
+          selectedDate={bowelWeightCorrelation ? activeSelectedDate : undefined}
+          onSelectDate={bowelWeightCorrelation ? (date) => setSelectedDate(date as DateKey) : undefined}
+          noteByDate={bowelWeightCorrelation ? bowelGapNoteByDate : undefined}
         />
 
         <Button title="Manage Weight & Health Sync" variant="secondary" size="sm" onPress={handlePressManage} />
