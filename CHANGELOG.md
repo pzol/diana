@@ -1,5 +1,9 @@
 # Changelog
 
+## Build 65 — unpushed
+
+- Added downscaled **AI Food Photo** storage and cross-device sync: logging an AI-snapped meal now saves a compact copy (`≤ 480 px` JPEG) shared across its logged items, displays deduplicated thumbnails on the **Food Log** timeline and an expandable preview with **Remove photo** in **Edit Entry**, preserves photos on delete **Undo** and cleans them up when entries or accounts are deleted, and adds a **Store AI Food Photos** opt-out toggle plus **Delete All** under **More & Settings → Privacy & Diagnostics**.
+
 ## Build 64 — 2026-12-29
 
 - Added remaining **AI Credits** directly below the **Ask AI (1 credit)** button on the **AI Food Photo** screen (with low-credit warning and inline **Request more** link), replaced the dead-end "Coming soon" placeholders in the 0-credit screen and **More & Settings → AI Credits** with a 1-tap **Request More Credits** flow (`+50` / `+100` / `+200` + optional note, persisted pending status, and **Refresh Balance**), and added a CSRF-protected 1-click **Pending AI Credit Requests** approval panel to `/diagnostics`.
