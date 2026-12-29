@@ -15,6 +15,10 @@ export const AI_PHOTO_MAX_NOTE_LENGTH = 240;
 export const AI_DEFAULT_INITIAL_FREE_CREDITS = 100;
 export const AI_DEFAULT_CREDIT_PRICE_USD = 0.05;
 export const AI_DEFAULT_PAYMENT_FEE_RATE = 0.15;
+export const AI_CREDIT_REQUEST_PRESET_AMOUNTS = [50, 100, 200] as const;
+export const AI_CREDIT_REQUEST_MAX_NOTE_LENGTH = 240;
+export const AI_CREDIT_LOW_THRESHOLD = 5;
+export const AI_CREDIT_MAX_GRANT_AMOUNT = 10_000;
 
 const AI_MAX_ITEMS = 20;
 const AI_MAX_ITEM_NAME_LENGTH = 120;
@@ -111,6 +115,46 @@ export const AiCreditsDailyUsagePointSchema = z.object({
 });
 export type AiCreditsDailyUsagePoint = z.infer<typeof AiCreditsDailyUsagePointSchema>;
 
+export const AiCreditRequestAmountSchema = z.union([z.literal(50), z.literal(100), z.literal(200)]);
+export type AiCreditRequestAmount = z.infer<typeof AiCreditRequestAmountSchema>;
+
+export const AiCreditRequestStatusSchema = z.enum(["pending", "approved", "declined"]);
+export type AiCreditRequestStatus = z.infer<typeof AiCreditRequestStatusSchema>;
+
+export const AiPendingCreditRequestSchema = z.object({
+  id: z.string().min(1),
+  requestedAmount: z.number().int().min(1),
+  note: z.string().max(AI_CREDIT_REQUEST_MAX_NOTE_LENGTH).nullable(),
+  createdAt: z.string().min(1),
+});
+export type AiPendingCreditRequest = z.infer<typeof AiPendingCreditRequestSchema>;
+
+export const AiCreditRequestCreateBodySchema = z.object({
+  requestedAmount: AiCreditRequestAmountSchema,
+  note: z.string().trim().max(AI_CREDIT_REQUEST_MAX_NOTE_LENGTH).optional(),
+});
+export type AiCreditRequestCreateBody = z.infer<typeof AiCreditRequestCreateBodySchema>;
+
+export const AiCreditRequestCreateResponseSchema = z.object({
+  ok: z.literal(true),
+  alreadyPending: z.boolean(),
+  request: AiPendingCreditRequestSchema,
+});
+export type AiCreditRequestCreateResponse = z.infer<typeof AiCreditRequestCreateResponseSchema>;
+
+export const DiagnosticsAiCreditRequestActionSchema = z.discriminatedUnion("action", [
+  z.object({
+    action: z.literal("approve"),
+    requestId: z.string().min(1).max(128),
+    grantAmount: z.number().int().min(1).max(AI_CREDIT_MAX_GRANT_AMOUNT).optional(),
+  }),
+  z.object({
+    action: z.literal("decline"),
+    requestId: z.string().min(1).max(128),
+  }),
+]);
+export type DiagnosticsAiCreditRequestAction = z.infer<typeof DiagnosticsAiCreditRequestActionSchema>;
+
 export const AiCreditsBalanceResponseSchema = z.object({
   ok: z.literal(true),
   balance: z.number().int().min(0),
@@ -118,6 +162,7 @@ export const AiCreditsBalanceResponseSchema = z.object({
   totalSpent: z.number().int().min(0),
   initialFreeGrant: z.number().int().min(0),
   dailyUsageLast7d: z.array(AiCreditsDailyUsagePointSchema).length(7).optional(),
+  pendingRequest: AiPendingCreditRequestSchema.nullable().optional(),
 });
 export type AiCreditsBalanceResponse = z.infer<typeof AiCreditsBalanceResponseSchema>;
 

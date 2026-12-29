@@ -279,7 +279,7 @@ export function MoreHubScreen() {
 
   const aiCreditsSubtitle = (() => {
     if (authOwnerId && auth.sessionToken) {
-      if (cachedAiCredits !== null) {
+      if (cachedAiCredits !== null && cachedAiCredits.balance !== null) {
         const unit = cachedAiCredits.balance === 1 ? "credit" : "credits";
         return `${cachedAiCredits.balance} ${unit} remaining`;
       }

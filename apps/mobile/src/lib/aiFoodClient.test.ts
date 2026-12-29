@@ -9,9 +9,11 @@ import {
   parseCachedAiCredits,
   recognizeFoodPhoto,
   recognizeNutritionLabel,
+  requestAiCredits,
   resetAiCreditsCache,
   serializeCachedAiCredits,
   setCachedAiCredits,
+  setCachedAiCreditsPendingRequest,
   subscribeAiCreditsCache,
   updateCachedAiCreditsBalance,
   type CachedAiCreditsState,
@@ -205,6 +207,7 @@ describe("aiFoodClient", () => {
             { date: "2026-12-27", creditsUsed: 4 },
           ],
         },
+        pendingRequest: null,
         fetchedAtMs: 1_700_000_000_000,
       };
       const storageKey = `diana.aiCreditsCache.v1.${ownerId}`;
@@ -326,6 +329,7 @@ describe("aiFoodClient", () => {
             { date: "2026-12-27", creditsUsed: 1 },
           ],
         },
+        pendingRequest: null,
         fetchedAtMs: 1_700_000_000_000,
       };
 
@@ -335,6 +339,7 @@ describe("aiFoodClient", () => {
       const minimalState: CachedAiCreditsState = {
         balance: 15,
         snapshot: null,
+        pendingRequest: null,
         fetchedAtMs: null,
       };
       assert.deepEqual(parseCachedAiCredits(serializeCachedAiCredits(minimalState)), minimalState);
@@ -386,6 +391,7 @@ describe("aiFoodClient", () => {
             { date: "2026-12-27", creditsUsed: 0 },
           ],
         },
+        pendingRequest: null,
         fetchedAtMs: 1_700_000_000_000,
       };
 
@@ -795,6 +801,224 @@ describe("aiFoodClient", () => {
             fetchImpl: fakeFetch,
           }),
         (err: unknown) => err instanceof AiFoodClientError && err.code === "SERVER_ERROR" && err.status === 200,
+      );
+    });
+  });
+
+  describe("requestAiCredits", () => {
+    it("posts credit request, returns 201 created payload, and updates owner cache pendingRequest", async () => {
+      const ownerId = "owner-credit-request-new";
+      setCachedAiCredits(ownerId, {
+        ok: true,
+        balance: 3,
+        totalGranted: 100,
+        totalSpent: 97,
+        initialFreeGrant: 100,
+        pendingRequest: null,
+      });
+
+      let seenUrl = "";
+      let seenMethod = "";
+      let seenAuth = "";
+      let seenBody = "";
+
+      const fakeFetch: typeof fetch = async (input, init) => {
+        seenUrl = String(input);
+        seenMethod = init?.method ?? "";
+        const headers = init?.headers as Record<string, string> | undefined;
+        seenAuth = headers?.Authorization ?? "";
+        seenBody = typeof init?.body === "string" ? init.body : "";
+        return jsonResponse(
+          {
+            ok: true,
+            alreadyPending: false,
+            request: {
+              id: "req-1",
+              requestedAmount: 100,
+              note: "logging meals daily",
+              createdAt: "2026-12-29T16:00:00.000Z",
+            },
+          },
+          201,
+        );
+      };
+
+      const res = await requestAiCredits({
+        ownerId,
+        sessionToken: TOKEN,
+        requestedAmount: 100,
+        note: "  logging meals daily  ",
+        baseUrl: `${BASE_URL}/`,
+        fetchImpl: fakeFetch,
+      });
+
+      assert.equal(seenUrl, `${BASE_URL}/api/ai/credits/request`);
+      assert.equal(seenMethod, "POST");
+      assert.equal(seenAuth, `Bearer ${TOKEN}`);
+      assert.deepEqual(JSON.parse(seenBody), {
+        requestedAmount: 100,
+        note: "logging meals daily",
+      });
+      assert.equal(res.alreadyPending, false);
+      assert.equal(res.request.id, "req-1");
+      assert.equal(res.request.requestedAmount, 100);
+
+      const cached = getCachedAiCredits(ownerId);
+      assert.equal(cached?.balance, 3);
+      assert.deepEqual(cached?.pendingRequest, res.request);
+      assert.deepEqual(cached?.snapshot?.pendingRequest, res.request);
+
+      // Updating balance preserves pendingRequest.
+      updateCachedAiCreditsBalance(ownerId, 2);
+      const afterSpend = getCachedAiCredits(ownerId);
+      assert.equal(afterSpend?.balance, 2);
+      assert.deepEqual(afterSpend?.pendingRequest, res.request);
+    });
+
+    it("handles 200 alreadyPending response and omits blank note from request body", async () => {
+      const ownerId = "owner-credit-request-existing";
+      let seenBody = "";
+      const fakeFetch: typeof fetch = async (_input, init) => {
+        seenBody = typeof init?.body === "string" ? init.body : "";
+        return jsonResponse(
+          {
+            ok: true,
+            alreadyPending: true,
+            request: {
+              id: "req-existing",
+              requestedAmount: 50,
+              note: null,
+              createdAt: "2026-12-29T15:00:00.000Z",
+            },
+          },
+          200,
+        );
+      };
+
+      const res = await requestAiCredits({
+        ownerId,
+        sessionToken: TOKEN,
+        requestedAmount: 50,
+        note: "   ",
+        baseUrl: BASE_URL,
+        fetchImpl: fakeFetch,
+      });
+
+      assert.deepEqual(JSON.parse(seenBody), { requestedAmount: 50 });
+      assert.equal(res.alreadyPending, true);
+      assert.equal(res.request.id, "req-existing");
+      assert.deepEqual(getCachedAiCredits(ownerId)?.pendingRequest, res.request);
+    });
+
+    it("updates cached pendingRequest via setCachedAiCreditsPendingRequest and notifies subscribers", () => {
+      const ownerId = "owner-pending-cache-direct";
+      let notifications = 0;
+      const unsubscribe = subscribeAiCreditsCache(() => {
+        notifications += 1;
+      });
+
+      try {
+        const pending = {
+          id: "req-direct",
+          requestedAmount: 200,
+          note: "heavy user",
+          createdAt: "2026-12-29T16:10:00.000Z",
+        };
+        setCachedAiCreditsPendingRequest(ownerId, pending);
+        assert.equal(notifications, 1);
+        assert.equal(getCachedAiCredits(ownerId)?.balance, null);
+        assert.deepEqual(getCachedAiCredits(ownerId)?.pendingRequest, pending);
+
+        setCachedAiCreditsPendingRequest(ownerId, null);
+        assert.equal(notifications, 2);
+        assert.equal(getCachedAiCredits(ownerId)?.balance, null);
+        assert.equal(getCachedAiCredits(ownerId)?.pendingRequest, null);
+      } finally {
+        unsubscribe();
+      }
+    });
+
+    it("preserves a newer pendingRequest when an older in-flight balance GET resolves with null", async () => {
+      const ownerId = "owner-pending-race";
+      let resolveGet!: (res: Response) => void;
+      const slowGetFetch: typeof fetch = () =>
+        new Promise<Response>((resolve) => {
+          resolveGet = resolve;
+        });
+
+      const getPromise = fetchAndCacheAiCredits({
+        ownerId,
+        sessionToken: TOKEN,
+        baseUrl: BASE_URL,
+        force: true,
+        fetchImpl: slowGetFetch,
+      });
+
+      const postFetch: typeof fetch = async () =>
+        jsonResponse(
+          {
+            ok: true,
+            alreadyPending: false,
+            request: {
+              id: "req-newer",
+              requestedAmount: 100,
+              note: "need more",
+              createdAt: "2026-12-29T16:15:00.000Z",
+            },
+          },
+          201,
+        );
+
+      const postRes = await requestAiCredits({
+        ownerId,
+        sessionToken: TOKEN,
+        requestedAmount: 100,
+        note: "need more",
+        baseUrl: BASE_URL,
+        fetchImpl: postFetch,
+      });
+
+      // Now the older GET resolves with pendingRequest: null.
+      resolveGet(
+        jsonResponse({
+          ok: true,
+          balance: 0,
+          totalGranted: 100,
+          totalSpent: 100,
+          initialFreeGrant: 100,
+          pendingRequest: null,
+        }),
+      );
+
+      const getRes = await getPromise;
+      assert.equal(getRes.balance, 0);
+      assert.deepEqual(getRes.pendingRequest, postRes.request);
+      assert.deepEqual(getCachedAiCredits(ownerId)?.pendingRequest, postRes.request);
+    });
+
+    it("maps 401 and 429 errors via mapHttpError", async () => {
+      const unauthorizedFetch: typeof fetch = async () => jsonResponse({ error: "Unauthorized" }, 401);
+      await assert.rejects(
+        () =>
+          requestAiCredits({
+            sessionToken: TOKEN,
+            requestedAmount: 100,
+            baseUrl: BASE_URL,
+            fetchImpl: unauthorizedFetch,
+          }),
+        (err: unknown) => err instanceof AiFoodClientError && err.code === "AUTH_REQUIRED" && err.status === 401,
+      );
+
+      const rateLimitedFetch: typeof fetch = async () => jsonResponse({ error: "Too many requests" }, 429);
+      await assert.rejects(
+        () =>
+          requestAiCredits({
+            sessionToken: TOKEN,
+            requestedAmount: 200,
+            baseUrl: BASE_URL,
+            fetchImpl: rateLimitedFetch,
+          }),
+        (err: unknown) => err instanceof AiFoodClientError && err.code === "RATE_LIMITED" && err.status === 429,
       );
     });
   });

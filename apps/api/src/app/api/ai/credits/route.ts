@@ -1,6 +1,6 @@
 import type { NextResponse } from "next/server";
 import { AiCreditsBalanceResponseSchema, clampTzOffsetMinutes } from "@diana/contracts";
-import { getAiCreditsDailyUsage, getOrCreateAiCredits } from "@/lib/aiCreditsDb";
+import { getAiCreditsDailyUsage, getOrCreateAiCredits, getPendingAiCreditRequest } from "@/lib/aiCreditsDb";
 import { extractBearerToken, getAuthSessionByToken } from "@/lib/authDb";
 import { jsonNoStore, optionsCors } from "@/lib/cors";
 import { withOtelRoute } from "@/lib/otel";
@@ -46,14 +46,18 @@ export async function GET(request: Request): Promise<NextResponse> {
 
       const tzOffsetMinutes = parseTzOffsetMinutes(request);
       const credits = await getOrCreateAiCredits(client, session.ownerId);
-      const dailyUsageLast7d = await getAiCreditsDailyUsage(client, session.ownerId, {
-        days: 7,
-        tzOffsetMinutes,
-      });
+      const [dailyUsageLast7d, pendingRequest] = await Promise.all([
+        getAiCreditsDailyUsage(client, session.ownerId, {
+          days: 7,
+          tzOffsetMinutes,
+        }),
+        getPendingAiCreditRequest(client, session.ownerId),
+      ]);
       const validated = AiCreditsBalanceResponseSchema.parse({
         ok: true,
         ...credits,
         dailyUsageLast7d,
+        pendingRequest,
       });
 
       addAttrs({

@@ -6,6 +6,7 @@ import {
   buildEditableAiItems,
   computeDownscaleResize,
   computeEditableItemMacros,
+  formatCreditsRemainingCaption,
   pickBoundedPictureSize,
   resolveAiSheetView,
   resolvePhotoDimensions,
@@ -50,6 +51,58 @@ describe("aiFoodHelpers", () => {
       assert.equal(resolveAiSheetView("preview", false, 5), "auth_gate");
       assert.equal(resolveAiSheetView("preview", false, 0), "auth_gate");
       assert.equal(resolveAiSheetView("camera", false, 0), "auth_gate");
+    });
+
+    it("leaves out_of_credits automatically when a refreshed balance is positive", () => {
+      assert.equal(resolveAiSheetView("out_of_credits", true, 0), "out_of_credits");
+      assert.equal(resolveAiSheetView("out_of_credits", true, null), "out_of_credits");
+      assert.equal(resolveAiSheetView("out_of_credits", true, 50), "camera");
+    });
+  });
+
+  describe("formatCreditsRemainingCaption", () => {
+    it("formats loading and offline fallback states when balance is null", () => {
+      assert.deepEqual(formatCreditsRemainingCaption(null, { loading: true }), {
+        text: "Checking credits…",
+        tone: "muted",
+        showRequestLink: false,
+      });
+      assert.deepEqual(formatCreditsRemainingCaption(null), {
+        text: "Credits unavailable offline",
+        tone: "muted",
+        showRequestLink: false,
+      });
+    });
+
+    it("formats 0 and low credit balances with warning tone and request link", () => {
+      assert.deepEqual(formatCreditsRemainingCaption(0), {
+        text: "0 credits remaining",
+        tone: "warning",
+        showRequestLink: true,
+      });
+      assert.deepEqual(formatCreditsRemainingCaption(1), {
+        text: "1 credit remaining",
+        tone: "warning",
+        showRequestLink: true,
+      });
+      assert.deepEqual(formatCreditsRemainingCaption(5), {
+        text: "5 credits remaining",
+        tone: "warning",
+        showRequestLink: true,
+      });
+    });
+
+    it("formats balances above threshold with muted tone and no request link", () => {
+      assert.deepEqual(formatCreditsRemainingCaption(6), {
+        text: "6 credits remaining",
+        tone: "muted",
+        showRequestLink: false,
+      });
+      assert.deepEqual(formatCreditsRemainingCaption(100), {
+        text: "100 credits remaining",
+        tone: "muted",
+        showRequestLink: false,
+      });
     });
   });
 

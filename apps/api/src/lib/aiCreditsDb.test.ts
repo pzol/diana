@@ -6,14 +6,18 @@ import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { createClient, type Client } from "@libsql/client";
 import { bindGoogleAccountAndCreateSession, deleteAccountByOwnerId } from "./authDb";
 import {
+  createAiCreditRequest,
   deductAiCredit,
   ensureAiCreditsSchema,
   getAiCreditsDailyUsage,
   getInitialFreeCredits,
   getOrCreateAiCredits,
+  getPendingAiCreditRequest,
   grantAiCredits,
   hashProviderIdentityForCredits,
+  listAiCreditRequests,
   refundAiCredit,
+  resolveAiCreditRequest,
 } from "./aiCreditsDb";
 
 describe("aiCreditsDb", () => {
@@ -399,5 +403,226 @@ describe("aiCreditsDb", () => {
       { date: "2026-12-26", creditsUsed: 2 },
       { date: "2026-12-27", creditsUsed: 0 },
     ]);
+  });
+
+  it("creates a pending AI credit request, normalizes whitespace notes to null, and returns alreadyPending on duplicates", async () => {
+    const t1 = new Date("2026-12-29T10:00:00.000Z");
+    const t2 = new Date("2026-12-29T10:05:00.000Z");
+
+    expect(await getPendingAiCreditRequest(client, "owner-req-1")).toBeNull();
+
+    const created = await createAiCreditRequest(client, "owner-req-1", 100, {
+      note: "  logging lunches daily  ",
+      now: t1,
+    });
+    expect(created.alreadyPending).toBe(false);
+    expect(created.request).toMatchObject({
+      requestedAmount: 100,
+      note: "logging lunches daily",
+      createdAt: t1.toISOString(),
+    });
+    expect(created.request.id.length).toBeGreaterThan(0);
+
+    // Reading pending returns the same request
+    const fetched = await getPendingAiCreditRequest(client, "owner-req-1");
+    expect(fetched).toEqual(created.request);
+
+    // Duplicate call (even with different amount/note) returns existing pending request
+    const duplicate = await createAiCreditRequest(client, "owner-req-1", 200, {
+      note: "second attempt",
+      now: t2,
+    });
+    expect(duplicate).toEqual({
+      alreadyPending: true,
+      request: created.request,
+    });
+
+    // Whitespace-only note normalizes to null
+    const blankNote = await createAiCreditRequest(client, "owner-req-2", 50, {
+      note: "   ",
+      now: t1,
+    });
+    expect(blankNote.alreadyPending).toBe(false);
+    expect(blankNote.request.note).toBeNull();
+
+    // Concurrent calls for the same owner only insert one pending row
+    const [c1, c2] = await Promise.all([
+      createAiCreditRequest(client, "owner-req-race", 50, { now: t1 }),
+      createAiCreditRequest(client, "owner-req-race", 200, { now: t1 }),
+    ]);
+    expect(c1.request.id).toBe(c2.request.id);
+    expect([c1.alreadyPending, c2.alreadyPending].sort()).toEqual([false, true]);
+  });
+
+  it("lists pending and recent resolved AI credit requests both with and without owner_identities table", async () => {
+    const t1 = new Date("2026-12-29T09:00:00.000Z");
+    const t2 = new Date("2026-12-29T10:00:00.000Z");
+    const t3 = new Date("2026-12-29T11:00:00.000Z");
+
+    // Works in fresh DB before ensureAuthSchema has created owner_identities
+    const r1 = await createAiCreditRequest(client, "owner-no-auth", 50, { note: "first", now: t1 });
+    const listWithoutAuth = await listAiCreditRequests(client);
+    expect(listWithoutAuth.pending).toHaveLength(1);
+    expect(listWithoutAuth.pending[0]).toMatchObject({
+      id: r1.request.id,
+      ownerId: "owner-no-auth",
+      email: null,
+      displayName: null,
+      balance: 0,
+      totalSpent: 0,
+      requestedAmount: 50,
+      note: "first",
+      status: "pending",
+      grantedAmount: null,
+      resolvedAt: null,
+    });
+    expect(listWithoutAuth.recentResolved).toEqual([]);
+
+    // Now create a bound Google user with credits + spend
+    const session = await bindGoogleAccountAndCreateSession(client, {
+      sub: "sub-list-user",
+      email: "alice@example.com",
+      name: "Alice",
+    });
+    const aliceOwner = session.user.ownerId;
+    await getOrCreateAiCredits(client, aliceOwner, t1);
+    await deductAiCredit(client, aliceOwner, "food_photo_snap", "snap-a1", t1);
+
+    const r2 = await createAiCreditRequest(client, aliceOwner, 100, { note: "more snaps", now: t2 });
+    await resolveAiCreditRequest(client, r1.request.id, "decline", { now: t3 });
+
+    const listWithAuth = await listAiCreditRequests(client);
+    expect(listWithAuth.pending).toHaveLength(1);
+    expect(listWithAuth.pending[0]).toMatchObject({
+      id: r2.request.id,
+      ownerId: aliceOwner,
+      email: "alice@example.com",
+      displayName: "Alice",
+      balance: 99,
+      totalSpent: 1,
+      requestedAmount: 100,
+      note: "more snaps",
+      status: "pending",
+      grantedAmount: null,
+      resolvedAt: null,
+    });
+    expect(listWithAuth.recentResolved).toHaveLength(1);
+    expect(listWithAuth.recentResolved[0]).toMatchObject({
+      id: r1.request.id,
+      status: "declined",
+      resolvedAt: t3.toISOString(),
+    });
+  });
+
+  it("atomically approves requests with default or custom grantAmount, declines, and treats double-resolve as a safe no-op", async () => {
+    process.env.DIANA_AI_INITIAL_FREE_CREDITS = "10";
+    const t1 = new Date("2026-12-29T10:00:00.000Z");
+    const t2 = new Date("2026-12-29T11:00:00.000Z");
+    const t3 = new Date("2026-12-29T12:00:00.000Z");
+
+    // Missing request returns not_found
+    expect(await resolveAiCreditRequest(client, "missing-id", "approve")).toEqual({
+      ok: false,
+      reason: "not_found",
+    });
+
+    // 1. Approve with default requestedAmount (100)
+    await getOrCreateAiCredits(client, "owner-approve-default", t1);
+    const reqDefault = await createAiCreditRequest(client, "owner-approve-default", 100, { now: t1 });
+    const approvedDefault = await resolveAiCreditRequest(client, reqDefault.request.id, "approve", { now: t2 });
+    expect(approvedDefault).toEqual({
+      ok: true,
+      requestId: reqDefault.request.id,
+      ownerId: "owner-approve-default",
+      status: "approved",
+      grantedAmount: 100,
+      balance: 110,
+      resolvedAt: t2.toISOString(),
+    });
+
+    // Pending is now cleared
+    expect(await getPendingAiCreditRequest(client, "owner-approve-default")).toBeNull();
+
+    // Ledger row has exact reason and idempotent ref_id
+    const ledgerDefault = await client.execute({
+      sql: `SELECT delta, reason, ref_id, balance_after FROM ai_credit_ledger
+            WHERE owner_id = ? AND reason = 'manual_request_grant'`,
+      args: ["owner-approve-default"],
+    });
+    expect(ledgerDefault.rows).toHaveLength(1);
+    expect(ledgerDefault.rows[0]).toMatchObject({
+      delta: 100,
+      reason: "manual_request_grant",
+      ref_id: `credit_req:${reqDefault.request.id}`,
+      balance_after: 110,
+    });
+
+    // Double-resolve is a safe no-op and does NOT double-grant
+    const secondResolve = await resolveAiCreditRequest(client, reqDefault.request.id, "approve", { now: t3 });
+    expect(secondResolve).toEqual({
+      ok: false,
+      reason: "not_pending",
+      status: "approved",
+    });
+    expect((await getOrCreateAiCredits(client, "owner-approve-default")).balance).toBe(110);
+
+    // 2. Approve with custom grantAmount (50 instead of requested 200)
+    const reqCustom = await createAiCreditRequest(client, "owner-approve-custom", 200, { now: t1 });
+    const approvedCustom = await resolveAiCreditRequest(client, reqCustom.request.id, "approve", {
+      grantAmount: 50,
+      now: t2,
+    });
+    expect(approvedCustom).toEqual({
+      ok: true,
+      requestId: reqCustom.request.id,
+      ownerId: "owner-approve-custom",
+      status: "approved",
+      grantedAmount: 50,
+      balance: 60, // 10 initial + 50 granted
+      resolvedAt: t2.toISOString(),
+    });
+
+    // 3. Decline does not modify credits and allows a new request later
+    const reqDecline = await createAiCreditRequest(client, "owner-decline", 100, { now: t1 });
+    const declined = await resolveAiCreditRequest(client, reqDecline.request.id, "decline", { now: t2 });
+    expect(declined).toEqual({
+      ok: true,
+      requestId: reqDecline.request.id,
+      ownerId: "owner-decline",
+      status: "declined",
+      resolvedAt: t2.toISOString(),
+    });
+    expect(await resolveAiCreditRequest(client, reqDecline.request.id, "approve", { now: t3 })).toEqual({
+      ok: false,
+      reason: "not_pending",
+      status: "declined",
+    });
+    const followUp = await createAiCreditRequest(client, "owner-decline", 50, { now: t3 });
+    expect(followUp.alreadyPending).toBe(false);
+    expect(followUp.request.id).not.toBe(reqDecline.request.id);
+  });
+
+  it("deletes ai_credit_requests rows when deleting an account via deleteAccountByOwnerId", async () => {
+    const session = await bindGoogleAccountAndCreateSession(client, {
+      sub: "sub-req-del",
+      email: "delreq@example.com",
+      name: "Del Req",
+    });
+    const delOwner = session.user.ownerId;
+    await createAiCreditRequest(client, delOwner, 100, { note: "please" });
+    await createAiCreditRequest(client, "owner-req-keep", 50, { note: "keep" });
+
+    await deleteAccountByOwnerId(client, delOwner);
+
+    const deletedRows = await client.execute({
+      sql: `SELECT * FROM ai_credit_requests WHERE owner_id = ?`,
+      args: [delOwner],
+    });
+    const keptRows = await client.execute({
+      sql: `SELECT * FROM ai_credit_requests WHERE owner_id = ?`,
+      args: ["owner-req-keep"],
+    });
+    expect(deletedRows.rows).toHaveLength(0);
+    expect(keptRows.rows).toHaveLength(1);
   });
 });

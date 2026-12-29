@@ -1,4 +1,5 @@
 import {
+  AI_CREDIT_LOW_THRESHOLD,
   computeAtwaterWarning,
   roundKcal,
   roundMacro,
@@ -21,10 +22,37 @@ export function resolveAiSheetView(
   if (!isSignedIn) return "auth_gate";
   if (step === "analyzing") return "analyzing";
   if (step === "review") return "review";
-  if (step === "out_of_credits" || creditsRemaining === 0) return "out_of_credits";
+  if (creditsRemaining === 0) return "out_of_credits";
+  if (step === "out_of_credits") {
+    return creditsRemaining !== null && creditsRemaining > 0 ? "camera" : "out_of_credits";
+  }
   if (step === "preview") return "preview";
   if (step === "retry") return "retry";
   return "camera";
+}
+
+export function formatCreditsRemainingCaption(
+  creditsRemaining: number | null,
+  opts?: { loading?: boolean },
+): { text: string; tone: "muted" | "warning"; showRequestLink: boolean } {
+  if (creditsRemaining === null) {
+    if (opts?.loading) {
+      return { text: "Checking credits…", tone: "muted", showRequestLink: false };
+    }
+    return { text: "Credits unavailable offline", tone: "muted", showRequestLink: false };
+  }
+  const safe = Number.isFinite(creditsRemaining) ? Math.max(0, Math.floor(creditsRemaining)) : 0;
+  if (safe === 0) {
+    return { text: "0 credits remaining", tone: "warning", showRequestLink: true };
+  }
+  if (safe <= AI_CREDIT_LOW_THRESHOLD) {
+    return {
+      text: `${safe} ${safe === 1 ? "credit" : "credits"} remaining`,
+      tone: "warning",
+      showRequestLink: true,
+    };
+  }
+  return { text: `${safe} credits remaining`, tone: "muted", showRequestLink: false };
 }
 
 type ParsedPictureSize = {
