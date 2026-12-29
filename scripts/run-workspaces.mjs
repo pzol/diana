@@ -25,6 +25,7 @@ function runWorkspaceScript(workspace, scriptName) {
     const chunks = [];
     const child = spawn("npm", ["run", scriptName, "--workspace", workspace, "--if-present"], {
       stdio: ["ignore", "pipe", "pipe"],
+      shell: process.platform === "win32",
       env: process.env,
     });
 

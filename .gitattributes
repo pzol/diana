@@ -1,0 +1,2 @@
+# Keep LF line endings in every checkout (spec tooling and Prettier expect LF, also on Windows).
+* text=auto eol=lf

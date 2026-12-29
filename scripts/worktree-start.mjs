@@ -101,11 +101,13 @@ function main() {
         execFileSync("npm", ["ci", "--prefer-offline", "--no-audit", "--no-fund"], {
           cwd: worktreePath,
           stdio: "inherit",
+          shell: process.platform === "win32",
         });
       } catch {
         execFileSync("npm", ["install", "--no-audit", "--no-fund"], {
           cwd: worktreePath,
           stdio: "inherit",
+          shell: process.platform === "win32",
         });
       }
     }

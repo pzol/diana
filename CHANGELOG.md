@@ -3,6 +3,7 @@
 ## Build 62 — unpushed
 
 - Patched dependency security alerts: updated `node-forge` to 1.6.0 (used by Expo code signing) and upgraded the API test runner to Vitest 4.1.12, which drops the vulnerable `tinypool` and `@vitest/mocker` versions.
+- Fixed developer tooling on Windows: the repository now checks out with LF line endings everywhere (so spec gates, spec indexes and Prettier behave the same as on macOS), and the workspace typecheck/lint runner and `worktree:start` can launch `npm` on Windows; an API database test no longer fails on Windows while cleaning up its locked temp file.
 
 ## Build 61 — 2026-12-29
 

@@ -300,7 +300,11 @@ describe("aiCreditsDb", () => {
       clientA.close();
       clientB.close();
       for (const suffix of ["", "-wal", "-shm"]) {
-        fs.rmSync(`${dbPath}${suffix}`, { force: true });
+        try {
+          fs.rmSync(`${dbPath}${suffix}`, { force: true });
+        } catch {
+          // Best-effort: on Windows libsql keeps the file locked until the process exits (EPERM).
+        }
       }
     }
   });
