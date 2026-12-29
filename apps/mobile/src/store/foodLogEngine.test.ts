@@ -8,6 +8,7 @@ import {
   computeRecipeNutrition,
   DEFAULT_HEALTH_PREFERENCES,
   DEFAULT_NUTRI_SCORE_SYSTEM,
+  DEFAULT_SHOW_BOWEL_TRACKING,
   DEFAULT_SHOW_GLYCEMIC_INDEX,
   DEFAULT_STANDARD_DRINK_GRAMS,
   parseMacroFactorCsv,
@@ -27,6 +28,7 @@ import { applyServerSyncRecords } from "../lib/sync/syncPull";
 import {
   applyGoalPlan,
   applyPreparedMacroFactorImport,
+  bowelEntriesForDate,
   buildMealBundleFromEntries,
   claimWeeklyReview,
   confirmEntriesEaten,
@@ -41,6 +43,7 @@ import {
   dayMacros,
   dayPlannedCaloriesMap,
   dayPlannedMacros,
+  deleteBowelEntry,
   deleteEntries,
   deleteRecipe,
   deleteSavedMeal,
@@ -58,6 +61,7 @@ import {
   removeFrequentMeals,
   restoreFrequentMeals,
   importMacroFactorRows,
+  logBowelEntry,
   logFoodItem,
   logMealBatch,
   logQuickAdd,
@@ -81,6 +85,7 @@ import {
   setNutriScoreSystem,
   setShowGlycemicIndex,
   setShowAlcohol,
+  setShowBowelTracking,
   setStandardDrinkGrams,
   setAlcoholTrackingStartDate,
   stagedItemsToSavedMealItems,
@@ -88,6 +93,7 @@ import {
   toggleAllergen,
   toggleHealthProfile,
   unhideFrequentMeal,
+  updateBowelEntry,
   updateEntry,
   updateTargets,
   weekStripDayKcalMap,
@@ -2535,5 +2541,138 @@ describe("foodLogEngine", () => {
     assert.equal(enrichedEntry.ingredientMetadataSource, "off-tags");
     assert.equal(enrichedEntry.novaGroup, 4);
     assert.deepEqual(enrichedEntry.allergens, ["gluten"]);
+  });
+
+  test("bowel tracking CRUD, sorting by hour/minute/createdAt, and toggle preserves stored entries", () => {
+    let state = createInitialFoodLogState();
+    assert.equal(state.showBowelTracking, DEFAULT_SHOW_BOWEL_TRACKING);
+    assert.deepEqual(state.bowelEntries, []);
+
+    state = setShowBowelTracking(state, true);
+    assert.equal(state.showBowelTracking, true);
+    assert.equal(setShowBowelTracking(state, true), state);
+
+    const first = logBowelEntry(
+      state,
+      {
+        date: "2026-12-29",
+        hour: 14,
+        minute: 30,
+        bristolType: 4,
+        volume: "medium",
+        urgency: "normal",
+        symptoms: ["bloating", "bloating", "gas"],
+        note: "  Normal afternoon  ",
+      },
+      "2026-12-29T14:30:00.000Z",
+    );
+    state = first.state;
+    assert.equal(first.entry.bristolType, 4);
+    assert.deepEqual(first.entry.symptoms, ["bloating", "gas"]);
+    assert.equal(first.entry.note, "Normal afternoon");
+
+    const second = logBowelEntry(
+      state,
+      {
+        date: "2026-12-29",
+        hour: 8,
+        minute: 15,
+        bristolType: 3,
+      },
+      "2026-12-29T08:15:00.000Z",
+    );
+    state = second.state;
+
+    const third = logBowelEntry(
+      state,
+      {
+        date: "2026-12-29",
+        hour: 8,
+        bristolType: 2,
+        blood: true,
+      },
+      "2026-12-29T08:05:00.000Z",
+    );
+    state = third.state;
+
+    const otherDay = logBowelEntry(
+      state,
+      {
+        date: "2026-12-28",
+        hour: 19,
+        bristolType: 5,
+      },
+      "2026-12-28T19:00:00.000Z",
+    );
+    state = otherDay.state;
+
+    const forDay = bowelEntriesForDate(state, "2026-12-29");
+    assert.deepEqual(
+      forDay.map((e) => e.id),
+      [third.entry.id, second.entry.id, first.entry.id],
+    );
+
+    // Update entry: change type, clear optional fields, and bump updatedAt
+    state = updateBowelEntry(
+      state,
+      first.entry.id,
+      {
+        bristolType: 6,
+        urgency: "urgent",
+        symptoms: [],
+        mucus: true,
+        note: "   ",
+      },
+      "2026-12-29T15:00:00.000Z",
+    );
+    const updatedFirst = state.bowelEntries.find((e) => e.id === first.entry.id)!;
+    assert.equal(updatedFirst.bristolType, 6);
+    assert.equal(updatedFirst.urgency, "urgent");
+    assert.equal(updatedFirst.symptoms, undefined);
+    assert.equal(updatedFirst.mucus, true);
+    assert.equal(updatedFirst.note, undefined);
+    assert.equal(updatedFirst.createdAt, "2026-12-29T14:30:00.000Z");
+    assert.equal(updatedFirst.updatedAt, "2026-12-29T15:00:00.000Z");
+
+    // Explicit undefined clears EVERY optional field (matching BowelLogSheet edit save payload)
+    state = updateBowelEntry(
+      state,
+      first.entry.id,
+      {
+        bristolType: 4,
+        volume: undefined,
+        urgency: undefined,
+        symptoms: undefined,
+        blood: undefined,
+        mucus: undefined,
+        note: undefined,
+      },
+      "2026-12-29T15:05:00.000Z",
+    );
+    const clearedFirst = state.bowelEntries.find((e) => e.id === first.entry.id)!;
+    assert.equal(clearedFirst.bristolType, 4);
+    assert.equal(clearedFirst.volume, undefined);
+    assert.equal(clearedFirst.urgency, undefined);
+    assert.equal(clearedFirst.symptoms, undefined);
+    assert.equal(clearedFirst.blood, undefined);
+    assert.equal(clearedFirst.mucus, undefined);
+    assert.equal(clearedFirst.note, undefined);
+
+    // No-op update/delete on unknown id preserves state reference
+    assert.equal(updateBowelEntry(state, "non-existent", { bristolType: 1 }), state);
+    assert.equal(deleteBowelEntry(state, "non-existent"), state);
+
+    // Toggling off hides UI without deleting stored entries
+    state = setShowBowelTracking(state, false);
+    assert.equal(state.showBowelTracking, false);
+    assert.equal(state.bowelEntries.length, 4);
+
+    // Deleting an entry removes only that entry
+    state = deleteBowelEntry(state, second.entry.id);
+    assert.equal(state.bowelEntries.length, 3);
+    assert.equal(
+      state.bowelEntries.some((e) => e.id === second.entry.id),
+      false,
+    );
   });
 });

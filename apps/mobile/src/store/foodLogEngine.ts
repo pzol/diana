@@ -4,6 +4,7 @@ import {
   BAKERS_DEFAULT_SALT_PER_100G,
   BAKERS_DEFAULT_SUGAR_PER_100G,
   BAKERS_DEFAULT_YEAST_PER_100G,
+  compareBowelEntries,
   computeBakersDough,
   computeEntryNutrition,
   computeGoalPlan,
@@ -12,6 +13,7 @@ import {
   DEFAULT_DAILY_TARGETS,
   DEFAULT_HEALTH_PREFERENCES,
   DEFAULT_NUTRI_SCORE_SYSTEM,
+  DEFAULT_SHOW_BOWEL_TRACKING,
   DEFAULT_SHOW_GLYCEMIC_INDEX,
   DEFAULT_STANDARD_DRINK_GRAMS,
   HEALTH_PROFILE_IDS,
@@ -36,6 +38,11 @@ import {
   toDateKey,
   type AllergenId,
   type BodyFatEntry,
+  type BowelEntry,
+  type BowelSymptom,
+  type BowelUrgency,
+  type BowelVolume,
+  type BristolType,
   type DailyTargets,
   type DateKey,
   type DayLogFlag,
@@ -91,6 +98,8 @@ export type FoodLogState = {
   showAlcohol: boolean;
   standardDrinkGrams: StandardDrinkGrams;
   alcoholTrackingStartDate: DateKey | null;
+  showBowelTracking: boolean;
+  bowelEntries: BowelEntry[];
   weightEntries: WeightEntry[];
   bodyFatEntries: BodyFatEntry[];
   leanBodyMassEntries: LeanBodyMassEntry[];
@@ -135,6 +144,8 @@ export function createInitialFoodLogState(): FoodLogState {
     showAlcohol: true,
     standardDrinkGrams: DEFAULT_STANDARD_DRINK_GRAMS,
     alcoholTrackingStartDate: null,
+    showBowelTracking: DEFAULT_SHOW_BOWEL_TRACKING,
+    bowelEntries: [],
     weightEntries: [],
     bodyFatEntries: [],
     leanBodyMassEntries: [],
@@ -2764,5 +2775,135 @@ export function syncWeightToGoalPlan(state: FoodLogState, weightKg: number, toda
     ...state,
     goalPlan: updatedPlan,
     targets: { ...updatedPlan.plannedTargets },
+  };
+}
+
+export type LogBowelEntryInput = {
+  date: DateKey;
+  hour: Hour;
+  minute?: number;
+  bristolType: BristolType;
+  volume?: BowelVolume;
+  urgency?: BowelUrgency;
+  symptoms?: BowelSymptom[];
+  blood?: boolean;
+  mucus?: boolean;
+  note?: string;
+  id?: string;
+};
+
+export type BowelEntryUpdatePatch = Partial<Omit<BowelEntry, "id" | "createdAt">>;
+
+function normalizeBowelMinute(minute: number | undefined): number | undefined {
+  if (minute === undefined || !Number.isFinite(minute)) return undefined;
+  return Math.max(0, Math.min(59, Math.floor(minute)));
+}
+
+function normalizeBowelNote(note: string | undefined): string | undefined {
+  if (note === undefined) return undefined;
+  const trimmed = note.trim().slice(0, 300);
+  return trimmed.length > 0 ? trimmed : undefined;
+}
+
+function normalizeBowelSymptoms(symptoms: readonly BowelSymptom[] | undefined): BowelSymptom[] | undefined {
+  if (!symptoms || symptoms.length === 0) return undefined;
+  const unique = Array.from(new Set(symptoms));
+  return unique.length > 0 ? unique : undefined;
+}
+
+export function bowelEntriesForDate(state: FoodLogState, date: DateKey): BowelEntry[] {
+  return state.bowelEntries.filter((entry) => entry.date === date).sort(compareBowelEntries);
+}
+
+export function logBowelEntry(
+  state: FoodLogState,
+  input: LogBowelEntryInput,
+  nowIso?: string,
+): { state: FoodLogState; entry: BowelEntry } {
+  const timestamp = nowIso ?? new Date().toISOString();
+  const minute = normalizeBowelMinute(input.minute);
+  const symptoms = normalizeBowelSymptoms(input.symptoms);
+  const note = normalizeBowelNote(input.note);
+
+  const entry: BowelEntry = {
+    id: input.id ?? generateId("bowel"),
+    date: input.date,
+    hour: input.hour,
+    ...(minute !== undefined ? { minute } : {}),
+    bristolType: input.bristolType,
+    ...(input.volume !== undefined ? { volume: input.volume } : {}),
+    ...(input.urgency !== undefined ? { urgency: input.urgency } : {}),
+    ...(symptoms !== undefined ? { symptoms } : {}),
+    ...(input.blood === true ? { blood: true } : {}),
+    ...(input.mucus === true ? { mucus: true } : {}),
+    ...(note !== undefined ? { note } : {}),
+    createdAt: timestamp,
+    updatedAt: timestamp,
+  };
+
+  return {
+    entry,
+    state: {
+      ...state,
+      bowelEntries: [...state.bowelEntries, entry],
+    },
+  };
+}
+
+export function updateBowelEntry(
+  state: FoodLogState,
+  id: string,
+  patch: BowelEntryUpdatePatch,
+  nowIso?: string,
+): FoodLogState {
+  const existingIndex = state.bowelEntries.findIndex((entry) => entry.id === id);
+  if (existingIndex === -1) return state;
+
+  const timestamp = patch.updatedAt ?? nowIso ?? new Date().toISOString();
+
+  return {
+    ...state,
+    bowelEntries: state.bowelEntries.map((entry) => {
+      if (entry.id !== id) return entry;
+      const minute = "minute" in patch ? normalizeBowelMinute(patch.minute) : entry.minute;
+      const volume = "volume" in patch ? patch.volume : entry.volume;
+      const urgency = "urgency" in patch ? patch.urgency : entry.urgency;
+      const symptoms = "symptoms" in patch ? normalizeBowelSymptoms(patch.symptoms) : entry.symptoms;
+      const blood = "blood" in patch ? (patch.blood === true ? true : undefined) : entry.blood;
+      const mucus = "mucus" in patch ? (patch.mucus === true ? true : undefined) : entry.mucus;
+      const note = "note" in patch ? normalizeBowelNote(patch.note) : entry.note;
+
+      return {
+        id: entry.id,
+        date: patch.date ?? entry.date,
+        hour: patch.hour ?? entry.hour,
+        ...(minute !== undefined ? { minute } : {}),
+        bristolType: patch.bristolType ?? entry.bristolType,
+        ...(volume !== undefined ? { volume } : {}),
+        ...(urgency !== undefined ? { urgency } : {}),
+        ...(symptoms !== undefined ? { symptoms } : {}),
+        ...(blood !== undefined ? { blood } : {}),
+        ...(mucus !== undefined ? { mucus } : {}),
+        ...(note !== undefined ? { note } : {}),
+        createdAt: entry.createdAt,
+        updatedAt: timestamp,
+      };
+    }),
+  };
+}
+
+export function deleteBowelEntry(state: FoodLogState, id: string): FoodLogState {
+  if (!state.bowelEntries.some((entry) => entry.id === id)) return state;
+  return {
+    ...state,
+    bowelEntries: state.bowelEntries.filter((entry) => entry.id !== id),
+  };
+}
+
+export function setShowBowelTracking(state: FoodLogState, enabled: boolean): FoodLogState {
+  if (state.showBowelTracking === enabled) return state;
+  return {
+    ...state,
+    showBowelTracking: enabled,
   };
 }

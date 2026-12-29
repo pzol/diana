@@ -5,6 +5,7 @@ import {
   SyncPushRequestSchema,
   SyncRecordEnvelopeSchema,
   type BodyFatEntry,
+  type BowelEntry,
   type FoodEntry,
   type FoodItem,
   type GoalPlan,
@@ -22,8 +23,12 @@ import {
 import {
   claimWeeklyReview,
   createInitialFoodLogState,
+  deleteBowelEntry,
   dismissWeeklyReview,
+  logBowelEntry,
   setAlcoholTrackingStartDate,
+  setShowBowelTracking,
+  updateBowelEntry,
   type FoodLogState,
 } from "../../store/foodLogEngine";
 import { diffFoodLogState, hasSyncableUserData, snapshotAllSyncRecords } from "./syncDiff";
@@ -1741,7 +1746,7 @@ describe("SyncEngine self-push fast-forward and pull cooldown", () => {
     const storage = createMemoryStorage();
     storage.data.set(OWNER_ID_KEY, OWNER);
     storage.data.set(SEQ_KEY, String(startSeq));
-    storage.data.set(`${SYNC_CAPS_KEY}.${OWNER}`, JSON.stringify(["recipe"]));
+    storage.data.set(`${SYNC_CAPS_KEY}.${OWNER}`, JSON.stringify(["recipe", "bowel_entry"]));
     const server = { seq: push.serverSeq, pullCode: 200, invalidPull: false };
     const clock = { ms: Date.parse("2026-12-26T08:00:00.000Z") };
     const calls = { status: 0, pullSince: [] as string[] };
@@ -1897,7 +1902,7 @@ describe("SyncEngine self-push fast-forward and pull cooldown", () => {
     const storage = createMemoryStorage();
     storage.data.set(OWNER_ID_KEY, OWNER);
     storage.data.set(SEQ_KEY, "10");
-    storage.data.set(`${SYNC_CAPS_KEY}.${OWNER}`, JSON.stringify(["recipe"]));
+    storage.data.set(`${SYNC_CAPS_KEY}.${OWNER}`, JSON.stringify(["recipe", "bowel_entry"]));
     const pullSince: string[] = [];
     const timestamp = "2026-12-26T08:00:00.000Z";
     let now = Date.parse(timestamp);
@@ -2382,13 +2387,16 @@ describe("SyncEngine.resetForAccountDeletion", () => {
 
     assert.equal(seenUrls.length, 1);
     const pullUrl = new URL(seenUrls[0]!);
-    assert.equal(pullUrl.searchParams.get("syncCaps"), "recipe");
+    assert.equal(pullUrl.searchParams.get("syncCaps"), "recipe,bowel_entry");
     assert.equal(res.pulled, 1);
     assert.equal(res.serverSeq, 2);
     assert.equal(appliedRecords.length, 1);
     assert.equal(appliedRecords[0]?.entityType, "food_entry");
     assert.equal(appliedRecords[0]?.recordId, "known-1");
-    assert.deepEqual(JSON.parse(storage.data.get(`${SYNC_CAPS_KEY}.${engine.getOwnerId()}`) ?? "[]"), ["recipe"]);
+    assert.deepEqual(JSON.parse(storage.data.get(`${SYNC_CAPS_KEY}.${engine.getOwnerId()}`) ?? "[]"), [
+      "recipe",
+      "bowel_entry",
+    ]);
   });
 
   it("catches up pre-upgrade recipes when upgraded device has lastServerSeq > 0 without stored recipe cap", async (t) => {
@@ -2396,6 +2404,7 @@ describe("SyncEngine.resetForAccountDeletion", () => {
     const ownerId = "owner-upgraded";
     storage.data.set(OWNER_ID_KEY, ownerId);
     storage.data.set(`${LAST_SERVER_SEQ_KEY}.${ownerId}`, "2");
+    storage.data.set(`${SYNC_CAPS_KEY}.${ownerId}`, JSON.stringify(["bowel_entry"]));
 
     const preUpgradeRecipe: StandardRecipe = {
       kind: "standard",
@@ -2449,7 +2458,7 @@ describe("SyncEngine.resetForAccountDeletion", () => {
           });
         }
         assert.equal(parsed.searchParams.get("sinceSeq"), "2");
-        assert.equal(parsed.searchParams.get("syncCaps"), "recipe");
+        assert.equal(parsed.searchParams.get("syncCaps"), "recipe,bowel_entry");
         return Response.json({
           ownerId,
           serverSeq: 2,
@@ -2476,7 +2485,7 @@ describe("SyncEngine.resetForAccountDeletion", () => {
     assert.equal(appliedRecords.length, 1);
     assert.equal(appliedRecords[0]?.entityType, "recipe");
     assert.equal(appliedRecords[0]?.recordId, preUpgradeRecipe.id);
-    assert.deepEqual(JSON.parse(storage.data.get(`${SYNC_CAPS_KEY}.${ownerId}`) ?? "[]"), ["recipe"]);
+    assert.deepEqual(JSON.parse(storage.data.get(`${SYNC_CAPS_KEY}.${ownerId}`) ?? "[]"), ["bowel_entry", "recipe"]);
 
     // Subsequent forced pull must NOT re-fetch entityType=recipe since the cap is now recorded.
     seenUrls.length = 0;
@@ -2485,5 +2494,297 @@ describe("SyncEngine.resetForAccountDeletion", () => {
     assert.equal(seenUrls.length, 1);
     assert.equal(new URL(seenUrls[0]!).searchParams.get("entityType"), null);
     assert.equal(new URL(seenUrls[0]!).searchParams.get("sinceSeq"), "2");
+  });
+
+  it("catches up pre-upgrade bowel_entry and preferences when upgraded device has lastServerSeq > 0 without stored bowel_entry cap", async (t) => {
+    const storage = createMemoryStorage();
+    const ownerId = "owner-upgraded-bowel";
+    storage.data.set(OWNER_ID_KEY, ownerId);
+    storage.data.set(`${LAST_SERVER_SEQ_KEY}.${ownerId}`, "5");
+    storage.data.set(`${SYNC_CAPS_KEY}.${ownerId}`, JSON.stringify(["recipe"]));
+
+    const preUpgradeBowel = {
+      id: "bowel-pre-upgrade",
+      date: "2026-12-28",
+      hour: 8,
+      minute: 15,
+      bristolType: 4,
+      createdAt: "2026-12-28T08:15:00.000Z",
+      updatedAt: "2026-12-28T08:15:00.000Z",
+    };
+
+    const seenUrls: string[] = [];
+    const appliedRecords: SyncServerRecord[] = [];
+    const engine = new SyncEngine({
+      storage,
+      serverUrl: () => "http://sync.test",
+      platform: "ios",
+      randomUUID: makeCounterId("bowel-upgrade-uuid"),
+      fetchFn: async (url) => {
+        seenUrls.push(String(url));
+        const parsed = new URL(String(url));
+        const et = parsed.searchParams.get("entityType");
+        if (et === "bowel_entry") {
+          assert.equal(parsed.searchParams.get("sinceSeq"), "0");
+          return Response.json({
+            ownerId,
+            serverSeq: 3,
+            hasMore: false,
+            records: [
+              {
+                ownerId,
+                entityType: "bowel_entry",
+                recordId: preUpgradeBowel.id,
+                op: "upsert",
+                dateKey: preUpgradeBowel.date,
+                payload: preUpgradeBowel,
+                clientUpdatedAt: preUpgradeBowel.updatedAt,
+                serverSeq: 3,
+                deviceId: "dev-other",
+                updatedAt: preUpgradeBowel.updatedAt,
+              },
+            ],
+          });
+        }
+        if (et === "preferences") {
+          assert.equal(parsed.searchParams.get("sinceSeq"), "0");
+          return Response.json({
+            ownerId,
+            serverSeq: 4,
+            hasMore: false,
+            records: [
+              {
+                ownerId,
+                entityType: "preferences",
+                recordId: "singleton",
+                op: "upsert",
+                dateKey: null,
+                payload: { showBowelTracking: true },
+                clientUpdatedAt: "2026-12-28T08:16:00.000Z",
+                serverSeq: 4,
+                deviceId: "dev-other",
+                updatedAt: "2026-12-28T08:16:00.000Z",
+              },
+            ],
+          });
+        }
+        assert.equal(parsed.searchParams.get("sinceSeq"), "5");
+        assert.equal(parsed.searchParams.get("syncCaps"), "recipe,bowel_entry");
+        return Response.json({
+          ownerId,
+          serverSeq: 5,
+          hasMore: false,
+          records: [],
+        });
+      },
+    });
+    t.after(() => engine.dispose());
+
+    await engine.init();
+    const res = await engine.pullIfNewer((records) => {
+      appliedRecords.push(...records);
+      return records.length;
+    });
+
+    assert.equal(seenUrls.length, 3);
+    assert.equal(new URL(seenUrls[0]!).searchParams.get("entityType"), "bowel_entry");
+    assert.equal(new URL(seenUrls[1]!).searchParams.get("entityType"), "preferences");
+    assert.equal(new URL(seenUrls[2]!).searchParams.get("entityType"), null);
+    assert.equal(res.pulled, 2);
+    assert.equal(res.serverSeq, 5);
+    assert.deepEqual(
+      appliedRecords.map((r) => r.entityType),
+      ["bowel_entry", "preferences"],
+    );
+    assert.deepEqual(JSON.parse(storage.data.get(`${SYNC_CAPS_KEY}.${ownerId}`) ?? "[]"), ["recipe", "bowel_entry"]);
+
+    // Subsequent forced pull must NOT re-fetch entityType=bowel_entry or preferences.
+    seenUrls.length = 0;
+    await engine.pullIfNewer(() => 0, { force: true });
+    assert.equal(seenUrls.length, 1);
+    assert.equal(new URL(seenUrls[0]!).searchParams.get("entityType"), null);
+  });
+});
+
+describe("bowel_entry & showBowelTracking sync", () => {
+  it("diffs bowel entry upserts, updates, delete tombstones, snapshotAllSyncRecords, hasSyncableUserData, and showBowelTracking preference", () => {
+    const base = createInitialFoodLogState();
+    assert.equal(hasSyncableUserData(base), false);
+
+    const withToggle = setShowBowelTracking(base, true);
+    const toggleDiff = diffFoodLogState(base, withToggle, "owner-1", "2026-12-29T08:00:00.000Z", makeCounterId("mut"));
+    assert.equal(toggleDiff.length, 1);
+    assert.equal(toggleDiff[0]?.entityType, "preferences");
+    assert.equal(toggleDiff[0]?.payload?.showBowelTracking, true);
+
+    const logged = logBowelEntry(
+      withToggle,
+      {
+        id: "bowel-1",
+        date: "2026-12-29",
+        hour: 8,
+        minute: 15,
+        bristolType: 4,
+        volume: "medium",
+        symptoms: ["bloating"],
+      },
+      "2026-12-29T08:15:00.000Z",
+    );
+    assert.equal(hasSyncableUserData(logged.state), true);
+
+    const insertDiff = diffFoodLogState(
+      withToggle,
+      logged.state,
+      "owner-1",
+      "2026-12-29T08:15:00.000Z",
+      makeCounterId("mut"),
+    );
+    assert.equal(insertDiff.length, 1);
+    assert.equal(insertDiff[0]?.entityType, "bowel_entry");
+    assert.equal(insertDiff[0]?.recordId, "bowel-1");
+    assert.equal(insertDiff[0]?.op, "upsert");
+    assert.equal(insertDiff[0]?.dateKey, "2026-12-29");
+    assert.equal(SyncRecordEnvelopeSchema.safeParse(insertDiff[0]).success, true);
+
+    const updated = updateBowelEntry(
+      logged.state,
+      "bowel-1",
+      { bristolType: 6, urgency: "urgent", blood: true },
+      "2026-12-29T08:20:00.000Z",
+    );
+    const updateDiff = diffFoodLogState(
+      logged.state,
+      updated,
+      "owner-1",
+      "2026-12-29T08:20:00.000Z",
+      makeCounterId("mut"),
+    );
+    assert.equal(updateDiff.length, 1);
+    assert.equal(updateDiff[0]?.entityType, "bowel_entry");
+    assert.equal(updateDiff[0]?.op, "upsert");
+    assert.equal(updateDiff[0]?.payload?.bristolType, 6);
+
+    const snapshot = snapshotAllSyncRecords(updated, "owner-1", "2026-12-29T08:20:00.000Z", makeCounterId("snap"));
+    const snapBowel = snapshot.find((r) => r.entityType === "bowel_entry" && r.recordId === "bowel-1");
+    assert.ok(snapBowel);
+    assert.equal(snapBowel.dateKey, "2026-12-29");
+    const snapPrefs = snapshot.find((r) => r.entityType === "preferences");
+    assert.equal(snapPrefs?.payload?.showBowelTracking, true);
+
+    const deleted = deleteBowelEntry(updated, "bowel-1");
+    const deleteDiff = diffFoodLogState(updated, deleted, "owner-1", "2026-12-29T08:25:00.000Z", makeCounterId("mut"));
+    assert.equal(deleteDiff.length, 1);
+    assert.equal(deleteDiff[0]?.entityType, "bowel_entry");
+    assert.equal(deleteDiff[0]?.recordId, "bowel-1");
+    assert.equal(deleteDiff[0]?.op, "delete");
+    assert.equal(deleteDiff[0]?.dateKey, "2026-12-29");
+  });
+
+  it("pulls bowel_entry upserts, rejects invalid payloads, applies delete tombstones, respects pendingKeys, and pulls showBowelTracking", () => {
+    const initial = createInitialFoodLogState();
+    const validEntry: BowelEntry = {
+      id: "bowel-pull-1",
+      date: "2026-12-29",
+      hour: 9,
+      minute: 30,
+      bristolType: 4,
+      volume: "medium",
+      createdAt: "2026-12-29T09:30:00.000Z",
+      updatedAt: "2026-12-29T09:30:00.000Z",
+    };
+    const earlierEntry: BowelEntry = {
+      id: "bowel-pull-0",
+      date: "2026-12-29",
+      hour: 7,
+      minute: 10,
+      bristolType: 3,
+      createdAt: "2026-12-29T07:10:00.000Z",
+      updatedAt: "2026-12-29T07:10:00.000Z",
+    };
+
+    const records: SyncServerRecord[] = [
+      {
+        ownerId: "owner-1",
+        entityType: "bowel_entry",
+        recordId: validEntry.id,
+        op: "upsert",
+        dateKey: validEntry.date,
+        payload: validEntry as unknown as Record<string, unknown>,
+        clientUpdatedAt: validEntry.updatedAt,
+        serverSeq: 1,
+        deviceId: "dev-2",
+        updatedAt: validEntry.updatedAt,
+      },
+      {
+        ownerId: "owner-1",
+        entityType: "bowel_entry",
+        recordId: earlierEntry.id,
+        op: "upsert",
+        dateKey: earlierEntry.date,
+        payload: earlierEntry as unknown as Record<string, unknown>,
+        clientUpdatedAt: earlierEntry.updatedAt,
+        serverSeq: 2,
+        deviceId: "dev-2",
+        updatedAt: earlierEntry.updatedAt,
+      },
+      {
+        ownerId: "owner-1",
+        entityType: "bowel_entry",
+        recordId: "bowel-invalid",
+        op: "upsert",
+        dateKey: "2026-12-29",
+        payload: { id: "bowel-invalid", date: "2026-12-29", hour: 8, bristolType: 9 },
+        clientUpdatedAt: "2026-12-29T08:00:00.000Z",
+        serverSeq: 3,
+        deviceId: "dev-2",
+        updatedAt: "2026-12-29T08:00:00.000Z",
+      },
+      {
+        ownerId: "owner-1",
+        entityType: "preferences",
+        recordId: "singleton",
+        op: "upsert",
+        dateKey: null,
+        payload: { showBowelTracking: true },
+        clientUpdatedAt: "2026-12-29T09:35:00.000Z",
+        serverSeq: 4,
+        deviceId: "dev-2",
+        updatedAt: "2026-12-29T09:35:00.000Z",
+      },
+    ];
+
+    const pulled = applyServerSyncRecords(initial, records);
+    assert.equal(pulled.appliedCount, 3);
+    assert.equal(pulled.state.showBowelTracking, true);
+    assert.deepEqual(
+      pulled.state.bowelEntries.map((e) => e.id),
+      ["bowel-pull-0", "bowel-pull-1"],
+    );
+
+    // Pending key prevents server tombstone from clobbering local unsent edit
+    const deleteRecord: SyncServerRecord = {
+      ownerId: "owner-1",
+      entityType: "bowel_entry",
+      recordId: "bowel-pull-1",
+      op: "delete",
+      dateKey: "2026-12-29",
+      payload: null,
+      clientUpdatedAt: "2026-12-29T10:00:00.000Z",
+      serverSeq: 5,
+      deviceId: "dev-2",
+      updatedAt: "2026-12-29T10:00:00.000Z",
+    };
+
+    const skipped = applyServerSyncRecords(pulled.state, [deleteRecord], new Set(["bowel_entry:bowel-pull-1"]));
+    assert.equal(skipped.appliedCount, 0);
+    assert.equal(skipped.state.bowelEntries.length, 2);
+
+    // Applying delete tombstone without pending key removes the entry
+    const deleted = applyServerSyncRecords(pulled.state, [deleteRecord]);
+    assert.equal(deleted.appliedCount, 1);
+    assert.deepEqual(
+      deleted.state.bowelEntries.map((e) => e.id),
+      ["bowel-pull-0"],
+    );
   });
 });

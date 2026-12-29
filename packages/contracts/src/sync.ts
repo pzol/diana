@@ -10,6 +10,7 @@ export const SyncEntityTypeSchema = z.enum([
   "weight_entry",
   "body_fat_entry",
   "lean_body_mass_entry",
+  "bowel_entry",
   "saved_meal",
   "custom_food",
   "recipe",

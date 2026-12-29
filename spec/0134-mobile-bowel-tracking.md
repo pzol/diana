@@ -1,7 +1,7 @@
 ---
 id: 0134-mobile-bowel-tracking
 title: Opt-in bowel movement tracking (Bristol Stool Scale) with timeline, trends, and CSV export
-status: spec
+status: built
 created: 2026-12-29
 updated: 2026-12-29
 owner: pzol
@@ -191,12 +191,57 @@ Add an **opt-in, local-first Bowel Tracking feature** controlled by a **Settings
 
 ## Requirements
 
-_To be written in Stage 2 (`build`)._
+- **Contracts & pure domain logic (`@diana/contracts`):**
+  - Export `BristolTypeSchema` (`1 | 2 | 3 | 4 | 5 | 6 | 7`), `BristolCategorySchema` (`"constipated" | "ideal" | "loose"`), `BowelVolumeSchema` (`"small" | "medium" | "large"`), `BowelUrgencySchema` (`"normal" | "urgent" | "straining"`), `BowelSymptomSchema` (`"bloating" | "cramps" | "gas" | "nausea"`), `BowelEntrySchema`, `DEFAULT_SHOW_BOWEL_TRACKING = false`, and `BRISTOL_SCALE` clinical metadata.
+  - Add `"bowel_entry"` to `SyncEntityTypeSchema` so `apps/api` and mobile sync accept and round-trip bowel entry upserts and deletes without any database schema migration.
+  - Export pure helpers in `packages/contracts/src/bowel.ts`:
+    - `getBristolCategory(type)` and `getBristolMeta(type)`.
+    - `computeBowelTrends(entries, days, endDate)` returning daily points (`date`, `count`, `avgBristol`, `category`, `hasRedFlag`, `entries`) and summary (`totalCount`, `loggedDays`, `avgPerDay`, `avgBristol`, `idealPct`, `constipatedPct`, `loosePct`, `redFlagCount`, `daysSinceLast`, `currentIdealStreak`, `longestIdealStreak`).
+    - `computeBowelDietContext(bowelEntries, foodEntries)` returning mean preceding-24h fiber (`g`) and calories (`kcal`) per Bristol category (`constipated`, `ideal`, `loose`) when `>= 5` bowel entries overlap with logged food days.
+    - `computeBowelWeightCorrelation(bowelEntries, weightTrendPoints, todayDate)` computing active-logger status (`>= 3` logs in last 14d), current gap (`daysSinceLast`, capped `<= 7`), live reassurance signal (`gapDays` in `2..7` & `scale - trend >= +0.2 kg`), historical `regularResidualKg` (`0–1d` gap) vs `gapResidualKg` (`2–7d` gap), `deltaKg`, `avgPostReliefDropKg`, and per-date `gapDaysByDate` map.
+    - `exportBowelEntriesCsv(entries)` generating RFC 4180 CSV with columns `Date,Time,Bristol Type,Category,Volume,Urgency,Symptoms,Blood,Mucus,Note`.
+  - Unit tests (`bowel.test.ts`) and property tests (`bowel.property.test.ts`) verify schema validation, trend/streak math, 24h fiber context, scale-weight residual correlation, and CSV escaping.
+
+- **Local-first store, sync & Preferences (`apps/mobile`):**
+  - `FoodLogState` includes `bowelEntries: BowelEntry[]` (default `[]`) and `showBowelTracking: boolean` (default `false`).
+  - `foodLogEngine` exposes pure actions: `logBowelEntry`, `updateBowelEntry`, `deleteBowelEntry`, `setShowBowelTracking`, and `bowelEntriesForDate`.
+  - `foodLogStore` and local persistence (`AsyncStorage` / SQLite snapshot) persist and hydrate `bowelEntries` and `showBowelTracking`, preserving existing stored bowel entries when `showBowelTracking` is toggled off.
+  - `syncDiff.ts` and `syncPull.ts` diff, push, and pull `"bowel_entry"` upserts and `"delete"` tombstones (so deleted accidental logs never reappear across devices) and sync `showBowelTracking` in `"preferences"`.
+  - `PreferencesSettingsCard` renders a **Bowel tracking** section with an `Enable bowel tracking` switch (default off) and an `Export bowel log (CSV)` button when enabled. `MoreHubScreen` reflects active preference toggles concisely.
+
+- **Quick log sheet & Timeline (`apps/mobile`):**
+  - `BowelLogSheet` supports creating, editing, and deleting a `BowelEntry`: 2-tap Bristol `1–7` picker with clinical bucket label, editable time stepper (`±15 min`), collapsible `More details` (volume, urgency, symptoms, blood/mucus flags, note), and prominent **Delete** button in edit mode.
+  - `TimelineScreen` hides all bowel UI when `!state.showBowelTracking`. When enabled, renders a discreet `+ Bowel` quick button in the header/action bar and compact inline bowel pills inside their logged hour slots (tap to edit/delete in `BowelLogSheet`).
+
+- **Dashboard card, Bowel Calendar heatmap & Scale Weight correlation (`apps/mobile`):**
+  - `BowelTrendCard` renders on `DashboardScreen` only when `state.showBowelTracking` is true:
+    - Inline **1-tap Bristol `1–7` quick check-in** bar (logs for today/now immediately) with an inline **`Logged Type X · Undo`** banner to remove an accidental log in 1 tap.
+    - `+ Log` button to open `BowelLogSheet` for backdating or optional details.
+    - `AlcoholTrendCard`-style `7d / 30d / 90d` daily SVG bar chart colored by Bristol bucket (`1–2` warning, `3–4` success, `5–7` danger) with red-flag dot, interactive `7d` bottom date strip, and tap-to-inspect day entries with both tap-to-edit and quick `×` delete.
+    - Summary stat boxes (`Total / Avg`, `Ideal (3–4)` + `Avg Bristol`), 24h Fiber Context (when `>= 5` overlapping entries), Personal Scale Impact (when `>= 3` gap & `>= 5` regular weigh-ins), and **Export CSV** button.
+  - `BowelHeatmapSheet` opens from `BowelTrendCard` (tapping the Ideal tile or Calendar button), mirroring `AlcoholHeatmapSheet`: `3M / 6M / 1Y / ALL` selector, 3+2 stat tiles, scrollable 7-row GitHub-style color-coded heatmap, legend, and tap-any-day bottom bar with tap-to-edit/delete entries and `Open Day >` timeline navigation.
+  - `WeightTrendCard` and `ScaleWeightTrendSheet` surface the 2+ day bowel gap reassurance pill (`No bowel log for Nd · scale +X.X kg vs trend`) and per-day gap context strictly when `showBowelTracking` is enabled, without altering TDEE or EMA trend weight math.
 
 ## Implementation plan
 
-_To be written in Stage 2 (`build`)._
+- [x] **Slice 1 — Contracts schemas, sync entity type, pure bowel analytics, weight correlation, CSV export, and tests.**
+  - **Files:** `packages/contracts/src/schemas.ts`, `packages/contracts/src/sync.ts`, `packages/contracts/src/bowel.ts`, `packages/contracts/src/bowel.test.ts`, `packages/contracts/src/bowel.property.test.ts`, `packages/contracts/src/index.ts`.
+  - **Interfaces:** `BristolTypeSchema`, `BristolCategorySchema`, `BowelEntrySchema`, `BowelEntry`, `BRISTOL_SCALE`, `DEFAULT_SHOW_BOWEL_TRACKING`, `SyncEntityTypeSchema` (`"bowel_entry"`), `getBristolCategory`, `getBristolMeta`, `computeBowelTrends`, `computeBowelDietContext`, `computeBowelWeightCorrelation`, `exportBowelEntriesCsv`.
+- [x] **Slice 2 — Mobile store, local persistence, sync diff/pull, CSV export wiring, and Preferences settings.**
+  - **Files:** `apps/mobile/src/store/foodLogEngine.ts`, `apps/mobile/src/store/foodLogStore.ts`, `apps/mobile/src/store/foodLogSqlite.ts` (if state keys are enumerated), `apps/mobile/src/lib/sync/syncDiff.ts`, `apps/mobile/src/lib/sync/syncPull.ts`, `apps/mobile/src/features/settings/PreferencesSettingsCard.tsx`, `apps/mobile/src/features/settings/MoreHubScreen.tsx`, `apps/mobile/src/store/foodLogEngine.test.ts`, `apps/mobile/src/lib/sync/syncDiff.test.ts`, `apps/mobile/src/lib/sync/syncPull.test.ts`.
+  - **Interfaces:** `FoodLogState.bowelEntries`, `FoodLogState.showBowelTracking`, `foodLogActions.logBowelEntry`, `foodLogActions.updateBowelEntry`, `foodLogActions.deleteBowelEntry`, `foodLogActions.setShowBowelTracking`, `bowelEntriesForDate`.
+- [x] **Slice 3 — Quick log/edit/delete sheet (`BowelLogSheet`) and opt-in Timeline integration.**
+  - **Files:** `apps/mobile/src/features/bowel/BowelLogSheet.tsx`, `apps/mobile/src/features/timeline/TimelineScreen.tsx`.
+  - **Interfaces:** `BowelLogSheet` (`visible`, `date`, `initialHour`, `initialMinute`, `editingEntry`, `onClose`, `onSave`, `onDelete`).
+- [x] **Slice 4 — Dashboard `BowelTrendCard`, `BowelHeatmapSheet`, and Scale Weight gap correlation (`WeightTrendCard`, `ScaleWeightTrendSheet`, `DashboardScreen`).**
+  - **Files:** `apps/mobile/src/features/dashboard/BowelTrendCard.tsx`, `apps/mobile/src/features/dashboard/BowelHeatmapSheet.tsx`, `apps/mobile/src/features/dashboard/WeightTrendCard.tsx`, `apps/mobile/src/features/dashboard/ScaleWeightTrendSheet.tsx`, `apps/mobile/src/features/dashboard/DashboardScreen.tsx`.
+  - **Interfaces:** `BowelTrendCard`, `BowelHeatmapSheet`, `WeightTrendCard` (optional `bowelEntries`, `showBowelTracking`), `ScaleWeightTrendSheet` (optional `gapDaysByDate`).
 
 ## Shipped
 
-_To be completed in Stage 4 (`built`)._
+- Added `BowelEntrySchema`, `BRISTOL_SCALE`, `DEFAULT_SHOW_BOWEL_TRACKING`, `"bowel_entry"` sync entity support, `compareBowelEntries`, `computeBowelTrends`, `computeBowelDietContext`, `computeBowelWeightCorrelation`, `exportBowelEntriesCsv`, and shared CSV formula-escape helpers in `@diana/contracts` with unit and `fast-check` property tests.
+- Gated `"bowel_entry"` on `syncCaps` in `apps/api/src/app/api/sync/pull/route.ts` and generalized mobile `SyncEngine` capability catch-up to backfill `"recipe"` and `"bowel_entry"` (+ `"preferences"`) on upgraded devices.
+- Added local-first `bowelEntries` and `showBowelTracking` (default `false`) persistence in `foodLogEngine`, `foodLogStore`, and `foodLogSqliteCore`, full upsert/delete tombstone sync in `syncDiff` and `syncPull`, and an opt-in **Enable bowel tracking** switch + **Export bowel log (CSV)** action under **More & Settings → Preferences** (`PreferencesSettingsCard` & `MoreHubScreen`).
+- Built `BowelLogSheet` (2-tap Bristol `1–7` picker, 15-minute time stepper, collapsible `More details` for volume, urgency, symptoms, blood/mucus flags, and note, plus full edit/clear and delete) and integrated opt-in `+ Bowel` and inline hour pills into `TimelineScreen`.
+- Built `BowelTrendCard` (1-tap Dashboard Quick Check-In with auto-expiring `Undo`, Alcohol-style `7d / 30d / 90d` daily bar chart colored by Bristol bucket with red-flag dots, interactive day inspector with quick `×` delete, summary stats, 24h fiber context, personal scale-weight gap impact, and CSV export) and `BowelHeatmapSheet` (GitHub-style `3M / 6M / 1Y / ALL` Bowel Calendar backed by shared `heatmapGrid.ts` and tested `bowelHeatmap.ts`).
+- Added live 2+ day bowel-gap scale-vs-trend reassurance context on `WeightTrendCard` and per-day gap context on `ScaleWeightTrendSheet` when `showBowelTracking` is enabled, leaving Dynamic TDEE and EMA trend weight math untouched.

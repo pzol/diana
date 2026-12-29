@@ -87,8 +87,14 @@ export async function GET(request: Request) {
           .map((cap) => cap.trim().toLowerCase())
           .filter(Boolean),
       );
-      const excludeEntityTypes: SyncEntityType[] | undefined =
-        entityType !== "recipe" && !syncCaps.has("recipe") ? ["recipe"] : undefined;
+      const excluded: SyncEntityType[] = [];
+      if (entityType !== "recipe" && !syncCaps.has("recipe")) {
+        excluded.push("recipe");
+      }
+      if (entityType !== "bowel_entry" && !syncCaps.has("bowel_entry")) {
+        excluded.push("bowel_entry");
+      }
+      const excludeEntityTypes: SyncEntityType[] | undefined = excluded.length > 0 ? excluded : undefined;
 
       addAttrs({ "sync.owner_id": ownerId, "sync.since_seq": sinceSeq ?? 0 });
 

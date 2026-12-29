@@ -295,3 +295,47 @@ test("fatSecretOnlineFoodDbEnabled defaults to false, hydrates defensively, and 
   await store.hydrateFoodLog();
   assert.equal(store.getFoodLogStateSnapshot().fatSecretOnlineFoodDbEnabled, true);
 });
+
+test("bowel tracking defaults off, hydrates defensively, returns created entry id, and preserves data when toggled off", async () => {
+  assert.equal(store.getFoodLogStateSnapshot().showBowelTracking, false);
+  assert.deepEqual(store.getFoodLogStateSnapshot().bowelEntries, []);
+
+  // Legacy persisted payload omitting bowel fields (or with malformed items) hydrates safely
+  disk.set(
+    STORAGE_KEY,
+    JSON.stringify({
+      showBowelTracking: "invalid",
+      bowelEntries: [{ id: "bad", bristolType: 99 }],
+    }),
+  );
+  loadFreshStore();
+  await store.hydrateFoodLog();
+  assert.equal(store.getFoodLogStateSnapshot().showBowelTracking, false);
+  assert.deepEqual(store.getFoodLogStateSnapshot().bowelEntries, []);
+
+  resetCalls();
+  store.foodLogActions.setShowBowelTracking(true);
+  const created = store.foodLogActions.logBowelEntry(
+    { date: TODAY, hour: 9, minute: 10, bristolType: 4, volume: "medium" },
+    "2026-12-29T09:10:00.000Z",
+  );
+  await settle();
+  assert.ok(created.id.length > 0);
+  assert.equal(store.getFoodLogStateSnapshot().bowelEntries.length, 1);
+  assert.equal(calls.persist, 2);
+  assert.equal(calls.syncDiff, 2);
+
+  // Turning off hides UI without deleting stored entries
+  store.foodLogActions.setShowBowelTracking(false);
+  await settle();
+  loadFreshStore();
+  await store.hydrateFoodLog();
+  assert.equal(store.getFoodLogStateSnapshot().showBowelTracking, false);
+  assert.equal(store.getFoodLogStateSnapshot().bowelEntries.length, 1);
+  assert.equal(store.getFoodLogStateSnapshot().bowelEntries[0]?.id, created.id);
+
+  // 1-tap undo delete removes the entry
+  store.foodLogActions.deleteBowelEntry(created.id);
+  await settle();
+  assert.equal(store.getFoodLogStateSnapshot().bowelEntries.length, 0);
+});

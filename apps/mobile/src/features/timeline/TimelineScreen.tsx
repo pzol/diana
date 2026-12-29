@@ -9,20 +9,25 @@ import {
   computeMealGlycemicSummary,
   computeMealNutriScore,
   formatAmountLabel,
+  formatBowelTime,
   formatGrams,
   formatHour,
   formatKcal,
+  getBristolCategory,
   getTargetsForDate,
   parseDateKey,
   roundMacro,
   shiftDateKey,
   sumMacros,
+  type BowelEntry,
   type DateKey,
   type DayLogFlag,
   type FoodEntry,
   type Hour,
 } from "@diana/contracts";
 import { track } from "@/features/analytics";
+import { BowelLogSheet, type BowelLogSheetSaveInput } from "@/features/bowel/BowelLogSheet";
+import { bristolBucketColors, bristolCategoryLabel } from "@/features/bowel/bowelColors";
 import { EditMealSheet, type EditMealDraft } from "@/features/plan/EditMealSheet";
 import { toGlycemicMealItems } from "@/features/shared/glycemicHelpers";
 import { GlycemicPill } from "@/features/shared/GlycemicPill";
@@ -38,6 +43,7 @@ import { useTimedUndo } from "@/features/shared/useTimedUndo";
 import { shareMealBundle } from "@/lib/mealShare";
 import { openAddFoodModal } from "@/store/addFoodModalStore";
 import {
+  bowelEntriesForDate,
   buildMealBundleFromEntries,
   dayCaloriesAndPlannedMaps,
   eatenMacros,
@@ -66,6 +72,7 @@ import {
   themedStyles,
   radius,
   space,
+  useColors,
 } from "@/ui";
 import { CopyMoveSheet, type CopyMoveMode } from "./CopyMoveSheet";
 import { CopyPreviousDayMealSheet, InferredMealCopyPrompt } from "./CopyPreviousDayMealSheet";
@@ -79,6 +86,8 @@ import { areAllDayEntriesSelected, getSelectedDayIds, toggleSelectAllDayEntries 
 import { SwipeToDeleteRow } from "./SwipeToDeleteRow";
 
 type UndoBanner = { kind: "delete"; entry: FoodEntry } | { kind: "copy-day"; label: string; createdIds: string[] };
+
+type BowelSheetState = { mode: "create"; hour: Hour; minute: number } | { mode: "edit"; entry: BowelEntry };
 
 type CopyMoveRequest =
   | { kind: "entries"; mode: CopyMoveMode; entryIds: string[]; defaultHour: Hour | "keep"; label: string }
@@ -108,6 +117,43 @@ const useSt = themedStyles((c) => ({
     flexDirection: "row",
     alignItems: "center",
     gap: space.xs,
+  },
+  bowelQuickBtn: {
+    flexDirection: "row",
+    alignItems: "center",
+    gap: 3,
+    minHeight: 34,
+    paddingHorizontal: space.sm,
+    borderRadius: radius.pill,
+    backgroundColor: c.surfaceMuted,
+    borderWidth: 1,
+    borderColor: c.border,
+  },
+  bowelPillList: {
+    flexDirection: "row",
+    flexWrap: "wrap",
+    gap: space.xs,
+  },
+  bowelPill: {
+    flexDirection: "row",
+    alignItems: "center",
+    gap: 6,
+    minHeight: 30,
+    paddingHorizontal: space.sm,
+    paddingVertical: 4,
+    borderRadius: radius.pill,
+    borderWidth: 1,
+  },
+  bowelDot: {
+    width: 8,
+    height: 8,
+    borderRadius: radius.pill,
+  },
+  bowelFlagDot: {
+    width: 6,
+    height: 6,
+    borderRadius: radius.pill,
+    backgroundColor: c.danger,
   },
   timelineWrap: {
     flex: 1,
@@ -346,6 +392,7 @@ function formatHeaderDate(key: DateKey, todayKey: DateKey): string {
 
 export function TimelineScreen() {
   const st = useSt();
+  const c = useColors();
   const { state, selectedDate, todayDate: todayKey } = useFoodLog();
   const { entries, savedMeals, hiddenMealSignatures } = state;
   const selectedDayTargets = useMemo(
@@ -355,6 +402,7 @@ export function TimelineScreen() {
   const currentHour = clampHour(new Date().getHours());
 
   const [editingEntry, setEditingEntry] = useState<FoodEntry | null>(null);
+  const [bowelSheet, setBowelSheet] = useState<BowelSheetState | null>(null);
   const [mealDraft, setMealDraft] = useState<EditMealDraft | null>(null);
   const [sharingHour, setSharingHour] = useState<Hour | null>(null);
   const [selectionMode, setSelectionMode] = useState(false);
@@ -366,6 +414,7 @@ export function TimelineScreen() {
     if (selectionMode) setSelectionMode(false);
     if (selectedIds.size > 0) setSelectedIds(new Set());
     if (prevDayPickerHour !== null) setPrevDayPickerHour(null);
+    if (bowelSheet !== null) setBowelSheet(null);
   }
   const [copyMoveReq, setCopyMoveReq] = useState<CopyMoveRequest | null>(null);
   const [macroGapOpen, setMacroGapOpen] = useState(false);
@@ -443,6 +492,17 @@ export function TimelineScreen() {
     return computeMealNutriScore(aggregateMealNutriScoreInput(eaten), state.nutriScoreSystem);
   }, [dayEntries, state.nutriScoreSystem]);
   const byHour = useMemo(() => groupEntriesByHour(dayEntries), [dayEntries]);
+  const bowelByHour = useMemo(() => {
+    const map = new Map<Hour, BowelEntry[]>();
+    if (!state.showBowelTracking) return map;
+    const dayBowelEntries = bowelEntriesForDate(state, selectedDate);
+    for (const entry of dayBowelEntries) {
+      const list = map.get(entry.hour);
+      if (list) list.push(entry);
+      else map.set(entry.hour, [entry]);
+    }
+    return map;
+  }, [state, selectedDate]);
   const dayGlycemic = useMemo(() => {
     if (!state.showGlycemicIndex) return null;
     const eaten = dayEntries.filter((entry) => entry.status !== "planned");
@@ -509,10 +569,11 @@ export function TimelineScreen() {
     const end = state.showAllHours ? 23 : state.timelineEndHour;
     const set = new Set<Hour>();
     for (let h = start; h <= end; h += 1) set.add(h as Hour);
-    // Always display any hour that has logged foods so nothing is ever hidden.
+    // Always display any hour that has logged foods or bowel entries so nothing is ever hidden.
     for (const h of byHour.keys()) set.add(h);
+    for (const h of bowelByHour.keys()) set.add(h);
     return Array.from(set).sort((a, b) => a - b);
-  }, [state.showAllHours, state.timelineStartHour, state.timelineEndHour, showEarlyHours, byHour]);
+  }, [state.showAllHours, state.timelineStartHour, state.timelineEndHour, showEarlyHours, byHour, bowelByHour]);
 
   const dayEntryIds = useMemo(() => {
     const ids: string[] = [];
@@ -537,6 +598,34 @@ export function TimelineScreen() {
 
   const toggleDayFlag = (flag: DayLogFlag) => {
     foodLogActions.setDayFlag(selectedDate, activeDayFlag === flag ? null : flag);
+  };
+
+  const openNewBowelSheet = () => {
+    if (selectedDate === todayKey) {
+      const now = new Date();
+      setBowelSheet({ mode: "create", hour: clampHour(now.getHours()), minute: now.getMinutes() });
+    } else {
+      setBowelSheet({ mode: "create", hour: 12 as Hour, minute: 0 });
+    }
+  };
+
+  const handleSaveBowel = (input: BowelLogSheetSaveInput, editingId?: string) => {
+    if (editingId) {
+      foodLogActions.updateBowelEntry(editingId, {
+        date: input.date,
+        hour: input.hour,
+        minute: input.minute,
+        bristolType: input.bristolType,
+        volume: input.volume,
+        urgency: input.urgency,
+        symptoms: input.symptoms,
+        blood: input.blood,
+        mucus: input.mucus,
+        note: input.note,
+      });
+    } else {
+      foodLogActions.logBowelEntry(input);
+    }
   };
 
   const handleShareHourBundle = async (bundle: FrequentMealBundle, hour: Hour) => {
@@ -619,6 +708,14 @@ export function TimelineScreen() {
         </View>
 
         <View style={st.headerActions}>
+          {state.showBowelTracking && !selectionMode ? (
+            <Tappable label="Log bowel movement" onPress={openNewBowelSheet} style={st.bowelQuickBtn}>
+              <Icon name="plus" size={14} color="textMuted" />
+              <Text variant="caption" color="textBody">
+                Bowel
+              </Text>
+            </Tappable>
+          ) : null}
           {hasEntriesToday || selectionMode ? (
             <Button
               title={selectionMode ? "Done" : "Select"}
@@ -729,6 +826,7 @@ export function TimelineScreen() {
 
           {visibleHours.map((hour) => {
             const items = byHour.get(hour) ?? [];
+            const bowelItems = bowelByHour.get(hour) ?? [];
             const hourTotals = items.length > 0 ? sumMacros(items) : null;
             const hourNutriScore =
               items.length > 0 && state.nutriScoreSystem !== "off"
@@ -788,7 +886,12 @@ export function TimelineScreen() {
                   </View>
                 </View>
 
-                <View style={[st.hourBody, items.length > 0 || isCurrentHour ? st.hourBodyActive : null]}>
+                <View
+                  style={[
+                    st.hourBody,
+                    items.length > 0 || bowelItems.length > 0 || isCurrentHour ? st.hourBodyActive : null,
+                  ]}
+                >
                   {items.length === 0 ? (
                     <View style={st.emptyHourSlot}>
                       <Tappable
@@ -1042,6 +1145,32 @@ export function TimelineScreen() {
                       })}
                     </>
                   )}
+                  {state.showBowelTracking && bowelItems.length > 0 ? (
+                    <View style={st.bowelPillList}>
+                      {bowelItems.map((bEntry) => {
+                        const category = getBristolCategory(bEntry.bristolType);
+                        const bucket = bristolBucketColors(c, category);
+                        const timeStr = formatBowelTime(bEntry.hour, bEntry.minute);
+                        const hasFlag = Boolean(bEntry.blood || bEntry.mucus);
+                        const flagLabel =
+                          bEntry.blood && bEntry.mucus ? "Blood and mucus" : bEntry.blood ? "Blood" : "Mucus";
+                        return (
+                          <Tappable
+                            key={bEntry.id}
+                            label={`Bristol ${bEntry.bristolType}, ${bristolCategoryLabel(category)}, ${timeStr}${hasFlag ? `, ${flagLabel}` : ""}. Tap to edit or delete`}
+                            onPress={() => setBowelSheet({ mode: "edit", entry: bEntry })}
+                            style={[st.bowelPill, { backgroundColor: bucket.bg, borderColor: bucket.fg }]}
+                          >
+                            <View style={[st.bowelDot, { backgroundColor: bucket.fg }]} />
+                            <Text variant="caption" color="text" tabular>
+                              Bristol {bEntry.bristolType} · {bristolCategoryLabel(category)} · {timeStr}
+                            </Text>
+                            {hasFlag ? <View style={st.bowelFlagDot} /> : null}
+                          </Tappable>
+                        );
+                      })}
+                    </View>
+                  ) : null}
                 </View>
               </View>
             );
@@ -1275,6 +1404,19 @@ export function TimelineScreen() {
         data={mealInsightsSheet}
         onClose={() => setMealInsightsSheet(null)}
       />
+
+      {state.showBowelTracking ? (
+        <BowelLogSheet
+          visible={bowelSheet !== null}
+          date={selectedDate}
+          initialHour={bowelSheet?.mode === "create" ? bowelSheet.hour : undefined}
+          initialMinute={bowelSheet?.mode === "create" ? bowelSheet.minute : undefined}
+          editingEntry={bowelSheet?.mode === "edit" ? bowelSheet.entry : null}
+          onClose={() => setBowelSheet(null)}
+          onSave={handleSaveBowel}
+          onDelete={(id) => foodLogActions.deleteBowelEntry(id)}
+        />
+      ) : null}
     </Screen>
   );
 }
