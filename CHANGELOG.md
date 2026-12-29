@@ -2,6 +2,7 @@
 
 ## Build 62 — unpushed
 
+- Added a bottom row of brown bowel-log dots along the baseline of the **Scale Weight Over Time** sheet and Dashboard **Weight & Trend** chart when bowel tracking is enabled (standard brown dot for 1 log, halo ring for 2+ logs on the same day, scaled by days per pixel to stay legible across `7D`–`90D` windows, and hidden when no bowel logs fall in the chart range).
 - Changed the Dashboard **Bowel** trend card to default to the `30d` window (matching **Alcohol** and **Activity**).
 - Removed the duplicate **Export CSV** button from the Dashboard **Bowel** card (bowel CSV export remains available in **More & Settings → Preferences**).
 - Added a **Dashboard** settings screen (**More & Settings → Dashboard**) to toggle individual Dashboard cards on or off, drag-to-reorder their vertical layout (with haptic feedback, accessible move-up/down buttons, and a **Reset** action), sync layout preferences across devices, and show a **Customize Dashboard** empty-state shortcut if no cards are shown (while keeping **Weekly Check-In** pinned at the top whenever due).

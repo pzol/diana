@@ -1,7 +1,7 @@
 ---
 id: 0138-mobile-scale-graph-bowel-dots
 title: Brown bowel-log indicator dots along the bottom of scale weight graphs
-status: spec
+status: built
 created: 2026-12-29
 updated: 2026-12-29
 owner: pzol
@@ -63,12 +63,26 @@ Add a compact **bottom row of brown bowel-log dots** along the baseline of the s
 
 ## Requirements
 
-_To be written in Stage 2 (`build`)._
+- When `showBowelTracking` is `true` and at least one bowel entry falls within `[firstDate, lastDate]` of the plotted scale-weight chart window, both `WeightTrendCard` (Dashboard) and `ScaleWeightTrendSheet` (`TrendRangeCard`) render a compact bottom row of warm brown dots (`#A46B39`) along a subtle hairline baseline below the lowest weight gridline and above the x-axis date labels.
+- Each dot is positioned at its exact date-proportional `x` coordinate across `[firstDate, lastDate]`, including dates that have a bowel log but no scale weigh-in.
+- Days with 1 bowel log render a standard brown dot; days with 2+ bowel logs render a slightly larger brown dot with a translucent brown halo ring; days with 0 bowel logs remain blank.
+- Dot radii scale smoothly with available pixels per day (`innerWidth / totalDays`) so adjacent-day dots remain separated across `7D`, `30D`, `45D`, and `90D` phone widths, clamping at a minimum legible radius (`0.9px`) on multi-year `ALL` windows.
+- When bowel dots are rendered, the chart legend appends `Bowel log` (or `Bowel log (ring = 2+)` when any day in the window has `>= 2` logs).
+- Scale reading dots and the 7d EMA trend line remain completely unchanged (bottom row only).
+- When `showBowelTracking` is `false` or no bowel logs fall within `[firstDate, lastDate]`, neither chart reserves extra vertical space, draws a baseline hairline, nor modifies the legend.
+- Pure helper functions for counting bowel logs by date and projecting them onto chart `x` coordinates are unit-tested in Node without React Native imports.
 
 ## Implementation plan
 
-_To be written in Stage 2 (`build`)._
+- [x] **Slice 1 — Pure bowel-dot count & chart-projection helpers (`trendDetails.ts`, `trendDetails.test.ts`).**
+  - **Files:** `apps/mobile/src/features/dashboard/trendDetails.ts`, `apps/mobile/src/features/dashboard/trendDetails.test.ts`
+  - **Interfaces:** Export `BowelDotCoord` (`{ date: DateKey; x: number; count: number }`), `countBowelEntriesByDate(entries: readonly Pick<BowelEntry, "date">[]): Record<DateKey, number>`, `computeBowelStripDots(params: { bowelCountsByDate?: Readonly<Record<DateKey, number>>; firstDate: DateKey; lastDate: DateKey; chartWidth: number; padLeft: number; padRight: number }): BowelDotCoord[]`, and color constants (`BOWEL_DOT_COLOR`, `BOWEL_DOT_HALO_COLOR`, `BOWEL_STRIP_HEIGHT`). Cover empty inputs, out-of-range filtering, dates without weigh-ins, multi-log counts, and exact boundary `x` coordinates with unit tests.
+- [x] **Slice 2 — Wire bottom-row brown bowel dots into `TrendRangeCard`, `ScaleWeightTrendSheet`, `WeightTrendCard`, and `DashboardScreen`.**
+  - **Files:** `apps/mobile/src/features/dashboard/TrendDetailSections.tsx`, `apps/mobile/src/features/dashboard/ScaleWeightTrendSheet.tsx`, `apps/mobile/src/features/dashboard/WeightTrendCard.tsx`, `apps/mobile/src/features/dashboard/DashboardScreen.tsx`
+  - **Interfaces:** Add optional `bowelCountsByDate?: Readonly<Record<DateKey, number>>` prop to `TrendRangeCard`, `ScaleWeightTrendSheet`, and `WeightTrendCard`; memoize `bowelCountsByDate` in `DashboardScreen` (only when `state.showBowelTracking` is `true`); render the baseline hairline, brown dots (with halo ring for `count >= 2` and dense-range radius scaling), and legend entry only when `bowelDots.length > 0`.
 
 ## Shipped
 
-_To be filled in Stage 4 (`built`)._
+- Added pure bowel-dot aggregation and chart-layout helpers (`countBowelEntriesByDate`, `computeBowelStripDots`, pixel-per-day `getBowelDotRadii`, and `computeBowelStripLayout`) with unit tests in `apps/mobile/src/features/dashboard/trendDetails.ts` and `trendDetails.test.ts`.
+- Exported shared `BowelStripSvg` and `getBowelLegendLabel` in `TrendDetailSections.tsx` and wired a compact bottom row of warm brown bowel-log dots (`#A46B39`, with a translucent halo ring for `2+` logs on the same day) into both `ScaleWeightTrendSheet` (`TrendRangeCard`) and the Dashboard `WeightTrendCard`.
+- Memoized `bowelCountsByDate` in `DashboardScreen.tsx` gated on `state.showBowelTracking`, ensuring zero extra vertical space, baseline, or legend changes when bowel tracking is off or no bowel entries fall within the plotted window, and appended bowel-log day counts to the chart accessibility labels when shown.

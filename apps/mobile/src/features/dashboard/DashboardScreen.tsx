@@ -59,6 +59,7 @@ import { WeeklyMacrosChart } from "./WeeklyMacrosChart";
 import { WeeklyFocusCard, WeeklyReviewCard, WeeklyReviewReentryCard } from "./WeeklyReviewCard";
 import { WeeklyReviewSheet } from "./WeeklyReviewSheet";
 import { WeightTrendCard } from "./WeightTrendCard";
+import { countBowelEntriesByDate } from "./trendDetails";
 
 const useSt = themedStyles((c) => ({
   header: {
@@ -225,6 +226,10 @@ export function DashboardScreen() {
   );
   const emaLatestKcal = weekTrend.latestEmaKcal;
   const weightTrend = useMemo(() => computeWeightTrend(state.weightEntries), [state.weightEntries]);
+  const bowelCountsByDate = useMemo(
+    () => (state.showBowelTracking ? countBowelEntriesByDate(state.bowelEntries) : undefined),
+    [state.showBowelTracking, state.bowelEntries],
+  );
   const bowelWeightCorrelation = useMemo(() => {
     if (!state.showBowelTracking) return undefined;
     return computeBowelWeightCorrelation(
@@ -475,6 +480,7 @@ export function DashboardScreen() {
             healthConnectEnabled={state.healthConnectEnabled}
             lastSyncedAt={state.healthConnectLastSyncedAt}
             bowelWeightCorrelation={bowelWeightCorrelation}
+            bowelCountsByDate={bowelCountsByDate}
             onPressManage={() => router.push("/settings/weight")}
           />
         );

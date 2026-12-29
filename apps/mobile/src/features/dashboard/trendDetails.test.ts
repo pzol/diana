@@ -4,11 +4,17 @@ import type { DateKey, WeightSource } from "@diana/contracts";
 import { roundBodyFatPct } from "../../lib/bodyCompositionSync";
 import { roundWeightKg } from "../../lib/weightSync";
 import {
+  BOWEL_STRIP_BASELINE_OFFSET,
+  BOWEL_STRIP_HEIGHT,
   buildRecentTrendHistory,
+  computeBowelStripDots,
+  computeBowelStripLayout,
   computeTrendChartGeometry,
   computeTrendWindowStats,
+  countBowelEntriesByDate,
   filterTrendPointsByRange,
   formatWeightSourceLabel,
+  getBowelDotRadii,
   getSignedDeltaColor,
   type TrendSeriesPoint,
 } from "./trendDetails";
@@ -250,6 +256,160 @@ describe("trendDetails", () => {
       assert.equal(formatWeightSourceLabel("health-connect", false), "Health Connect");
       assert.equal(formatWeightSourceLabel("manual", true), "Manual");
       assert.equal(formatWeightSourceLabel("manual", false), "Manual");
+    });
+  });
+
+  describe("bowel strip helpers", () => {
+    test("countBowelEntriesByDate returns empty map for empty input and aggregates multi-log days", () => {
+      assert.deepEqual(countBowelEntriesByDate([]), {});
+      assert.deepEqual(
+        countBowelEntriesByDate([
+          { date: "2026-12-20" },
+          { date: "2026-12-22" },
+          { date: "2026-12-20" },
+          { date: "2026-12-25" },
+          { date: "2026-12-22" },
+          { date: "2026-12-22" },
+        ]),
+        {
+          "2026-12-20": 2,
+          "2026-12-22": 3,
+          "2026-12-25": 1,
+        },
+      );
+    });
+
+    test("computeBowelStripDots returns empty array for undefined, empty, invalid range, or narrow width", () => {
+      assert.deepEqual(
+        computeBowelStripDots({
+          bowelCountsByDate: undefined,
+          firstDate: "2026-12-20",
+          lastDate: "2026-12-28",
+          chartWidth: 300,
+          padLeft: 48,
+          padRight: 12,
+        }),
+        [],
+      );
+      assert.deepEqual(
+        computeBowelStripDots({
+          bowelCountsByDate: {},
+          firstDate: "2026-12-20",
+          lastDate: "2026-12-28",
+          chartWidth: 300,
+          padLeft: 48,
+          padRight: 12,
+        }),
+        [],
+      );
+      assert.deepEqual(
+        computeBowelStripDots({
+          bowelCountsByDate: { "2026-12-24": 1 },
+          firstDate: "2026-12-28",
+          lastDate: "2026-12-20",
+          chartWidth: 300,
+          padLeft: 48,
+          padRight: 12,
+        }),
+        [],
+      );
+      assert.deepEqual(
+        computeBowelStripDots({
+          bowelCountsByDate: { "2026-12-24": 1 },
+          firstDate: "2026-12-20",
+          lastDate: "2026-12-28",
+          chartWidth: 80, // equals padLeft + padRight + 20
+          padLeft: 48,
+          padRight: 12,
+        }),
+        [],
+      );
+    });
+
+    test("computeBowelStripDots filters out-of-range and non-positive counts, sorts ascending, and computes exact x coords", () => {
+      const dots = computeBowelStripDots({
+        bowelCountsByDate: {
+          "2026-12-19": 2, // before firstDate
+          "2026-12-29": 1, // after lastDate
+          "2026-12-24": 0, // zero count ignored
+          "2026-12-28": 1, // lastDate boundary
+          "2026-12-22": 3, // mid-window date without a weigh-in
+          "2026-12-20": 2, // firstDate boundary
+        },
+        firstDate: "2026-12-20",
+        lastDate: "2026-12-28",
+        chartWidth: 300, // innerW = 300 - 48 - 12 = 240, totalDays = 8 -> 30px/day
+        padLeft: 48,
+        padRight: 12,
+      });
+
+      assert.deepEqual(dots, [
+        { date: "2026-12-20", x: 48, count: 2 },
+        { date: "2026-12-22", x: 108, count: 3 },
+        { date: "2026-12-28", x: 288, count: 1 },
+      ]);
+    });
+
+    test("computeBowelStripDots handles single-day window (firstDate === lastDate)", () => {
+      const dots = computeBowelStripDots({
+        bowelCountsByDate: { "2026-12-20": 1 },
+        firstDate: "2026-12-20",
+        lastDate: "2026-12-20",
+        chartWidth: 300,
+        padLeft: 48,
+        padRight: 12,
+      });
+
+      assert.deepEqual(dots, [{ date: "2026-12-20", x: 48, count: 1 }]);
+    });
+
+    test("getBowelDotRadii prevents adjacent-day dot overlap at 30, 45, and 90 days on a 260px phone plot", () => {
+      const innerWidth = 260;
+      for (const days of [30, 45, 90]) {
+        const pxPerDay = innerWidth / days;
+        const radii = getBowelDotRadii(innerWidth, days);
+        assert.ok(
+          radii.single * 2 < pxPerDay,
+          `expected single dot diameter (${radii.single * 2}) < pxPerDay (${pxPerDay}) at ${days}d`,
+        );
+        assert.ok(radii.multi >= radii.single);
+        assert.ok(radii.halo > radii.multi);
+      }
+
+      // Caps at standard desktop/7d radii when space is plentiful, floors at legible minimum on multi-year ALL windows.
+      assert.deepEqual(getBowelDotRadii(260, 7), { single: 3, multi: 3.6, halo: 5.5 });
+      assert.deepEqual(getBowelDotRadii(260, 365), { single: 0.9, multi: 1.2, halo: 2.0 });
+    });
+
+    test("computeBowelStripLayout reserves height only when dots exist in window", () => {
+      const pts = [makePoint("2026-12-20", 86.0), makePoint("2026-12-28", 85.1)];
+      const inactive = computeBowelStripLayout({
+        points: pts,
+        bowelCountsByDate: { "2026-12-10": 1 },
+        chartWidth: 320,
+        baseHeight: 172,
+        basePadBottom: 24,
+        padLeft: 48,
+        padRight: 12,
+      });
+      assert.equal(inactive.hasStrip, false);
+      assert.equal(inactive.chartHeight, 172);
+      assert.equal(inactive.padBottom, 24);
+
+      const active = computeBowelStripLayout({
+        points: pts,
+        bowelCountsByDate: { "2026-12-24": 2 },
+        chartWidth: 320,
+        baseHeight: 172,
+        basePadBottom: 24,
+        padLeft: 48,
+        padRight: 12,
+      });
+      assert.equal(active.hasStrip, true);
+      assert.equal(active.chartHeight, 172 + BOWEL_STRIP_HEIGHT);
+      assert.equal(active.padBottom, 24 + BOWEL_STRIP_HEIGHT);
+      assert.equal(active.stripY, 172 + BOWEL_STRIP_HEIGHT - BOWEL_STRIP_BASELINE_OFFSET);
+      assert.equal(active.dots.length, 1);
     });
   });
 });

@@ -1,5 +1,31 @@
-import { daysBetweenDateKeys, type DateKey, type WeightSource } from "@diana/contracts";
+import { daysBetweenDateKeys, type BowelEntry, type DateKey, type WeightSource } from "@diana/contracts";
 import { formatShortDate } from "./formatters";
+
+export const BOWEL_DOT_COLOR = "#A46B39";
+export const BOWEL_DOT_HALO_COLOR = "rgba(164, 107, 57, 0.28)";
+export const BOWEL_STRIP_HEIGHT = 16;
+export const BOWEL_STRIP_BASELINE_OFFSET = 22;
+
+export type BowelDotCoord = {
+  date: DateKey;
+  x: number;
+  count: number;
+};
+
+export type BowelDotRadii = {
+  single: number;
+  multi: number;
+  halo: number;
+};
+
+export type BowelStripLayout = {
+  dots: BowelDotCoord[];
+  hasStrip: boolean;
+  radii: BowelDotRadii;
+  chartHeight: number;
+  padBottom: number;
+  stripY: number;
+};
 
 export type TrendRangeDays = 7 | 30 | 90 | 0;
 
@@ -198,4 +224,95 @@ export function formatWeightSourceLabel(source: WeightSource, isIos: boolean): s
     case "manual":
       return "Manual";
   }
+}
+
+export function countBowelEntriesByDate(entries: readonly Pick<BowelEntry, "date">[]): Record<DateKey, number> {
+  const counts: Record<DateKey, number> = {};
+  for (const entry of entries) {
+    counts[entry.date] = (counts[entry.date] ?? 0) + 1;
+  }
+  return counts;
+}
+
+export function computeBowelStripDots(params: {
+  bowelCountsByDate?: Readonly<Record<DateKey, number>>;
+  firstDate: DateKey;
+  lastDate: DateKey;
+  chartWidth: number;
+  padLeft: number;
+  padRight: number;
+}): BowelDotCoord[] {
+  const { bowelCountsByDate, firstDate, lastDate, chartWidth, padLeft, padRight } = params;
+  if (!bowelCountsByDate || chartWidth <= padLeft + padRight + 20 || firstDate > lastDate) {
+    return [];
+  }
+
+  const totalDays = Math.max(1, daysBetweenDateKeys(firstDate, lastDate));
+  const innerW = chartWidth - padLeft - padRight;
+
+  return Object.entries(bowelCountsByDate)
+    .filter(([date, count]) => count > 0 && date >= firstDate && date <= lastDate)
+    .sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0))
+    .map(([date, count]) => {
+      const dateKey = date as DateKey;
+      return {
+        date: dateKey,
+        x: padLeft + (daysBetweenDateKeys(firstDate, dateKey) / totalDays) * innerW,
+        count,
+      };
+    });
+}
+
+function clamp(value: number, min: number, max: number): number {
+  return Math.min(max, Math.max(min, value));
+}
+
+export function getBowelDotRadii(innerWidth: number, totalDays: number): BowelDotRadii {
+  const safeDays = Math.max(1, totalDays);
+  const pxPerDay = Math.max(0, innerWidth) / safeDays;
+  return {
+    single: clamp(pxPerDay * 0.42, 0.9, 3),
+    multi: clamp(pxPerDay * 0.48, 1.2, 3.6),
+    halo: clamp(pxPerDay * 0.72, 2.0, 5.5),
+  };
+}
+
+export function computeBowelStripLayout(params: {
+  points: readonly { date: DateKey }[];
+  bowelCountsByDate?: Readonly<Record<DateKey, number>>;
+  chartWidth: number;
+  baseHeight: number;
+  basePadBottom: number;
+  padLeft: number;
+  padRight: number;
+}): BowelStripLayout {
+  const { points, bowelCountsByDate, chartWidth, baseHeight, basePadBottom, padLeft, padRight } = params;
+  const firstPoint = points[0];
+  const lastPoint = points[points.length - 1];
+  const dots =
+    firstPoint && lastPoint && points.length >= 2
+      ? computeBowelStripDots({
+          bowelCountsByDate,
+          firstDate: firstPoint.date,
+          lastDate: lastPoint.date,
+          chartWidth,
+          padLeft,
+          padRight,
+        })
+      : [];
+  const hasStrip = dots.length > 0;
+  const extraHeight = hasStrip ? BOWEL_STRIP_HEIGHT : 0;
+  const chartHeight = baseHeight + extraHeight;
+  const padBottom = basePadBottom + extraHeight;
+  const totalDays = firstPoint && lastPoint ? Math.max(1, daysBetweenDateKeys(firstPoint.date, lastPoint.date)) : 1;
+  const innerWidth = Math.max(0, chartWidth - padLeft - padRight);
+
+  return {
+    dots,
+    hasStrip,
+    radii: getBowelDotRadii(innerWidth, totalDays),
+    chartHeight,
+    padBottom,
+    stripY: chartHeight - BOWEL_STRIP_BASELINE_OFFSET,
+  };
 }

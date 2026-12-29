@@ -1,13 +1,19 @@
-import { useState } from "react";
+import { Fragment, useState } from "react";
 import { Platform, View } from "react-native";
 import Svg, { Circle, Line, Path, Text as SvgText } from "react-native-svg";
+import type { DateKey } from "@diana/contracts";
 import { Tappable, Text, themedStyles, useColors, radius, space } from "@/ui";
 import { formatShortDate } from "./formatters";
 import {
+  BOWEL_DOT_COLOR,
+  BOWEL_DOT_HALO_COLOR,
   TREND_RANGE_OPTIONS,
+  computeBowelStripLayout,
   computeTrendChartGeometry,
   formatWeightSourceLabel,
   getSignedDeltaColor,
+  type BowelDotCoord,
+  type BowelDotRadii,
   type TrendHistoryItem,
   type TrendRangeDays,
   type TrendSeriesPoint,
@@ -47,8 +53,10 @@ const useSt = themedStyles((c) => ({
   },
   legendRow: {
     flexDirection: "row",
+    flexWrap: "wrap",
     alignItems: "center",
-    gap: space.md,
+    columnGap: space.md,
+    rowGap: 4,
     paddingTop: 2,
   },
   legendItem: {
@@ -117,6 +125,42 @@ const useSt = themedStyles((c) => ({
   },
 }));
 
+export function getBowelLegendLabel(dots: readonly BowelDotCoord[]): string {
+  return dots.some((dot) => dot.count >= 2) ? "Bowel log (ring = 2+)" : "Bowel log";
+}
+
+export function BowelStripSvg({
+  dots,
+  radii,
+  y,
+  x1,
+  x2,
+  hairlineColor,
+}: {
+  dots: readonly BowelDotCoord[];
+  radii: BowelDotRadii;
+  y: number;
+  x1: number;
+  x2: number;
+  hairlineColor: string;
+}) {
+  return (
+    <>
+      <Line x1={x1} y1={y} x2={x2} y2={y} stroke={hairlineColor} strokeWidth={1} opacity={0.6} />
+      {dots.map((dot) =>
+        dot.count >= 2 ? (
+          <Fragment key={dot.date}>
+            <Circle cx={dot.x} cy={y} r={radii.halo} fill={BOWEL_DOT_HALO_COLOR} />
+            <Circle cx={dot.x} cy={y} r={radii.multi} fill={BOWEL_DOT_COLOR} />
+          </Fragment>
+        ) : (
+          <Circle key={dot.date} cx={dot.x} cy={y} r={radii.single} fill={BOWEL_DOT_COLOR} />
+        ),
+      )}
+    </>
+  );
+}
+
 export function TrendRangeCard({
   range,
   onSelectRange,
@@ -130,6 +174,7 @@ export function TrendRangeCard({
   chartAccessibilityLabel,
   formatValue,
   formatDelta,
+  bowelCountsByDate,
 }: {
   range: TrendRangeDays;
   onSelectRange: (next: TrendRangeDays) => void;
@@ -143,22 +188,37 @@ export function TrendRangeCard({
   chartAccessibilityLabel: string;
   formatValue: (val: number) => string;
   formatDelta: (delta: number | null) => string;
+  bowelCountsByDate?: Readonly<Record<DateKey, number>>;
 }) {
   const st = useSt();
   const c = useColors();
   const [chartWidth, setChartWidth] = useState(0);
 
+  const bowelStrip = computeBowelStripLayout({
+    points: chartPoints,
+    bowelCountsByDate,
+    chartWidth,
+    baseHeight: CHART_HEIGHT,
+    basePadBottom: PAD_BOTTOM,
+    padLeft,
+    padRight: PAD_RIGHT,
+  });
+
   const chartGeometry = computeTrendChartGeometry({
     points: chartPoints,
     chartWidth,
-    chartHeight: CHART_HEIGHT,
+    chartHeight: bowelStrip.chartHeight,
     padTop: PAD_TOP,
-    padBottom: PAD_BOTTOM,
+    padBottom: bowelStrip.padBottom,
     padLeft,
     padRight: PAD_RIGHT,
     clampMinZero,
     formatAxisLabel: formatValue,
   });
+
+  const resolvedAccessibilityLabel = bowelStrip.hasStrip
+    ? `${chartAccessibilityLabel}, bowel logs on ${bowelStrip.dots.length} ${bowelStrip.dots.length === 1 ? "day" : "days"}`
+    : chartAccessibilityLabel;
 
   return (
     <View style={st.chartCard}>
@@ -185,7 +245,7 @@ export function TrendRangeCard({
         <View
           style={st.chartWrap}
           accessible
-          accessibilityLabel={chartAccessibilityLabel}
+          accessibilityLabel={resolvedAccessibilityLabel}
           onLayout={(e) => {
             const w = Math.round(e.nativeEvent.layout.width);
             if (w > 0 && w !== chartWidth) setChartWidth(w);
@@ -193,7 +253,7 @@ export function TrendRangeCard({
         >
           {chartGeometry ? (
             <>
-              <Svg width={chartWidth} height={CHART_HEIGHT}>
+              <Svg width={chartWidth} height={bowelStrip.chartHeight}>
                 <Line
                   x1={padLeft}
                   y1={chartGeometry.topY}
@@ -246,12 +306,23 @@ export function TrendRangeCard({
                   strokeWidth={1.5}
                 />
 
-                <SvgText x={padLeft} y={CHART_HEIGHT - 4} fill={c.textSubtle} fontSize={10}>
+                {bowelStrip.hasStrip ? (
+                  <BowelStripSvg
+                    dots={bowelStrip.dots}
+                    radii={bowelStrip.radii}
+                    y={bowelStrip.stripY}
+                    x1={padLeft}
+                    x2={chartWidth - PAD_RIGHT}
+                    hairlineColor={c.border}
+                  />
+                ) : null}
+
+                <SvgText x={padLeft} y={bowelStrip.chartHeight - 4} fill={c.textSubtle} fontSize={10}>
                   {chartGeometry.firstDateLabel}
                 </SvgText>
                 <SvgText
                   x={chartWidth - PAD_RIGHT}
-                  y={CHART_HEIGHT - 4}
+                  y={bowelStrip.chartHeight - 4}
                   fill={c.textSubtle}
                   fontSize={10}
                   textAnchor="end"
@@ -273,6 +344,14 @@ export function TrendRangeCard({
                     Scale reading
                   </Text>
                 </View>
+                {bowelStrip.hasStrip ? (
+                  <View style={st.legendItem}>
+                    <View style={[st.legendDot, { backgroundColor: BOWEL_DOT_COLOR }]} />
+                    <Text variant="caption" color="textMuted">
+                      {getBowelLegendLabel(bowelStrip.dots)}
+                    </Text>
+                  </View>
+                ) : null}
               </View>
             </>
           ) : null}

@@ -48,12 +48,14 @@ export function ScaleWeightTrendSheet({
   onClose,
   weightEntries,
   bowelWeightCorrelation,
+  bowelCountsByDate,
   onPressManage,
 }: {
   visible: boolean;
   onClose: () => void;
   weightEntries: readonly WeightEntry[];
   bowelWeightCorrelation?: BowelWeightCorrelation;
+  bowelCountsByDate?: Readonly<Record<DateKey, number>>;
   onPressManage: () => void;
 }) {
   const st = useSt();
@@ -171,6 +173,7 @@ export function ScaleWeightTrendSheet({
           chartAccessibilityLabel={chartAccessibilityLabel}
           formatValue={formatKgValue}
           formatDelta={formatSignedKg}
+          bowelCountsByDate={bowelCountsByDate}
         />
 
         {selectedGapDays !== undefined && selectedGapDays >= 2 ? (
