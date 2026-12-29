@@ -1,7 +1,7 @@
 ---
 id: 0139-mobile-bowel-detail-drawer-and-backdating
 title: Bowel detail drawer (tap to edit/delete) and past-date logging
-status: spec
+status: built
 created: 2026-12-29
 updated: 2026-12-29
 owner: pzol
@@ -93,12 +93,41 @@ RECENT ENTRIES · TAP TO EDIT
 
 ## Requirements
 
-_To be written in Stage 2 (`build`)._
+- **Pure bowel detail & date-picker helpers (`apps/mobile/src/features/dashboard/bowelDetails.ts`):**
+  - Free of React Native imports so `tsx --test` runs directly in Node.
+  - Exports `BowelDetailRange = 7 | 30 | 90 | 0`, `BOWEL_DETAIL_RANGE_OPTIONS` (`7D`, `30D`, `90D`, `ALL`), `buildBowelDetailModel(entries, range, todayDate)` computing:
+    - All-time summary (`totalCount`, `loggedDays`, `avgBristol`, `avgBristolCategory`, `idealPct`, `avgPerDay`, `redFlagCount`).
+    - Selected-window daily chart points (reusing `computeBowelTrends` for `7 | 30 | 90` and dynamic span from earliest entry date through `todayDate` for `ALL` / `0`), window summary (`totalCount`, `avgPerDay`, `avgBristol`, `idealPct`, `redFlagCount`), and `firstDateLabel` / `lastDateLabel`.
+    - Reverse-chronological (newest first by `date`, then `hour`, then `minute`, then `createdAt`) `recentEntries` filtered to the selected range.
+  - Exports `stepBowelDateKey(dateKey, deltaDays, maxDate)` (clamping to `<= maxDate`) and `getBowelQuickDatePresets(todayDate)` (`Today`, `Yesterday`, `2d ago`).
+  - Unit tests in `bowelDetails.test.ts` cover empty data, single/multi-day spans, `7D / 30D / 90D / ALL` range filtering, newest-first ordering, `stepBowelDateKey` clamping at `maxDate`, and quick-date presets.
+- **Past-date picker in `BowelLogSheet` (`apps/mobile/src/features/bowel/BowelLogSheet.tsx`):**
+  - Accepts optional `maxDate?: DateKey` (defaults to `toDateKey(new Date())`).
+  - Renders a compact `DATE` section with a `‹` / formatted date / `›` stepper (next-day button disabled when `entryDate >= maxDate`) and `Today` / `Yesterday` / `2d ago` quick-pick chips.
+  - Works in both create mode (defaults to `props.date`, clamped `<= maxDate`) and edit mode (defaults to `editingEntry.date`, saving any date change via `onSave`).
+- **Bowel Detail Drawer (`apps/mobile/src/features/dashboard/BowelDetailSheet.tsx`):**
+  - Uses `@/ui` `Sheet` (`variant="bottom"`), `Button`, `Icon`, `Tappable`, `Text`, and `themedStyles((c) => ...)` with no hard-coded hex colors.
+  - Skips derivations while `visible === false`; remains reachable and renders a clean empty state + log action even when `entries` is empty.
+  - Displays header `"Bowel Log Over Time"`, entry-count subtitle, and header `+ Log` button; 3 top summary tiles (`TOTAL`, `AVG BRISTOL`, `IDEAL (3–4)`); `7D / 30D / 90D / ALL` segmented range chart card with daily bucket-colored bars, red-flag dots, and `LOGS / AVG/DAY / AVG BRISTOL / IDEAL` window stats strip; newest-first `RECENT ENTRIES` list with tap-row-to-edit (`onEditEntry`) and inline trash delete (`onDeleteEntry`) backed by a timed inline `Deleted … · Undo` banner (`useTimedUndo`) that restores the deleted entry; and a bottom `Log Bowel Movement` button (`onLogNew`).
+- **Dashboard & Heatmap entry points (`BowelTrendCard.tsx`, `BowelHeatmapSheet.tsx`):**
+  - `BowelTrendCard` wraps the `Total / Avg` stat box in `Tappable` with `[st.statBox, st.statBoxInteractive]` and a top-right `↗` indicator to open `BowelDetailSheet`; adds a contextual `+ Log` button inside the selected-day inspector header that opens `BowelLogSheet` pre-filled with `selectedPoint.date`.
+  - `BowelHeatmapSheet` accepts optional `onLogForDate?: (date: DateKey) => void` and renders a compact `+ Log` button alongside `Open Day >` in the selected-day inspector bar, handing off cleanly to `BowelLogSheet` pre-filled with that past date.
 
 ## Implementation plan
 
-_To be written in Stage 2 (`build`)._
+- [x] **Slice 1 — Pure bowel detail & date-picker helpers with unit tests.**
+  - **Files:** `apps/mobile/src/features/dashboard/bowelDetails.ts`, `apps/mobile/src/features/dashboard/bowelDetails.test.ts`
+  - **Interfaces:** `BowelDetailRange`, `BOWEL_DETAIL_RANGE_OPTIONS`, `BowelQuickDatePreset`, `BowelDetailModel`, `buildBowelDetailModel`, `stepBowelDateKey`, `getBowelQuickDatePresets`, `sortBowelEntriesNewestFirst`
+- [x] **Slice 2 — Interactive past-date stepper & quick-pick chips in `BowelLogSheet`.**
+  - **Files:** `apps/mobile/src/features/bowel/BowelLogSheet.tsx`
+  - **Interfaces:** `BowelLogSheetProps` (add optional `maxDate?: DateKey`), editable `entryDate` state with `‹` / `›` day stepper and `Today / Yesterday / 2d ago` chips in both create and edit modes
+- [x] **Slice 3 — `BowelDetailSheet` drawer + wiring into `BowelTrendCard` and `BowelHeatmapSheet`.**
+  - **Files:** `apps/mobile/src/features/dashboard/BowelDetailSheet.tsx`, `apps/mobile/src/features/dashboard/BowelTrendCard.tsx`, `apps/mobile/src/features/dashboard/BowelHeatmapSheet.tsx`
+  - **Interfaces:** `BowelDetailSheet` (`visible`, `onClose`, `entries`, `todayDate`, `onLogNew`, `onEditEntry`, `onDeleteEntry`, `onRestoreEntry`), `BowelHeatmapSheetProps.onLogForDate`, interactive `Total / Avg ↗` tile and contextual past-day `+ Log` buttons in `BowelTrendCard` and `BowelHeatmapSheet`
 
 ## Shipped
 
-_To be filled in Stage 4 (`built`)._
+- Added pure bowel detail and date-picker helpers (`buildBowelDetailModel`, `stepBowelDateKey`, `getBowelQuickDatePresets`, `sortBowelEntriesNewestFirst`, `computeBowelChartScale`, `computeBowelBarLayout`) with 11 unit tests in `apps/mobile/src/features/dashboard/bowelDetails.ts` and `bowelDetails.test.ts`.
+- Added an interactive `DATE` stepper (`‹` date `›`, clamped at today) and `Today / Yesterday / 2d ago` quick-pick chips to `BowelLogSheet` for both creating and editing bowel entries.
+- Built `BowelDetailSheet` (modeled on `ScaleWeightTrendSheet`) with 3 all-time summary tiles (`TOTAL`, `AVG BRISTOL`, `IDEAL (3–4)`), a `7D / 30D / 90D / ALL` bar chart and window stats strip, a newest-first **Recent Entries** list with tap-row-to-edit and inline trash deletion backed by a footer-pinned 1-tap `Undo` banner, plus `+ Log` / `Log Bowel Movement` actions.
+- Made the `Total / Avg` tile on `BowelTrendCard` interactive (`↗`) to open `BowelDetailSheet`, added contextual `+ Log` buttons for selected past days in `BowelTrendCard` and `BowelHeatmapSheet`, and fixed optional-field clearing when saving edits from the Dashboard.

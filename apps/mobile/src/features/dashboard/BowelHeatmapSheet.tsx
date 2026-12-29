@@ -201,6 +201,22 @@ const useSt = themedStyles((c) => ({
     justifyContent: "space-between",
     gap: space.sm,
   },
+  inspectorActions: {
+    flexDirection: "row",
+    alignItems: "center",
+    gap: space.xs,
+  },
+  logDayBtn: {
+    flexDirection: "row",
+    alignItems: "center",
+    gap: 3,
+    backgroundColor: c.primarySoft,
+    borderWidth: 1,
+    borderColor: c.primary,
+    borderRadius: radius.pill,
+    paddingHorizontal: space.sm,
+    paddingVertical: space.xs,
+  },
   pillsRow: {
     flexDirection: "row",
     flexWrap: "wrap",
@@ -289,6 +305,7 @@ export interface BowelHeatmapSheetProps {
   endDateKey: DateKey;
   onOpenDay?: (date: DateKey) => void;
   onEditEntry?: (entry: BowelEntry) => void;
+  onLogForDate?: (date: DateKey) => void;
 }
 
 export function BowelHeatmapSheet({
@@ -298,6 +315,7 @@ export function BowelHeatmapSheet({
   endDateKey,
   onOpenDay,
   onEditEntry,
+  onLogForDate,
 }: BowelHeatmapSheetProps) {
   const st = useSt();
   const c = useColors();
@@ -352,16 +370,26 @@ export function BowelHeatmapSheet({
     onOpenDay(selectedDay.dateKey);
   };
 
-  const handlePressEntry = (entry: BowelEntry) => {
-    if (!onEditEntry) return;
+  const scheduleHandoff = (action: () => void) => {
     onClose();
     if (handoffTimerRef.current !== null) {
       clearTimeout(handoffTimerRef.current);
     }
     handoffTimerRef.current = setTimeout(() => {
       handoffTimerRef.current = null;
-      onEditEntry(entry);
+      action();
     }, MODAL_HANDOFF_DELAY_MS);
+  };
+
+  const handlePressEntry = (entry: BowelEntry) => {
+    if (!onEditEntry) return;
+    scheduleHandoff(() => onEditEntry(entry));
+  };
+
+  const handleLogForDate = () => {
+    if (!selectedDay || !onLogForDate) return;
+    const dateKey = selectedDay.dateKey;
+    scheduleHandoff(() => onLogForDate(dateKey));
   };
 
   return (
@@ -583,18 +611,32 @@ export function BowelHeatmapSheet({
               <Text variant="smallStrong" numberOfLines={1} style={{ flex: 1 }}>
                 {formatFullDate(selectedDay.dateKey)}
               </Text>
-              {onOpenDay ? (
-                <Tappable
-                  label={`Open ${formatFullDate(selectedDay.dateKey)} in Food Log`}
-                  onPress={handleOpenDay}
-                  style={st.openDayBtn}
-                >
-                  <Text variant="caption" color="text" style={{ fontWeight: "600" }}>
-                    Open Day
-                  </Text>
-                  <Icon name="chevronRight" size={13} color="textMuted" />
-                </Tappable>
-              ) : null}
+              <View style={st.inspectorActions}>
+                {onLogForDate ? (
+                  <Tappable
+                    label={`Log bowel movement for ${formatFullDate(selectedDay.dateKey)}`}
+                    onPress={handleLogForDate}
+                    style={st.logDayBtn}
+                  >
+                    <Icon name="plus" size={12} color="primary" />
+                    <Text variant="caption" color="primary" style={{ fontWeight: "700" }}>
+                      Log
+                    </Text>
+                  </Tappable>
+                ) : null}
+                {onOpenDay ? (
+                  <Tappable
+                    label={`Open ${formatFullDate(selectedDay.dateKey)} in Food Log`}
+                    onPress={handleOpenDay}
+                    style={st.openDayBtn}
+                  >
+                    <Text variant="caption" color="text" style={{ fontWeight: "600" }}>
+                      Open Day
+                    </Text>
+                    <Icon name="chevronRight" size={13} color="textMuted" />
+                  </Tappable>
+                ) : null}
+              </View>
             </View>
 
             {selectedDay.entries.length > 0 ? (

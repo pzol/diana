@@ -1,10 +1,11 @@
-import { useState } from "react";
+import { useMemo, useState } from "react";
 import { ScrollView, View } from "react-native";
 import {
   BRISTOL_SCALE,
   formatBowelTime,
   getBristolMeta,
   parseDateKey,
+  toDateKey,
   type BowelEntry,
   type BowelSymptom,
   type BowelUrgency,
@@ -14,6 +15,7 @@ import {
   type Hour,
 } from "@diana/contracts";
 import { Badge, Button, Icon, Sheet, Tappable, Text, TextField, radius, space, themedStyles, useColors } from "@/ui";
+import { getBowelQuickDatePresets, stepBowelDateKey } from "../dashboard/bowelDetails";
 import { bristolBucketColors, bristolCategoryLabel, bristolCategoryToken } from "./bowelColors";
 
 export type BowelLogSheetSaveInput = {
@@ -32,6 +34,7 @@ export type BowelLogSheetSaveInput = {
 export interface BowelLogSheetProps {
   visible: boolean;
   date: DateKey;
+  maxDate?: DateKey;
   initialHour?: Hour;
   initialMinute?: number;
   editingEntry?: BowelEntry | null;
@@ -141,6 +144,29 @@ const useSt = themedStyles((c) => ({
   section: {
     gap: space.xs,
   },
+  dateStepper: {
+    flexDirection: "row",
+    alignItems: "center",
+    justifyContent: "space-between",
+    gap: space.xs,
+    padding: 4,
+    borderRadius: radius.md,
+    borderWidth: 1,
+    borderColor: c.border,
+    backgroundColor: c.surfaceMuted,
+  },
+  dateStepBtn: {
+    width: 34,
+    height: 34,
+    borderRadius: radius.sm,
+    alignItems: "center",
+    justifyContent: "center",
+    backgroundColor: c.surface,
+  },
+  dateLabel: {
+    flex: 1,
+    textAlign: "center",
+  },
   bristolRow: {
     flexDirection: "row",
     gap: 6,
@@ -223,6 +249,7 @@ export function BowelLogSheet(props: BowelLogSheetProps) {
 
 function BowelLogSheetContent({
   date,
+  maxDate,
   initialHour,
   initialMinute,
   editingEntry,
@@ -233,7 +260,15 @@ function BowelLogSheetContent({
   const st = useSt();
   const c = useColors();
 
-  const entryDate = editingEntry?.date ?? date;
+  const [fallbackMaxDate] = useState<DateKey>(() => toDateKey(new Date()));
+  const effectiveMaxDate = maxDate ?? fallbackMaxDate;
+  const [entryDate, setEntryDate] = useState<DateKey>(() => {
+    if (editingEntry) return editingEntry.date;
+    return date > effectiveMaxDate ? effectiveMaxDate : date;
+  });
+  const quickDatePresets = useMemo(() => getBowelQuickDatePresets(effectiveMaxDate), [effectiveMaxDate]);
+  const nextDayDisabled = entryDate >= effectiveMaxDate;
+
   const [totalMinutes, setTotalMinutes] = useState(() =>
     resolveInitialMinutes(editingEntry, initialHour, initialMinute),
   );
@@ -331,6 +366,52 @@ function BowelLogSheetContent({
       footer={footer}
     >
       <ScrollView style={st.scroll} contentContainerStyle={st.content} keyboardShouldPersistTaps="handled">
+        <View style={st.section}>
+          <Text variant="smallStrong" color="textMuted">
+            DATE
+          </Text>
+          <View style={st.dateStepper}>
+            <Tappable
+              label="Previous day"
+              hitSlop={6}
+              onPress={() => setEntryDate((prev) => stepBowelDateKey(prev, -1, effectiveMaxDate))}
+              style={st.dateStepBtn}
+            >
+              <Icon name="chevronLeft" size={18} color="text" />
+            </Tappable>
+            <Text variant="bodyStrong" color="text" style={st.dateLabel}>
+              {formatDateSubtitle(entryDate)}
+            </Text>
+            <Tappable
+              label="Next day"
+              disabled={nextDayDisabled}
+              hitSlop={6}
+              onPress={() => setEntryDate((prev) => stepBowelDateKey(prev, 1, effectiveMaxDate))}
+              style={[st.dateStepBtn, nextDayDisabled ? st.stepBtnDisabled : null]}
+            >
+              <Icon name="chevronRight" size={18} color="text" />
+            </Tappable>
+          </View>
+          <View style={st.chipRow}>
+            {quickDatePresets.map((preset) => {
+              const active = preset.date === entryDate;
+              return (
+                <Tappable
+                  key={preset.id}
+                  label={`Set date to ${preset.label}`}
+                  selected={active}
+                  onPress={() => setEntryDate(preset.date)}
+                  style={[st.chip, active ? st.chipActive : null]}
+                >
+                  <Text variant="smallStrong" color={active ? "primary" : "textBody"}>
+                    {preset.label}
+                  </Text>
+                </Tappable>
+              );
+            })}
+          </View>
+        </View>
+
         <View style={st.section}>
           <Text variant="smallStrong" color="textMuted">
             BRISTOL STOOL SCALE
