@@ -14,6 +14,7 @@ import {
   isValidCalendarDateKey,
   LeaderboardAliasSchema,
   LeanBodyMassEntrySchema,
+  normalizeDashboardLayout,
   NutriScoreSystemSchema,
   RecentFoodSchema,
   RecipeSchema,
@@ -28,6 +29,8 @@ import {
   type BodyFatEntry,
   type BowelEntry,
   type DailyTargets,
+  type DashboardCardId,
+  type DashboardLayout,
   type DateKey,
   type DayLogFlag,
   type FoodEntry,
@@ -94,17 +97,22 @@ import {
   logRecipe as engineLogRecipe,
   mergeSyncedBodyCompositionEntries as engineMergeSyncedBodyCompositionEntries,
   mergeSyncedWeightEntries as engineMergeSyncedWeightEntries,
+  moveDashboardCard as engineMoveDashboardCard,
   moveEntries as engineMoveEntries,
   moveHour as engineMoveHour,
   planMealBundle as enginePlanMealBundle,
   planMealBundleForDates as enginePlanMealBundleForDates,
   planMealBundlesForDates as enginePlanMealBundlesForDates,
   planRoutineForDates as enginePlanRoutineForDates,
+  reorderDashboardCards as engineReorderDashboardCards,
+  resetDashboardLayout as engineResetDashboardLayout,
   restoreEntries as engineRestoreEntries,
   saveCustomFood as engineSaveCustomFood,
   saveMeal as engineSaveMeal,
   saveRecipe as engineSaveRecipe,
   saveRecipes as engineSaveRecipes,
+  setDashboardCardVisible as engineSetDashboardCardVisible,
+  setDashboardLayout as engineSetDashboardLayout,
   setDayFlag as engineSetDayFlag,
   setHealthConnectEnabled as engineSetHealthConnectEnabled,
   setLeaderboardSettings as engineSetLeaderboardSettings,
@@ -219,6 +227,7 @@ function parsePersistedStateDefensively(rawJson: unknown): FoodLogState | null {
     standardDrinkGrams: parsedStandardDrinkGrams.success ? parsedStandardDrinkGrams.data : base.standardDrinkGrams,
     alcoholTrackingStartDate,
     showBowelTracking: typeof obj.showBowelTracking === "boolean" ? obj.showBowelTracking : base.showBowelTracking,
+    dashboardLayout: normalizeDashboardLayout(obj.dashboardLayout),
     bowelEntries: filterValidItems(obj.bowelEntries, BowelEntrySchema),
     weightEntries: filterValidItems(obj.weightEntries, WeightEntrySchema),
     bodyFatEntries: filterValidItems(obj.bodyFatEntries, BodyFatEntrySchema),
@@ -638,6 +647,21 @@ export const foodLogActions = {
   },
   setShowBowelTracking(enabled: boolean) {
     commit((prev) => engineSetShowBowelTracking(prev, enabled));
+  },
+  setDashboardLayout(layout: DashboardLayout) {
+    commit((prev) => engineSetDashboardLayout(prev, layout));
+  },
+  setDashboardCardVisible(cardId: DashboardCardId, visible: boolean) {
+    commit((prev) => engineSetDashboardCardVisible(prev, cardId, visible));
+  },
+  reorderDashboardCards(fromIndex: number, toIndex: number) {
+    commit((prev) => engineReorderDashboardCards(prev, fromIndex, toIndex));
+  },
+  moveDashboardCard(cardId: DashboardCardId, direction: "up" | "down") {
+    commit((prev) => engineMoveDashboardCard(prev, cardId, direction));
+  },
+  resetDashboardLayout() {
+    commit((prev) => engineResetDashboardLayout(prev));
   },
   logBowelEntry(input: Parameters<typeof engineLogBowelEntry>[1], nowIso?: string): BowelEntry {
     let created: BowelEntry | undefined;

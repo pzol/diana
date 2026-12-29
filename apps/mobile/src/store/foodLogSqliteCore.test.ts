@@ -15,7 +15,9 @@ import {
   deleteRecipe,
   dismissWeeklyReview,
   logFoodItem,
+  reorderDashboardCards,
   saveRecipe,
+  setDashboardCardVisible,
   setLeaderboardSettings,
   setNutriScoreSystem,
   setShowGlycemicIndex,
@@ -1234,6 +1236,36 @@ describe("foodLogSqliteCore", () => {
     assert.deepEqual(entry.traces, ["sesame"]);
     assert.deepEqual(entry.dietaryTags, ["thyroid-omega3", "thyroid-selenium", "heart-whole-food"]);
     assert.equal(entry.ingredientMetadataSource, "off-tags");
+    db.close();
+  });
+
+  it("persists and reloads dashboardLayout-only updates in SQLite without rewriting entries", async () => {
+    const db = new DatabaseSync(":memory:");
+    const { adapter, stats } = createNodeSqliteAdapter(db);
+    const legacy = makeLegacyBridge(null).bridge;
+    const store1 = createSqliteFoodLogPersistence(adapter, legacy);
+
+    const initialLoad = await store1.loadState();
+    assert.equal(initialLoad.status, "empty");
+
+    const food = POLISH_FOOD_STAPLES[0]!;
+    let state = createInitialFoodLogState();
+    state = logFoodItem(state, { food, date: "2026-12-29", hour: 9, id: "e-dash-1" }).state;
+    await store1.persistState(state);
+
+    // Layout-only change should trigger kv_meta write without touching food_entries
+    stats.runs = 0;
+    state = reorderDashboardCards(state, 2, 0);
+    state = setDashboardCardVisible(state, "activity", false);
+    await store1.persistState(state);
+    assert.equal(stats.runs, 2); // 1 kv_meta upsert + 1 migrated flag
+
+    const store2 = createSqliteFoodLogPersistence(adapter, legacy);
+    const reloaded = await store2.loadState();
+    assert.equal(reloaded.status, "ok");
+    assert.equal(reloaded.state.dashboardLayout.order[0], "weight_trend");
+    assert.deepEqual(reloaded.state.dashboardLayout.hidden, ["activity"]);
+    assert.equal(reloaded.state.entries.length, 1);
     db.close();
   });
 });

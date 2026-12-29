@@ -11,6 +11,7 @@ import {
   HealthPreferencesSchema,
   isValidCalendarDateKey,
   LeanBodyMassEntrySchema,
+  normalizeDashboardLayout,
   NutriScoreSystemSchema,
   RecipeSchema,
   SavedMealSchema,
@@ -51,6 +52,7 @@ const PreferencesPayloadSchema = z.object({
   standardDrinkGrams: z.unknown().optional(),
   alcoholTrackingStartDate: z.unknown().optional(),
   showBowelTracking: z.boolean().optional(),
+  dashboardLayout: z.unknown().optional(),
   hiddenMealSignatures: z.array(z.string()).optional(),
   dayFlags: DayLogFlagsMapSchema.optional(),
   weeklyCheckIn: WeeklyCheckInPreferencesSchema.optional(),
@@ -166,6 +168,7 @@ export function applyServerSyncRecords(
   let standardDrinkGrams = prev.standardDrinkGrams;
   let alcoholTrackingStartDate = prev.alcoholTrackingStartDate;
   let showBowelTracking = prev.showBowelTracking;
+  let dashboardLayout = prev.dashboardLayout;
   let hiddenMealSignatures = prev.hiddenMealSignatures;
   let dayFlags = prev.dayFlags;
   let weeklyCheckIn: WeeklyCheckInPreferences | undefined = prev.weeklyCheckIn;
@@ -366,6 +369,24 @@ export function applyServerSyncRecords(
             if (parsed.data.showBowelTracking !== undefined) {
               showBowelTracking = parsed.data.showBowelTracking;
             }
+            if (parsed.data.dashboardLayout !== undefined) {
+              const rawLayout = parsed.data.dashboardLayout;
+              if (rawLayout !== null && typeof rawLayout === "object" && !Array.isArray(rawLayout)) {
+                const record = rawLayout as Record<string, unknown>;
+                if (Array.isArray(record.order) || Array.isArray(record.hidden)) {
+                  const normalized = normalizeDashboardLayout(rawLayout);
+                  const sameOrder =
+                    normalized.order.length === dashboardLayout.order.length &&
+                    normalized.order.every((id, i) => id === dashboardLayout.order[i]);
+                  const sameHidden =
+                    normalized.hidden.length === dashboardLayout.hidden.length &&
+                    normalized.hidden.every((id, i) => id === dashboardLayout.hidden[i]);
+                  if (!sameOrder || !sameHidden) {
+                    dashboardLayout = normalized;
+                  }
+                }
+              }
+            }
             if (parsed.data.hiddenMealSignatures !== undefined) {
               hiddenMealSignatures = parsed.data.hiddenMealSignatures;
             }
@@ -448,6 +469,7 @@ export function applyServerSyncRecords(
     standardDrinkGrams,
     alcoholTrackingStartDate,
     showBowelTracking,
+    dashboardLayout,
     hiddenMealSignatures,
     dayFlags,
   };

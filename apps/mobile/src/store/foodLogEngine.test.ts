@@ -6,6 +6,8 @@ import {
   BAKERS_RECIPE_TEMPLATES,
   computeGoalPlan,
   computeRecipeNutrition,
+  DEFAULT_DASHBOARD_CARD_ORDER,
+  DEFAULT_DASHBOARD_LAYOUT,
   DEFAULT_HEALTH_PREFERENCES,
   DEFAULT_NUTRI_SCORE_SYSTEM,
   DEFAULT_SHOW_BOWEL_TRACKING,
@@ -67,6 +69,7 @@ import {
   logQuickAdd,
   logRecipe,
   monthSummary,
+  moveDashboardCard,
   moveEntries,
   moveHour,
   planMealBundle,
@@ -75,10 +78,14 @@ import {
   planRoutineForDates,
   prepareMacroFactorImportAsync,
   plannedMacros,
+  reorderDashboardCards,
+  resetDashboardLayout,
   restoreEntries,
   saveMeal,
   saveRecipe,
   saveRecipes,
+  setDashboardCardVisible,
+  setDashboardLayout,
   setDayFlag,
   setHealthPreferences,
   setLeaderboardSettings,
@@ -2674,5 +2681,55 @@ describe("foodLogEngine", () => {
       state.bowelEntries.some((e) => e.id === second.entry.id),
       false,
     );
+  });
+
+  test("dashboardLayout defaults, visibility toggles, reorder, move, normalization, and reset", () => {
+    const initial = createInitialFoodLogState();
+    assert.deepEqual(initial.dashboardLayout, DEFAULT_DASHBOARD_LAYOUT);
+    assert.notEqual(initial.dashboardLayout.order, DEFAULT_DASHBOARD_LAYOUT.order);
+
+    // No-op calls preserve state reference
+    assert.equal(setDashboardCardVisible(initial, "today_macros", true), initial);
+    assert.equal(reorderDashboardCards(initial, 0, 0), initial);
+    assert.equal(reorderDashboardCards(initial, -1, 2), initial);
+    assert.equal(moveDashboardCard(initial, "today_macros", "up"), initial);
+    assert.equal(resetDashboardLayout(initial), initial);
+
+    // Hide and show cards without mutating previous state
+    const hidden = setDashboardCardVisible(initial, "weekly_review", false);
+    assert.deepEqual(initial.dashboardLayout.hidden, []);
+    assert.deepEqual(hidden.dashboardLayout.hidden, ["weekly_review"]);
+    assert.equal(setDashboardCardVisible(hidden, "weekly_review", false), hidden);
+
+    const shownAgain = setDashboardCardVisible(hidden, "weekly_review", true);
+    assert.deepEqual(shownAgain.dashboardLayout.hidden, []);
+
+    // Reorder and move cards
+    const reordered = reorderDashboardCards(hidden, 2, 0);
+    assert.equal(reordered.dashboardLayout.order[0], "weight_trend");
+    assert.equal(reordered.dashboardLayout.order[1], "today_macros");
+    assert.equal(reordered.dashboardLayout.order[2], "weekly_review");
+    assert.deepEqual(reordered.dashboardLayout.hidden, ["weekly_review"]);
+
+    const movedDown = moveDashboardCard(reordered, "weight_trend", "down");
+    assert.equal(movedDown.dashboardLayout.order[0], "today_macros");
+    assert.equal(movedDown.dashboardLayout.order[1], "weight_trend");
+
+    const movedUp = moveDashboardCard(movedDown, "weight_trend", "up");
+    assert.deepEqual(movedUp.dashboardLayout, reordered.dashboardLayout);
+
+    // setDashboardLayout normalizes duplicates and missing cards
+    const normalized = setDashboardLayout(initial, {
+      order: ["dynamic_tdee", "dynamic_tdee", "today_macros"],
+      hidden: ["dynamic_tdee"],
+    });
+    assert.equal(normalized.dashboardLayout.order.length, DEFAULT_DASHBOARD_CARD_ORDER.length);
+    assert.equal(normalized.dashboardLayout.order[0], "dynamic_tdee");
+    assert.equal(normalized.dashboardLayout.order[1], "today_macros");
+    assert.deepEqual(normalized.dashboardLayout.hidden, ["dynamic_tdee"]);
+
+    // Reset restores default order and clears hidden cards
+    const reset = resetDashboardLayout(normalized);
+    assert.deepEqual(reset.dashboardLayout, DEFAULT_DASHBOARD_LAYOUT);
   });
 });

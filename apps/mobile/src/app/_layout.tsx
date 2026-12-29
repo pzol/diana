@@ -106,6 +106,7 @@ function normalizePathnameToScreenId(pathname: string | null | undefined): strin
   if (raw === "/settings/ai-credits" || raw.startsWith("/settings/ai-credits/")) return "settings_ai_credits";
   if (raw === "/settings/weight" || raw.startsWith("/settings/weight/")) return "settings_weight";
   if (raw === "/settings/appearance" || raw.startsWith("/settings/appearance/")) return "settings_appearance";
+  if (raw === "/settings/dashboard" || raw.startsWith("/settings/dashboard/")) return "settings_dashboard";
   if (raw === "/settings/preferences" || raw.startsWith("/settings/preferences/")) return "settings_preferences";
   if (raw === "/settings/health-profiles" || raw.startsWith("/settings/health-profiles/")) {
     return "settings_health_profiles";
@@ -191,6 +192,7 @@ function AppStack({ onWhatsNewSettled }: { onWhatsNewSettled: () => void }) {
           <Stack.Screen name="settings/ai-credits" />
           <Stack.Screen name="settings/weight" />
           <Stack.Screen name="settings/appearance" />
+          <Stack.Screen name="settings/dashboard" />
           <Stack.Screen name="settings/preferences" />
           <Stack.Screen name="settings/health-profiles" />
           <Stack.Screen name="settings/food-database" />

@@ -2,7 +2,12 @@ import { useCallback, useMemo, useSyncExternalStore } from "react";
 import { Platform, ScrollView, View } from "react-native";
 import Constants from "expo-constants";
 import { router, useFocusEffect } from "expo-router";
-import { AI_DEFAULT_INITIAL_FREE_CREDITS, formatHour, formatKcal } from "@diana/contracts";
+import {
+  AI_DEFAULT_INITIAL_FREE_CREDITS,
+  formatDashboardLayoutSubtitle,
+  formatHour,
+  formatKcal,
+} from "@diana/contracts";
 import { formatOnlineFoodSources } from "@/features/shared/mealFormHelpers";
 import { fetchAndCacheAiCredits, getCachedAiCredits, subscribeAiCreditsCache } from "@/lib/aiFoodClient";
 import { getAuthDisplayLabel, useAuthSession } from "@/lib/auth/authStore";
@@ -297,6 +302,13 @@ export function MoreHubScreen() {
               title="Appearance & Display"
               subtitle={appearanceSubtitle}
               onPress={() => router.push("/settings/appearance")}
+            />
+            <View style={st.divider} />
+            <HubRow
+              icon="dashboard"
+              title="Dashboard"
+              subtitle={formatDashboardLayoutSubtitle(state.dashboardLayout)}
+              onPress={() => router.push("/settings/dashboard")}
             />
             <View style={st.divider} />
             <HubRow

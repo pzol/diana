@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import { describe, it } from "node:test";
 import {
   BAKERS_RECIPE_TEMPLATES,
+  DEFAULT_DASHBOARD_CARD_ORDER,
   SyncPushRequestSchema,
   SyncRecordEnvelopeSchema,
   type BodyFatEntry,
@@ -26,7 +27,9 @@ import {
   deleteBowelEntry,
   dismissWeeklyReview,
   logBowelEntry,
+  reorderDashboardCards,
   setAlcoholTrackingStartDate,
+  setDashboardCardVisible,
   setShowBowelTracking,
   updateBowelEntry,
   type FoodLogState,
@@ -2786,5 +2789,75 @@ describe("bowel_entry & showBowelTracking sync", () => {
       deleted.state.bowelEntries.map((e) => e.id),
       ["bowel-pull-0"],
     );
+  });
+});
+
+describe("dashboardLayout preferences sync", () => {
+  it("diffs dashboardLayout changes, includes it in snapshotAllSyncRecords, and pulls valid/forward-compatible layouts while ignoring malformed payloads", () => {
+    const initial = createInitialFoodLogState();
+    const hidden = setDashboardCardVisible(initial, "weekly_review", false);
+    const customized = reorderDashboardCards(hidden, 2, 0);
+
+    const diff = diffFoodLogState(initial, customized, "owner-1", "2026-12-29T10:00:00.000Z", makeCounterId("mut"));
+    assert.equal(diff.length, 1);
+    assert.equal(diff[0]?.entityType, "preferences");
+    assert.deepEqual(diff[0]?.payload?.dashboardLayout, customized.dashboardLayout);
+    assert.equal(SyncRecordEnvelopeSchema.safeParse(diff[0]).success, true);
+
+    // No-op diff when layout is unchanged
+    assert.deepEqual(
+      diffFoodLogState(customized, customized, "owner-1", "2026-12-29T10:01:00.000Z", makeCounterId("mut")),
+      [],
+    );
+
+    // snapshotAllSyncRecords includes dashboardLayout in preferences
+    const snapshot = snapshotAllSyncRecords(customized, "owner-1", "2026-12-29T10:02:00.000Z", makeCounterId("snap"));
+    const snapPrefs = snapshot.find((r) => r.entityType === "preferences");
+    assert.deepEqual(snapPrefs?.payload?.dashboardLayout, customized.dashboardLayout);
+
+    // Pull valid layout including unknown future card IDs from a newer client
+    const pullFutureRecord: SyncServerRecord = {
+      ownerId: "owner-1",
+      entityType: "preferences",
+      recordId: "singleton",
+      op: "upsert",
+      dateKey: null,
+      payload: {
+        dashboardLayout: {
+          order: ["weight_trend", "future_sleep_card_v2", "today_macros"],
+          hidden: ["future_sleep_card_v2", "activity"],
+        },
+      },
+      clientUpdatedAt: "2026-12-29T10:05:00.000Z",
+      serverSeq: 10,
+      deviceId: "dev-newer",
+      updatedAt: "2026-12-29T10:05:00.000Z",
+    };
+
+    const pulled = applyServerSyncRecords(initial, [pullFutureRecord]);
+    assert.equal(pulled.appliedCount, 1);
+    assert.equal(pulled.state.dashboardLayout.order.length, DEFAULT_DASHBOARD_CARD_ORDER.length);
+    assert.equal(pulled.state.dashboardLayout.order[0], "weight_trend");
+    assert.equal(pulled.state.dashboardLayout.order[1], "today_macros");
+    assert.deepEqual(pulled.state.dashboardLayout.hidden, ["activity"]);
+
+    // Malformed non-object or unrelated payloads leave existing dashboardLayout untouched
+    const malformedPayloads: unknown[] = [null, 42, "weight_trend", true, ["today_macros"], { unrelated: true }];
+    for (let i = 0; i < malformedPayloads.length; i += 1) {
+      const badRecord: SyncServerRecord = {
+        ownerId: "owner-1",
+        entityType: "preferences",
+        recordId: "singleton",
+        op: "upsert",
+        dateKey: null,
+        payload: { dashboardLayout: malformedPayloads[i] },
+        clientUpdatedAt: "2026-12-29T10:06:00.000Z",
+        serverSeq: 11 + i,
+        deviceId: "dev-bad",
+        updatedAt: "2026-12-29T10:06:00.000Z",
+      };
+      const next = applyServerSyncRecords(pulled.state, [badRecord]);
+      assert.deepEqual(next.state.dashboardLayout, pulled.state.dashboardLayout);
+    }
   });
 });
