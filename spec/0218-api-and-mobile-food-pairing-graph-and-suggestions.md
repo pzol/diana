@@ -1,7 +1,7 @@
 ---
 id: 0218-api-and-mobile-food-pairing-graph-and-suggestions
 title: Food ontology graph, personal co-logging pairings, and Nutri-Score booster cards
-status: spec
+status: built
 created: 2026-12-29
 updated: 2026-12-29
 owner: pzol
@@ -29,7 +29,7 @@ Introduce a **three-layer Food Ontology & Pairing Graph** (bundled in `@diana/co
 
 ```text
 Layer 1 — Food Concept Taxonomy (`food_concepts`)
-  ~80–100 canonical culinary concepts (e.g. `poultry.lean`, `grain.rice`,
+  ~60+ canonical culinary concepts (e.g. `poultry.lean`, `grain.rice`,
   `grain.buckwheat`, `veg.cruciferous`, `veg.leafy`, `fat.olive_oil`,
   `dairy.yogurt`, `fruit.berries`, `legume.beans`, `bread.wholegrain`)
   with: `mealRole`, `flavorProfile` (`savory` | `sweet` | `neutral`),
@@ -104,22 +104,56 @@ Given a **context plate** (either `[selectedFood]` in the food detail view, or t
 
 - **Inside `AddFoodSheet` food detail (`Portion` tab):** Rendered below the quantity/preset controls so the user can stage companions (`+`) while configuring the main food; tapping `+` stages that companion onto the Meal Plate immediately and switches the button to a primary `✓ 1` pill (tap again to increment or tap the card body to inspect/adjust its portion).
 - **Inside the Meal Plate drawer:** Shows a live **Meal Nutri-Score** indicator (`A`–`E`) and dynamically recalculates the 2-column `Often finishes this meal` + `Push Nutri-Score higher` cards for the combined plate as items are added or removed.
-- **Bundled Concept Food Illustrations:** A cohesive studio-lit set of ~80–100 `256×256` WebP concept tiles bundled in `apps/mobile/assets/food-concepts/` keyed by `conceptId` (with ~10 category fallback tiles), ensuring instant offline rendering and visual polish across both light and dark themes.
+- **Bundled Concept Food Illustrations:** A cohesive studio-lit set of `256×256` WebP concept tiles bundled in `apps/mobile/assets/food-concepts/` (10 core studio WebP tiles at launch — ~35 KB total — with themed emoji/category fallback tiles for the remaining canonical keys so additional WebPs can be dropped in incrementally), ensuring instant offline rendering and visual polish across both light and dark themes.
 
 ### What it costs
 
-- **App bundle size:** ~80–100 compressed `256×256` WebP concept tiles add roughly **0.8–1.2 MB** to the mobile bundle (zero network dependency, instant offline load).
+- **App bundle size:** 10 compressed `256×256` WebP concept tiles add only **~35 KB** to the mobile bundle (scaling to ~0.3–1 MB if expanded to 100 concepts later; zero network dependency, instant offline load).
 - **Database & API:** Two small tables (`food_concepts`, `food_graph_edges`) in the existing libSQL/Turso database plus one `ETag`-cached `GET /api/foods/graph` endpoint (a few KB of JSON, `304 Not Modified` when unchanged).
 - **Compute:** Personal co-occurrence indexing and live Nutri-Score simulation run purely in memory over ≤20 candidate neighbors per render (<2 ms on device, skipped when the sheet is closed). No new native modules or `expo prebuild` required.
 
 ## Requirements
 
-_To be written in Stage 2 (`build`) after operator approval of the Brief._
+1. **Food ontology & graph contract (`packages/contracts`):**
+   - Exports Zod schemas (`FoodConceptSchema`, `FoodGraphEdgeSchema`, `FoodGraphSnapshotSchema`) for concepts (`id`, `label`, `mealRole`, `flavorProfile`, `representativeFoodId`, `typicalPortionGrams`, `imageKey`, `categoryFallback`) and typed edges (`sourceConceptId`, `targetConceptId`, `relation`: `"PAIRS_WITH" | "SUBSTITUTE_FOR" | "IS_A"`, `weight` in `(0, 1]`).
+   - Bundles `BUNDLED_FOOD_CONCEPTS` (covering all major culinary groups across `POLISH_FOOD_STAPLES`) and `BUNDLED_FOOD_GRAPH_EDGES` (`PAIRS_WITH`, `SUBSTITUTE_FOR`, `IS_A`), with every item in `POLISH_FOOD_STAPLES` explicitly mapped to a valid `conceptId`.
+   - `resolveFoodConceptId(food, concepts)` deterministically maps staples, curated foods, Open Food Facts, FatSecret, and custom foods to a concept ID via explicit map → Polish/English normalized keyword rules → category fallback.
+   - `mergeFoodGraphOverlay(bundled, overlay)` merges server overlay concepts/edges (respecting `archived` removals) onto the bundled graph without mutating inputs.
+2. **Personal co-occurrence & live Nutri-Score booster engine (`packages/contracts`):**
+   - `buildPersonalCoOccurrenceIndex(entries, nowDate)` groups entries by `(date, mealCluster)` (same meal slot or within ±1 hour) and computes recency-weighted co-occurrence counts plus each companion food's most-used serving and amount.
+   - `suggestFoodPairings(input)` returns `{ oftenWith, nutriBoosters, currentMealNutriScore }`:
+     - Never suggests any food already present on the context plate.
+     - `oftenWith` returns up to `maxOftenWith` (default 4) personal companions ranked by recency-weighted co-occurrence, pre-filled with the user's usual serving/amount and `reasonLabel` (e.g. `8× together`).
+     - `nutriBoosters` traverses culinary-compatible `PAIRS_WITH` (including `IS_A`-inherited) neighbors, resolves each concept to a local food (preferring user's recent/custom food in that concept, otherwise `representativeFoodId`), filters out foods already on the plate / in `oftenWith` / flagged as allergen-containing under active `healthPreferences`, simulates `computeMealNutriScore(plate + candidate)`, and keeps only candidates that strictly improve the meal's Nutri-Score grade or underlying score.
+   - Unit and fast-check property tests verify deduplication, non-overlap, strict Nutri-Score improvement, allergen exclusion, and deterministic ranking.
+3. **Persistent SQL graph overlay & endpoint (`apps/api`):**
+   - `food_concepts` and `food_graph_edges` tables are created idempotently in libSQL/Turso (`getDefaultSyncDb()`).
+   - `GET /api/foods/graph` returns the merged `FoodGraphSnapshot` (bundled defaults + DB overlay), applies the `"foods"` rate limiter and CORS headers, sets `ETag` and `Cache-Control: public, no-cache`, and returns `304 Not Modified` when `If-None-Match` matches.
+4. **Offline concept food illustration assets (`apps/mobile`):**
+   - Cohesive studio-lit `256×256` WebP concept illustrations bundled under `apps/mobile/assets/food-concepts/` and registered via `getFoodConceptImage(conceptId, category?)` with category-level fallback tiles so every pairing card renders cleanly offline without broken images.
+5. **Mobile graph cache & 2-column quick-add UI (`apps/mobile`):**
+   - `foodGraphCache.ts` hydrates immediately from the bundled graph + AsyncStorage cache and refreshes `GET /api/foods/graph` in the background using `If-None-Match` (`ETag`), failing silently offline.
+   - `FoodPairingGrid` renders a themed 2-column card grid (using `themedStyles((c) => ...)` with no hard-coded hex colors) with the concept illustration tile, top-right `+` quick-add button (switching to primary `✓ N` when staged), food name, portion + kcal metadata, and history or Nutri-Score boost pill.
+   - `AddFoodSheet` shows `Often logged with` + `Boost Nutri-Score` under the `Portion` tab of the selected-food view, and shows a live Meal Nutri-Score bar (`A`–`E`) plus dynamic `Often finishes this meal` + `Push Nutri-Score higher` cards inside the expanded Meal Plate drawer.
 
 ## Implementation plan
 
-_To be written in Stage 2 (`build`) after operator approval of the Brief._
+- [x] **Slice 1 — Food ontology, bundled graph, co-occurrence index, and Nutri-Score booster engine.**
+  - **Files:** `packages/contracts/src/foodGraph.ts`, `packages/contracts/src/foodGraph.test.ts`, `packages/contracts/src/foodGraph.property.test.ts`, `packages/contracts/src/index.ts`
+  - **Interfaces:** `FoodConceptSchema`, `FoodGraphEdgeSchema`, `FoodGraphSnapshotSchema`, `BUNDLED_FOOD_CONCEPTS`, `BUNDLED_FOOD_GRAPH_EDGES`, `POLISH_STAPLE_CONCEPT_MAP`, `resolveFoodConceptId`, `mergeFoodGraphOverlay`, `buildPersonalCoOccurrenceIndex`, `suggestFoodPairings`
+- [x] **Slice 2 — Persistent `food_concepts` / `food_graph_edges` SQL overlay and `GET /api/foods/graph` endpoint.**
+  - **Files:** `apps/api/src/lib/foodGraphDb.ts`, `apps/api/src/lib/foodGraphDb.test.ts`, `apps/api/src/app/api/foods/graph/route.ts`, `apps/api/src/app/api/foods/graph/route.test.ts`
+  - **Interfaces:** `ensureFoodGraphSchema`, `getFoodGraphSnapshot`, `upsertFoodConcept`, `upsertFoodGraphEdge`, `GET /api/foods/graph`, `OPTIONS /api/foods/graph`
+- [x] **Slice 3 — Bundled studio WebP concept food illustrations and asset resolver.**
+  - **Files:** `apps/mobile/assets/food-concepts/*.webp`, `apps/mobile/src/lib/foodConceptAssets.ts`, `apps/mobile/src/lib/foodConceptAssets.test.ts`
+  - **Interfaces:** `FOOD_CONCEPT_ASSET_KEYS`, `getFoodConceptImage`, `resolveFoodConceptAssetKey`
+- [x] **Slice 4 — Mobile food graph cache, `FoodPairingGrid` component, and `AddFoodSheet` integration.**
+  - **Files:** `apps/mobile/src/lib/foodGraphCache.ts`, `apps/mobile/src/lib/foodGraphCache.test.ts`, `apps/mobile/src/features/entry/FoodPairingGrid.tsx`, `apps/mobile/src/features/entry/AddFoodSheet.tsx`
+  - **Interfaces:** `useFoodGraphSnapshot`, `hydrateFoodGraphCache`, `refreshFoodGraph`, `FoodPairingGrid`, `AddFoodSheet` (selected-food `Portion` tab & Meal Plate drawer pairing sections)
 
 ## Shipped
 
-_To be written in Stage 4 (`built`) once all slices are complete and reviewed._
+- Added the 3-layer food ontology and pairing engine in `@diana/contracts` (`packages/contracts/src/foodGraph.ts`, `foodGraph.test.ts`, `foodGraph.property.test.ts`, `healthProfiles.ts`): 62 canonical culinary concepts covering 100% of `POLISH_FOOD_STAPLES`, typed `PAIRS_WITH` / `SUBSTITUTE_FOR` / `IS_A` edges, deterministic Polish/English concept resolution, personal co-occurrence indexing (`buildPersonalCoOccurrenceIndex`), and live Nutri-Score booster simulation (`suggestFoodPairings`) supporting both `satiety` and `nutriscore-2023`, quick-add nutrition, and allergen + trace filtering.
+- Added persistent `food_concepts` and `food_graph_edges` libSQL/Turso overlay tables (`apps/api/src/lib/foodGraphDb.ts`), shared ETag matching (`apps/api/src/lib/etag.ts`), and rate-limited `ETag` / `304 Not Modified` `GET /api/foods/graph` (`apps/api/src/app/api/foods/graph/route.ts`).
+- Bundled 10 studio-lit `256×256` WebP concept food tiles (`apps/mobile/assets/food-concepts/*.webp`, ~35 KB total) with themed emoji/category fallback resolution (`apps/mobile/src/lib/foodConceptAssets.ts`, `foodConceptAssetsCore.ts`).
+- Added offline-first AsyncStorage + ETag graph caching (`apps/mobile/src/lib/foodGraphCache.ts` with version-downgrade protection and `onlineFoodDbEnabled` opt-out) and 2-column quick-add pairing cards (`apps/mobile/src/features/entry/FoodPairingGrid.tsx`, `foodPairingPinning.ts`) integrated into both the `AddFoodSheet` `Portion` tab (`Often logged with` + `Boost Nutri-Score`) and the expanded Meal Plate drawer (live Meal Nutri-Score bar + `Often finishes this meal` + `Push Nutri-Score higher`, with stable `0 → ✓ 1 → ✓ 2` card pinning and Back-stack preservation).
