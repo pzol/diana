@@ -168,6 +168,23 @@ Add an **opt-in, local-first Bowel Tracking feature** controlled by a **Settings
 - **Color-coded cells:** `No log` (muted outline), `Ideal (3–4)` (green/success), `Constipated (1–2)` (amber/warning), `Loose (5–7)` (terracotta/danger), with stronger fill opacity when multiple entries are logged on that day.
 - **Tap any day:** Updates the bottom inspector card with the date, entry count, times, Bristol types, and optional red flags — tapping an entry opens `BowelLogSheet` to edit or delete it — plus an **`Open Day >`** button that navigates directly to that date on `TimelineScreen`.
 
+#### 6. Scale Weight Correlation — 2+ Day Gap Context (`@diana/contracts`, `apps/mobile`)
+
+- Because Diana already computes both daily **Scale Weight** and smoothed **EMA Trend Weight**, we can isolate transient bowel-retention weight without being confounded by fat loss or gain by measuring the **scale-vs-trend residual** (`scaleKg - trendKg`):
+  - **Pure helper (`computeBowelWeightCorrelation(bowelEntries, weightSeries)` in `@diana/contracts`):**
+    - For each weigh-in day `d`, compute `gapDays` = days since the most recent bowel entry on or before `d` (`0` if logged on day `d`, `1` if logged yesterday, `2+` if no bowel log for 2+ days).
+    - **Active-logging guard:** Ignore gaps `> 7` days (treated as unlogged/paused tracking rather than constipation) and only activate the live alert when the user has logged `>= 3` bowel entries in the preceding 14 days.
+    - Bucket weigh-in days into **Regular (`gapDays` 0–1)** vs. **Gap (`gapDays` 2–7)** and compute mean `scaleKg - trendKg` for each bucket (`regularResidualKg`, `gapResidualKg`, and `deltaKg = gapResidualKg - regularResidualKg`), plus average **next-day relief drop** (`weight[d+1] - weight[d]`) when a `2+` day gap ends.
+  - **Worked Example:**
+    - Over 60 days while cutting, a user's `scale - trend` averages `-0.05 kg` on regular days (`gap 0–1d`, 38 weigh-ins) and `+0.50 kg` on `2–3d` gap days (6 weigh-ins).
+    - `deltaKg = +0.55 kg`; on the day after breaking a `2+` day gap, scale drops an average of `-0.45 kg`.
+- **Where it appears (strictly when `showBowelTracking` is enabled; never alters TDEE or Trend Weight math):**
+  1. **`WeightTrendCard` (live reassurance pill):** When `gapDays >= 2` (and `<= 7`, active logger) **and** latest `scaleKg - trendKg >= +0.2 kg`, show a calm, single-line context pill:
+     - `No bowel log for 3d · scale +0.6 kg vs trend`
+  2. **`BowelTrendCard` (personal scale impact strip):** Once `>= 3` gap weigh-ins and `>= 5` regular weigh-ins exist, display alongside the 24h Fiber Context:
+     - `Scale impact · 2+d gap: +0.55 kg vs trend (avg −0.45 kg after relief)`
+  3. **`ScaleWeightTrendSheet` (day inspector):** Show `Nd since last bowel log` when inspecting a weigh-in day that fell on a `2+` day gap.
+
 ### What it costs
 
 - **Low complexity, zero infrastructure cost.** Reuses the existing AsyncStorage local-first store, `sync_records` JSON table (no Turso/SQLite migration; only adds `"bowel_entry"` to `SyncEntityTypeSchema`), and existing CSV export flow. No new native dependencies, no external APIs, no AI calls, and zero UI footprint for users who leave the setting disabled.
