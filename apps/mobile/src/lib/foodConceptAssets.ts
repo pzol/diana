@@ -57,6 +57,10 @@ const BUNDLED_CONCEPT_IMAGES: Readonly<Record<BundledFoodConceptImageKey, ImageS
   juice_drink: require("../../assets/food-concepts/juice_drink.webp") as ImageSourcePropType,
   wine_beer: require("../../assets/food-concepts/wine_beer.webp") as ImageSourcePropType,
   flour_baking: require("../../assets/food-concepts/flour_baking.webp") as ImageSourcePropType,
+  pizza: require("../../assets/food-concepts/pizza.webp") as ImageSourcePropType,
+  mayo_sauce: require("../../assets/food-concepts/mayo_sauce.webp") as ImageSourcePropType,
+  mixed_veg: require("../../assets/food-concepts/mixed_veg.webp") as ImageSourcePropType,
+  fiber_powder: require("../../assets/food-concepts/fiber_powder.webp") as ImageSourcePropType,
   snack_drink: require("../../assets/food-concepts/snack_drink.webp") as ImageSourcePropType,
 };
 

@@ -71,6 +71,10 @@ export const FOOD_CONCEPT_FALLBACK_VISUALS: Readonly<Record<FoodConceptImageKey,
   juice_drink: { emoji: "🧃", tone: "carbs" },
   wine_beer: { emoji: "🍷", tone: "muted" },
   flour_baking: { emoji: "🌾", tone: "carbs" },
+  pizza: { emoji: "🍕", tone: "carbs" },
+  mayo_sauce: { emoji: "🥣", tone: "fat" },
+  mixed_veg: { emoji: "🥗", tone: "fiber" },
+  fiber_powder: { emoji: "🌾", tone: "fiber" },
   snack_drink: { emoji: "☕", tone: "muted" },
 };
 

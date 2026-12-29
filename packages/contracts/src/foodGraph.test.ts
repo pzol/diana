@@ -57,7 +57,7 @@ describe("foodGraph ontology & bundled data", () => {
     assert.ok(parsed.edges.length >= 120);
 
     const imageKeySet = new Set<string>(FOOD_CONCEPT_IMAGE_KEYS);
-    assert.equal(imageKeySet.size, 48);
+    assert.equal(imageKeySet.size, 52);
 
     const conceptIds = new Set<string>();
     const stapleIds = new Set(POLISH_FOOD_STAPLES.map((s) => s.id));

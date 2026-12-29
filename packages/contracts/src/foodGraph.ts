@@ -68,6 +68,10 @@ export const FOOD_CONCEPT_IMAGE_KEYS = [
   "juice_drink",
   "wine_beer",
   "flour_baking",
+  "pizza",
+  "mayo_sauce",
+  "mixed_veg",
+  "fiber_powder",
   "snack_drink",
 ] as const;
 
@@ -137,7 +141,7 @@ export const FoodGraphOverlaySchema = z.object({
 });
 export type FoodGraphOverlay = z.infer<typeof FoodGraphOverlaySchema>;
 
-export const BUNDLED_FOOD_GRAPH_VERSION = 2;
+export const BUNDLED_FOOD_GRAPH_VERSION = 3;
 
 export const BUNDLED_FOOD_CONCEPTS: ReadonlyArray<FoodConcept> = [
   // Proteins
@@ -332,6 +336,16 @@ export const BUNDLED_FOOD_CONCEPTS: ReadonlyArray<FoodConcept> = [
     typicalPortionGrams: 30,
     imageKey: "protein_shake",
     categoryFallback: "Nabiał i jaja",
+  },
+  {
+    id: "supplement.fiber",
+    label: "Psyllium & fiber supplements",
+    mealRole: "vegetable",
+    flavorProfile: "neutral",
+    representativeFoodId: "pl-platki-owsiane",
+    typicalPortionGrams: 10,
+    imageKey: "fiber_powder",
+    categoryFallback: "Pieczywo i zboża",
   },
 
   // Grains, breads & starches
@@ -528,6 +542,16 @@ export const BUNDLED_FOOD_CONCEPTS: ReadonlyArray<FoodConcept> = [
     categoryFallback: "Owoce i warzywa",
   },
   {
+    id: "veg.mixed",
+    label: "Mixed vegetables",
+    mealRole: "vegetable",
+    flavorProfile: "savory",
+    representativeFoodId: "pl-brokuly",
+    typicalPortionGrams: 150,
+    imageKey: "mixed_veg",
+    categoryFallback: "Owoce i warzywa",
+  },
+  {
     id: "legume.beans_chickpeas",
     label: "Beans & chickpeas",
     mealRole: "protein",
@@ -648,7 +672,7 @@ export const BUNDLED_FOOD_CONCEPTS: ReadonlyArray<FoodConcept> = [
     flavorProfile: "savory",
     representativeFoodId: "pl-ketchup",
     typicalPortionGrams: 20,
-    imageKey: "tomato",
+    imageKey: "mayo_sauce",
     categoryFallback: "Tłuszcze i orzechy",
   },
   {
@@ -671,6 +695,16 @@ export const BUNDLED_FOOD_CONCEPTS: ReadonlyArray<FoodConcept> = [
     representativeFoodId: "pl-pierogi-ruskie",
     typicalPortionGrams: 250,
     imageKey: "pierogi_dish",
+    categoryFallback: "Polskie dania",
+  },
+  {
+    id: "dish.pizza",
+    label: "Pizza",
+    mealRole: "dish",
+    flavorProfile: "savory",
+    representativeFoodId: "pl-pizza-margherita",
+    typicalPortionGrams: 150,
+    imageKey: "pizza",
     categoryFallback: "Polskie dania",
   },
   {
@@ -1260,19 +1294,40 @@ const CONCEPT_KEYWORD_RULES: ReadonlyArray<ConceptKeywordRule> = [
   },
 
   // Prepared dishes & soups first (avoid matching inner ingredients)
-  { conceptId: "dish.soup", pattern: /\b(?:zurek|rosol|pomidorowa\b|zup\w*|barszcz|soup|broth|ramen)\b/ },
+  { conceptId: "dish.pizza", pattern: /\b(?:pizz\w*)\b/ },
+  { conceptId: "dish.soup", pattern: /\b(?:zurek|rosol|pomidorowa\b|zup\w*|barszcz|soup|broth|ramen|pho\b)\b/ },
   { conceptId: "dish.sweet", pattern: /\b(?:nalesnik\w*|pancake\w*|gofr\w*|waffle\w*|racuch\w*)\b/ },
   {
     conceptId: "dish.polish_savory",
     pattern:
-      /\b(?:pierog\w*|kotlet\w*|schabow\w*|golabk\w*|bigos|plack\w*\s+ziemniacz\w*|jajecznic\w*|pizza|kebab|lasagn\w*|burger|burrito)\b/,
+      /\b(?:pierog\w*|dumpling\w*|gyoza|potsticker\w*|ravioli|gnocchi|kopytk\w*|klusk\w*|kotlet\w*|schabow\w*|golabk\w*|bigos|plack\w*\s+ziemniacz\w*|jajecznic\w*|kebab|lasagn\w*|burger|burrito|curry|sushi|tacos?|sandwich\w*|kanapk\w*)\b/,
+  },
+
+  // Supplements & sweets (before coffee/nuts so "Cookie With Coffee", "Cantuccini With Almonds", "Protein Milk Shake" classify accurately)
+  {
+    conceptId: "supplement.fiber",
+    pattern: /\b(?:psyllium|babk\w*\s+jajowat\w*|inulin\w*|blonnik\w*\s+(?:witalny|proszek))\b/,
+  },
+  {
+    conceptId: "supplement.protein",
+    pattern:
+      /\b(?:odzywk\w*\s+bialk\w*|bialk\w*\s+wpc|whey|casein\w*|kazein\w*|protein\s+(?:powder|power|shake|milk\s*shake)|izolat)\b/,
+  },
+  {
+    conceptId: "snack.sweet",
+    pattern:
+      /\b(?:czekolad\w*|chocolate|cocoa|biscoff|biscuit\w*|cantuccini|baton\w*|protein bar|pacz(?:ek|ki|k\w*)|donut|drozdzowk\w*|piernik\w*|makowiec|krowk\w*|kinder\b|monte\b|tronky|ciast\w*|cookie\w*|cake|tiramisu|pie\b|tart[as]?\b|strudel|brownie\w*|cheesecake|sernik\w*|szarlotk\w*|croissant\w*|pastry|pastries|dessert|deser\w*|muffin|lody|ice cream|cukierk\w*|candy|zelk\w*)\b/,
+  },
+  {
+    conceptId: "snack.savory",
+    pattern: /\b(?:chips\w*|chrupk\w*|prazynk\w*|paluszk\w*|krakers\w*|cracker\w*|popcorn|nachos)\b/,
   },
 
   // Drinks & alcohol
   {
     conceptId: "drink.alcohol",
     pattern:
-      /\b(?:piw\w*|beer|lager|ipa\b|stout|win[oa]\b|wine|prosecco|szampan|champagne|cydr|cider|seltzer|wodk\w*|vodka|tequil\w*|whisk\w*|bourbon|gin\b|rum\b|brandy|koniak|likier|baileys|nalewk\w*|aperol|margarit\w*|mojito|negroni|koktajl\w*\s+alkohol\w*|cocktail)\b/,
+      /\b(?:piw\w*|beer|lager|ipa\b|stout|win[oa]\b|wine|sangri\w*|prosecco|szampan|champagne|cydr|cider|seltzer|wodk\w*|vodka|tequil\w*|whisk\w*|bourbon|gin\b|rum\b|brandy|koniak|likier|baileys|nalewk\w*|aperol|margarit\w*|mojito|negroni|koktajl\w*\s+alkohol\w*|cocktail)\b/,
   },
   {
     conceptId: "drink.coffee_tea",
@@ -1284,32 +1339,15 @@ const CONCEPT_KEYWORD_RULES: ReadonlyArray<ConceptKeywordRule> = [
     pattern: /\b(?:sok\w*|juice|cola|pepsi|sprite|fanta|lemoniad\w*|soda|energetyk|energy drink|napoj\w*\s+gazow\w*)\b/,
   },
 
-  // Snacks & supplements
-  {
-    conceptId: "supplement.protein",
-    pattern: /\b(?:odzywk\w*\s+bialk\w*|bialk\w*\s+wpc|whey|protein powder|izolat)\b/,
-  },
-  {
-    conceptId: "snack.sweet",
-    pattern:
-      /\b(?:czekolad\w*|chocolate|baton\w*|protein bar|pacz(?:ek|ki|k\w*)|donut|drozdzowk\w*|ciast\w*|cookie\w*|cake|muffin|lody|ice cream|cukierk\w*|candy|zelk\w*)\b/,
-  },
-  { conceptId: "snack.savory", pattern: /\b(?:chips\w*|chrupk\w*|paluszk\w*|krakers\w*|cracker\w*|popcorn|nachos)\b/ },
-
-  // Baking
+  // Baking flours
   { conceptId: "baking.flour", pattern: /\b(?:mak[aiye]\b|flour|semolin\w*|zakwas\b|sourdough starter)\b/ },
-  { conceptId: "baking.leavening_salt", pattern: /\b(?:drozdze|yeast|sol\b|salt\b|proszek do pieczenia)\b/ },
 
-  // Fats & condiments (before dairy/nuts/tomato)
+  // Sweet spreads & hummus (before dairy/nuts)
   { conceptId: "fat.peanut_butter", pattern: /\b(?:masl\w*\s+orzechow\w*|peanut butter|krem orzechow\w*)\b/ },
   { conceptId: "legume.hummus", pattern: /\b(?:hummus)\b/ },
   {
     conceptId: "condiment.sweet",
     pattern: /\b(?:miod\w*|honey|syrop\w*\s+klon\w*|maple syrup|dzem|konfitur\w*|jam\b)\b/,
-  },
-  {
-    conceptId: "condiment.savory",
-    pattern: /\b(?:majonez\w*|mayonnaise|ketchup|musztard\w*|mustard|sos\w*\s+sojow\w*|soy sauce|pesto|bbq)\b/,
   },
 
   // Plant milk before dairy & oats
@@ -1321,12 +1359,16 @@ const CONCEPT_KEYWORD_RULES: ReadonlyArray<ConceptKeywordRule> = [
 
   // Proteins
   { conceptId: "poultry.dark", pattern: /\b(?:udk\w*\s+.*kurczak|chicken thigh|chicken leg)\b/ },
-  { conceptId: "poultry.lean", pattern: /\b(?:kurczak\w*|indyk\w*|chicken|turkey|drob\w*|poultry)\b/ },
+  { conceptId: "poultry.lean", pattern: /\b(?:kurczak\w*|indyk\w*|chicken|turkey|poulet|drob\w*|poultry)\b/ },
   {
     conceptId: "meat.processed",
-    pattern: /\b(?:szynk\w*|kabanos\w*|parowk\w*|kielbas\w*|boczek|bekon|salami|wedlin\w*|ham\b|bacon|sausage)\b/,
+    pattern:
+      /\b(?:szynk\w*|kabanos\w*|parowk\w*|kielbas\w*|boczek|bekon|salami|wedlin\w*|prosciutto|ham\b|bacon|sausage)\b/,
   },
-  { conceptId: "meat.red", pattern: /\b(?:wolow\w*|schab\w*|wieprz\w*|karkowk\w*|stek\w*|beef|pork|steak|lamb)\b/ },
+  {
+    conceptId: "meat.red",
+    pattern: /\b(?:wolow\w*|schab\w*|wieprz\w*|karkowk\w*|stek\w*|roast\s*beef|beef|pork|steak|lamb)\b/,
+  },
   { conceptId: "fish.seafood", pattern: /\b(?:krewetk\w*|kalmar\w*|malz\w*|owoce morza|shrimp|prawn|seafood|crab)\b/ },
   {
     conceptId: "fish.fatty",
@@ -1339,29 +1381,24 @@ const CONCEPT_KEYWORD_RULES: ReadonlyArray<ConceptKeywordRule> = [
   { conceptId: "eggs.whole", pattern: /\b(?:jajk\w*|jajo\b|jaja\b|eggs?\b|omlet\w*|omelette)\b/ },
   { conceptId: "plant.tofu", pattern: /\b(?:tofu|tempeh|seitan|edamame)\b/ },
 
-  // Oils, butter & nuts/seeds (after proteins so "Tuńczyk w oleju roślinnym" resolves to fish, not oil)
-  { conceptId: "fat.olive_oil", pattern: /\b(?:oliw\w*|olive oil|olej\w*|rapeseed oil|vegetable oil|oil\b)\b/ },
-  { conceptId: "fat.butter", pattern: /\b(?:masl[oa]\b|butter\b)\b/ },
-  {
-    conceptId: "fat.nuts_seeds",
-    pattern:
-      /\b(?:orzech\w*|migdal\w*|nerkowc\w*|pistacj\w*|pestk\w*|siemie|chia|slonecznik|sezam|walnut\w*|almond\w*|cashew\w*|hazelnut\w*|nuts?\b|seeds?\b)\b/,
-  },
-
-  // Dairy
+  // Dairy (cheese before cream so "cream cheese" resolves to cheese)
   { conceptId: "dairy.fermented_drink", pattern: /\b(?:kefir\w*|maslank\w*|buttermilk|skyr pitny)\b/ },
   { conceptId: "dairy.yogurt", pattern: /\b(?:skyr\w*|jogurt\w*|yogurt\w*)\b/ },
-  { conceptId: "dairy.cottage", pattern: /\b(?:twarog\w*|serek wiejski|ser bialy|cottage cheese|quark)\b/ },
-  { conceptId: "dairy.cream", pattern: /\b(?:smietan\w*|cream\b)\b/ },
+  { conceptId: "dairy.cottage", pattern: /\b(?:twarog\w*|twaroz\w*|serek wiejski|ser bialy|cottage cheese|quark)\b/ },
   {
     conceptId: "dairy.cheese",
-    pattern: /\b(?:ser\b|serek\b|gouda|mozzarell\w*|feta|favita|almette|cheddar|parmezan|parmesan|cheese)\b/,
+    pattern:
+      /\b(?:ser\b|serek\b|gouda|mozzarell\w*|feta|favita|almette|cheddar|parmezan|parmesan|raclette|emmental\w*|philadelphia|brie|camembert|ricotta|mascarpone|cheese)\b/,
   },
+  { conceptId: "dairy.cream", pattern: /\b(?:smietan\w*|cream\b)\b/ },
   { conceptId: "dairy.milk", pattern: /\b(?:mlek\w*|milk\b)\b/ },
 
-  // Grains, breads & starches
-  { conceptId: "grain.oats", pattern: /\b(?:platk\w*\s+owsian\w*|owsiank\w*|oats?\b|oatmeal|porridge)\b/ },
-  { conceptId: "grain.rice", pattern: /\b(?:ryz\w*|rice\b|basmati)\b/ },
+  // Grains, breads & starches (oats/muesli/granola before nuts; potatoes before butter)
+  {
+    conceptId: "grain.oats",
+    pattern: /\b(?:platk\w*\s+owsian\w*|owsiank\w*|granol\w*|musli|muesli|oats?\b|oatmeal|porridge)\b/,
+  },
+  { conceptId: "grain.rice", pattern: /\b(?:ryz\w*|rice\b|basmati|risotto)\b/ },
   { conceptId: "grain.buckwheat", pattern: /\b(?:gryczan\w*|buckwheat)\b/ },
   {
     conceptId: "grain.millet_bulgur",
@@ -1372,7 +1409,10 @@ const CONCEPT_KEYWORD_RULES: ReadonlyArray<ConceptKeywordRule> = [
     pattern:
       /\b(?:makaron\w*.*(?:pelnoziarn\w*|razow\w*|zytn\w*|soczewic\w*|ciecierzyc\w*)|whole\s*(?:wheat|grain)\s*pasta)\b/,
   },
-  { conceptId: "grain.pasta", pattern: /\b(?:makaron\w*|spaghetti|penne|fusilli|tagliatelle|pasta\b|noodles?)\b/ },
+  {
+    conceptId: "grain.pasta",
+    pattern: /\b(?:makaron\w*|spaghetti|penne|rigatoni|fusilli|tagliatelle|pasta\b|noodles?)\b/,
+  },
   { conceptId: "bread.tortilla", pattern: /\b(?:tortill\w*|wrap\b|pita\b|lavash)\b/ },
   {
     conceptId: "bread.rye_wholegrain",
@@ -1381,12 +1421,17 @@ const CONCEPT_KEYWORD_RULES: ReadonlyArray<ConceptKeywordRule> = [
   },
   {
     conceptId: "bread.white",
-    pattern: /\b(?:chleb\w*|bulk[aiye]|kajzerk\w*|bagietk\w*|wafle ryzow\w*|bread|toast|roll)\b/,
+    pattern:
+      /\b(?:chleb\w*|bulk[aiye]|kajzerk\w*|bagietk\w*|bagel\w*|brioche|ciabatt\w*|wafle ryzow\w*|bread|toast|roll)\b/,
   },
   { conceptId: "starch.sweet_potato", pattern: /\b(?:batat\w*|sweet potato)\b/ },
   { conceptId: "starch.potato", pattern: /\b(?:ziemniak\w*|kartof\w*|potato\w*|frytk\w*)\b/ },
 
   // Vegetables & legumes
+  {
+    conceptId: "veg.mixed",
+    pattern: /\b(?:warzywa\s+na\s+patelni\w*|mixed\s+(?:frozen\s+)?vegetables|salatk\w*\s+jarzynow\w*)\b/,
+  },
   {
     conceptId: "veg.fermented",
     pattern: /\b(?:ogor\w*\s+kiszon\w*|kapust\w*\s+kiszon\w*|kiszon\w*|kimchi|sauerkraut|pickle\w*)\b/,
@@ -1399,11 +1444,11 @@ const CONCEPT_KEYWORD_RULES: ReadonlyArray<ConceptKeywordRule> = [
     conceptId: "veg.leafy",
     pattern: /\b(?:szpinak\w*|salat\w*|rukol\w*|jarmuz\w*|roszponk\w*|spinach|lettuce|arugula|kale|greens)\b/,
   },
-  { conceptId: "veg.tomato_pepper", pattern: /\b(?:pomidor\w*|papryk\w*|tomato\w*|bell pepper|pepper\b)\b/ },
+  { conceptId: "veg.tomato_pepper", pattern: /\b(?:pomidor\w*|papryk\w*|tomato\w*|bell pepper|peppers?\b)\b/ },
   { conceptId: "veg.cucumber", pattern: /\b(?:ogorek|ogork\w*|cucumber)\b/ },
   {
     conceptId: "veg.root",
-    pattern: /\b(?:marchew\w*|burak\w*|pietruszk\w*|seler\w*|rzodkiew\w*|carrot\w*|beet\w*|radish)\b/,
+    pattern: /\b(?:marchew\w*|burak\w*|buracz\w*|pietruszk\w*|seler\w*|rzodkiew\w*|carrot\w*|beet\w*|radish)\b/,
   },
   {
     conceptId: "veg.squash_mushroom",
@@ -1426,7 +1471,28 @@ const CONCEPT_KEYWORD_RULES: ReadonlyArray<ConceptKeywordRule> = [
   {
     conceptId: "fruit.apple_citrus",
     pattern:
-      /\b(?:jablk\w*|gruszk\w*|pomarancz\w*|mandarynk\w*|pomelo|grejpfrut\w*|cytryn\w*|kiwi|mango|brzoskwini\w*|sliwk\w*|apple\w*|pear\w*|orange\w*|citrus)\b/,
+      /\b(?:jablk\w*|gruszk\w*|pomarancz\w*|mandarynk\w*|klementynk\w*|pomelo|grejpfrut\w*|cytryn\w*|kiwi|mango|brzoskwini\w*|sliwk\w*|morel\w*|nektarynk\w*|ananas\w*|arbuz\w*|melon\w*|apple\w*|pear\w*|orange\w*|clementine\w*|tangerine\w*|grapefruit\w*|lemon\w*|lime\w*|peach\w*|nectarine\w*|plum\w*|apricot\w*|watermelon\w*|pineapple\w*|citrus)\b/,
+  },
+
+  // Oils, butter & nuts/seeds (after proteins, starches, veggies & oats so "Mashed Potatoes With Butter" / "Tomato with olive oil" / "Muesli with seeds" resolve to the main food)
+  { conceptId: "fat.olive_oil", pattern: /\b(?:oliw\w*|olive oil|olej\w*|rapeseed oil|vegetable oil|oil\b)\b/ },
+  { conceptId: "fat.butter", pattern: /\b(?:masl[oa]\b|butter\b)\b/ },
+  {
+    conceptId: "fat.nuts_seeds",
+    pattern:
+      /\b(?:orzech\w*|migdal\w*|nerkowc\w*|pistacj\w*|pestk\w*|siemie|chia|slonecznik|sezam|walnut\w*|almond\w*|cashew\w*|hazelnut\w*|nuts?\b|seeds?\b)\b/,
+  },
+
+  // Savory condiments & leavening/salt last so inner seasoning words never hijack real foods
+  {
+    conceptId: "condiment.savory",
+    pattern:
+      /\b(?:majonez\w*|mayonnaise|aioli|sriracha|chili\s+sauce|ketchup|musztard\w*|mustard|sos\w*\s+sojow\w*|soy sauce|pesto|bbq)\b/,
+  },
+  {
+    conceptId: "baking.leavening_salt",
+    pattern:
+      /\b(?:drozdze|yeast|proszek do pieczenia|(?<!without\s)(?<!with\s)sol\b|(?<!without\s)(?<!with\s)salt\b)\b/,
   },
 ];
 
