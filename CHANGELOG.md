@@ -1,5 +1,9 @@
 # Changelog
 
+## Build 63 — 2026-12-29
+
+- Moved **Bowel Log CSV** export from **More & Settings → Optional Trackers** into **More & Settings → Import / Export CSV** (and updated settings search to point there).
+
 ## Build 62 — 2026-12-29
 
 - Added a **Bowel Log Over Time** detail drawer (opened by tapping **Total / Avg ↗** on the Dashboard **Bowel** card) with `7D / 30D / 90D / ALL` history, tap-to-edit rows, and 1-tap inline delete with **Undo**, plus a past-date stepper and quick-pick pills (`Today`, `Yesterday`, `2d ago`) in **Log bowel movement** and contextual past-day **+ Log** buttons in the Bowel chart inspector and calendar heatmap.

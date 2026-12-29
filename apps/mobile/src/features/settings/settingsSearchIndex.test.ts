@@ -88,8 +88,8 @@ describe("settingsSearchIndex", () => {
 
   it("matches multi-token queries across title, section, description, and keywords", () => {
     const bowelCsv = searchSettings("bowel csv");
-    assert.equal(bowelCsv[0]?.id, "prefs-export-bowel-csv");
-    assert.equal(bowelCsv[0]?.route, "/settings/preferences");
+    assert.equal(bowelCsv[0]?.id, "data-export-bowel-csv");
+    assert.equal(bowelCsv[0]?.route, "/settings/data");
 
     const darkMode = searchSettings("dark mode");
     assert.equal(darkMode[0]?.id, "appearance-mode");

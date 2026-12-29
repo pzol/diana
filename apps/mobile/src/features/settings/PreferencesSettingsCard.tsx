@@ -1,11 +1,10 @@
 import { useMemo, useState } from "react";
 import { Switch, View } from "react-native";
 import { findFirstAlcoholDate, type StandardDrinkGrams } from "@diana/contracts";
-import { exportBowelLogCsv } from "@/features/bowel/exportBowelCsv";
 import { formatSettingsStreakStartValue } from "@/features/dashboard/alcoholStreakStartHelpers";
 import { AlcoholStreakStartSheet } from "@/features/dashboard/AlcoholStreakStartSheet";
 import { foodLogActions, useFoodLog } from "@/store/foodLogStore";
-import { Button, Card, Heading, Icon, Tappable, Text, radius, space, themedStyles, useColors } from "@/ui";
+import { Card, Heading, Icon, Tappable, Text, radius, space, themedStyles, useColors } from "@/ui";
 
 const useSt = themedStyles((c) => ({
   sectionCard: {
@@ -65,20 +64,6 @@ const useSt = themedStyles((c) => ({
     gap: space.xs,
     flex: 1,
   },
-  noticeBox: {
-    borderRadius: radius.sm,
-    paddingHorizontal: space.sm,
-    paddingVertical: space.xs,
-    borderWidth: 1,
-  },
-  noticeSuccess: {
-    backgroundColor: c.primarySoft,
-    borderColor: c.primary,
-  },
-  noticeError: {
-    backgroundColor: c.dangerBg,
-    borderColor: c.danger,
-  },
 }));
 
 const STANDARD_DRINK_OPTIONS = [
@@ -92,27 +77,9 @@ export function PreferencesSettingsCard() {
   const c = useColors();
   const { state, todayDate: todayKey } = useFoodLog();
   const [streakStartSheetOpen, setStreakStartSheetOpen] = useState(false);
-  const [exportingBowelCsv, setExportingBowelCsv] = useState(false);
-  const [bowelExportNotice, setBowelExportNotice] = useState<{ tone: "success" | "error"; text: string } | null>(null);
 
   const firstAlcoholDate = useMemo(() => findFirstAlcoholDate(state.entries, todayKey), [state.entries, todayKey]);
   const streakStartValue = formatSettingsStreakStartValue(state.alcoholTrackingStartDate, firstAlcoholDate, todayKey);
-
-  const handleExportBowelCsv = async () => {
-    if (exportingBowelCsv) return;
-    setExportingBowelCsv(true);
-    setBowelExportNotice(null);
-    try {
-      const outcome = await exportBowelLogCsv(state.bowelEntries, todayKey);
-      if (outcome.ok) {
-        setBowelExportNotice({ tone: "success", text: outcome.message });
-      } else if (!outcome.cancelled) {
-        setBowelExportNotice({ tone: "error", text: outcome.message });
-      }
-    } finally {
-      setExportingBowelCsv(false);
-    }
-  };
 
   return (
     <>
@@ -216,43 +183,10 @@ export function PreferencesSettingsCard() {
           </View>
           <Switch
             value={state.showBowelTracking}
-            onValueChange={(value) => {
-              setBowelExportNotice(null);
-              foodLogActions.setShowBowelTracking(value);
-            }}
+            onValueChange={(value) => foodLogActions.setShowBowelTracking(value)}
             trackColor={{ false: c.borderStrong, true: c.primary }}
           />
         </View>
-
-        {state.showBowelTracking ? (
-          <>
-            <View style={st.divider} />
-            <View style={{ gap: space.xs }}>
-              <Button
-                title="Export bowel log (CSV)"
-                icon="download"
-                variant="outline"
-                size="sm"
-                loading={exportingBowelCsv}
-                disabled={exportingBowelCsv || state.bowelEntries.length === 0}
-                fullWidth
-                onPress={() => void handleExportBowelCsv()}
-              />
-              {state.bowelEntries.length === 0 ? (
-                <Text variant="caption" color="textSubtle">
-                  Log at least one bowel entry to export a CSV report.
-                </Text>
-              ) : null}
-              {bowelExportNotice ? (
-                <View style={[st.noticeBox, bowelExportNotice.tone === "success" ? st.noticeSuccess : st.noticeError]}>
-                  <Text variant="caption" color={bowelExportNotice.tone === "success" ? "primary" : "danger"}>
-                    {bowelExportNotice.text}
-                  </Text>
-                </View>
-              ) : null}
-            </View>
-          </>
-        ) : null}
       </Card>
     </>
   );

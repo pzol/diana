@@ -222,15 +222,6 @@ export const SETTINGS_SEARCH_ITEMS: readonly SettingsSearchItem[] = [
     icon: "settings",
     keywords: ["bowel", "bristol", "stool", "scale", "gut", "digestion", "poop", "ibs", "health"],
   },
-  {
-    id: "prefs-export-bowel-csv",
-    title: "Export bowel log CSV",
-    section: "Optional Trackers",
-    description: "Download your Bristol Stool Scale history as a CSV file",
-    route: "/settings/preferences",
-    icon: "settings",
-    keywords: ["bowel", "export", "csv", "bristol", "stool", "backup", "doctor", "download"],
-  },
 
   // 6. Health & Allergies
   {
@@ -485,6 +476,15 @@ export const SETTINGS_SEARCH_ITEMS: readonly SettingsSearchItem[] = [
     route: "/settings/data",
     icon: "swapVertical",
     keywords: ["recipes", "csv", "export", "import", "custom", "meals", "backup"],
+  },
+  {
+    id: "data-export-bowel-csv",
+    title: "Export bowel log CSV",
+    section: "Import, Export & Data",
+    description: "Download your Bristol Stool Scale history as a CSV file",
+    route: "/settings/data",
+    icon: "swapVertical",
+    keywords: ["bowel", "export", "csv", "bristol", "stool", "backup", "doctor", "download"],
   },
   {
     id: "data-clear-all-logs",

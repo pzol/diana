@@ -10,6 +10,7 @@ import {
   type MacroFactorCsvParseResult,
 } from "@diana/contracts";
 import { track } from "@/features/analytics";
+import { exportBowelLogCsv } from "@/features/bowel/exportBowelCsv";
 import { RecipeCsvSheet } from "@/features/recipes/RecipeCsvSheet";
 import { copyTextToClipboard, exportCsvFile, pickCsvFileText, shareCsvFileWeb } from "@/lib/csvFileIO";
 import type { CsvImportClearMode, CsvImportProgress } from "@/store/foodLogEngine";
@@ -161,6 +162,21 @@ export function ImportExportCsvCard({ entries }: { entries: readonly FoodEntry[]
       overlappingDays,
       existingDays: existingDateSet.size,
     });
+  };
+
+  const handleExportBowelCsv = async () => {
+    setBusy(true);
+    setNotice(null);
+    try {
+      const outcome = await exportBowelLogCsv(logState.bowelEntries, toDateKey(new Date()));
+      if (outcome.ok) {
+        setNotice({ tone: "success", text: outcome.message });
+      } else if (!outcome.cancelled) {
+        setNotice({ tone: "error", text: outcome.message });
+      }
+    } finally {
+      setBusy(false);
+    }
   };
 
   const handleExport = async (range: CsvExportRange) => {
@@ -413,6 +429,35 @@ export function ImportExportCsvCard({ entries }: { entries: readonly FoodEntry[]
             />
           </View>
         </View>
+
+        {logState.showBowelTracking ? (
+          <>
+            <View style={st.csvDivider} />
+            <View style={{ gap: space.xs }}>
+              <View style={st.rowBetween}>
+                <Text variant="bodyStrong">Bowel Log CSV</Text>
+                <Badge
+                  label={`${logState.bowelEntries.length} ${logState.bowelEntries.length === 1 ? "entry" : "entries"}`}
+                  tone="neutral"
+                />
+              </View>
+              <Text variant="small" color="textMuted">
+                Export your Bristol Stool Scale history, symptoms, and flags as a CSV report.
+              </Text>
+              <View style={{ marginTop: space.xs }}>
+                <Button
+                  title="Export Bowel Log CSV"
+                  icon="download"
+                  variant="outline"
+                  size="sm"
+                  disabled={busy || logState.bowelEntries.length === 0}
+                  fullWidth
+                  onPress={() => void handleExportBowelCsv()}
+                />
+              </View>
+            </View>
+          </>
+        ) : null}
 
         {notice ? (
           <View style={[st.csvNoticeBox, notice.tone === "success" ? st.csvNoticeSuccess : st.csvNoticeError]}>
