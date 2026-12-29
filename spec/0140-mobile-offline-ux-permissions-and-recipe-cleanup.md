@@ -1,7 +1,7 @@
 ---
 id: 0140-mobile-offline-ux-permissions-and-recipe-cleanup
 title: Offline connectivity UX, AI credits cache, system permissions diagnostics, food DB update feedback, and recipe CSV cleanup
-status: spec
+status: built
 created: 2026-12-29
 updated: 2026-12-29
 owner: pzol
@@ -97,12 +97,52 @@ Back online (auto-hides after ~3s):
 
 ## Requirements
 
-_To be written in Stage 2 (`build`) after operator approval._
+- **Global connectivity monitor & YouTube-style banner (`apps/mobile`):**
+  - Installs `expo-network` in `apps/mobile` (`npx expo install expo-network`).
+  - Pure state-machine helpers in `apps/mobile/src/lib/networkStateCore.ts` (Node-testable, zero React Native imports) map raw connectivity flags (`isConnected`, `isInternetReachable`) to `isOnline: boolean` (treating `isConnected === false || isInternetReachable === false` as offline, and `null`/`undefined` reachability when connected as online) and transition banner state across `"hidden" | "offline" | "back-online"` (only entering `"back-online"` after having been `"offline"`).
+  - Runtime monitor in `apps/mobile/src/lib/networkState.ts` uses `expo-network` on native (`getNetworkStateAsync` + `addNetworkStateListener`) and `navigator.onLine` + `online`/`offline` listeners on web, exposing `initNetworkMonitor`, `getIsOnline`, `checkIsOnlineNow`, `subscribeNetworkState`, and `useNetworkState`.
+  - `ConnectivityBanner` (`apps/mobile/src/ui/ConnectivityBanner.tsx`) renders at the root layout (`apps/mobile/src/app/_layout.tsx`): red band (`No internet connection`) while offline; green band (`Back online`) for 3 seconds when transitioning offline → online, then hidden. Uses semantic `@/ui` tokens (no hard-coded hex colors) and respects top safe-area insets cleanly without overlapping the status bar.
+  - Transitioning offline → online triggers `handleSyncOnline()` so queued sync mutations flush and pull resumes automatically.
+- **Persistent AI Credits cache & offline UX (`apps/mobile`):**
+  - `apps/mobile/src/lib/aiFoodClient.ts` persists the last `CachedAiCreditsState` snapshot per `ownerId` in `AsyncStorage` (`diana.aiCreditsCache.v1.<ownerId>`) with pure serialize/deserialize helpers covered by unit tests, and exposes `hydrateCachedAiCredits(ownerId)`.
+  - `AiCreditsSettingsCard` hydrates the cached snapshot for `ownerId`, explicitly checks `isOnline` before fetching, and skips network requests when offline.
+  - When offline, `AiCreditsSettingsCard` never renders a red error box: it renders the cached balance, total used/granted tiles, and 7-day usage chart normally, with a calm warning banner **below** the cached cards (`You're offline — showing cached credits. We'll check again when you're back online.`), or a calm offline placeholder if no cache exists yet.
+  - The header Refresh button in `apps/mobile/src/app/settings/ai-credits.tsx` is disabled while offline. When connectivity returns online, `AiCreditsSettingsCard` automatically re-fetches and clears the offline warning.
+- **Online-gated Server Sync (`apps/mobile`):**
+  - `SyncEngine` (`apps/mobile/src/lib/sync/syncEngine.ts`) accepts an optional `isOnline?: () => boolean` guard (wired to `getIsOnline` in `syncClient.ts`). When offline, push and pull calls return early without invoking `fetch`, without recording `lastError`, and without tripping failure backoff; pull sets `pullNeedsRetry` so reconnecting pulls fresh state.
+  - `syncClient.ts` exposes `handleSyncOnline()` to flush queued records and pull when connectivity returns.
+  - `SyncStatusCard` displays an `Offline` badge (`tone="warning"`) instead of `Error` while offline, suppresses stale network error boxes while offline, shows an inline offline notice, and disables `Sync Now`, `Restore`, `Backfill`, and online account actions while offline.
+- **Food Database update feedback & offline state (`apps/mobile`):**
+  - `FoodDatabaseSettingsCard` reads `useNetworkState()`. While offline, `Update Food Database` is disabled and a concise inline offline note is shown beneath it.
+  - While online, tapping `Update Food Database` explicitly checks `checkIsOnlineNow()`, executes the refresh, and displays an explicit inline feedback banner (success with refreshed product count and timestamp, or error/warning if remote sources were unreachable).
+- **Plan / Recipes screen CSV cleanup (`apps/mobile`):**
+  - `PlanScreen` removes the top-right `CSV` button on the Recipes tab, updates the Recipes subtitle to `"Multi-serving recipes & Baker's Mode dough formulas"`, removes the `"Import Recipes CSV"` button from the empty recipes state, and removes the unused `RecipeCsvSheet` import/mount.
+  - Recipe CSV import/export remains accessible in `Settings → Import, Export & Data` (`ImportExportCsvCard`).
+- **System Permissions audit & re-request in Privacy & Diagnostics (`apps/mobile`):**
+  - `apps/mobile/modules/diana-speech` adds a non-prompting `getPermissions()` method on Android (`DianaSpeechModule.kt`), iOS (`DianaSpeechModule.swift`), and JS (`index.ts`, `index.web.ts`) returning `{ granted: boolean; canAskAgain: boolean }` without triggering an OS permission dialog.
+  - Pure permission-mapping helpers in `apps/mobile/src/features/settings/systemPermissionsCore.ts` (with unit tests in `systemPermissionsCore.test.ts`) normalize OS permission states to `"granted" | "missing" | "denied" | "partial" | "unavailable"` and compute action CTA labels (`Allow`, `Re-request`, `Open Settings`).
+  - `SystemPermissionsCard` rendered in `apps/mobile/src/app/settings/privacy.tsx` lists all platform-relevant system permissions (Camera, Photo Library, Microphone & Speech Recognition, Notifications, Android Exact Alarms, and Health Connect / Apple Health with missing sub-permission labels), shows live status badges, provides an inline action button to request or open OS Settings for any non-granted permission, and refreshes automatically when `AppState` becomes `"active"`.
 
 ## Implementation plan
 
-_To be written in Stage 2 (`build`) after operator approval._
+- [x] **Slice 1 — Connectivity monitor (`expo-network`) + pure state machine + YouTube-style global offline/online banner.**
+  - **Files:** `apps/mobile/package.json`, `apps/mobile/src/lib/networkStateCore.ts`, `apps/mobile/src/lib/networkStateCore.test.ts`, `apps/mobile/src/lib/networkState.ts`, `apps/mobile/src/ui/ConnectivityBanner.tsx`, `apps/mobile/src/ui/index.ts`, `apps/mobile/src/app/_layout.tsx`
+  - **Interfaces:** `NetworkBannerPhase`, `NetworkStateSnapshot`, `resolveIsOnline`, `nextBannerPhase`, `initNetworkMonitor`, `getIsOnline`, `checkIsOnlineNow`, `subscribeNetworkState`, `useNetworkState`, `ConnectivityBanner`
+- [x] **Slice 2 — System Permissions audit & re-request in Privacy & Diagnostics (including `diana-speech` `getPermissions`).**
+  - **Files:** `apps/mobile/modules/diana-speech/index.ts`, `apps/mobile/modules/diana-speech/index.web.ts`, `apps/mobile/modules/diana-speech/android/src/main/java/app/diana/calories/speech/DianaSpeechModule.kt`, `apps/mobile/modules/diana-speech/ios/DianaSpeechModule.swift`, `apps/mobile/src/features/settings/systemPermissionsCore.ts`, `apps/mobile/src/features/settings/systemPermissionsCore.test.ts`, `apps/mobile/src/features/settings/systemPermissions.ts`, `apps/mobile/src/features/settings/SystemPermissionsCard.tsx`, `apps/mobile/src/app/settings/privacy.tsx`
+  - **Interfaces:** `getSpeechPermissions`, `SystemPermissionId`, `SystemPermissionStatus`, `SystemPermissionItem`, `resolvePermissionAction`, `loadAllSystemPermissions`, `requestSystemPermission`, `SystemPermissionsCard`
+- [x] **Slice 3 — Persistent AI Credits cache + offline-aware AI Credits screen.**
+  - **Files:** `apps/mobile/src/lib/aiFoodClient.ts`, `apps/mobile/src/lib/aiFoodClient.test.ts`, `apps/mobile/src/features/settings/AiCreditsSettingsCard.tsx`, `apps/mobile/src/app/settings/ai-credits.tsx`
+  - **Interfaces:** `serializeCachedAiCredits`, `parseCachedAiCredits`, `hydrateCachedAiCredits`, offline-gated `AiCreditsSettingsCard` with bottom offline warning and auto-refresh on reconnect
+- [x] **Slice 4 — Online-gated Server Sync + Food Database update feedback + Recipe screen CSV cleanup.**
+  - **Files:** `apps/mobile/src/lib/sync/syncEngine.ts`, `apps/mobile/src/lib/sync/syncClient.ts`, `apps/mobile/src/lib/sync/sync.test.ts`, `apps/mobile/src/features/settings/SyncStatusCard.tsx`, `apps/mobile/src/features/settings/FoodDatabaseSettingsCard.tsx`, `apps/mobile/src/features/plan/PlanScreen.tsx`
+  - **Interfaces:** `SyncEngineOptions.isOnline`, `handleSyncOnline`, offline-gated `SyncStatusCard`, feedback-enabled & offline-gated `FoodDatabaseSettingsCard`, `PlanScreen` without recipe CSV button/sheet
 
 ## Shipped
 
-_To be written in Stage 4 (`built`)._
+- Added a shared connectivity monitor (`expo-network` + web `navigator.onLine` with sequence-guarded checks and reconnect listeners) in `apps/mobile/src/lib/networkStateCore.ts` and `networkState.ts` (8 unit tests) and a YouTube-style global `ConnectivityBanner` (`No internet connection` red band while offline, 3-second `Back online` green band on reconnect, status-bar contrast aware, and top-inset coordinated in `Screen.tsx` without affecting full-screen `Sheet` modals).
+- Persisted AI Credits snapshots per `ownerId` in `AsyncStorage` (`aiFoodClient.ts`), kept cached `balance`, `totalSpent`, and 7-day usage consistent after scans, wired cache clearing (`resetAiCreditsCache`) into account deletion (`deleteAccountCore.ts` / `authStore.ts`), and updated `AiCreditsSettingsCard` and `ai-credits.tsx` to skip offline fetches, render cached credits with a calm offline warning below, disable refresh while offline, and auto-refresh on reconnect.
+- Gated `SyncEngine` push and pull (including mid-request offline drops and reconnect-during-pull handling) on connectivity (`syncEngine.ts`, `syncClient.ts`, `_layout.tsx`), and updated `SyncStatusCard` to display an `Offline` badge instead of raw network errors and disable network actions while offline.
+- Propagated `curatedRefreshStatus` through `getPolishFoodDatabaseStats` (`foodSearch.ts`) and updated `FoodDatabaseSettingsCard` to disable `Update Food Database` offline and display explicit inline success/warning/error feedback when updating online.
+- Added non-prompting `getPermissions()` to `diana-speech` (Android, iOS, and Web via `navigator.permissions`) and added `SystemPermissionsCard` to **Settings → Privacy & Diagnostics** listing Camera, Photo Library (including iOS limited access), Microphone & Speech Recognition, Notifications, Android Exact Alarms, and Health Connect / Apple Health with live status badges, inline `Allow` / `Re-request` / `Open Settings` actions, and automatic foreground refresh.
+- Removed the header `CSV` button, `"& CSV"` subtitle text, empty-state `"Import Recipes CSV"` button, and `RecipeCsvSheet` mount from `PlanScreen` (plus unused single-recipe CSV props from `RecipeDetailSheet` and `RecipeCsvSheet`), keeping Recipe CSV exclusively under **Settings → Import, Export & Data**.

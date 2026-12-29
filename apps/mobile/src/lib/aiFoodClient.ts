@@ -3,6 +3,8 @@ import {
   AiFoodPhotoResponseSchema,
   AiNutritionLabelResponseSchema,
   clampTzOffsetMinutes,
+  shiftDateKey,
+  toDateKey,
   type AiCreditsBalanceResponse,
   type AiFoodPhotoResponse,
   type AiNutritionLabelResponse,
@@ -13,6 +15,7 @@ import { startBridgedApiSpan } from "../features/telemetry/apiSpanBridge";
 const DEFAULT_CREDITS_TIMEOUT_MS = 12_000;
 const DEFAULT_RECOGNIZE_TIMEOUT_MS = 45_000;
 const DEFAULT_CREDITS_MAX_AGE_MS = 30_000;
+const AI_CREDITS_CACHE_STORAGE_KEY_PREFIX = "diana.aiCreditsCache.v1.";
 
 export interface CachedAiCreditsState {
   balance: number;
@@ -20,9 +23,151 @@ export interface CachedAiCreditsState {
   fetchedAtMs: number | null;
 }
 
+export interface AiCreditsKeyValueStorage {
+  getItem(key: string): Promise<string | null>;
+  setItem(key: string, value: string): Promise<void>;
+  getAllKeys?: () => Promise<readonly string[]>;
+  multiRemove?: (keys: readonly string[]) => Promise<void>;
+}
+
 const aiCreditsCacheByOwner = new Map<string, CachedAiCreditsState>();
 const inFlightAiCreditsByKey = new Map<string, Promise<AiCreditsBalanceResponse>>();
 const aiCreditsCacheListeners = new Set<() => void>();
+let aiCreditsCacheGeneration = 0;
+
+let defaultAiCreditsStoragePromise: Promise<AiCreditsKeyValueStorage | null> | null = null;
+
+function getAiCreditsCacheStorageKey(ownerId: string): string {
+  return `${AI_CREDITS_CACHE_STORAGE_KEY_PREFIX}${ownerId}`;
+}
+
+function getDefaultAiCreditsStorage(): Promise<AiCreditsKeyValueStorage | null> {
+  if (!defaultAiCreditsStoragePromise) {
+    defaultAiCreditsStoragePromise = import("@react-native-async-storage/async-storage")
+      .then((mod) => {
+        const storage = mod.default as Partial<AiCreditsKeyValueStorage> | undefined;
+        if (storage && typeof storage.getItem === "function" && typeof storage.setItem === "function") {
+          return storage as AiCreditsKeyValueStorage;
+        }
+        return null;
+      })
+      .catch(() => null);
+  }
+  return defaultAiCreditsStoragePromise;
+}
+
+export function serializeCachedAiCredits(state: CachedAiCreditsState): string {
+  return JSON.stringify({
+    balance: state.balance,
+    snapshot: state.snapshot,
+    fetchedAtMs: state.fetchedAtMs,
+  });
+}
+
+export function parseCachedAiCredits(raw: string | null): CachedAiCreditsState | null {
+  if (!raw) return null;
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(raw);
+  } catch {
+    return null;
+  }
+  if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) {
+    return null;
+  }
+
+  const record = parsed as Record<string, unknown>;
+  const rawBalance = record.balance;
+  if (typeof rawBalance !== "number" || !Number.isFinite(rawBalance) || rawBalance < 0) {
+    return null;
+  }
+
+  const rawFetchedAtMs = record.fetchedAtMs;
+  if (
+    rawFetchedAtMs !== null &&
+    (typeof rawFetchedAtMs !== "number" || !Number.isFinite(rawFetchedAtMs) || rawFetchedAtMs < 0)
+  ) {
+    return null;
+  }
+
+  let validatedSnapshot: AiCreditsBalanceResponse | null = null;
+  if (record.snapshot !== null) {
+    const snapshotResult = AiCreditsBalanceResponseSchema.safeParse(record.snapshot);
+    if (!snapshotResult.success) {
+      return null;
+    }
+    validatedSnapshot = snapshotResult.data;
+  }
+
+  return {
+    balance: Math.floor(rawBalance),
+    snapshot: validatedSnapshot,
+    fetchedAtMs: rawFetchedAtMs,
+  };
+}
+
+function persistCachedAiCredits(
+  ownerId: string,
+  state: CachedAiCreditsState,
+  gen: number,
+  storage?: Pick<AiCreditsKeyValueStorage, "setItem">,
+): void {
+  const key = getAiCreditsCacheStorageKey(ownerId);
+  const serialized = serializeCachedAiCredits(state);
+  const storagePromise = storage ? Promise.resolve(storage) : getDefaultAiCreditsStorage();
+  void storagePromise
+    .then((resolved) => {
+      if (!resolved || aiCreditsCacheGeneration !== gen) return;
+      return resolved.setItem(key, serialized);
+    })
+    .catch(() => {
+      // Non-fatal: keep in-memory cache working even if AsyncStorage fails.
+    });
+}
+
+function applyBalanceUpdateToSnapshot(
+  snapshot: AiCreditsBalanceResponse,
+  previousBalance: number,
+  safeBalance: number,
+  todayDateKey: string,
+): AiCreditsBalanceResponse {
+  const spentDelta = previousBalance - safeBalance;
+  if (spentDelta <= 0) {
+    return {
+      ...snapshot,
+      balance: safeBalance,
+    };
+  }
+
+  let nextDailyUsage = snapshot.dailyUsageLast7d;
+  if (nextDailyUsage) {
+    const hasToday = nextDailyUsage.some((row) => row.date === todayDateKey);
+    if (hasToday) {
+      nextDailyUsage = nextDailyUsage.map((row) =>
+        row.date === todayDateKey ? { ...row, creditsUsed: row.creditsUsed + spentDelta } : row,
+      );
+    } else {
+      const byDate = new Map(nextDailyUsage.map((row) => [row.date, row.creditsUsed]));
+      const windowRows: { date: string; creditsUsed: number }[] = [];
+      for (let offset = -6; offset <= 0; offset += 1) {
+        const date = shiftDateKey(todayDateKey, offset);
+        const existingCount = byDate.get(date) ?? 0;
+        windowRows.push({
+          date,
+          creditsUsed: offset === 0 ? existingCount + spentDelta : existingCount,
+        });
+      }
+      nextDailyUsage = windowRows;
+    }
+  }
+
+  return {
+    ...snapshot,
+    balance: safeBalance,
+    totalSpent: snapshot.totalSpent + spentDelta,
+    ...(nextDailyUsage ? { dailyUsageLast7d: nextDailyUsage } : {}),
+  };
+}
 
 function notifyAiCreditsCacheListeners(): void {
   for (const listener of aiCreditsCacheListeners) {
@@ -30,31 +175,163 @@ function notifyAiCreditsCacheListeners(): void {
   }
 }
 
+export async function resetAiCreditsCache(storage?: {
+  getAllKeys(): Promise<readonly string[]>;
+  multiRemove(keys: readonly string[]): Promise<void>;
+}): Promise<void> {
+  aiCreditsCacheGeneration += 1;
+  aiCreditsCacheByOwner.clear();
+  inFlightAiCreditsByKey.clear();
+  notifyAiCreditsCacheListeners();
+
+  const resolvedStorage = storage ?? (await getDefaultAiCreditsStorage());
+  if (
+    !resolvedStorage ||
+    typeof resolvedStorage.getAllKeys !== "function" ||
+    typeof resolvedStorage.multiRemove !== "function"
+  ) {
+    return;
+  }
+
+  const allKeys = await resolvedStorage.getAllKeys();
+  const matchingKeys = allKeys.filter((key) => key.startsWith(AI_CREDITS_CACHE_STORAGE_KEY_PREFIX));
+  if (matchingKeys.length > 0) {
+    await resolvedStorage.multiRemove(matchingKeys);
+  }
+}
+
 export function getCachedAiCredits(ownerId: string): CachedAiCreditsState | null {
   return aiCreditsCacheByOwner.get(ownerId) ?? null;
 }
 
+export async function hydrateCachedAiCredits(
+  ownerId: string,
+  storage?: { getItem(key: string): Promise<string | null> },
+): Promise<CachedAiCreditsState | null> {
+  if (!ownerId) return null;
+
+  const gen = aiCreditsCacheGeneration;
+  const resolvedStorage = storage ?? (await getDefaultAiCreditsStorage());
+  if (aiCreditsCacheGeneration !== gen) {
+    return null;
+  }
+  if (!resolvedStorage) {
+    return aiCreditsCacheByOwner.get(ownerId) ?? null;
+  }
+
+  let raw: string | null = null;
+  try {
+    raw = await resolvedStorage.getItem(getAiCreditsCacheStorageKey(ownerId));
+  } catch {
+    return aiCreditsCacheByOwner.get(ownerId) ?? null;
+  }
+
+  if (aiCreditsCacheGeneration !== gen) {
+    return null;
+  }
+
+  const parsed = parseCachedAiCredits(raw);
+  if (!parsed) {
+    return aiCreditsCacheByOwner.get(ownerId) ?? null;
+  }
+
+  const existing = aiCreditsCacheByOwner.get(ownerId);
+  const existingIsFresher =
+    existing !== undefined &&
+    (existing.fetchedAtMs === null || parsed.fetchedAtMs === null || existing.fetchedAtMs >= parsed.fetchedAtMs);
+  if (existingIsFresher) {
+    return existing;
+  }
+
+  aiCreditsCacheByOwner.set(ownerId, parsed);
+  notifyAiCreditsCacheListeners();
+  return parsed;
+}
+
 export function setCachedAiCredits(ownerId: string, credits: AiCreditsBalanceResponse): void {
-  aiCreditsCacheByOwner.set(ownerId, {
+  const gen = aiCreditsCacheGeneration;
+  const nextState: CachedAiCreditsState = {
     balance: credits.balance,
     snapshot: credits,
     fetchedAtMs: Date.now(),
-  });
+  };
+  aiCreditsCacheByOwner.set(ownerId, nextState);
   notifyAiCreditsCacheListeners();
+  persistCachedAiCredits(ownerId, nextState, gen);
 }
 
-export function updateCachedAiCreditsBalance(ownerId: string, balance: number): void {
+export function updateCachedAiCreditsBalance(
+  ownerId: string,
+  balance: number,
+  todayDateKey?: string,
+  storage?: Pick<AiCreditsKeyValueStorage, "getItem" | "setItem">,
+): void {
   const safeBalance = Number.isFinite(balance) && balance >= 0 ? Math.floor(balance) : 0;
+  const resolvedToday = todayDateKey ?? toDateKey(new Date());
   const existing = aiCreditsCacheByOwner.get(ownerId);
-  if (existing && existing.balance === safeBalance) {
+  const gen = aiCreditsCacheGeneration;
+
+  if (existing) {
+    if (existing.balance === safeBalance) {
+      return;
+    }
+    const nextState: CachedAiCreditsState = {
+      balance: safeBalance,
+      snapshot: existing.snapshot
+        ? applyBalanceUpdateToSnapshot(existing.snapshot, existing.balance, safeBalance, resolvedToday)
+        : null,
+      fetchedAtMs: null,
+    };
+    aiCreditsCacheByOwner.set(ownerId, nextState);
+    notifyAiCreditsCacheListeners();
+    persistCachedAiCredits(ownerId, nextState, gen, storage);
     return;
   }
-  aiCreditsCacheByOwner.set(ownerId, {
+
+  const pendingState: CachedAiCreditsState = {
     balance: safeBalance,
     snapshot: null,
     fetchedAtMs: null,
-  });
+  };
+  aiCreditsCacheByOwner.set(ownerId, pendingState);
   notifyAiCreditsCacheListeners();
+
+  void (async () => {
+    try {
+      const resolvedStorage = storage ?? (await getDefaultAiCreditsStorage());
+      if (!resolvedStorage || aiCreditsCacheGeneration !== gen) return;
+
+      const raw = await resolvedStorage.getItem(getAiCreditsCacheStorageKey(ownerId));
+      if (aiCreditsCacheGeneration !== gen) return;
+
+      const parsed = parseCachedAiCredits(raw);
+      const current = aiCreditsCacheByOwner.get(ownerId);
+      if (current && current.fetchedAtMs !== null) {
+        return;
+      }
+
+      const targetBalance = current ? current.balance : safeBalance;
+      const mergedState: CachedAiCreditsState = parsed?.snapshot
+        ? {
+            balance: targetBalance,
+            snapshot: applyBalanceUpdateToSnapshot(parsed.snapshot, parsed.balance, targetBalance, resolvedToday),
+            fetchedAtMs: null,
+          }
+        : {
+            balance: targetBalance,
+            snapshot: null,
+            fetchedAtMs: null,
+          };
+
+      if (parsed?.snapshot) {
+        aiCreditsCacheByOwner.set(ownerId, mergedState);
+        notifyAiCreditsCacheListeners();
+      }
+      await resolvedStorage.setItem(getAiCreditsCacheStorageKey(ownerId), serializeCachedAiCredits(mergedState));
+    } catch {
+      // Non-fatal: keep in-memory cache working even if storage fails.
+    }
+  })();
 }
 
 export function subscribeAiCreditsCache(listener: () => void): () => void {
@@ -90,6 +367,7 @@ export async function fetchAndCacheAiCredits(
     return existingInFlight;
   }
 
+  const gen = aiCreditsCacheGeneration;
   const promise = fetchAiCredits({
     sessionToken: options.sessionToken,
     baseUrl: options.baseUrl,
@@ -97,7 +375,9 @@ export async function fetchAndCacheAiCredits(
     ...(options.fetchImpl ? { fetchImpl: options.fetchImpl } : {}),
     ...(options.timeoutMs !== undefined ? { timeoutMs: options.timeoutMs } : {}),
   }).then((res) => {
-    setCachedAiCredits(options.ownerId, res);
+    if (aiCreditsCacheGeneration === gen) {
+      setCachedAiCredits(options.ownerId, res);
+    }
     return res;
   });
 

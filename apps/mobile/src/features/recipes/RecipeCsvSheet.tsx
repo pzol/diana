@@ -16,7 +16,6 @@ import { Badge, Button, Card, Heading, Sheet, Text, radius, space, themedStyles,
 export type RecipeCsvSheetProps = {
   visible: boolean;
   recipes: readonly Recipe[];
-  singleRecipe?: Recipe | null;
   onClose: () => void;
 };
 
@@ -94,18 +93,7 @@ function formatLabelForCsv(format: RecipeCsvFormat): string {
   }
 }
 
-function makeFilenameSlug(name: string): string {
-  const slug = name
-    .toLowerCase()
-    .normalize("NFKD")
-    .replace(/[\u0300-\u036f]/g, "")
-    .replace(/[^a-z0-9]+/g, "-")
-    .replace(/^-+|-+$/g, "")
-    .slice(0, 36);
-  return slug || "recipe";
-}
-
-function RecipeCsvSheetContent({ recipes, singleRecipe, onClose }: Omit<RecipeCsvSheetProps, "visible">): ReactElement {
+function RecipeCsvSheetContent({ recipes, onClose }: Omit<RecipeCsvSheetProps, "visible">): ReactElement {
   const st = useSt();
   const c = useColors();
 
@@ -120,19 +108,13 @@ function RecipeCsvSheetContent({ recipes, singleRecipe, onClose }: Omit<RecipeCs
   const [pasteOpen, setPasteOpen] = useState(false);
   const [pasteText, setPasteText] = useState("");
 
-  const exportTargets = useMemo(() => (singleRecipe ? [singleRecipe] : recipes), [singleRecipe, recipes]);
   const todayKey = toDateKey(new Date());
-  const exportFilename = singleRecipe
-    ? `Diana-Recipe-${makeFilenameSlug(singleRecipe.name)}-${todayKey}.csv`
-    : `Diana-Recipes-${todayKey}.csv`;
+  const exportFilename = `Diana-Recipes-${todayKey}.csv`;
 
-  const exportCsvContent = useMemo(
-    () => (exportTargets.length > 0 ? exportRecipesToCsv(exportTargets) : ""),
-    [exportTargets],
-  );
+  const exportCsvContent = useMemo(() => (recipes.length > 0 ? exportRecipesToCsv(recipes) : ""), [recipes]);
 
   const handleExportNative = async () => {
-    if (busy || exportTargets.length === 0) return;
+    if (busy || recipes.length === 0) return;
     setBusy(true);
     setNotice(null);
     try {
@@ -140,7 +122,7 @@ function RecipeCsvSheetContent({ recipes, singleRecipe, onClose }: Omit<RecipeCs
       if (result.ok) {
         setNotice({
           tone: "success",
-          text: `Exported ${exportTargets.length} ${exportTargets.length === 1 ? "recipe" : "recipes"} to ${exportFilename}.`,
+          text: `Exported ${recipes.length} ${recipes.length === 1 ? "recipe" : "recipes"} to ${exportFilename}.`,
         });
       } else if (!result.cancelled) {
         setNotice({ tone: "error", text: result.message });
@@ -151,7 +133,7 @@ function RecipeCsvSheetContent({ recipes, singleRecipe, onClose }: Omit<RecipeCs
   };
 
   const handleWebShare = async () => {
-    if (busy || exportTargets.length === 0) return;
+    if (busy || recipes.length === 0) return;
     setBusy(true);
     setNotice(null);
     try {
@@ -159,7 +141,7 @@ function RecipeCsvSheetContent({ recipes, singleRecipe, onClose }: Omit<RecipeCs
       if (result.ok) {
         setNotice({
           tone: "success",
-          text: `Shared ${exportTargets.length} ${exportTargets.length === 1 ? "recipe" : "recipes"}.`,
+          text: `Shared ${recipes.length} ${recipes.length === 1 ? "recipe" : "recipes"}.`,
         });
       } else if (!result.cancelled) {
         setNotice({ tone: "error", text: result.message });
@@ -170,7 +152,7 @@ function RecipeCsvSheetContent({ recipes, singleRecipe, onClose }: Omit<RecipeCs
   };
 
   const handleCopyCsv = async () => {
-    if (busy || exportTargets.length === 0) return;
+    if (busy || recipes.length === 0) return;
     setBusy(true);
     setNotice(null);
     try {
@@ -178,7 +160,7 @@ function RecipeCsvSheetContent({ recipes, singleRecipe, onClose }: Omit<RecipeCs
       if (copied) {
         setNotice({
           tone: "success",
-          text: `Copied ${exportTargets.length} ${exportTargets.length === 1 ? "recipe" : "recipes"} CSV to clipboard.`,
+          text: `Copied ${recipes.length} ${recipes.length === 1 ? "recipe" : "recipes"} CSV to clipboard.`,
         });
       } else {
         setNotice({ tone: "error", text: "Could not copy CSV to clipboard." });
@@ -254,13 +236,7 @@ function RecipeCsvSheetContent({ recipes, singleRecipe, onClose }: Omit<RecipeCs
   };
 
   return (
-    <Sheet
-      visible
-      variant="bottom"
-      onClose={onClose}
-      title={singleRecipe ? "Export Recipe CSV" : "Recipes CSV"}
-      subtitle={singleRecipe ? singleRecipe.name : "Diana, MacroFactor & Simple CSV"}
-    >
+    <Sheet visible variant="bottom" onClose={onClose} title="Recipes CSV" subtitle="Diana, MacroFactor & Simple CSV">
       <ScrollView contentContainerStyle={st.scrollContent} keyboardShouldPersistTaps="handled">
         {notice ? (
           <View style={[st.noticeBox, notice.tone === "success" ? st.noticeSuccess : st.noticeError, { gap: 2 }]}>
@@ -291,18 +267,13 @@ function RecipeCsvSheetContent({ recipes, singleRecipe, onClose }: Omit<RecipeCs
         <Card style={{ gap: space.sm }}>
           <View style={st.rowBetween}>
             <Heading level={3}>Export</Heading>
-            <Badge
-              label={`${exportTargets.length} ${exportTargets.length === 1 ? "recipe" : "recipes"}`}
-              tone="primary"
-            />
+            <Badge label={`${recipes.length} ${recipes.length === 1 ? "recipe" : "recipes"}`} tone="primary" />
           </View>
           <Text variant="small" color="textMuted">
-            {singleRecipe
-              ? "Export this recipe in Diana's lossless CSV format."
-              : "Export all saved Standard and Baker's recipes as a portable CSV."}
+            Export all saved Standard and Baker&apos;s recipes as a portable CSV.
           </Text>
 
-          {exportTargets.length === 0 ? (
+          {recipes.length === 0 ? (
             <Text variant="caption" color="textSubtle">
               No recipes to export yet.
             </Text>
@@ -314,7 +285,7 @@ function RecipeCsvSheetContent({ recipes, singleRecipe, onClose }: Omit<RecipeCs
                 onDownloaded={() =>
                   setNotice({
                     tone: "success",
-                    text: `Exported ${exportTargets.length} ${exportTargets.length === 1 ? "recipe" : "recipes"} to ${exportFilename}.`,
+                    text: `Exported ${recipes.length} ${recipes.length === 1 ? "recipe" : "recipes"} to ${exportFilename}.`,
                   })
                 }
               />
@@ -341,7 +312,7 @@ function RecipeCsvSheetContent({ recipes, singleRecipe, onClose }: Omit<RecipeCs
             </View>
           ) : (
             <Button
-              title={singleRecipe ? "Export & Share Recipe CSV" : "Export & Share Recipes CSV"}
+              title="Export & Share Recipes CSV"
               icon="download"
               variant="secondary"
               disabled={busy}
@@ -352,156 +323,147 @@ function RecipeCsvSheetContent({ recipes, singleRecipe, onClose }: Omit<RecipeCs
           )}
         </Card>
 
-        {!singleRecipe ? (
-          <Card style={{ gap: space.sm }}>
-            <View style={st.rowBetween}>
-              <Heading level={3}>Import</Heading>
-              <Badge label="Auto-detect" tone="neutral" />
-            </View>
-            <Text variant="small" color="textMuted">
-              Import recipes from Diana CSV, MacroFactor Recipes CSV, or a simple spreadsheet CSV.
-            </Text>
+        <Card style={{ gap: space.sm }}>
+          <View style={st.rowBetween}>
+            <Heading level={3}>Import</Heading>
+            <Badge label="Auto-detect" tone="neutral" />
+          </View>
+          <Text variant="small" color="textMuted">
+            Import recipes from Diana CSV, MacroFactor Recipes CSV, or a simple spreadsheet CSV.
+          </Text>
 
-            <View style={{ flexDirection: "row", gap: space.sm }}>
-              <CsvFileImportButton
-                title="Import CSV File"
-                disabled={busy}
-                loading={busy}
-                style={{ flex: 1 }}
-                onPressNative={() => void handlePickImportNative()}
-                onWebFileLoaded={(fileName, content) => handleParsedText(fileName, content)}
-                onWebFileError={(msg) => setNotice({ tone: "error", text: msg })}
+          <View style={{ flexDirection: "row", gap: space.sm }}>
+            <CsvFileImportButton
+              title="Import CSV File"
+              disabled={busy}
+              loading={busy}
+              style={{ flex: 1 }}
+              onPressNative={() => void handlePickImportNative()}
+              onWebFileLoaded={(fileName, content) => handleParsedText(fileName, content)}
+              onWebFileError={(msg) => setNotice({ tone: "error", text: msg })}
+            />
+            <Button
+              title={pasteOpen ? "Hide Paste" : "Paste CSV"}
+              variant="outline"
+              size="sm"
+              disabled={busy}
+              onPress={() => setPasteOpen((v) => !v)}
+            />
+          </View>
+
+          {pasteOpen ? (
+            <View style={{ gap: space.sm }}>
+              <TextInput
+                value={pasteText}
+                onChangeText={setPasteText}
+                multiline
+                placeholder={'"Recipe Name","Kind","Row Role","Item Name",...'}
+                placeholderTextColor={c.textSubtle}
+                style={st.pasteInput}
+                autoCapitalize="none"
+                autoCorrect={false}
               />
               <Button
-                title={pasteOpen ? "Hide Paste" : "Paste CSV"}
-                variant="outline"
+                title="Preview Pasted CSV"
+                icon="check"
                 size="sm"
-                disabled={busy}
-                onPress={() => setPasteOpen((v) => !v)}
+                disabled={pasteText.trim().length === 0}
+                onPress={handleParsePasted}
               />
             </View>
+          ) : null}
 
-            {pasteOpen ? (
-              <View style={{ gap: space.sm }}>
-                <TextInput
-                  value={pasteText}
-                  onChangeText={setPasteText}
-                  multiline
-                  placeholder={'"Recipe Name","Kind","Row Role","Item Name",...'}
-                  placeholderTextColor={c.textSubtle}
-                  style={st.pasteInput}
-                  autoCapitalize="none"
-                  autoCorrect={false}
-                />
-                <Button
-                  title="Preview Pasted CSV"
-                  icon="check"
-                  size="sm"
-                  disabled={pasteText.trim().length === 0}
-                  onPress={handleParsePasted}
-                />
-              </View>
-            ) : null}
-
-            {pendingImport ? (
-              <View style={st.previewBox}>
-                <View style={st.rowBetween}>
-                  <Text variant="smallStrong" numberOfLines={1} style={{ flex: 1 }}>
-                    {pendingImport.fileName}
-                  </Text>
-                  <Badge label={formatLabelForCsv(pendingImport.parsed.format)} tone="primary" />
-                </View>
-
-                <Text variant="small" color="textBody" tabular>
-                  Found {pendingImport.parsed.recipes.length}{" "}
-                  {pendingImport.parsed.recipes.length === 1 ? "recipe" : "recipes"} (
-                  {formatLabelForCsv(pendingImport.parsed.format)})
-                  {pendingImport.parsed.skippedRows > 0
-                    ? `, ${pendingImport.parsed.skippedRows} skipped ${
-                        pendingImport.parsed.skippedRows === 1 ? "row" : "rows"
-                      }`
-                    : ", 0 skipped rows"}
+          {pendingImport ? (
+            <View style={st.previewBox}>
+              <View style={st.rowBetween}>
+                <Text variant="smallStrong" numberOfLines={1} style={{ flex: 1 }}>
+                  {pendingImport.fileName}
                 </Text>
+                <Badge label={formatLabelForCsv(pendingImport.parsed.format)} tone="primary" />
+              </View>
 
-                {importCounts ? (
-                  <Text variant="caption" color={importCounts.updateCount > 0 ? "warning" : "textMuted"} tabular>
-                    {importCounts.newCount} new
-                    {importCounts.updateCount > 0 ? ` · ${importCounts.updateCount} will update existing` : ""}
+              <Text variant="small" color="textBody" tabular>
+                Found {pendingImport.parsed.recipes.length}{" "}
+                {pendingImport.parsed.recipes.length === 1 ? "recipe" : "recipes"} (
+                {formatLabelForCsv(pendingImport.parsed.format)})
+                {pendingImport.parsed.skippedRows > 0
+                  ? `, ${pendingImport.parsed.skippedRows} skipped ${
+                      pendingImport.parsed.skippedRows === 1 ? "row" : "rows"
+                    }`
+                  : ", 0 skipped rows"}
+              </Text>
+
+              {importCounts ? (
+                <Text variant="caption" color={importCounts.updateCount > 0 ? "warning" : "textMuted"} tabular>
+                  {importCounts.newCount} new
+                  {importCounts.updateCount > 0 ? ` · ${importCounts.updateCount} will update existing` : ""}
+                </Text>
+              ) : null}
+
+              {pendingImport.parsed.warnings.length > 0 ? (
+                <View style={st.warningBox}>
+                  <Text variant="caption" color="warning">
+                    Warnings ({pendingImport.parsed.warnings.length})
                   </Text>
-                ) : null}
-
-                {pendingImport.parsed.warnings.length > 0 ? (
-                  <View style={st.warningBox}>
-                    <Text variant="caption" color="warning">
-                      Warnings ({pendingImport.parsed.warnings.length})
+                  {pendingImport.parsed.warnings.slice(0, 5).map((warning, idx) => (
+                    <Text key={`${idx}-${warning}`} variant="caption" color="warning">
+                      • {warning}
                     </Text>
-                    {pendingImport.parsed.warnings.slice(0, 5).map((warning, idx) => (
-                      <Text key={`${idx}-${warning}`} variant="caption" color="warning">
-                        • {warning}
-                      </Text>
-                    ))}
-                    {pendingImport.parsed.warnings.length > 5 ? (
-                      <Text variant="caption" color="warning">
-                        +{pendingImport.parsed.warnings.length - 5} more
-                      </Text>
-                    ) : null}
-                  </View>
-                ) : null}
-
-                <View style={{ gap: 4 }}>
-                  {pendingImport.parsed.recipes.slice(0, 6).map((r) => (
-                    <View key={r.id} style={st.previewItemRow}>
-                      <Text variant="small" numberOfLines={1} style={{ flex: 1 }}>
-                        • {r.name}
-                      </Text>
-                      <Badge
-                        label={r.kind === "bakers" ? "Baker's" : "Standard"}
-                        tone={r.kind === "bakers" ? "warning" : "neutral"}
-                      />
-                    </View>
                   ))}
-                  {pendingImport.parsed.recipes.length > 6 ? (
-                    <Text variant="caption" color="textMuted">
-                      + {pendingImport.parsed.recipes.length - 6} more recipes
+                  {pendingImport.parsed.warnings.length > 5 ? (
+                    <Text variant="caption" color="warning">
+                      +{pendingImport.parsed.warnings.length - 5} more
                     </Text>
                   ) : null}
                 </View>
+              ) : null}
 
-                <View style={{ flexDirection: "row", gap: space.sm, marginTop: space.xs }}>
-                  <Button
-                    title="Cancel"
-                    variant="ghost"
-                    size="sm"
-                    style={{ flex: 1 }}
-                    onPress={() => setPendingImport(null)}
-                  />
-                  <Button
-                    title={`Import ${pendingImport.parsed.recipes.length} ${
-                      pendingImport.parsed.recipes.length === 1 ? "recipe" : "recipes"
-                    }`}
-                    icon="check"
-                    size="sm"
-                    style={{ flex: 2 }}
-                    onPress={handleConfirmImport}
-                  />
-                </View>
+              <View style={{ gap: 4 }}>
+                {pendingImport.parsed.recipes.slice(0, 6).map((r) => (
+                  <View key={r.id} style={st.previewItemRow}>
+                    <Text variant="small" numberOfLines={1} style={{ flex: 1 }}>
+                      • {r.name}
+                    </Text>
+                    <Badge
+                      label={r.kind === "bakers" ? "Baker's" : "Standard"}
+                      tone={r.kind === "bakers" ? "warning" : "neutral"}
+                    />
+                  </View>
+                ))}
+                {pendingImport.parsed.recipes.length > 6 ? (
+                  <Text variant="caption" color="textMuted">
+                    + {pendingImport.parsed.recipes.length - 6} more recipes
+                  </Text>
+                ) : null}
               </View>
-            ) : null}
-          </Card>
-        ) : null}
+
+              <View style={{ flexDirection: "row", gap: space.sm, marginTop: space.xs }}>
+                <Button
+                  title="Cancel"
+                  variant="ghost"
+                  size="sm"
+                  style={{ flex: 1 }}
+                  onPress={() => setPendingImport(null)}
+                />
+                <Button
+                  title={`Import ${pendingImport.parsed.recipes.length} ${
+                    pendingImport.parsed.recipes.length === 1 ? "recipe" : "recipes"
+                  }`}
+                  icon="check"
+                  size="sm"
+                  style={{ flex: 2 }}
+                  onPress={handleConfirmImport}
+                />
+              </View>
+            </View>
+          ) : null}
+        </Card>
       </ScrollView>
     </Sheet>
   );
 }
 
-export function RecipeCsvSheet({ visible, recipes, singleRecipe, onClose }: RecipeCsvSheetProps): ReactElement | null {
+export function RecipeCsvSheet({ visible, recipes, onClose }: RecipeCsvSheetProps): ReactElement | null {
   if (!visible) return null;
-  return (
-    <RecipeCsvSheetContent
-      key={singleRecipe ? `single-${singleRecipe.id}` : "all-recipes"}
-      recipes={recipes}
-      singleRecipe={singleRecipe}
-      onClose={onClose}
-    />
-  );
+  return <RecipeCsvSheetContent recipes={recipes} onClose={onClose} />;
 }

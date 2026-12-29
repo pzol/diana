@@ -89,6 +89,19 @@ class DianaSpeechModule : Module() {
       onDeviceSupported || SpeechRecognizer.isRecognitionAvailable(context)
     }
 
+    AsyncFunction("getPermissions") { promise: Promise ->
+      val permissionsManager = appContext.permissions
+      if (permissionsManager == null) {
+        promise.resolve(mapOf("granted" to false, "canAskAgain" to false))
+        return@AsyncFunction
+      }
+      Permissions.getPermissionsWithPermissionsManager(
+        permissionsManager,
+        promise,
+        Manifest.permission.RECORD_AUDIO,
+      )
+    }
+
     AsyncFunction("requestPermissions") { promise: Promise ->
       val permissionsManager = appContext.permissions
       if (permissionsManager == null) {

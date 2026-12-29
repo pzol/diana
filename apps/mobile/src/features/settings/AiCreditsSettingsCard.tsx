@@ -6,9 +6,11 @@ import {
   AiFoodClientError,
   fetchAndCacheAiCredits,
   getCachedAiCredits,
+  hydrateCachedAiCredits,
   subscribeAiCreditsCache,
 } from "@/lib/aiFoodClient";
 import { useAuthSession } from "@/lib/auth/authStore";
+import { checkIsOnlineNow, getIsOnline, subscribeReconnect, useNetworkState } from "@/lib/networkState";
 import { getSyncApiUrl } from "@/lib/runtimeInfo";
 import { Badge, Button, Card, Heading, Icon, Text, radius, space, themedStyles, useColors } from "@/ui";
 import { buildDailyUsageSummary } from "./aiCreditsFormatters";
@@ -82,6 +84,18 @@ const useSt = themedStyles((c) => ({
     backgroundColor: c.dangerBg,
     gap: space.sm,
   },
+  offlineCard: {
+    borderColor: c.warning,
+    backgroundColor: c.warningBg,
+  },
+  offlineRow: {
+    flexDirection: "row",
+    alignItems: "flex-start",
+    gap: space.sm,
+  },
+  offlineText: {
+    flex: 1,
+  },
   signedOutHeader: {
     flexDirection: "row",
     alignItems: "center",
@@ -122,6 +136,7 @@ export function AiCreditsSettingsCard({
   const st = useSt();
   const c = useColors();
   const auth = useAuthSession();
+  const { isOnline } = useNetworkState();
   const ownerId = auth.user?.ownerId ?? null;
   const sessionToken = auth.sessionToken;
 
@@ -131,15 +146,41 @@ export function AiCreditsSettingsCard({
     () => (ownerId ? getCachedAiCredits(ownerId) : null),
   );
 
+  const [hydratedOwnerId, setHydratedOwnerId] = useState<string | null>(null);
   const [retryNonce, setRetryNonce] = useState(0);
-  const requestKey = ownerId && sessionToken ? `${ownerId}:${sessionToken}:${refreshNonce}:${retryNonce}` : null;
+  const [onlineEpoch, setOnlineEpoch] = useState(0);
+
+  useEffect(() => {
+    return subscribeReconnect(() => {
+      setOnlineEpoch((n) => n + 1);
+    });
+  }, []);
+
+  useEffect(() => {
+    if (!ownerId) return;
+    let cancelled = false;
+    void hydrateCachedAiCredits(ownerId).finally(() => {
+      if (!cancelled) {
+        setHydratedOwnerId(ownerId);
+      }
+    });
+    return () => {
+      cancelled = true;
+    };
+  }, [ownerId]);
+
+  const requestKey =
+    ownerId && sessionToken && isOnline
+      ? `${ownerId}:${sessionToken}:${refreshNonce}:${retryNonce}:${onlineEpoch}`
+      : null;
   const [fetchResult, setFetchResult] = useState<{
     forKey: string;
     errorMessage: string | null;
   } | null>(null);
 
   const loading = Boolean(requestKey) && fetchResult?.forKey !== requestKey;
-  const errorMessage = requestKey && fetchResult?.forKey === requestKey ? fetchResult.errorMessage : null;
+  const errorMessage = isOnline && requestKey && fetchResult?.forKey === requestKey ? fetchResult.errorMessage : null;
+  const hydrating = Boolean(ownerId) && !cachedCredits && hydratedOwnerId !== ownerId;
 
   useEffect(() => {
     onRefreshingChange?.(loading);
@@ -147,35 +188,48 @@ export function AiCreditsSettingsCard({
   }, [loading, onRefreshingChange]);
 
   useEffect(() => {
-    if (!ownerId || !sessionToken || !requestKey) {
+    if (!ownerId || !sessionToken || !requestKey || !isOnline) {
       return;
     }
 
     let cancelled = false;
+    const isManualRefresh = refreshNonce > 0 || retryNonce > 0;
 
-    void fetchAndCacheAiCredits({
-      ownerId,
-      sessionToken,
-      baseUrl: getSyncApiUrl(),
-      force: true,
-    })
-      .then(() => {
+    void (async () => {
+      const onlineNow = isManualRefresh ? await checkIsOnlineNow() : getIsOnline();
+      if (cancelled) return;
+      if (!onlineNow) {
+        setFetchResult({ forKey: requestKey, errorMessage: null });
+        return;
+      }
+
+      try {
+        await fetchAndCacheAiCredits({
+          ownerId,
+          sessionToken,
+          baseUrl: getSyncApiUrl(),
+          force: true,
+        });
         if (cancelled) return;
         setFetchResult({ forKey: requestKey, errorMessage: null });
-      })
-      .catch((err: unknown) => {
+      } catch (err: unknown) {
         if (cancelled) return;
+        if (!getIsOnline()) {
+          setFetchResult({ forKey: requestKey, errorMessage: null });
+          return;
+        }
         const message =
           err instanceof AiFoodClientError
             ? err.message
             : "Could not load AI credits right now. Check your connection and try again.";
         setFetchResult({ forKey: requestKey, errorMessage: message });
-      });
+      }
+    })();
 
     return () => {
       cancelled = true;
     };
-  }, [ownerId, sessionToken, requestKey]);
+  }, [ownerId, sessionToken, requestKey, isOnline, refreshNonce, retryNonce]);
 
   const snapshot = cachedCredits?.snapshot ?? null;
   const dailyUsageLast7d = snapshot?.dailyUsageLast7d;
@@ -225,6 +279,7 @@ export function AiCreditsSettingsCard({
             onPress={() => router.push("/settings/sync")}
           />
         </Card>
+
         <BuyCreditsPlaceholderCard />
       </View>
     );
@@ -252,7 +307,7 @@ export function AiCreditsSettingsCard({
         </Card>
       ) : null}
 
-      {!cachedCredits && loading ? (
+      {!cachedCredits && (loading || hydrating) ? (
         <Card style={st.card}>
           <View style={st.loadingRow}>
             <ActivityIndicator size="small" color={c.primary} />
@@ -355,6 +410,19 @@ export function AiCreditsSettingsCard({
             )}
           </Card>
         </>
+      ) : null}
+
+      {!isOnline && !hydrating ? (
+        <Card style={st.offlineCard}>
+          <View style={st.offlineRow}>
+            <Icon name="wifiOff" size={18} color="warning" />
+            <Text variant="small" color="warning" style={st.offlineText}>
+              {cachedCredits
+                ? "You're offline — showing cached credits. We'll check again when you're back online."
+                : "You're offline — we'll load your AI credits automatically when you're back online."}
+            </Text>
+          </View>
+        </Card>
       ) : null}
 
       <BuyCreditsPlaceholderCard />

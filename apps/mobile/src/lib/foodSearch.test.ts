@@ -304,9 +304,24 @@ test("forceRefresh database stats refreshes curated overlay cache", async () => 
 
   const status = await lib.getPolishFoodDatabaseStats({ forceRefresh: true, onlineEnabled: true });
   assert.equal(status.source, "bff-sqlite");
+  assert.equal(status.curatedRefreshStatus, "ok");
   assert.equal(curatedLib.getCuratedFoodsSnapshot().count, 1);
   assert.equal(curatedLib.getCuratedFoodsSnapshot().updatedAt, "2026-12-27T14:00:00.000Z");
   assert.ok(requests.some((r) => r.url.endsWith("/api/foods/curated")));
+});
+
+test("H2: forceRefresh database stats reports curatedRefreshStatus: 'error' when curated refresh fails", async () => {
+  platform.OS = "android";
+  respond = (url) => {
+    if (url.endsWith("/api/foods/curated")) {
+      return { status: 503, body: {} };
+    }
+    return { status: 503, body: {} };
+  };
+
+  const status = await lib.getPolishFoodDatabaseStats({ forceRefresh: true, onlineEnabled: true });
+  assert.equal(status.source, "device-sqlite");
+  assert.equal(status.curatedRefreshStatus, "error");
 });
 
 test("BFF search preserves server-curated overlay items even before local overlay syncs", async () => {

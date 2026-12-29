@@ -1,5 +1,9 @@
 # Changelog
 
+## Build 64 — unpushed
+
+- Improved offline UX and diagnostics across mobile: added a YouTube-style global offline/online connectivity banner (`No internet connection` / `Back online`), cached **AI Credits** locally with a calm offline warning and automatic refresh on reconnect, gated **Account & Server Sync** and **Update Food Database** on live connectivity with explicit update feedback, added a **System Permissions** audit and re-request card under **More & Settings → Privacy & Diagnostics**, and removed the duplicate **CSV** download/import buttons from **Plan → Recipes** (keeping Recipe CSV under **More & Settings → Import, Export & Data**).
+
 ## Build 63 — 2026-12-29
 
 - Moved **Bowel Log CSV** export from **More & Settings → Optional Trackers** into **More & Settings → Import / Export CSV** (and updated settings search to point there).

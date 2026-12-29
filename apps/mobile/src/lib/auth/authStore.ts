@@ -20,6 +20,7 @@ import {
   resetSyncForAccountDeletion,
   triggerSyncNow,
 } from "@/lib/sync/syncClient";
+import { resetAiCreditsCache } from "@/lib/aiFoodClient";
 import { cancelAllManagedReminders } from "@/lib/localReminders";
 import { activityStoreActions } from "@/store/activityStore";
 import { applyPulledSyncRecords, foodLogActions, resetLocalFoodLogForAccountDeletion } from "@/store/foodLogStore";
@@ -114,6 +115,7 @@ function makeAccountDeletionWipeDeps(): AccountDeletionWipeDeps {
       await remindersStoreActions.clear({ throwOnError: true });
       await cancelAllManagedReminders({ throwOnError: true });
     },
+    resetAiCredits: () => resetAiCreditsCache(),
     clearDeleteAttempted: () => AsyncStorage.removeItem(DELETE_ATTEMPTED_KEY),
     clearPendingWipe: () => AsyncStorage.removeItem(PENDING_ACCOUNT_WIPE_KEY),
   };

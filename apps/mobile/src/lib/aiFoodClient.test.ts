@@ -5,11 +5,16 @@ import {
   fetchAiCredits,
   fetchAndCacheAiCredits,
   getCachedAiCredits,
+  hydrateCachedAiCredits,
+  parseCachedAiCredits,
   recognizeFoodPhoto,
   recognizeNutritionLabel,
+  resetAiCreditsCache,
+  serializeCachedAiCredits,
   setCachedAiCredits,
   subscribeAiCreditsCache,
   updateCachedAiCreditsBalance,
+  type CachedAiCreditsState,
 } from "./aiFoodClient";
 
 const BASE_URL = "https://api.example.test";
@@ -124,21 +129,22 @@ describe("aiFoodClient", () => {
         assert.equal(minimal.snapshot, null);
         assert.equal(minimal.fetchedAtMs, null);
 
+        const initialDailyUsage = [
+          { date: "2026-12-21", creditsUsed: 0 },
+          { date: "2026-12-22", creditsUsed: 0 },
+          { date: "2026-12-23", creditsUsed: 0 },
+          { date: "2026-12-24", creditsUsed: 0 },
+          { date: "2026-12-25", creditsUsed: 0 },
+          { date: "2026-12-26", creditsUsed: 1 },
+          { date: "2026-12-27", creditsUsed: 2 },
+        ];
         setCachedAiCredits(ownerId, {
           ok: true,
           balance: 85,
           totalGranted: 100,
           totalSpent: 15,
           initialFreeGrant: 100,
-          dailyUsageLast7d: [
-            { date: "2026-12-21", creditsUsed: 0 },
-            { date: "2026-12-22", creditsUsed: 0 },
-            { date: "2026-12-23", creditsUsed: 0 },
-            { date: "2026-12-24", creditsUsed: 0 },
-            { date: "2026-12-25", creditsUsed: 0 },
-            { date: "2026-12-26", creditsUsed: 1 },
-            { date: "2026-12-27", creditsUsed: 2 },
-          ],
+          dailyUsageLast7d: initialDailyUsage,
         });
         assert.equal(notifications, 2);
         const full = getCachedAiCredits(ownerId);
@@ -146,19 +152,278 @@ describe("aiFoodClient", () => {
         assert.equal(full?.snapshot?.totalSpent, 15);
         assert.equal(full?.snapshot?.dailyUsageLast7d?.length, 7);
 
-        // Changing balance invalidates stale snapshot so totals/usage are not shown in contradiction.
-        updateCachedAiCreditsBalance(ownerId, 84);
+        // Updating balance preserves cached snapshot with consistent balance, totalSpent, and today's daily usage,
+        // without mutating the previous snapshot in place, while clearing fetchedAtMs so the next online fetch refreshes.
+        updateCachedAiCreditsBalance(ownerId, 84, "2026-12-27");
         assert.equal(notifications, 3);
         const updated = getCachedAiCredits(ownerId);
         assert.equal(updated?.balance, 84);
-        assert.equal(updated?.snapshot, null);
+        assert.equal(updated?.snapshot?.balance, 84);
+        assert.equal(updated?.snapshot?.totalSpent, 16);
+        assert.equal(updated?.snapshot?.dailyUsageLast7d?.length, 7);
+        assert.equal(updated?.snapshot?.dailyUsageLast7d?.find((row) => row.date === "2026-12-27")?.creditsUsed, 3);
+        assert.equal(initialDailyUsage[6]?.creditsUsed, 2);
         assert.equal(updated?.fetchedAtMs, null);
+
+        // Updating on a new day shifts the 7-day window cleanly while keeping length 7.
+        updateCachedAiCreditsBalance(ownerId, 82, "2026-12-28");
+        assert.equal(notifications, 4);
+        const nextDay = getCachedAiCredits(ownerId);
+        assert.equal(nextDay?.balance, 82);
+        assert.equal(nextDay?.snapshot?.balance, 82);
+        assert.equal(nextDay?.snapshot?.totalSpent, 18);
+        assert.equal(nextDay?.snapshot?.dailyUsageLast7d?.length, 7);
+        assert.equal(nextDay?.snapshot?.dailyUsageLast7d?.[6]?.date, "2026-12-28");
+        assert.equal(nextDay?.snapshot?.dailyUsageLast7d?.[6]?.creditsUsed, 2);
+        assert.equal(nextDay?.snapshot?.dailyUsageLast7d?.[5]?.date, "2026-12-27");
+        assert.equal(nextDay?.snapshot?.dailyUsageLast7d?.[5]?.creditsUsed, 3);
       } finally {
         unsubscribe();
       }
 
-      updateCachedAiCreditsBalance(ownerId, 83);
-      assert.equal(notifications, 3);
+      updateCachedAiCreditsBalance(ownerId, 81, "2026-12-28");
+      assert.equal(notifications, 4);
+    });
+
+    it("preserves persisted 7-day snapshot when updateCachedAiCreditsBalance runs before hydration", async () => {
+      const ownerId = "owner-unhydrated-update-1";
+      const storedState: CachedAiCreditsState = {
+        balance: 50,
+        snapshot: {
+          ok: true,
+          balance: 50,
+          totalGranted: 100,
+          totalSpent: 50,
+          initialFreeGrant: 100,
+          dailyUsageLast7d: [
+            { date: "2026-12-21", creditsUsed: 1 },
+            { date: "2026-12-22", creditsUsed: 0 },
+            { date: "2026-12-23", creditsUsed: 2 },
+            { date: "2026-12-24", creditsUsed: 0 },
+            { date: "2026-12-25", creditsUsed: 1 },
+            { date: "2026-12-26", creditsUsed: 0 },
+            { date: "2026-12-27", creditsUsed: 4 },
+          ],
+        },
+        fetchedAtMs: 1_700_000_000_000,
+      };
+      const storageKey = `diana.aiCreditsCache.v1.${ownerId}`;
+      const backing = new Map<string, string>([[storageKey, serializeCachedAiCredits(storedState)]]);
+      let resolvePersist!: () => void;
+      const persisted = new Promise<void>((resolve) => {
+        resolvePersist = resolve;
+      });
+      const mockStorage = {
+        getItem: async (key: string) => backing.get(key) ?? null,
+        setItem: async (key: string, value: string) => {
+          backing.set(key, value);
+          resolvePersist();
+        },
+      };
+
+      assert.equal(getCachedAiCredits(ownerId), null);
+      updateCachedAiCreditsBalance(ownerId, 49, "2026-12-27", mockStorage);
+
+      // Synchronous in-memory state updates immediately without clobbering storage yet.
+      assert.equal(getCachedAiCredits(ownerId)?.balance, 49);
+
+      await persisted;
+
+      const inMemory = getCachedAiCredits(ownerId);
+      assert.equal(inMemory?.balance, 49);
+      assert.equal(inMemory?.snapshot?.balance, 49);
+      assert.equal(inMemory?.snapshot?.totalSpent, 51);
+      assert.equal(inMemory?.snapshot?.dailyUsageLast7d?.find((row) => row.date === "2026-12-27")?.creditsUsed, 5);
+
+      const fromStorage = parseCachedAiCredits(backing.get(storageKey) ?? null);
+      assert.deepEqual(fromStorage, inMemory);
+    });
+
+    it("clears memory and prefixed storage keys and drops late in-flight fetches on resetAiCreditsCache", async () => {
+      const ownerId = "owner-reset-test-1";
+      const backing = new Map<string, string>([
+        [`diana.aiCreditsCache.v1.${ownerId}`, "{}"],
+        ["diana.aiCreditsCache.v1.other-owner", "{}"],
+        ["diana.unrelated.key", "keep-me"],
+      ]);
+      const mockStorage = {
+        getAllKeys: async () => Array.from(backing.keys()),
+        multiRemove: async (keys: readonly string[]) => {
+          for (const key of keys) {
+            backing.delete(key);
+          }
+        },
+      };
+
+      let resolveFetch!: (res: Response) => void;
+      const pendingFetch: typeof fetch = () =>
+        new Promise<Response>((resolve) => {
+          resolveFetch = resolve;
+        });
+
+      setCachedAiCredits(ownerId, {
+        ok: true,
+        balance: 77,
+        totalGranted: 100,
+        totalSpent: 23,
+        initialFreeGrant: 100,
+      });
+
+      const inFlight = fetchAndCacheAiCredits({
+        ownerId,
+        sessionToken: TOKEN,
+        baseUrl: BASE_URL,
+        force: true,
+        fetchImpl: pendingFetch,
+      });
+
+      let notifications = 0;
+      const unsubscribe = subscribeAiCreditsCache(() => {
+        notifications += 1;
+      });
+
+      try {
+        await resetAiCreditsCache(mockStorage);
+        assert.equal(notifications, 1);
+        assert.equal(getCachedAiCredits(ownerId), null);
+        assert.deepEqual(Array.from(backing.keys()), ["diana.unrelated.key"]);
+
+        // Resolve the stale in-flight fetch after reset; it must not repopulate the cache.
+        resolveFetch(
+          jsonResponse({
+            ok: true,
+            balance: 75,
+            totalGranted: 100,
+            totalSpent: 25,
+            initialFreeGrant: 100,
+          }),
+        );
+        const res = await inFlight;
+        assert.equal(res.balance, 75);
+        assert.equal(getCachedAiCredits(ownerId), null);
+        assert.equal(notifications, 1);
+      } finally {
+        unsubscribe();
+      }
+    });
+
+    it("serializes and parses cached AI credits snapshots and rejects corrupt or invalid payloads", () => {
+      const validState: CachedAiCreditsState = {
+        balance: 72,
+        snapshot: {
+          ok: true,
+          balance: 72,
+          totalGranted: 100,
+          totalSpent: 28,
+          initialFreeGrant: 100,
+          dailyUsageLast7d: [
+            { date: "2026-12-21", creditsUsed: 0 },
+            { date: "2026-12-22", creditsUsed: 2 },
+            { date: "2026-12-23", creditsUsed: 1 },
+            { date: "2026-12-24", creditsUsed: 0 },
+            { date: "2026-12-25", creditsUsed: 3 },
+            { date: "2026-12-26", creditsUsed: 0 },
+            { date: "2026-12-27", creditsUsed: 1 },
+          ],
+        },
+        fetchedAtMs: 1_700_000_000_000,
+      };
+
+      const serialized = serializeCachedAiCredits(validState);
+      assert.deepEqual(parseCachedAiCredits(serialized), validState);
+
+      const minimalState: CachedAiCreditsState = {
+        balance: 15,
+        snapshot: null,
+        fetchedAtMs: null,
+      };
+      assert.deepEqual(parseCachedAiCredits(serializeCachedAiCredits(minimalState)), minimalState);
+
+      assert.equal(parseCachedAiCredits(null), null);
+      assert.equal(parseCachedAiCredits(""), null);
+      assert.equal(parseCachedAiCredits("{not valid json"), null);
+      assert.equal(parseCachedAiCredits("[]"), null);
+      assert.equal(parseCachedAiCredits(JSON.stringify({ balance: -5, snapshot: null, fetchedAtMs: null })), null);
+      assert.equal(
+        parseCachedAiCredits(
+          JSON.stringify({
+            balance: 50,
+            snapshot: { ok: true, balance: "not-a-number" },
+            fetchedAtMs: 1234,
+          }),
+        ),
+        null,
+      );
+      assert.equal(
+        parseCachedAiCredits(
+          JSON.stringify({
+            balance: 50,
+            snapshot: null,
+            fetchedAtMs: "invalid",
+          }),
+        ),
+        null,
+      );
+    });
+
+    it("hydrates cached AI credits from storage without overwriting fresher in-memory state", async () => {
+      const ownerId = "owner-hydrate-test-1";
+      const storedState: CachedAiCreditsState = {
+        balance: 64,
+        snapshot: {
+          ok: true,
+          balance: 64,
+          totalGranted: 100,
+          totalSpent: 36,
+          initialFreeGrant: 100,
+          dailyUsageLast7d: [
+            { date: "2026-12-21", creditsUsed: 1 },
+            { date: "2026-12-22", creditsUsed: 0 },
+            { date: "2026-12-23", creditsUsed: 2 },
+            { date: "2026-12-24", creditsUsed: 0 },
+            { date: "2026-12-25", creditsUsed: 1 },
+            { date: "2026-12-26", creditsUsed: 0 },
+            { date: "2026-12-27", creditsUsed: 0 },
+          ],
+        },
+        fetchedAtMs: 1_700_000_000_000,
+      };
+
+      const backing = new Map<string, string>([
+        [`diana.aiCreditsCache.v1.${ownerId}`, serializeCachedAiCredits(storedState)],
+      ]);
+      const mockStorage = {
+        getItem: async (key: string) => backing.get(key) ?? null,
+      };
+
+      let notifications = 0;
+      const unsubscribe = subscribeAiCreditsCache(() => {
+        notifications += 1;
+      });
+
+      try {
+        const hydrated = await hydrateCachedAiCredits(ownerId, mockStorage);
+        assert.deepEqual(hydrated, storedState);
+        assert.deepEqual(getCachedAiCredits(ownerId), storedState);
+        assert.equal(notifications, 1);
+
+        // Fresh in-memory snapshot must not be overwritten by older stored data.
+        setCachedAiCredits(ownerId, {
+          ok: true,
+          balance: 60,
+          totalGranted: 100,
+          totalSpent: 40,
+          initialFreeGrant: 100,
+        });
+        assert.equal(notifications, 2);
+
+        const afterFresh = await hydrateCachedAiCredits(ownerId, mockStorage);
+        assert.equal(afterFresh?.balance, 60);
+        assert.equal(getCachedAiCredits(ownerId)?.balance, 60);
+        assert.equal(notifications, 2);
+      } finally {
+        unsubscribe();
+      }
     });
 
     it("deduplicates in-flight fetches and respects freshness in fetchAndCacheAiCredits", async () => {

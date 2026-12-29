@@ -10,3 +10,4 @@ export * from "./TextField";
 export * from "./Sheet";
 export * from "./Screen";
 export * from "./Tappable";
+export * from "./ConnectivityBanner";

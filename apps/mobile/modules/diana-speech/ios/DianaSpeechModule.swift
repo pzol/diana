@@ -32,6 +32,13 @@ public class DianaSpeechModule: Module {
     return AVAudioSession.sharedInstance().recordPermission == .granted
   }
 
+  private func isRecordPermissionUndetermined() -> Bool {
+    if #available(iOS 17.0, *) {
+      return AVAudioApplication.shared.recordPermission == .undetermined
+    }
+    return AVAudioSession.sharedInstance().recordPermission == .undetermined
+  }
+
   private func requestRecordPermission(completion: @escaping (Bool) -> Void) {
     if #available(iOS 17.0, *) {
       AVAudioApplication.requestRecordPermission { granted in
@@ -284,6 +291,16 @@ public class DianaSpeechModule: Module {
 
     Function("isSupported") { () -> Bool in
       return self.resolveRecognizer(requestedLocale: nil)?.isAvailable ?? false
+    }
+
+    AsyncFunction("getPermissions") { (promise: Promise) in
+      let speechStatus = SFSpeechRecognizer.authorizationStatus()
+      let granted = speechStatus == .authorized && self.hasRecordPermission()
+      let canAskAgain = speechStatus == .notDetermined || self.isRecordPermissionUndetermined()
+      promise.resolve([
+        "granted": granted,
+        "canAskAgain": canAskAgain,
+      ])
     }
 
     AsyncFunction("requestPermissions") { (promise: Promise) in

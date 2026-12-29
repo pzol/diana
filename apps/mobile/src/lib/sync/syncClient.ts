@@ -9,6 +9,7 @@ import {
 } from "@diana/contracts";
 import { track } from "@/features/analytics";
 import { startBridgedApiSpan } from "@/features/telemetry/apiSpanBridge";
+import { getIsOnline } from "@/lib/networkState";
 import { getSyncApiUrl, makeUuidV4, resolveBuildNumber, resolveRuntimePlatform } from "@/lib/runtimeInfo";
 import type { FoodLogState } from "../../store/foodLogEngine";
 import { diffFoodLogState, hasSyncableUserData, snapshotAllSyncRecords } from "./syncDiff";
@@ -70,6 +71,7 @@ function getEngine(): SyncEngine {
         return b > 0 ? b : undefined;
       })(),
       randomUUID: makeUuidV4,
+      isOnline: getIsOnline,
       onSyncComplete: ({ direction, recordCount }) => {
         track("sync_complete", {
           direction,
@@ -152,6 +154,12 @@ export function pullAllFromServer(
 
 export function triggerSyncNow(): Promise<void> {
   return getEngine().flush({ drainAll: true });
+}
+
+export function handleSyncOnline(
+  applyRecords: (records: readonly SyncServerRecord[], pendingKeys: ReadonlySet<string>) => number,
+): Promise<void> {
+  return getEngine().handleOnline(applyRecords);
 }
 
 export function handleSyncAppStateChange(nextState: "active" | "background" | "inactive"): void {

@@ -57,6 +57,7 @@ export type SyncEngineOptions = {
   requestTimeoutMs?: number;
   pullCooldownMs?: number;
   backoffStepsMs?: readonly number[];
+  isOnline?: () => boolean;
   onSyncComplete?: (info: { direction: "push" | "pull"; recordCount: number }) => void;
   onSyncError?: (info: { direction: "push" | "pull"; statusCode?: number; error?: unknown }) => void;
 };
@@ -113,6 +114,7 @@ export class SyncEngine {
   private readonly requestTimeoutMs: number;
   private readonly pullCooldownMs: number;
   private readonly backoffStepsMs: readonly number[];
+  private readonly isOnline: () => boolean;
 
   private ownerId: string;
   private deviceId: string;
@@ -157,6 +159,7 @@ export class SyncEngine {
     this.requestTimeoutMs = opts.requestTimeoutMs ?? REQUEST_TIMEOUT_MS;
     this.pullCooldownMs = opts.pullCooldownMs ?? PULL_COOLDOWN_MS;
     this.backoffStepsMs = opts.backoffStepsMs ?? BACKOFF_STEPS_MS;
+    this.isOnline = opts.isOnline ?? (() => true);
     this.queue = new SyncOutboxQueue(opts.storage);
     this.ownerId = opts.randomUUID();
     this.deviceId = opts.randomUUID();
@@ -510,6 +513,9 @@ export class SyncEngine {
       this.emitStatus();
       return;
     }
+    if (!this.isOnline()) {
+      return;
+    }
 
     if (this.flushing) {
       if (opts.keepalive && !this.flushingKeepalive) {
@@ -539,6 +545,7 @@ export class SyncEngine {
       let totalAcked = 0;
 
       while (this.queue.size > 0) {
+        if (!this.isOnline()) break;
         const batchCap = this.batchLimitOverride ?? MAX_BATCH_RECORDS;
         const candidates = this.queue.peekBatch(batchCap);
         if (candidates.length === 0) break;
@@ -648,6 +655,9 @@ export class SyncEngine {
           if (controller.signal.aborted && !message.includes("timed out")) {
             break;
           }
+          if (!this.isOnline()) {
+            break;
+          }
           this.lastError = message;
           this.opts.onSyncError?.({ direction: "push", error: err });
           shouldBackoff = true;
@@ -725,6 +735,10 @@ export class SyncEngine {
     }
     if (this.pullInflightPromise) {
       return this.pullInflightPromise;
+    }
+    if (!this.isOnline()) {
+      this.pullNeedsRetry = true;
+      return { pulled: 0, serverSeq: this.lastServerSeq };
     }
     if (!opts.force && !forceFullPull && !this.pullNeedsRetry && this.isPullCoolingDown()) {
       return { pulled: 0, serverSeq: this.lastServerSeq };
@@ -879,6 +893,10 @@ export class SyncEngine {
         return { pulled: appliedCount, serverSeq: this.lastServerSeq };
       } catch (err) {
         if (pullEpoch === this.ownerEpoch) {
+          if (!this.isOnline()) {
+            this.pullNeedsRetry = true;
+            return { pulled: 0, serverSeq: this.lastServerSeq };
+          }
           this.lastError = err instanceof Error ? err.message : "Pull failed";
           this.opts.onSyncError?.({ direction: "pull", error: err });
         }
@@ -897,6 +915,33 @@ export class SyncEngine {
     } finally {
       if (this.pullInflightPromise === task) {
         this.pullInflightPromise = null;
+      }
+    }
+  }
+
+  async handleOnline(
+    applyRecords?: (records: readonly SyncServerRecord[], pendingKeys: ReadonlySet<string>) => number,
+  ): Promise<void> {
+    if (!this.isOnline()) return;
+    await this.init();
+    if (!this.isOnline()) return;
+
+    this.clearAllTimers();
+    this.consecutiveFailures = 0;
+    if (this.lastError !== null) {
+      this.lastError = null;
+      this.emitStatus();
+    }
+
+    if (this.queue.size > 0) {
+      await this.flush({ drainAll: true });
+    }
+    if (applyRecords && this.isOnline()) {
+      if (this.pullInflightPromise) {
+        await this.pullInflightPromise.catch(() => {});
+      }
+      if (this.isOnline()) {
+        await this.pullIfNewer(applyRecords, { force: true });
       }
     }
   }

@@ -364,6 +364,29 @@ export const SETTINGS_SEARCH_ITEMS: readonly SettingsSearchItem[] = [
 
   // 8. Privacy & Diagnostics
   {
+    id: "privacy-system-permissions",
+    title: "System Permissions",
+    section: "Privacy & Diagnostics",
+    description: "Audit and re-request Camera, Photos, Microphone, Notifications, Exact Alarms & Health access",
+    route: "/settings/privacy",
+    icon: "settings",
+    keywords: [
+      "permissions",
+      "system permissions",
+      "camera",
+      "photos",
+      "photo library",
+      "microphone",
+      "speech",
+      "notifications",
+      "exact alarms",
+      "health connect",
+      "apple health",
+      "privacy",
+      "diagnostics",
+    ],
+  },
+  {
     id: "privacy-usage-analytics",
     title: "Usage Analytics",
     section: "Privacy & Diagnostics",

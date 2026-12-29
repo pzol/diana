@@ -1,6 +1,7 @@
 import type { ReactNode } from "react";
 import { Platform, View, type StyleProp, type ViewStyle } from "react-native";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
+import { useNetworkState } from "@/lib/networkState";
 import { themedStyles } from "./theme";
 import { layout } from "./tokens";
 
@@ -31,8 +32,10 @@ export function Screen({
 }) {
   const st = useSt();
   const insets = useSafeAreaInsets();
+  const { bannerPhase } = useNetworkState();
+  const applyTopInset = topInset && bannerPhase === "hidden";
   return (
-    <View style={[st.root, topInset ? { paddingTop: insets.top } : null]}>
+    <View style={[st.root, applyTopInset ? { paddingTop: insets.top } : null]}>
       <View style={[st.inner, style]}>{children}</View>
     </View>
   );

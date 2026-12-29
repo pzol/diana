@@ -16,6 +16,7 @@ import {
   useAuthSession,
   type GoogleAuthClientIds,
 } from "@/lib/auth/authStore";
+import { checkIsOnlineNow, useNetworkState } from "@/lib/networkState";
 import {
   enqueueFullBackfill,
   pullAllFromServer,
@@ -110,6 +111,14 @@ const useSt = themedStyles((c) => ({
     backgroundColor: c.successBg,
     borderWidth: 1,
     borderColor: c.success,
+  },
+  warningBox: {
+    borderRadius: radius.sm,
+    paddingHorizontal: space.sm,
+    paddingVertical: space.xs,
+    backgroundColor: c.warningBg,
+    borderWidth: 1,
+    borderColor: c.warning,
   },
   errorBox: {
     borderRadius: radius.sm,
@@ -356,6 +365,7 @@ export function SyncStatusCard() {
   const st = useSt();
   const status = useSyncStatus();
   const auth = useAuthSession();
+  const { isOnline } = useNetworkState();
   const clientIds = getGoogleAuthClientIds();
   const canSignInWithGoogle = hasConfiguredClientId(clientIds);
 
@@ -393,6 +403,9 @@ export function SyncStatusCard() {
   }, []);
 
   const badge: { label: string; tone: BadgeTone } = (() => {
+    if (!isOnline) {
+      return { label: "Offline", tone: "warning" };
+    }
     if (
       status.flushing ||
       status.pulling ||
@@ -415,6 +428,8 @@ export function SyncStatusCard() {
     if (busyAction !== null || status.flushing || status.pulling) return;
     setBusyAction("sync");
     try {
+      const onlineNow = await checkIsOnlineNow();
+      if (!onlineNow) return;
       await Promise.resolve(triggerSyncNow());
       await Promise.resolve(pullSyncIfNewer(applyPulledSyncRecords, { force: true }));
     } finally {
@@ -426,6 +441,8 @@ export function SyncStatusCard() {
     if (busyAction !== null || status.flushing || status.pulling) return;
     setBusyAction("restore");
     try {
+      const onlineNow = await checkIsOnlineNow();
+      if (!onlineNow) return;
       await Promise.resolve(pullAllFromServer(applyPulledSyncRecords));
     } finally {
       if (mountedRef.current) setBusyAction(null);
@@ -436,6 +453,8 @@ export function SyncStatusCard() {
     if (busyAction !== null || status.flushing || status.pulling) return;
     setBusyAction("backfill");
     try {
+      const onlineNow = await checkIsOnlineNow();
+      if (!onlineNow) return;
       await Promise.resolve(enqueueFullBackfill(getFoodLogStateSnapshot()));
       await Promise.resolve(triggerSyncNow());
     } finally {
@@ -533,7 +552,7 @@ export function SyncStatusCard() {
               {auth.user.provider === "google" && Platform.OS === "ios" && appleSignInAvailable ? (
                 <AppleSignInButton
                   mode="link"
-                  disabled={busyAction !== null}
+                  disabled={busyAction !== null || !isOnline}
                   onSuccess={(user) => handleAuthSuccess(user, "apple")}
                   onError={handleAuthError}
                 />
@@ -543,7 +562,7 @@ export function SyncStatusCard() {
                   clientIds={clientIds}
                   title="Link Google account"
                   variant="secondary"
-                  disabled={busyAction !== null}
+                  disabled={busyAction !== null || !isOnline}
                   onSuccess={(user) => handleAuthSuccess(user, "google")}
                   onError={handleAuthError}
                 />
@@ -563,7 +582,7 @@ export function SyncStatusCard() {
                   icon="trash"
                   variant="danger"
                   size="sm"
-                  disabled={busyAction !== null}
+                  disabled={busyAction !== null || !isOnline}
                   style={{ flex: 1 }}
                   onPress={() => {
                     setAuthError(null);
@@ -583,7 +602,7 @@ export function SyncStatusCard() {
             <View style={st.signInButtons}>
               {Platform.OS === "ios" && appleSignInAvailable ? (
                 <AppleSignInButton
-                  disabled={auth.loading || busyAction !== null}
+                  disabled={auth.loading || busyAction !== null || !isOnline}
                   onSuccess={handleAuthSuccess}
                   onError={handleAuthError}
                 />
@@ -591,7 +610,7 @@ export function SyncStatusCard() {
               {canSignInWithGoogle ? (
                 <GoogleSignInButton
                   clientIds={clientIds}
-                  disabled={auth.loading || busyAction !== null}
+                  disabled={auth.loading || busyAction !== null || !isOnline}
                   onSuccess={handleAuthSuccess}
                   onError={handleAuthError}
                 />
@@ -673,7 +692,13 @@ export function SyncStatusCard() {
         </View>
       </View>
 
-      {status.lastError ? (
+      {!isOnline ? (
+        <View style={st.warningBox}>
+          <Text variant="caption" color="warning">
+            You&apos;re offline — changes are saved locally and will sync automatically when you&apos;re back online.
+          </Text>
+        </View>
+      ) : status.lastError ? (
         <View style={st.errorBox}>
           <Text variant="caption" color="danger">
             {status.lastError}
@@ -687,7 +712,7 @@ export function SyncStatusCard() {
           icon="refresh"
           size="sm"
           loading={busyAction === "sync" || (status.flushing && busyAction === null)}
-          disabled={isBusy}
+          disabled={isBusy || !isOnline}
           style={{ flex: 1 }}
           onPress={() => void handleSyncNow()}
         />
@@ -697,7 +722,7 @@ export function SyncStatusCard() {
           variant="secondary"
           size="sm"
           loading={busyAction === "restore"}
-          disabled={isBusy}
+          disabled={isBusy || !isOnline}
           style={{ flex: 1 }}
           onPress={() => void handleRestoreFromServer()}
         />
@@ -707,7 +732,7 @@ export function SyncStatusCard() {
           variant="outline"
           size="sm"
           loading={busyAction === "backfill"}
-          disabled={isBusy}
+          disabled={isBusy || !isOnline}
           style={{ flex: 1 }}
           onPress={() => void handleFullBackfill()}
         />

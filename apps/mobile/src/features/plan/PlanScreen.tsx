@@ -18,7 +18,6 @@ import {
 import { track } from "@/features/analytics";
 import { EditRecipeSheet, type EditRecipeDraft } from "@/features/recipes/EditRecipeSheet";
 import { LogRecipeSheet } from "@/features/recipes/LogRecipeSheet";
-import { RecipeCsvSheet } from "@/features/recipes/RecipeCsvSheet";
 import { RecipeDetailSheet } from "@/features/recipes/RecipeDetailSheet";
 import {
   duplicateRecipe,
@@ -335,10 +334,6 @@ export function PlanScreen() {
   const [detailRecipeId, setDetailRecipeId] = useState<string | null>(null);
   const [editRecipeDraft, setEditRecipeDraft] = useState<EditRecipeDraft | null>(null);
   const [logRecipeTarget, setLogRecipeTarget] = useState<Recipe | null>(null);
-  const [csvSheetState, setCsvSheetState] = useState<{ open: boolean; singleRecipe: Recipe | null }>({
-    open: false,
-    singleRecipe: null,
-  });
 
   const visibleRecipes = useMemo(
     () => filterRecipes(recipes, { kindFilter: recipeKindFilter, query: recipeQuery }),
@@ -529,7 +524,7 @@ export function PlanScreen() {
           <Text variant="small" color="textMuted">
             {activeTab === "meals"
               ? "Plan frequent meals ahead, then 1-tap ✓ to confirm eaten"
-              : "Multi-serving recipes, Baker's Mode dough formulas & CSV"}
+              : "Multi-serving recipes & Baker's Mode dough formulas"}
           </Text>
         </View>
         <View style={st.headerActions}>
@@ -557,22 +552,13 @@ export function PlanScreen() {
               ) : null}
             </>
           ) : (
-            <>
-              <Button
-                title="CSV"
-                icon="download"
-                variant="outline"
-                size="sm"
-                onPress={() => setCsvSheetState({ open: true, singleRecipe: null })}
-              />
-              <Button
-                title="New Recipe"
-                icon="plus"
-                variant="secondary"
-                size="sm"
-                onPress={() => setNewRecipePickerOpen(true)}
-              />
-            </>
+            <Button
+              title="New Recipe"
+              icon="plus"
+              variant="secondary"
+              size="sm"
+              onPress={() => setNewRecipePickerOpen(true)}
+            />
           )}
         </View>
       </View>
@@ -680,12 +666,6 @@ export function PlanScreen() {
                     icon="fire"
                     variant="secondary"
                     onPress={() => setEditRecipeDraft({ kind: "new-bakers", templateIndex: 0 })}
-                  />
-                  <Button
-                    title="Import Recipes CSV"
-                    icon="upload"
-                    variant="outline"
-                    onPress={() => setCsvSheetState({ open: true, singleRecipe: null })}
                   />
                 </View>
               </Card>
@@ -1271,10 +1251,6 @@ export function PlanScreen() {
           setDetailRecipeId(null);
           setEditRecipeDraft({ kind: "edit", recipe });
         }}
-        onExportCsv={(recipe) => {
-          setDetailRecipeId(null);
-          setCsvSheetState({ open: true, singleRecipe: recipe });
-        }}
         onDuplicate={(recipe) => {
           const copy = duplicateRecipe(recipe, new Date().toISOString());
           foodLogActions.saveRecipe(copy);
@@ -1315,13 +1291,6 @@ export function PlanScreen() {
           setLogRecipeTarget(null);
           setNotice({ text: `Logged "${targetName}" to Food Log.`, openDate: targetDate });
         }}
-      />
-
-      <RecipeCsvSheet
-        visible={csvSheetState.open}
-        recipes={recipes}
-        singleRecipe={csvSheetState.singleRecipe}
-        onClose={() => setCsvSheetState({ open: false, singleRecipe: null })}
       />
     </Screen>
   );
