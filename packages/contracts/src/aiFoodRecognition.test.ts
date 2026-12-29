@@ -2,12 +2,20 @@ import assert from "node:assert/strict";
 import { describe, it } from "node:test";
 import fc from "fast-check";
 import {
+  AI_CREDIT_LOW_THRESHOLD,
+  AI_CREDIT_MAX_GRANT_AMOUNT,
+  AI_CREDIT_REQUEST_MAX_NOTE_LENGTH,
+  AI_CREDIT_REQUEST_PRESET_AMOUNTS,
   AI_DEFAULT_CREDIT_PRICE_USD,
   AI_DEFAULT_INITIAL_FREE_CREDITS,
   AI_DEFAULT_PAYMENT_FEE_RATE,
   AI_PHOTO_MAX_BASE64_LENGTH,
   AI_PHOTO_MAX_BODY_BYTES,
   AI_PHOTO_MAX_NOTE_LENGTH,
+  AiCreditRequestAmountSchema,
+  AiCreditRequestCreateBodySchema,
+  AiCreditRequestCreateResponseSchema,
+  AiCreditRequestStatusSchema,
   AiCreditsBalanceResponseSchema,
   AiCreditsDailyUsagePointSchema,
   AiFoodPhotoRequestSchema,
@@ -15,8 +23,10 @@ import {
   AiNutritionLabelPer100gSchema,
   AiNutritionLabelRequestSchema,
   AiNutritionLabelResponseSchema,
+  AiPendingCreditRequestSchema,
   AiRecognizedFoodItemSchema,
   AiUsageSummarySchema,
+  DiagnosticsAiCreditRequestActionSchema,
   computeAiProfitSummary,
   computeAtwaterWarning,
   normalizeAiConfidence,
@@ -955,5 +965,133 @@ describe("AI food photo recognition contracts", () => {
       }),
       { numRuns: 150 },
     );
+  });
+
+  it("validates AI credit request constants, schemas, and pendingRequest balance extension", () => {
+    assert.deepEqual(AI_CREDIT_REQUEST_PRESET_AMOUNTS, [50, 100, 200]);
+    assert.equal(AI_CREDIT_REQUEST_MAX_NOTE_LENGTH, 240);
+    assert.equal(AI_CREDIT_LOW_THRESHOLD, 5);
+    assert.equal(AI_CREDIT_MAX_GRANT_AMOUNT, 10_000);
+
+    // Preset amounts
+    for (const amount of AI_CREDIT_REQUEST_PRESET_AMOUNTS) {
+      assert.equal(AiCreditRequestAmountSchema.safeParse(amount).success, true);
+    }
+    assert.equal(AiCreditRequestAmountSchema.safeParse(25).success, false);
+    assert.equal(AiCreditRequestAmountSchema.safeParse(150).success, false);
+    assert.equal(AiCreditRequestAmountSchema.safeParse("100").success, false);
+
+    // Statuses
+    for (const status of ["pending", "approved", "declined"] as const) {
+      assert.equal(AiCreditRequestStatusSchema.safeParse(status).success, true);
+    }
+    assert.equal(AiCreditRequestStatusSchema.safeParse("cancelled").success, false);
+
+    // Create body trims note and enforces max length
+    const parsedBody = AiCreditRequestCreateBodySchema.safeParse({
+      requestedAmount: 100,
+      note: "  logging lunches daily  ",
+    });
+    assert.equal(parsedBody.success, true);
+    if (parsedBody.success) {
+      assert.equal(parsedBody.data.requestedAmount, 100);
+      assert.equal(parsedBody.data.note, "logging lunches daily");
+    }
+    assert.equal(AiCreditRequestCreateBodySchema.safeParse({ requestedAmount: 50 }).success, true);
+    assert.equal(
+      AiCreditRequestCreateBodySchema.safeParse({
+        requestedAmount: 200,
+        note: "x".repeat(AI_CREDIT_REQUEST_MAX_NOTE_LENGTH + 1),
+      }).success,
+      false,
+    );
+    assert.equal(AiCreditRequestCreateBodySchema.safeParse({ requestedAmount: 999 }).success, false);
+
+    // Pending request + create response
+    const pending = {
+      id: "req-1",
+      requestedAmount: 100,
+      note: null,
+      createdAt: "2026-12-29T12:00:00.000Z",
+    };
+    assert.equal(AiPendingCreditRequestSchema.safeParse(pending).success, true);
+    assert.equal(AiPendingCreditRequestSchema.safeParse({ ...pending, note: "daily meals" }).success, true);
+    assert.equal(AiPendingCreditRequestSchema.safeParse({ ...pending, id: "" }).success, false);
+    assert.equal(AiPendingCreditRequestSchema.safeParse({ ...pending, requestedAmount: 0 }).success, false);
+    assert.equal(
+      AiCreditRequestCreateResponseSchema.safeParse({
+        ok: true,
+        alreadyPending: false,
+        request: pending,
+      }).success,
+      true,
+    );
+
+    // Diagnostics action discriminated union
+    assert.equal(
+      DiagnosticsAiCreditRequestActionSchema.safeParse({ action: "approve", requestId: "req-1" }).success,
+      true,
+    );
+    assert.equal(
+      DiagnosticsAiCreditRequestActionSchema.safeParse({
+        action: "approve",
+        requestId: "req-1",
+        grantAmount: 50,
+      }).success,
+      true,
+    );
+    assert.equal(
+      DiagnosticsAiCreditRequestActionSchema.safeParse({
+        action: "approve",
+        requestId: "req-1",
+        grantAmount: AI_CREDIT_MAX_GRANT_AMOUNT,
+      }).success,
+      true,
+    );
+    assert.equal(
+      DiagnosticsAiCreditRequestActionSchema.safeParse({
+        action: "approve",
+        requestId: "req-1",
+        grantAmount: 0,
+      }).success,
+      false,
+    );
+    assert.equal(
+      DiagnosticsAiCreditRequestActionSchema.safeParse({
+        action: "approve",
+        requestId: "req-1",
+        grantAmount: AI_CREDIT_MAX_GRANT_AMOUNT + 1,
+      }).success,
+      false,
+    );
+    assert.equal(
+      DiagnosticsAiCreditRequestActionSchema.safeParse({
+        action: "approve",
+        requestId: "req-1",
+        grantAmount: 10.5,
+      }).success,
+      false,
+    );
+    assert.equal(
+      DiagnosticsAiCreditRequestActionSchema.safeParse({ action: "decline", requestId: "req-1" }).success,
+      true,
+    );
+    assert.equal(DiagnosticsAiCreditRequestActionSchema.safeParse({ action: "decline", requestId: "" }).success, false);
+    assert.equal(
+      DiagnosticsAiCreditRequestActionSchema.safeParse({ action: "unknown", requestId: "req-1" }).success,
+      false,
+    );
+
+    // Balance response with pendingRequest (omitted, null, and object)
+    const baseBalance = {
+      ok: true as const,
+      balance: 2,
+      totalGranted: 100,
+      totalSpent: 98,
+      initialFreeGrant: 100,
+    };
+    assert.equal(AiCreditsBalanceResponseSchema.safeParse(baseBalance).success, true);
+    assert.equal(AiCreditsBalanceResponseSchema.safeParse({ ...baseBalance, pendingRequest: null }).success, true);
+    assert.equal(AiCreditsBalanceResponseSchema.safeParse({ ...baseBalance, pendingRequest: pending }).success, true);
   });
 });

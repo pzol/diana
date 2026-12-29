@@ -1,6 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { AiCreditsBalanceResponseSchema } from "@diana/contracts";
-import { deductAiCredit, refundAiCredit } from "@/lib/aiCreditsDb";
+import { createAiCreditRequest, deductAiCredit, refundAiCredit } from "@/lib/aiCreditsDb";
 import { bindGoogleAccountAndCreateSession } from "@/lib/authDb";
 import { resetRateLimiterForTests } from "@/lib/rateLimit";
 import { closeSyncDbForTests, getDefaultSyncDb } from "@/lib/syncDb";
@@ -95,6 +95,30 @@ describe("GET /api/ai/credits", () => {
         { date: "2026-12-26", creditsUsed: 1 },
         { date: "2026-12-27", creditsUsed: 1 },
       ],
+      pendingRequest: null,
+    });
+  });
+
+  it("includes pendingRequest when an open credit request exists", async () => {
+    const token = await createSessionToken("sub-credits-pending", "owner-credits-pending");
+    const { client } = getDefaultSyncDb();
+    const created = await createAiCreditRequest(client, "owner-credits-pending", 100, {
+      note: "logging daily meals",
+      now: new Date("2026-12-29T10:00:00.000Z"),
+    });
+
+    const res = await creditsGet(
+      new Request("http://localhost:8000/api/ai/credits", {
+        headers: { Authorization: `Bearer ${token}` },
+      }),
+    );
+    expect(res.status).toBe(200);
+    const body = AiCreditsBalanceResponseSchema.parse(await res.json());
+    expect(body.pendingRequest).toEqual({
+      id: created.request.id,
+      requestedAmount: 100,
+      note: "logging daily meals",
+      createdAt: "2026-12-29T10:00:00.000Z",
     });
   });
 

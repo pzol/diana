@@ -1,7 +1,7 @@
 ---
 id: 0217-api-and-mobile-ai-credits-display-and-request
 title: AI credit balance below Ask AI and in-app credit top-up requests
-status: spec
+status: built
 created: 2026-12-29
 updated: 2026-12-29
 owner: pzol
@@ -70,12 +70,45 @@ Related specs: [0206-api-and-mobile-ai-food-photo-recognition.md](./0206-api-and
 
 ## Requirements
 
-_To be written in Stage 2 (`build`)._
+- **Shared contracts (`@diana/contracts`):**
+  - Export `AI_CREDIT_REQUEST_PRESET_AMOUNTS` (`[50, 100, 200]`), `AI_CREDIT_REQUEST_MAX_NOTE_LENGTH` (`240`), `AI_CREDIT_LOW_THRESHOLD` (`5`), `AiCreditRequestAmountSchema`, `AiCreditRequestStatusSchema` (`pending | approved | declined`), `AiPendingCreditRequestSchema`, `AiCreditRequestCreateBodySchema`, `AiCreditRequestCreateResponseSchema`, and `DiagnosticsAiCreditRequestActionSchema`.
+  - Extend `AiCreditsBalanceResponseSchema` with optional `pendingRequest: AiPendingCreditRequestSchema.nullable().optional()`.
+- **Credits DB (`apps/api`):**
+  - `ensureAiCreditsSchema` creates `ai_credit_requests` with a partial unique index guaranteeing at most one `pending` row per `owner_id`.
+  - `createAiCreditRequest` creates a pending request or returns `{ alreadyPending: true, request }` when one is already open (handling concurrent inserts cleanly).
+  - `getPendingAiCreditRequest` returns the open pending request for an `ownerId` (or `null`).
+  - `listAiCreditRequests` returns pending and recent resolved requests joined with `owner_identities` (`email`, `display_name`) and `ai_credit_accounts` (`balance`, `total_spent`).
+  - `resolveAiCreditRequest` atomically transitions a `pending` request to `approved` (calling `grantAiCredits` inside the same transaction with idempotent `refId = "credit_req:<id>"`) or `declined`; resolving a non-pending request is a safe no-op returning `{ ok: false, reason: "not_pending" }`.
+- **API routes & `/diagnostics` (`apps/api`):**
+  - `GET /api/ai/credits` includes `pendingRequest` in the validated response.
+  - `POST /api/ai/credits/request` requires a valid bearer session, enforces rate limit bucket `ai-credits-request`, validates body with `AiCreditRequestCreateBodySchema`, persists via `createAiCreditRequest`, returns `201` (new) or `200` (`alreadyPending: true`), and fires an optional best-effort webhook when `DIANA_CREDIT_REQUEST_WEBHOOK_URL` is set.
+  - `POST /api/diagnostics/ai-credit-requests` enforces `isInternalOrAuthorizedRequest(request)`, same-origin CSRF checks (`application/json` `Content-Type`, `Sec-Fetch-Site`, `Origin`), and `diagnostics` rate limit, validates body with `DiagnosticsAiCreditRequestActionSchema`, and calls `resolveAiCreditRequest`.
+  - `/diagnostics` renders a **Pending AI Credit Requests** section with 1-click **Approve (+requested)**, **Approve +50**, and **Decline** actions via a small client component, plus recent resolved requests.
+- **Mobile (`apps/mobile`):**
+  - `requestAiCredits` in `aiFoodClient.ts` calls `POST /api/ai/credits/request` and updates the cached `AiCreditsBalanceResponse` snapshot with `pendingRequest`.
+  - `AiFoodPhotoSheet` triggers a background credits refresh on open when signed in and cache is missing/stale.
+  - Below **Ask AI (1 credit)** on the photo preview screen, render the remaining credits line (`N credits remaining`, warning `N credits remaining · Request more` when `1 <= N <= 5`, or loading/offline fallback) above the privacy caption.
+  - Tapping **Request more** on the preview screen expands an inline `AiCreditsRequestCard` without discarding the prepared photo.
+  - The `out_of_credits` screen and `AiCreditsSettingsCard` both replace the disabled "Coming soon" credit packs placeholder with `AiCreditsRequestCard`, showing persisted pending state once submitted.
 
 ## Implementation plan
 
-_To be written in Stage 2 (`build`)._
+- [x] **Slice 1 — Shared contracts & `ai_credit_requests` DB layer**
+  - Files: `packages/contracts/src/aiFoodRecognition.ts`, `packages/contracts/src/aiFoodRecognition.test.ts`, `apps/api/src/lib/aiCreditsDb.ts`, `apps/api/src/lib/authDb.ts`, `apps/api/src/lib/aiCreditsDb.test.ts`
+  - Interfaces: `AiPendingCreditRequestSchema`, `AiCreditRequestCreateBodySchema`, `AiCreditRequestCreateResponseSchema`, `DiagnosticsAiCreditRequestActionSchema`, `AiCreditsBalanceResponseSchema.pendingRequest`, `createAiCreditRequest`, `getPendingAiCreditRequest`, `listAiCreditRequests`, `resolveAiCreditRequest`.
+- [x] **Slice 2 — API routes & `/diagnostics` approval panel**
+  - Files: `apps/api/src/lib/rateLimit.ts`, `apps/api/src/app/api/ai/credits/route.ts`, `apps/api/src/app/api/ai/credits/route.test.ts`, `apps/api/src/app/api/ai/credits/request/route.ts`, `apps/api/src/app/api/ai/credits/request/route.test.ts`, `apps/api/src/app/api/diagnostics/ai-credit-requests/route.ts`, `apps/api/src/app/api/diagnostics/ai-credit-requests/route.test.ts`, `apps/api/src/app/diagnostics/AiCreditRequestsPanel.tsx`, `apps/api/src/app/diagnostics/page.tsx`
+  - Interfaces: `POST /api/ai/credits/request`, `POST /api/diagnostics/ai-credit-requests`, `GET /api/ai/credits` (`pendingRequest`), `AiCreditRequestsPanel`.
+- [x] **Slice 3 — Mobile API client, `AiCreditsRequestCard`, and Settings integration**
+  - Files: `apps/mobile/src/lib/aiFoodClient.ts`, `apps/mobile/src/lib/aiFoodClient.test.ts`, `apps/mobile/src/features/shared/AiCreditsRequestCard.tsx`, `apps/mobile/src/features/settings/AiCreditsSettingsCard.tsx`
+  - Interfaces: `requestAiCredits`, `setCachedAiCreditsPendingRequest`, `AiCreditsRequestCard`.
+- [x] **Slice 4 — Mobile `AiFoodPhotoSheet` credits line & 0-credit / low-credit request flow**
+  - Files: `apps/mobile/src/features/entry/aiFoodHelpers.ts`, `apps/mobile/src/features/entry/aiFoodHelpers.test.ts`, `apps/mobile/src/features/entry/AiFoodPhotoSheet.tsx`, `apps/mobile/src/features/entry/AddFoodSheet.tsx`
+  - Interfaces: `formatCreditsRemainingCaption`, `AiFoodPhotoSheet` (`ownerId`, `pendingRequest`, `onPendingRequestChange`).
 
 ## Shipped
 
-_To be completed in Stage 4 (`built`)._
+- Added shared credit-request constants and Zod schemas (`AI_CREDIT_REQUEST_PRESET_AMOUNTS`, `AI_CREDIT_REQUEST_MAX_NOTE_LENGTH`, `AI_CREDIT_LOW_THRESHOLD`, `AI_CREDIT_MAX_GRANT_AMOUNT`, `AiPendingCreditRequestSchema`, `AiCreditRequestCreateBodySchema`, `AiCreditRequestCreateResponseSchema`, `DiagnosticsAiCreditRequestActionSchema`, and optional `pendingRequest` on `AiCreditsBalanceResponseSchema`) in `packages/contracts/src/aiFoodRecognition.ts`.
+- Added the `ai_credit_requests` SQLite/libSQL table (with a partial unique index limiting each owner to one `pending` request), account-deletion cleanup in `authDb.ts`, and transactional helpers (`getPendingAiCreditRequest`, `createAiCreditRequest`, `listAiCreditRequests`, `resolveAiCreditRequest`, and shared `grantAiCreditsInTx`) in `apps/api/src/lib/aiCreditsDb.ts`.
+- Extended `GET /api/ai/credits` to return `pendingRequest`, added bearer-authenticated and rate-limited `POST /api/ai/credits/request` (with optional non-blocking webhook `DIANA_CREDIT_REQUEST_WEBHOOK_URL` using `redirect: "error"`), and added internal-only CSRF-protected `POST /api/diagnostics/ai-credit-requests` plus the interactive `AiCreditRequestsPanel` on `/diagnostics`.
+- Added `requestAiCredits`, nullable cached `balance`, and stale-GET pending-request race protection in `apps/mobile/src/lib/aiFoodClient.ts`, built the reusable `AiCreditsRequestCard` component, wired it into `AiCreditsSettingsCard` and `AiFoodPhotoSheet`, and added the remaining credits line below **Ask AI (1 credit)** with inline low-credit request expansion and **Refresh Balance** recovery from `out_of_credits`.

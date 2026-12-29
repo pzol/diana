@@ -1150,8 +1150,10 @@ function AddFoodSheetContent({ date, initialHour, initialOpenScanner }: AddFoodS
     return (
       <AiFoodPhotoSheet
         visible
+        ownerId={authOwnerId}
         sessionToken={authSession.sessionToken}
         creditsRemaining={aiCredits}
+        pendingRequest={cachedAiCredits?.pendingRequest ?? null}
         hasStagedItems={plate.length > 0}
         showGlycemicIndex={showGlycemicIndex}
         onCreditsChange={(balance) => {

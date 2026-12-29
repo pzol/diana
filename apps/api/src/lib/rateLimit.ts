@@ -18,6 +18,7 @@ export type RateLimitBucket =
   | "ai"
   | "ai-label"
   | "ai-credits"
+  | "ai-credits-request"
   | "leaderboard";
 
 export const RATE_LIMIT_RULES: Record<RateLimitBucket, RateLimitRule> = {
@@ -32,6 +33,7 @@ export const RATE_LIMIT_RULES: Record<RateLimitBucket, RateLimitRule> = {
   ai: { maxRequests: 10, windowMs: 60_000 },
   "ai-label": { maxRequests: 10, windowMs: 60_000 },
   "ai-credits": { maxRequests: 60, windowMs: 60_000 },
+  "ai-credits-request": { maxRequests: 10, windowMs: 60_000 },
   leaderboard: { maxRequests: 60, windowMs: 60_000 },
 };
 

@@ -2,6 +2,7 @@ import { useEffect, useMemo, useState, useSyncExternalStore } from "react";
 import { ActivityIndicator, View } from "react-native";
 import { router } from "expo-router";
 import { AI_DEFAULT_INITIAL_FREE_CREDITS, toDateKey } from "@diana/contracts";
+import { AiCreditsRequestCard } from "@/features/shared/AiCreditsRequestCard";
 import {
   AiFoodClientError,
   fetchAndCacheAiCredits,
@@ -95,22 +96,7 @@ const useSt = themedStyles((c) => ({
     alignItems: "center",
     justifyContent: "center",
   },
-  buyCard: {
-    gap: space.sm,
-  },
 }));
-
-function BuyCreditsPlaceholderCard() {
-  const st = useSt();
-  return (
-    <Card style={st.buyCard}>
-      <Button title="Buy Credits" icon="sparkle" variant="primary" fullWidth disabled onPress={() => {}} />
-      <Text variant="small" color="textMuted" align="center">
-        Coming soon — credit packs will be available here.
-      </Text>
-    </Card>
-  );
-}
 
 export function AiCreditsSettingsCard({
   refreshNonce = 0,
@@ -225,7 +211,6 @@ export function AiCreditsSettingsCard({
             onPress={() => router.push("/settings/sync")}
           />
         </Card>
-        <BuyCreditsPlaceholderCard />
       </View>
     );
   }
@@ -252,7 +237,7 @@ export function AiCreditsSettingsCard({
         </Card>
       ) : null}
 
-      {!cachedCredits && loading ? (
+      {(cachedCredits === null || cachedCredits.balance === null) && loading ? (
         <Card style={st.card}>
           <View style={st.loadingRow}>
             <ActivityIndicator size="small" color={c.primary} />
@@ -263,7 +248,7 @@ export function AiCreditsSettingsCard({
         </Card>
       ) : null}
 
-      {cachedCredits ? (
+      {cachedCredits !== null && cachedCredits.balance !== null ? (
         <>
           <Card style={st.card}>
             <View style={st.rowBetween}>
@@ -357,7 +342,12 @@ export function AiCreditsSettingsCard({
         </>
       ) : null}
 
-      <BuyCreditsPlaceholderCard />
+      <AiCreditsRequestCard
+        ownerId={ownerId}
+        sessionToken={sessionToken}
+        creditsRemaining={snapshot?.balance ?? cachedCredits?.balance ?? null}
+        pendingRequest={cachedCredits?.pendingRequest ?? null}
+      />
     </View>
   );
 }

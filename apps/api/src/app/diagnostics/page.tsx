@@ -4,9 +4,11 @@ import {
   type DiagnosticsDailyActiveRow,
   type DiagnosticsSummaryWindow,
 } from "@diana/contracts";
+import { listAiCreditRequests } from "@/lib/aiCreditsDb";
 import { getDiagnosticsSummary } from "@/lib/diagnosticsDb";
 import { isInternalHeaders } from "@/lib/internalAccess";
 import { getDefaultSyncDb } from "@/lib/syncDb";
+import { AiCreditRequestsPanel } from "./AiCreditRequestsPanel";
 
 export const dynamic = "force-dynamic";
 
@@ -124,7 +126,10 @@ export default async function DiagnosticsPage({
   const sp = await searchParams;
   const window = parseWindowParam(sp.window);
   const { client } = getDefaultSyncDb();
-  const summary = await getDiagnosticsSummary(client, window);
+  const [summary, creditRequests] = await Promise.all([
+    getDiagnosticsSummary(client, window),
+    listAiCreditRequests(client),
+  ]);
 
   const maxFeatureEvents = Math.max(1, ...summary.mostUsedFeatures.map((f) => f.events));
 
@@ -290,6 +295,12 @@ export default async function DiagnosticsPage({
           </>
         )}
       </section>
+
+      {/* Pending AI Credit Requests */}
+      <AiCreditRequestsPanel
+        initialPending={creditRequests.pending}
+        initialRecentResolved={creditRequests.recentResolved}
+      />
 
       {/* AI Gateway Cost & Profit */}
       {aiUsage && (

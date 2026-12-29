@@ -449,6 +449,7 @@ const ACCOUNT_DELETE_TARGETS: readonly AccountDeleteTarget[] = [
   { table: "oauth_access_tokens", ownerColumn: "owner_id", countKey: "oauthTokens", optional: true },
   { table: "oauth_refresh_tokens", ownerColumn: "owner_id", countKey: "oauthTokens", optional: true },
   { table: "shared_meals", ownerColumn: "created_by_owner_id", countKey: "sharedMeals", optional: true },
+  { table: "ai_credit_requests", ownerColumn: "owner_id", optional: true },
   { table: "ai_credit_ledger", ownerColumn: "owner_id", optional: true },
   { table: "ai_credit_accounts", ownerColumn: "owner_id", optional: true },
   { table: "leaderboard_entries", ownerColumn: "owner_id", optional: true },

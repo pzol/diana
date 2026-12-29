@@ -16,12 +16,14 @@ import {
   resolveMealItemGi,
   roundMacro,
   toAnalyticsCountBucket,
+  type AiPendingCreditRequest,
 } from "@diana/contracts";
 import { track } from "@/features/analytics";
+import { AiCreditsRequestCard } from "@/features/shared/AiCreditsRequestCard";
 import { DictationButton, DictationStatusLine } from "@/features/shared/DictationButton";
 import { GlycemicPill } from "@/features/shared/GlycemicPill";
 import { useVoiceDictation } from "@/features/shared/useVoiceDictation";
-import { AiFoodClientError, recognizeFoodPhoto } from "@/lib/aiFoodClient";
+import { AiFoodClientError, fetchAndCacheAiCredits, recognizeFoodPhoto } from "@/lib/aiFoodClient";
 import { getSyncApiUrl } from "@/lib/runtimeInfo";
 import type { StagedMealItem } from "@/store/foodLogEngine";
 import { useFoodLog } from "@/store/foodLogStore";
@@ -44,6 +46,7 @@ import {
   buildEditableAiItems,
   computeEditableItemMacros,
   detectAiLocale,
+  formatCreditsRemainingCaption,
   parseEditableGrams,
   pickBoundedPictureSize,
   resolveAiSheetView,
@@ -192,13 +195,12 @@ const useSt = themedStyles((c) => ({
     flexDirection: "row",
     gap: space.sm,
   },
-  packRow: {
+  creditsCaptionRow: {
     flexDirection: "row",
     alignItems: "center",
-    justifyContent: "space-between",
-    paddingVertical: space.sm,
-    borderTopWidth: 1,
-    borderTopColor: c.border,
+    justifyContent: "center",
+    flexWrap: "wrap",
+    gap: space.xs,
   },
 }));
 
@@ -212,8 +214,10 @@ type ViewState =
 
 export type AiFoodPhotoSheetProps = {
   visible: boolean;
+  ownerId?: string | null;
   sessionToken: string | null;
   creditsRemaining: number | null;
+  pendingRequest?: AiPendingCreditRequest | null;
   hasStagedItems?: boolean;
   showGlycemicIndex?: boolean;
   onCreditsChange: (balance: number) => void;
@@ -229,8 +233,10 @@ export function AiFoodPhotoSheet(props: AiFoodPhotoSheetProps) {
 
 function AiFoodPhotoSheetContent({
   visible,
+  ownerId = null,
   sessionToken,
   creditsRemaining,
+  pendingRequest = null,
   hasStagedItems = false,
   showGlycemicIndex = false,
   onCreditsChange,
@@ -248,6 +254,12 @@ function AiFoodPhotoSheetContent({
   const [capturing, setCapturing] = useState(false);
   const [pictureSize, setPictureSize] = useState<string | undefined>(undefined);
   const [note, setNote] = useState("");
+  const [refreshNonce, setRefreshNonce] = useState(0);
+  const creditsFetchKey =
+    visible && sessionToken && ownerId && Platform.OS !== "web" ? `${ownerId}:${sessionToken}:${refreshNonce}` : null;
+  const [creditsFetchDoneKey, setCreditsFetchDoneKey] = useState<string | null>(null);
+  const creditsLoading = Boolean(creditsFetchKey) && creditsFetchDoneKey !== creditsFetchKey;
+  const [requestCardOpen, setRequestCardOpen] = useState(false);
   const [viewState, setViewState] = useState<ViewState>(() =>
     creditsRemaining === 0 ? { kind: "out_of_credits" } : { kind: "camera" },
   );
@@ -270,6 +282,30 @@ function AiFoodPhotoSheetContent({
       track("ai_photo_scan", { result: "auth_required" });
     }
   }, [sessionToken]);
+
+  useEffect(() => {
+    if (!creditsFetchKey || !sessionToken || !ownerId) {
+      return;
+    }
+    let cancelled = false;
+    void fetchAndCacheAiCredits({
+      ownerId,
+      sessionToken,
+      baseUrl: getSyncApiUrl(),
+      force: refreshNonce > 0,
+    })
+      .then(() => {
+        if (cancelled) return;
+        setCreditsFetchDoneKey(creditsFetchKey);
+      })
+      .catch(() => {
+        if (cancelled) return;
+        setCreditsFetchDoneKey(creditsFetchKey);
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [creditsFetchKey, sessionToken, ownerId, refreshNonce]);
 
   useEffect(() => {
     if (Platform.OS === "web" || !sessionToken || creditsRemaining === 0) return;
@@ -584,6 +620,13 @@ function AiFoodPhotoSheetContent({
     onConfirmItems(staged, viewState.mealTitle, mode);
   };
 
+  const creditsCaption = formatCreditsRemainingCaption(creditsRemaining, {
+    loading: creditsLoading,
+  });
+  const canRequestCredits = Boolean(ownerId && sessionToken);
+  const showInlineCreditRequestAction =
+    canRequestCredits && (creditsCaption.showRequestLink || Boolean(pendingRequest));
+
   const creditsBadgeLabel =
     creditsRemaining !== null ? `${creditsRemaining} ${creditsRemaining === 1 ? "credit" : "credits"}` : null;
 
@@ -721,33 +764,25 @@ function AiFoodPhotoSheetContent({
             </Text>
           </Card>
 
-          <Card tone="muted" style={{ gap: space.sm }}>
-            <View style={{ flexDirection: "row", alignItems: "center", justifyContent: "space-between" }}>
-              <Text variant="h3">Buy More Credits</Text>
-              <Badge label="Coming soon" tone="primary" />
-            </View>
-            <Text variant="small" color="textMuted">
-              In-app credit packs are coming soon for iOS and Android.
-            </Text>
-            <View style={st.packRow}>
-              <View>
-                <Text variant="bodyStrong">Starter Pack · 100 credits</Text>
-                <Text variant="caption" color="textMuted">
-                  100 AI food photo analyses
-                </Text>
-              </View>
-              <Badge label="Coming soon" tone="neutral" />
-            </View>
-            <View style={st.packRow}>
-              <View>
-                <Text variant="bodyStrong">Value Pack · 500 credits</Text>
-                <Text variant="caption" color="textMuted">
-                  500 AI food photo analyses
-                </Text>
-              </View>
-              <Badge label="Coming soon" tone="neutral" />
-            </View>
-          </Card>
+          {ownerId && sessionToken ? (
+            <AiCreditsRequestCard
+              ownerId={ownerId}
+              sessionToken={sessionToken}
+              creditsRemaining={0}
+              pendingRequest={pendingRequest}
+            />
+          ) : null}
+
+          {ownerId && sessionToken ? (
+            <Button
+              title={creditsLoading ? "Checking balance..." : "Refresh Balance"}
+              icon="refresh"
+              variant="secondary"
+              fullWidth
+              disabled={creditsLoading}
+              onPress={() => setRefreshNonce((n) => n + 1)}
+            />
+          ) : null}
 
           <Button title="Back to Food Search" variant="outline" fullWidth onPress={onClose} />
         </ScrollView>
@@ -1078,6 +1113,48 @@ function AiFoodPhotoSheetContent({
             disabled={capturing || creditsRemaining === 0}
             onPress={() => void submitPreparedPhotoForAi(activePreparedImageBase64)}
           />
+
+          <View style={st.creditsCaptionRow}>
+            <Text variant="caption" color={creditsCaption.tone === "warning" ? "warning" : "textMuted"} tabular>
+              {creditsCaption.text}
+            </Text>
+            {showInlineCreditRequestAction ? (
+              <>
+                <Text variant="caption" color="textSubtle">
+                  ·
+                </Text>
+                <Tappable
+                  label={
+                    pendingRequest
+                      ? requestCardOpen
+                        ? "Hide pending credit request"
+                        : "View pending credit request"
+                      : requestCardOpen
+                        ? "Hide credit request form"
+                        : "Request more AI credits"
+                  }
+                  onPress={() => setRequestCardOpen((open) => !open)}
+                >
+                  {pendingRequest ? (
+                    <Badge label={requestCardOpen ? "Hide pending" : "Request pending"} tone="success" />
+                  ) : (
+                    <Text variant="caption" color="primary">
+                      {requestCardOpen ? "Hide request" : "Request more"}
+                    </Text>
+                  )}
+                </Tappable>
+              </>
+            ) : null}
+          </View>
+          {requestCardOpen && ownerId && sessionToken ? (
+            <AiCreditsRequestCard
+              ownerId={ownerId}
+              sessionToken={sessionToken}
+              creditsRemaining={creditsRemaining}
+              pendingRequest={pendingRequest}
+              compact
+            />
+          ) : null}
 
           <Text variant="caption" color="textMuted" align="center">
             {PRIVACY_DISCLOSURE}

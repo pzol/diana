@@ -1,6 +1,14 @@
 import crypto from "node:crypto";
 import type { Client, Transaction } from "@libsql/client";
-import { AI_DEFAULT_INITIAL_FREE_CREDITS, clampTzOffsetMinutes, type AiCreditsDailyUsagePoint } from "@diana/contracts";
+import {
+  AI_CREDIT_MAX_GRANT_AMOUNT,
+  AI_CREDIT_REQUEST_MAX_NOTE_LENGTH,
+  AI_DEFAULT_INITIAL_FREE_CREDITS,
+  clampTzOffsetMinutes,
+  type AiCreditRequestStatus,
+  type AiCreditsDailyUsagePoint,
+  type AiPendingCreditRequest,
+} from "@diana/contracts";
 import { ensureLocalSqlitePragmas } from "./syncDb";
 
 const AI_CREDITS_SCHEMA_STATEMENTS = [
@@ -32,6 +40,21 @@ const AI_CREDITS_SCHEMA_STATEMENTS = [
     identity_hash TEXT PRIMARY KEY,
     claimed_at TEXT NOT NULL
   )`,
+  `CREATE TABLE IF NOT EXISTS ai_credit_requests (
+    id TEXT PRIMARY KEY,
+    owner_id TEXT NOT NULL,
+    requested_amount INTEGER NOT NULL,
+    note TEXT,
+    status TEXT NOT NULL,
+    granted_amount INTEGER,
+    resolved_at TEXT,
+    created_at TEXT NOT NULL,
+    updated_at TEXT NOT NULL
+  )`,
+  `CREATE UNIQUE INDEX IF NOT EXISTS idx_ai_credit_requests_one_pending_per_owner
+   ON ai_credit_requests(owner_id) WHERE status = 'pending'`,
+  `CREATE INDEX IF NOT EXISTS idx_ai_credit_requests_status_created
+   ON ai_credit_requests(status, created_at)`,
 ] as const;
 
 const initializedAiCreditsClients = new WeakMap<Client, Promise<void>>();
@@ -443,6 +466,55 @@ export async function refundAiCredit(
   });
 }
 
+async function grantAiCreditsInTx(
+  tx: Transaction,
+  ownerId: string,
+  amount: number,
+  reason: string,
+  opts: { initialFreeGrant: number; nowIso: string; refId: string | null; revenueUsd: number },
+): Promise<GrantAiCreditsResult> {
+  await ensureAccountRowInTx(tx, ownerId, opts.initialFreeGrant, opts.nowIso);
+
+  if (opts.refId) {
+    const existingRef = await tx.execute({
+      sql: `SELECT 1 FROM ai_credit_ledger WHERE ref_id = ? LIMIT 1`,
+      args: [opts.refId],
+    });
+    if (existingRef.rows.length > 0) {
+      const balanceResult = await tx.execute({
+        sql: `SELECT balance FROM ai_credit_accounts WHERE owner_id = ? LIMIT 1`,
+        args: [ownerId],
+      });
+      return {
+        balance: Number(balanceResult.rows[0]?.balance ?? 0),
+        alreadyApplied: true,
+      };
+    }
+  }
+
+  await tx.execute({
+    sql: `UPDATE ai_credit_accounts
+          SET balance = balance + ?, total_granted = total_granted + ?, updated_at = ?
+          WHERE owner_id = ?`,
+    args: [amount, amount, opts.nowIso, ownerId],
+  });
+
+  const balanceResult = await tx.execute({
+    sql: `SELECT balance FROM ai_credit_accounts WHERE owner_id = ? LIMIT 1`,
+    args: [ownerId],
+  });
+  const newBalance = Number(balanceResult.rows[0]?.balance ?? 0);
+
+  await tx.execute({
+    sql: `INSERT INTO ai_credit_ledger (
+            id, owner_id, delta, reason, ref_id, revenue_usd, balance_after, created_at
+          ) VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
+    args: [crypto.randomUUID(), ownerId, amount, reason, opts.refId, opts.revenueUsd, newBalance, opts.nowIso],
+  });
+
+  return { balance: newBalance, alreadyApplied: false };
+}
+
 export async function grantAiCredits(
   client: Client,
   ownerId: string,
@@ -465,46 +537,324 @@ export async function grantAiCredits(
   const nowIso = (opts?.now ?? new Date()).toISOString();
   const refId = opts?.refId?.trim() || null;
 
-  return withWriteTransaction(client, async (tx) => {
-    await ensureAccountRowInTx(tx, ownerId, initialFreeGrant, nowIso);
+  return withWriteTransaction(client, (tx) =>
+    grantAiCreditsInTx(tx, ownerId, amount, reason, { initialFreeGrant, nowIso, refId, revenueUsd }),
+  );
+}
 
-    if (refId) {
-      const existingRef = await tx.execute({
-        sql: `SELECT 1 FROM ai_credit_ledger WHERE ref_id = ? LIMIT 1`,
-        args: [refId],
-      });
-      if (existingRef.rows.length > 0) {
-        const balanceResult = await tx.execute({
-          sql: `SELECT balance FROM ai_credit_accounts WHERE owner_id = ? LIMIT 1`,
-          args: [ownerId],
-        });
-        return {
-          balance: Number(balanceResult.rows[0]?.balance ?? 0),
-          alreadyApplied: true,
-        };
-      }
+export interface CreateAiCreditRequestOptions {
+  note?: string;
+  now?: Date;
+}
+
+export interface CreateAiCreditRequestResult {
+  alreadyPending: boolean;
+  request: AiPendingCreditRequest;
+}
+
+export interface AiCreditRequestAdminRow {
+  id: string;
+  ownerId: string;
+  email: string | null;
+  displayName: string | null;
+  balance: number;
+  totalSpent: number;
+  requestedAmount: number;
+  note: string | null;
+  status: AiCreditRequestStatus;
+  grantedAmount: number | null;
+  createdAt: string;
+  resolvedAt: string | null;
+}
+
+export interface ListAiCreditRequestsOptions {
+  recentResolvedLimit?: number;
+}
+
+export interface ListAiCreditRequestsResult {
+  pending: AiCreditRequestAdminRow[];
+  recentResolved: AiCreditRequestAdminRow[];
+}
+
+export interface ResolveAiCreditRequestOptions {
+  grantAmount?: number;
+  now?: Date;
+}
+
+export type ResolveAiCreditRequestResult =
+  | {
+      ok: true;
+      requestId: string;
+      ownerId: string;
+      status: "approved";
+      grantedAmount: number;
+      balance: number;
+      resolvedAt: string;
     }
+  | {
+      ok: true;
+      requestId: string;
+      ownerId: string;
+      status: "declined";
+      resolvedAt: string;
+    }
+  | { ok: false; reason: "not_found" }
+  | { ok: false; reason: "not_pending"; status: AiCreditRequestStatus };
 
-    await tx.execute({
-      sql: `UPDATE ai_credit_accounts
-            SET balance = balance + ?, total_granted = total_granted + ?, updated_at = ?
-            WHERE owner_id = ?`,
-      args: [amount, amount, nowIso, ownerId],
-    });
+function mapPendingRequestRow(row: Record<string, unknown>): AiPendingCreditRequest {
+  return {
+    id: String(row.id),
+    requestedAmount: Number(row.requested_amount),
+    note: row.note == null ? null : String(row.note),
+    createdAt: String(row.created_at),
+  };
+}
 
-    const balanceResult = await tx.execute({
-      sql: `SELECT balance FROM ai_credit_accounts WHERE owner_id = ? LIMIT 1`,
+function parseCreditRequestStatus(value: unknown): AiCreditRequestStatus {
+  if (value === "pending" || value === "approved" || value === "declined") return value;
+  throw new Error(`Unexpected ai_credit_requests status: ${String(value)}`);
+}
+
+function mapAdminRequestRow(row: Record<string, unknown>): AiCreditRequestAdminRow {
+  return {
+    id: String(row.id),
+    ownerId: String(row.owner_id),
+    email: row.email == null ? null : String(row.email),
+    displayName: row.display_name == null ? null : String(row.display_name),
+    balance: Number(row.balance ?? 0),
+    totalSpent: Number(row.total_spent ?? 0),
+    requestedAmount: Number(row.requested_amount),
+    note: row.note == null ? null : String(row.note),
+    status: parseCreditRequestStatus(row.status),
+    grantedAmount: row.granted_amount == null ? null : Number(row.granted_amount),
+    createdAt: String(row.created_at),
+    resolvedAt: row.resolved_at == null ? null : String(row.resolved_at),
+  };
+}
+
+export async function getPendingAiCreditRequest(
+  client: Client,
+  ownerId: string,
+): Promise<AiPendingCreditRequest | null> {
+  await ensureAiCreditsSchema(client);
+
+  const result = await client.execute({
+    sql: `SELECT id, requested_amount, note, created_at
+          FROM ai_credit_requests
+          WHERE owner_id = ? AND status = 'pending'
+          LIMIT 1`,
+    args: [ownerId],
+  });
+  const row = result.rows[0];
+  return row ? mapPendingRequestRow(row) : null;
+}
+
+export async function createAiCreditRequest(
+  client: Client,
+  ownerId: string,
+  requestedAmount: number,
+  opts?: CreateAiCreditRequestOptions,
+): Promise<CreateAiCreditRequestResult> {
+  if (!Number.isInteger(requestedAmount) || requestedAmount <= 0) {
+    throw new RangeError("createAiCreditRequest requestedAmount must be a positive integer");
+  }
+
+  await ensureAiCreditsSchema(client);
+
+  const normalizedNote = opts?.note?.trim().slice(0, AI_CREDIT_REQUEST_MAX_NOTE_LENGTH) || null;
+  const nowIso = (opts?.now ?? new Date()).toISOString();
+
+  return withWriteTransaction(client, async (tx) => {
+    const existingResult = await tx.execute({
+      sql: `SELECT id, requested_amount, note, created_at
+            FROM ai_credit_requests
+            WHERE owner_id = ? AND status = 'pending'
+            LIMIT 1`,
       args: [ownerId],
     });
-    const newBalance = Number(balanceResult.rows[0]?.balance ?? 0);
+    const existingRow = existingResult.rows[0];
+    if (existingRow) {
+      return {
+        alreadyPending: true,
+        request: mapPendingRequestRow(existingRow),
+      };
+    }
 
+    const id = crypto.randomUUID();
     await tx.execute({
-      sql: `INSERT INTO ai_credit_ledger (
-              id, owner_id, delta, reason, ref_id, revenue_usd, balance_after, created_at
-            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
-      args: [crypto.randomUUID(), ownerId, amount, reason, refId, revenueUsd, newBalance, nowIso],
+      sql: `INSERT INTO ai_credit_requests (
+              id, owner_id, requested_amount, note, status, granted_amount, resolved_at, created_at, updated_at
+            ) VALUES (?, ?, ?, ?, 'pending', NULL, NULL, ?, ?)`,
+      args: [id, ownerId, requestedAmount, normalizedNote, nowIso, nowIso],
     });
 
-    return { balance: newBalance, alreadyApplied: false };
+    return {
+      alreadyPending: false,
+      request: {
+        id,
+        requestedAmount,
+        note: normalizedNote,
+        createdAt: nowIso,
+      },
+    };
+  });
+}
+
+export async function listAiCreditRequests(
+  client: Client,
+  opts?: ListAiCreditRequestsOptions,
+): Promise<ListAiCreditRequestsResult> {
+  await ensureAiCreditsSchema(client);
+
+  const rawLimit = opts?.recentResolvedLimit ?? 20;
+  const recentResolvedLimit = Number.isInteger(rawLimit) && rawLimit > 0 ? Math.min(rawLimit, 100) : 20;
+
+  const identitiesTable = await client.execute({
+    sql: `SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'owner_identities' LIMIT 1`,
+    args: [],
+  });
+  const hasOwnerIdentities = identitiesTable.rows.length > 0;
+
+  const selectColumns = hasOwnerIdentities
+    ? `r.id, r.owner_id, ri.email AS email, ri.display_name AS display_name,
+       COALESCE(a.balance, 0) AS balance, COALESCE(a.total_spent, 0) AS total_spent,
+       r.requested_amount, r.note, r.status, r.granted_amount, r.created_at, r.resolved_at`
+    : `r.id, r.owner_id, NULL AS email, NULL AS display_name,
+       COALESCE(a.balance, 0) AS balance, COALESCE(a.total_spent, 0) AS total_spent,
+       r.requested_amount, r.note, r.status, r.granted_amount, r.created_at, r.resolved_at`;
+
+  const ctePrefix = hasOwnerIdentities
+    ? `WITH ranked_identities AS (
+         SELECT
+           owner_id,
+           NULLIF(TRIM(email), '') AS email,
+           NULLIF(TRIM(name), '') AS display_name,
+           ROW_NUMBER() OVER (
+             PARTITION BY owner_id
+             ORDER BY updated_at DESC, created_at DESC, provider ASC
+           ) AS rn
+         FROM owner_identities
+       )`
+    : "";
+
+  const identityJoin = hasOwnerIdentities
+    ? `LEFT JOIN ranked_identities ri ON ri.owner_id = r.owner_id AND ri.rn = 1`
+    : "";
+
+  const [pendingResult, resolvedResult] = await Promise.all([
+    client.execute({
+      sql: `${ctePrefix}
+            SELECT ${selectColumns}
+            FROM ai_credit_requests r
+            ${identityJoin}
+            LEFT JOIN ai_credit_accounts a ON a.owner_id = r.owner_id
+            WHERE r.status = 'pending'
+            ORDER BY r.created_at ASC`,
+      args: [],
+    }),
+    client.execute({
+      sql: `${ctePrefix}
+            SELECT ${selectColumns}
+            FROM ai_credit_requests r
+            ${identityJoin}
+            LEFT JOIN ai_credit_accounts a ON a.owner_id = r.owner_id
+            WHERE r.status != 'pending'
+            ORDER BY r.resolved_at DESC, r.updated_at DESC
+            LIMIT ?`,
+      args: [recentResolvedLimit],
+    }),
+  ]);
+
+  return {
+    pending: pendingResult.rows.map(mapAdminRequestRow),
+    recentResolved: resolvedResult.rows.map(mapAdminRequestRow),
+  };
+}
+
+export async function resolveAiCreditRequest(
+  client: Client,
+  requestId: string,
+  action: "approve" | "decline",
+  opts?: ResolveAiCreditRequestOptions,
+): Promise<ResolveAiCreditRequestResult> {
+  if (action === "approve" && opts?.grantAmount !== undefined) {
+    if (!Number.isInteger(opts.grantAmount) || opts.grantAmount < 1 || opts.grantAmount > AI_CREDIT_MAX_GRANT_AMOUNT) {
+      throw new RangeError(
+        `resolveAiCreditRequest grantAmount must be an integer between 1 and ${AI_CREDIT_MAX_GRANT_AMOUNT}`,
+      );
+    }
+  }
+
+  await ensureAiCreditsSchema(client);
+
+  const initialFreeGrant = getInitialFreeCredits();
+  const nowIso = (opts?.now ?? new Date()).toISOString();
+
+  return withWriteTransaction(client, async (tx) => {
+    const existingResult = await tx.execute({
+      sql: `SELECT id, owner_id, requested_amount, status
+            FROM ai_credit_requests
+            WHERE id = ?
+            LIMIT 1`,
+      args: [requestId],
+    });
+    const row = existingResult.rows[0];
+    if (!row) {
+      return { ok: false, reason: "not_found" };
+    }
+
+    const currentStatus = parseCreditRequestStatus(row.status);
+    if (currentStatus !== "pending") {
+      return { ok: false, reason: "not_pending", status: currentStatus };
+    }
+
+    const ownerId = String(row.owner_id);
+
+    if (action === "decline") {
+      await tx.execute({
+        sql: `UPDATE ai_credit_requests
+              SET status = 'declined', resolved_at = ?, updated_at = ?
+              WHERE id = ? AND status = 'pending'`,
+        args: [nowIso, nowIso, requestId],
+      });
+      return {
+        ok: true,
+        requestId,
+        ownerId,
+        status: "declined",
+        resolvedAt: nowIso,
+      };
+    }
+
+    const grantAmount = opts?.grantAmount ?? Number(row.requested_amount);
+    if (!Number.isInteger(grantAmount) || grantAmount < 1 || grantAmount > AI_CREDIT_MAX_GRANT_AMOUNT) {
+      throw new RangeError(
+        `resolveAiCreditRequest grantAmount must be an integer between 1 and ${AI_CREDIT_MAX_GRANT_AMOUNT}`,
+      );
+    }
+
+    const grantResult = await grantAiCreditsInTx(tx, ownerId, grantAmount, "manual_request_grant", {
+      initialFreeGrant,
+      nowIso,
+      refId: `credit_req:${requestId}`,
+      revenueUsd: 0,
+    });
+
+    await tx.execute({
+      sql: `UPDATE ai_credit_requests
+            SET status = 'approved', granted_amount = ?, resolved_at = ?, updated_at = ?
+            WHERE id = ? AND status = 'pending'`,
+      args: [grantAmount, nowIso, nowIso, requestId],
+    });
+
+    return {
+      ok: true,
+      requestId,
+      ownerId,
+      status: "approved",
+      grantedAmount: grantAmount,
+      balance: grantResult.balance,
+      resolvedAt: nowIso,
+    };
   });
 }

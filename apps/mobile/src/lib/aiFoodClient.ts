@@ -1,11 +1,15 @@
 import {
+  AiCreditRequestCreateResponseSchema,
   AiCreditsBalanceResponseSchema,
   AiFoodPhotoResponseSchema,
   AiNutritionLabelResponseSchema,
   clampTzOffsetMinutes,
+  type AiCreditRequestAmount,
+  type AiCreditRequestCreateResponse,
   type AiCreditsBalanceResponse,
   type AiFoodPhotoResponse,
   type AiNutritionLabelResponse,
+  type AiPendingCreditRequest,
   type AiPhotoMimeType,
 } from "@diana/contracts";
 import { startBridgedApiSpan } from "../features/telemetry/apiSpanBridge";
@@ -15,13 +19,15 @@ const DEFAULT_RECOGNIZE_TIMEOUT_MS = 45_000;
 const DEFAULT_CREDITS_MAX_AGE_MS = 30_000;
 
 export interface CachedAiCreditsState {
-  balance: number;
+  balance: number | null;
   snapshot: AiCreditsBalanceResponse | null;
+  pendingRequest: AiPendingCreditRequest | null;
   fetchedAtMs: number | null;
 }
 
 const aiCreditsCacheByOwner = new Map<string, CachedAiCreditsState>();
 const inFlightAiCreditsByKey = new Map<string, Promise<AiCreditsBalanceResponse>>();
+const pendingRequestSeqByOwner = new Map<string, number>();
 const aiCreditsCacheListeners = new Set<() => void>();
 
 function notifyAiCreditsCacheListeners(): void {
@@ -38,8 +44,29 @@ export function setCachedAiCredits(ownerId: string, credits: AiCreditsBalanceRes
   aiCreditsCacheByOwner.set(ownerId, {
     balance: credits.balance,
     snapshot: credits,
+    pendingRequest: credits.pendingRequest ?? null,
     fetchedAtMs: Date.now(),
   });
+  notifyAiCreditsCacheListeners();
+}
+
+export function setCachedAiCreditsPendingRequest(ownerId: string, pendingRequest: AiPendingCreditRequest | null): void {
+  pendingRequestSeqByOwner.set(ownerId, (pendingRequestSeqByOwner.get(ownerId) ?? 0) + 1);
+  const existing = aiCreditsCacheByOwner.get(ownerId);
+  if (existing) {
+    aiCreditsCacheByOwner.set(ownerId, {
+      ...existing,
+      pendingRequest,
+      snapshot: existing.snapshot ? { ...existing.snapshot, pendingRequest } : null,
+    });
+  } else {
+    aiCreditsCacheByOwner.set(ownerId, {
+      balance: null,
+      snapshot: null,
+      pendingRequest,
+      fetchedAtMs: null,
+    });
+  }
   notifyAiCreditsCacheListeners();
 }
 
@@ -52,6 +79,7 @@ export function updateCachedAiCreditsBalance(ownerId: string, balance: number): 
   aiCreditsCacheByOwner.set(ownerId, {
     balance: safeBalance,
     snapshot: null,
+    pendingRequest: existing?.pendingRequest ?? null,
     fetchedAtMs: null,
   });
   notifyAiCreditsCacheListeners();
@@ -90,6 +118,8 @@ export async function fetchAndCacheAiCredits(
     return existingInFlight;
   }
 
+  const startPendingSeq = pendingRequestSeqByOwner.get(options.ownerId) ?? 0;
+
   const promise = fetchAiCredits({
     sessionToken: options.sessionToken,
     baseUrl: options.baseUrl,
@@ -97,6 +127,16 @@ export async function fetchAndCacheAiCredits(
     ...(options.fetchImpl ? { fetchImpl: options.fetchImpl } : {}),
     ...(options.timeoutMs !== undefined ? { timeoutMs: options.timeoutMs } : {}),
   }).then((res) => {
+    const currentPendingSeq = pendingRequestSeqByOwner.get(options.ownerId) ?? 0;
+    const latestCached = aiCreditsCacheByOwner.get(options.ownerId);
+    if (currentPendingSeq !== startPendingSeq && !res.pendingRequest && latestCached?.pendingRequest) {
+      const merged: AiCreditsBalanceResponse = {
+        ...res,
+        pendingRequest: latestCached.pendingRequest,
+      };
+      setCachedAiCredits(options.ownerId, merged);
+      return merged;
+    }
     setCachedAiCredits(options.ownerId, res);
     return res;
   });
@@ -143,6 +183,17 @@ export type FetchAiCreditsOptions = {
   sessionToken: string;
   baseUrl: string;
   tzOffsetMinutes?: number;
+  fetchImpl?: typeof fetch;
+  signal?: AbortSignal;
+  timeoutMs?: number;
+};
+
+export type RequestAiCreditsOptions = {
+  ownerId?: string;
+  sessionToken: string;
+  requestedAmount: AiCreditRequestAmount;
+  note?: string;
+  baseUrl: string;
   fetchImpl?: typeof fetch;
   signal?: AbortSignal;
   timeoutMs?: number;
@@ -250,7 +301,7 @@ function mapHttpError(status: number, bodyText: string): AiFoodClientError {
 async function fetchWithSpanAndTimeout(
   method: "GET" | "POST",
   baseUrl: string,
-  path: "/api/ai/credits" | "/api/ai/recognize-food" | "/api/ai/recognize-nutrition-label",
+  path: "/api/ai/credits" | "/api/ai/credits/request" | "/api/ai/recognize-food" | "/api/ai/recognize-nutrition-label",
   init: {
     query?: string;
     headers: Record<string, string>;
@@ -350,6 +401,61 @@ export async function fetchAiCredits(options: FetchAiCreditsOptions): Promise<Ai
   const parsed = AiCreditsBalanceResponseSchema.safeParse(json);
   if (!parsed.success) {
     throw new AiFoodClientError("SERVER_ERROR", res.status, "Unexpected AI credits response format from server.");
+  }
+
+  return parsed.data;
+}
+
+export async function requestAiCredits(options: RequestAiCreditsOptions): Promise<AiCreditRequestCreateResponse> {
+  const token = options.sessionToken.trim();
+  if (!token) {
+    throw new AiFoodClientError("AUTH_REQUIRED", 401, "Sign in to request AI credits.");
+  }
+
+  const baseUrl = normalizeBaseUrl(options.baseUrl);
+  const fetchImpl = options.fetchImpl ?? fetch;
+  const trimmedNote = options.note?.trim();
+
+  const payload = {
+    requestedAmount: options.requestedAmount,
+    ...(trimmedNote ? { note: trimmedNote } : {}),
+  };
+
+  const res = await fetchWithSpanAndTimeout("POST", baseUrl, "/api/ai/credits/request", {
+    headers: {
+      Authorization: `Bearer ${token}`,
+      "Content-Type": "application/json",
+      Accept: "application/json",
+    },
+    body: JSON.stringify(payload),
+    signal: options.signal,
+    timeoutMs: options.timeoutMs ?? DEFAULT_CREDITS_TIMEOUT_MS,
+    fetchImpl,
+  });
+
+  if (!res.ok) {
+    const bodyText = await res.text().catch(() => "");
+    throw mapHttpError(res.status, bodyText);
+  }
+
+  let json: unknown;
+  try {
+    json = await res.json();
+  } catch {
+    throw new AiFoodClientError("SERVER_ERROR", res.status, "Invalid AI credit request response from server.");
+  }
+
+  const parsed = AiCreditRequestCreateResponseSchema.safeParse(json);
+  if (!parsed.success) {
+    throw new AiFoodClientError(
+      "SERVER_ERROR",
+      res.status,
+      "Unexpected AI credit request response format from server.",
+    );
+  }
+
+  if (options.ownerId) {
+    setCachedAiCreditsPendingRequest(options.ownerId, parsed.data.request);
   }
 
   return parsed.data;
