@@ -1,17 +1,6 @@
 import { FOOD_CONCEPT_IMAGE_KEYS, normalizePolish, type FoodConceptImageKey } from "@diana/contracts";
 
-export const BUNDLED_FOOD_CONCEPT_IMAGE_KEYS = [
-  "rice",
-  "broccoli",
-  "olive_oil",
-  "buckwheat",
-  "poultry",
-  "avocado",
-  "cucumber",
-  "yogurt",
-  "berries",
-  "bread",
-] as const satisfies readonly FoodConceptImageKey[];
+export const BUNDLED_FOOD_CONCEPT_IMAGE_KEYS = FOOD_CONCEPT_IMAGE_KEYS;
 
 export type BundledFoodConceptImageKey = (typeof BUNDLED_FOOD_CONCEPT_IMAGE_KEYS)[number];
 
