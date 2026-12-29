@@ -18,7 +18,9 @@ import {
   toAnalyticsCountBucket,
 } from "@diana/contracts";
 import { track } from "@/features/analytics";
+import { DictationButton, DictationStatusLine } from "@/features/shared/DictationButton";
 import { GlycemicPill } from "@/features/shared/GlycemicPill";
+import { useVoiceDictation } from "@/features/shared/useVoiceDictation";
 import { AiFoodClientError, recognizeFoodPhoto } from "@/lib/aiFoodClient";
 import { getSyncApiUrl } from "@/lib/runtimeInfo";
 import type { StagedMealItem } from "@/store/foodLogEngine";
@@ -286,6 +288,14 @@ function AiFoodPhotoSheetContent({
       ? viewState.imageBase64
       : null;
 
+  const noteDictation = useVoiceDictation({
+    mode: "append",
+    value: note,
+    onChangeText: setNote,
+    maxLength: AI_PHOTO_MAX_NOTE_LENGTH,
+    disabled: !activePreparedImageBase64 || capturing,
+  });
+
   const handleCameraReady = () => {
     try {
       const getSizes = cameraRef.current?.getAvailablePictureSizesAsync;
@@ -367,6 +377,7 @@ function AiFoodPhotoSheetContent({
   };
 
   const submitPreparedPhotoForAi = async (imageBase64: string) => {
+    noteDictation.abort();
     if (!sessionToken || capturing || submittingRef.current || viewState.kind === "analyzing") return;
     if (creditsRemaining === 0) {
       track("ai_photo_scan", { result: "insufficient_credits" });
@@ -491,6 +502,7 @@ function AiFoodPhotoSheetContent({
   };
 
   const handlePickFromGallery = async () => {
+    noteDictation.abort();
     if (!sessionToken || capturing || submittingRef.current || viewState.kind === "analyzing") return;
     if (creditsRemaining === 0) {
       track("ai_photo_scan", { result: "insufficient_credits" });
@@ -553,6 +565,7 @@ function AiFoodPhotoSheetContent({
   };
 
   const handleRetake = () => {
+    noteDictation.abort();
     if (creditsRemaining === 0) {
       track("ai_photo_scan", { result: "insufficient_credits" });
       setViewState({ kind: "out_of_credits" });
@@ -1009,14 +1022,35 @@ function AiFoodPhotoSheetContent({
             </Card>
           ) : null}
 
-          <TextField
-            label="Optional context note"
-            value={note}
-            onChangeText={(next) => setNote(next.slice(0, AI_PHOTO_MAX_NOTE_LENGTH))}
-            placeholder="e.g. cooked in olive oil, no sugar"
-            clearable
-            returnKeyType="done"
-          />
+          <View style={{ gap: space.xs }}>
+            <TextField
+              label="Optional context note"
+              value={note}
+              onChangeText={(next) => {
+                noteDictation.handleUserEdit();
+                setNote(next.slice(0, AI_PHOTO_MAX_NOTE_LENGTH));
+              }}
+              placeholder="e.g. cooked in olive oil, no sugar"
+              clearable
+              returnKeyType="done"
+              listening={noteDictation.isListening}
+              trailingAccessory={
+                noteDictation.supported ? (
+                  <DictationButton
+                    isListening={noteDictation.isListening}
+                    idleLabel="Dictate context note"
+                    onPress={noteDictation.toggle}
+                    disabled={capturing}
+                  />
+                ) : undefined
+              }
+            />
+            <DictationStatusLine
+              isListening={noteDictation.isListening}
+              listeningLabel="Listening… tap stop when done"
+              error={noteDictation.error}
+            />
+          </View>
 
           <View style={st.footerRow}>
             <Button

@@ -36,7 +36,7 @@
 0134-mobile-bowel-tracking	Opt-in bowel movement tracking (Bristol Stool Scale) with timeline, trends, and CSV export	[mobile, api, contracts, bowel, gut-health, bristol-scale, timeline, dashboard, settings, csv, sync]	0134-mobile-bowel-tracking.md
 0135-mobile-settings-pull-to-search	Pull-down search bar on Settings to search all settings	[mobile, settings, search, navigation, ux]	0135-mobile-settings-pull-to-search.md
 0136-mobile-dashboard-cards-settings	Dashboard card visibility toggles and drag-to-reorder settings	[mobile, contracts, dashboard, settings, ux, sync]	0136-mobile-dashboard-cards-settings.md
-0137-mobile-voice-dictation-ai-and-food-search	On-device voice dictation for AI photo context note and Add Food search	[mobile, voice, dictation, ai, food-log, search, ux]	0137-mobile-voice-dictation-ai-and-food-search.md
+0137-mobile-voice-dictation-ai-and-food-search	Native voice dictation for AI photo context note and Add Food search	[mobile, voice, dictation, ai, food-log, search, ux]	0137-mobile-voice-dictation-ai-and-food-search.md
 0138-mobile-scale-graph-bowel-dots	Brown bowel-log indicator dots along the bottom of scale weight graphs	[mobile, dashboard, weight, bowel, trend, ux]	0138-mobile-scale-graph-bowel-dots.md
 0139-mobile-bowel-detail-drawer-and-backdating	Bowel detail drawer (tap to edit/delete) and past-date logging	[mobile, dashboard, bowel, history, ux]	0139-mobile-bowel-detail-drawer-and-backdating.md
 0201-api-and-mobile-record-sync	Idempotent record-level sync backend (Turso / SQLite) and Xenia-style mobile sync queue	[api, mobile, contracts, sync, turso, sqlite, tailscale]	0201-api-and-mobile-record-sync.md
