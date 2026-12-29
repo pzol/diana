@@ -50,6 +50,8 @@ const ICONS = {
   scale: "scale-bathroom",
   swapVertical: "swap-vertical",
   bell: "bell-outline",
+  microphone: "microphone-outline",
+  stop: "stop",
 } as const satisfies Record<string, Glyph>;
 
 export type IconName = keyof typeof ICONS;

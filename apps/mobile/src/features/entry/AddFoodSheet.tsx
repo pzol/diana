@@ -47,6 +47,8 @@ import {
   formatServingChipLabel,
   sourceBadgeLabel,
 } from "@/features/shared/mealFormHelpers";
+import { DictationButton, DictationStatusLine } from "@/features/shared/DictationButton";
+import { useVoiceDictation } from "@/features/shared/useVoiceDictation";
 import {
   fetchAndCacheAiCredits,
   getCachedAiCredits,
@@ -291,6 +293,9 @@ const useSt = themedStyles((c) => ({
     borderColor: c.primary,
     backgroundColor: c.surface,
     gap: space.sm,
+  },
+  prominentEntryBoxListening: {
+    borderColor: c.danger,
   },
   prominentInput: {
     flex: 1,
@@ -628,6 +633,22 @@ function AddFoodSheetContent({ date, initialHour, initialOpenScanner }: AddFoodS
   const plateItemSourcesRef = useRef<Map<string, FoodEntrySource>>(new Map());
   const localHitCountRef = useRef(0);
 
+  const searchDictation = useVoiceDictation({
+    mode: "replace",
+    value: query,
+    onChangeText: (next) => {
+      setQuery(next);
+      setBarcodeError(null);
+    },
+    disabled:
+      mode !== "search" ||
+      Boolean(selectedFood) ||
+      aiPhotoOpen ||
+      scannerOpen ||
+      labelScannerOpen ||
+      Boolean(loggingRecipe),
+  });
+
   const [quickKcal, setQuickKcal] = useState("");
   const [quickName, setQuickName] = useState("");
   const [quickProtein, setQuickProtein] = useState("");
@@ -814,6 +835,7 @@ function AddFoodSheetContent({ date, initialHour, initialOpenScanner }: AddFoodS
   const looksLikeBarcode = /^\d{6,14}$/.test(trimmedQuery);
 
   const stageFoodItem = (food: FoodItem, servingId?: string, amount?: number, source: FoodEntrySource = "search") => {
+    searchDictation.abort();
     const serving = resolveServing(food, servingId ?? food.defaultServingId);
     const qty = Math.max(0.1, amount ?? food.defaultAmount);
     const key = generateId("plate");
@@ -2188,82 +2210,114 @@ function AddFoodSheetContent({ date, initialHour, initialOpenScanner }: AddFoodS
 
         {/* Prominent bottom entry bar (+ inline Log button while typing so food list stays tall) */}
         {mode === "search" ? (
-          <View style={st.entryRowInline}>
-            <View style={[st.prominentEntryBox, { flex: 1 }]}>
-              <Icon name="search" size={20} color="primary" />
-              <TextInput
-                ref={searchInputRef}
-                value={query}
-                onChangeText={(text) => {
-                  setQuery(text);
-                  setBarcodeError(null);
-                }}
-                onFocus={() => {
-                  clearBlurTimer();
-                  setSearchFocused(true);
-                }}
-                onBlur={() => {
-                  clearBlurTimer();
-                  // Defer collapsing compact entry mode so taps on `+`, food rows, or inline `Log`
-                  // complete their click event before any layout shift or button unmount on mobile web.
-                  blurTimerRef.current = setTimeout(() => {
-                    blurTimerRef.current = null;
-                    setSearchFocused(false);
-                  }, 280);
-                }}
-                placeholder="Enter food: twaróg, kurczak, Skyr…"
-                placeholderTextColor={c.textSubtle}
-                autoFocus
-                returnKeyType="search"
-                onSubmitEditing={() => {
-                  if (looksLikeBarcode) {
-                    void handleBarcodeLookup();
-                    return;
-                  }
-                  Keyboard.dismiss();
-                  searchInputRef.current?.blur();
-                  scrollResultsToTop();
-                }}
-                style={st.prominentInput}
-                accessibilityLabel="Search or enter food to add to meal"
-              />
-              {query.length > 0 ? (
-                <IconButton icon="close" label="Clear entry" size={18} color="textMuted" onPress={() => setQuery("")} />
-              ) : null}
-              {Platform.OS !== "web" ? (
-                <IconButton
-                  icon="sparkle"
-                  label="Snap food photo with AI"
-                  variant="surface"
-                  size={20}
-                  color="primary"
-                  onPress={() => setAiPhotoOpen(true)}
-                />
-              ) : null}
-              <IconButton
-                icon="barcode"
-                label="Scan product barcode with camera"
-                variant="surface"
-                size={20}
-                color="primary"
-                onPress={() => setScannerOpen(true)}
-              />
-            </View>
-            {isEnteringFood && plate.length > 0 ? (
-              <Tappable
-                label={`Log ${plate.length} items (${formatKcal(plateTotals.kcal)} kcal)`}
-                onPress={handleLogWholeMeal}
-                style={st.inlineLogBtn}
+          <>
+            <DictationStatusLine
+              isListening={searchDictation.isListening}
+              listeningLabel="Listening… speak a food name"
+              error={searchDictation.error}
+            />
+            <View style={st.entryRowInline}>
+              <View
+                style={[
+                  st.prominentEntryBox,
+                  searchDictation.isListening ? st.prominentEntryBoxListening : null,
+                  { flex: 1 },
+                ]}
               >
-                <Text variant="smallStrong" color="onPrimary" tabular>
-                  Log ({plate.length})
-                </Text>
-                <Text variant="caption" color="onPrimary" tabular>
-                  {formatKcal(plateTotals.kcal)}
-                </Text>
-              </Tappable>
-            ) : null}
-          </View>
+                <Icon name="search" size={20} color="primary" />
+                <TextInput
+                  ref={searchInputRef}
+                  value={query}
+                  onChangeText={(text) => {
+                    searchDictation.handleUserEdit();
+                    setQuery(text);
+                    setBarcodeError(null);
+                  }}
+                  onFocus={() => {
+                    clearBlurTimer();
+                    setSearchFocused(true);
+                  }}
+                  onBlur={() => {
+                    clearBlurTimer();
+                    // Defer collapsing compact entry mode so taps on `+`, food rows, or inline `Log`
+                    // complete their click event before any layout shift or button unmount on mobile web.
+                    blurTimerRef.current = setTimeout(() => {
+                      blurTimerRef.current = null;
+                      setSearchFocused(false);
+                    }, 280);
+                  }}
+                  placeholder="Enter food: twaróg, kurczak, Skyr…"
+                  placeholderTextColor={c.textSubtle}
+                  autoFocus
+                  returnKeyType="search"
+                  onSubmitEditing={() => {
+                    if (looksLikeBarcode) {
+                      void handleBarcodeLookup();
+                      return;
+                    }
+                    Keyboard.dismiss();
+                    searchInputRef.current?.blur();
+                    scrollResultsToTop();
+                  }}
+                  style={st.prominentInput}
+                  accessibilityLabel="Search or enter food to add to meal"
+                />
+                {query.length > 0 ? (
+                  <IconButton
+                    icon="close"
+                    label="Clear entry"
+                    size={18}
+                    color="textMuted"
+                    onPress={() => {
+                      searchDictation.handleUserEdit();
+                      setQuery("");
+                    }}
+                  />
+                ) : null}
+                {searchDictation.supported ? (
+                  <DictationButton
+                    isListening={searchDictation.isListening}
+                    idleLabel="Dictate food search"
+                    onPress={searchDictation.toggle}
+                  />
+                ) : null}
+                {query.length === 0 && Platform.OS !== "web" ? (
+                  <IconButton
+                    icon="sparkle"
+                    label="Snap food photo with AI"
+                    variant="surface"
+                    size={20}
+                    color="primary"
+                    onPress={() => setAiPhotoOpen(true)}
+                  />
+                ) : null}
+                {query.length === 0 ? (
+                  <IconButton
+                    icon="barcode"
+                    label="Scan product barcode with camera"
+                    variant="surface"
+                    size={20}
+                    color="primary"
+                    onPress={() => setScannerOpen(true)}
+                  />
+                ) : null}
+              </View>
+              {isEnteringFood && plate.length > 0 ? (
+                <Tappable
+                  label={`Log ${plate.length} items (${formatKcal(plateTotals.kcal)} kcal)`}
+                  onPress={handleLogWholeMeal}
+                  style={st.inlineLogBtn}
+                >
+                  <Text variant="smallStrong" color="onPrimary" tabular>
+                    Log ({plate.length})
+                  </Text>
+                  <Text variant="caption" color="onPrimary" tabular>
+                    {formatKcal(plateTotals.kcal)}
+                  </Text>
+                </Tappable>
+              ) : null}
+            </View>
+          </>
         ) : null}
 
         {!isEnteringFood ? (

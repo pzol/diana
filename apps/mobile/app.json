@@ -17,13 +17,15 @@
       },
       "infoPlist": {
         "NSCameraUsageDescription": "Allow Diana to use the camera to scan barcodes, nutrition labels, and food photos.",
-        "NSPhotoLibraryUsageDescription": "Allow Diana to select food photos from your photo library for AI macro estimation."
+        "NSPhotoLibraryUsageDescription": "Allow Diana to select food photos from your photo library for AI macro estimation.",
+        "NSMicrophoneUsageDescription": "Allow Diana to use the microphone for voice dictation when searching foods or adding AI meal notes.",
+        "NSSpeechRecognitionUsageDescription": "Allow Diana to transcribe your voice when searching foods or adding AI meal notes."
       }
     },
     "android": {
       "package": "app.diana.calories",
       "predictiveBackGestureEnabled": false,
-      "permissions": ["android.permission.SCHEDULE_EXACT_ALARM"],
+      "permissions": ["android.permission.SCHEDULE_EXACT_ALARM", "android.permission.RECORD_AUDIO"],
       "adaptiveIcon": {
         "foregroundImage": "./assets/icon.png",
         "backgroundColor": "#0E1116"

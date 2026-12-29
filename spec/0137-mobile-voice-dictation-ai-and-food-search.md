@@ -1,14 +1,14 @@
 ---
 id: 0137-mobile-voice-dictation-ai-and-food-search
-title: On-device voice dictation for AI photo context note and Add Food search
-status: spec
+title: Native voice dictation for AI photo context note and Add Food search
+status: built
 created: 2026-12-29
 updated: 2026-12-29
 owner: pzol
 tags: [mobile, voice, dictation, ai, food-log, search, ux]
 ---
 
-# On-device voice dictation for AI photo context note and Add Food search
+# Native voice dictation for AI photo context note and Add Food search
 
 ADRs: [ADR-0001](./ADR-0001-monorepo-and-local-first-data.md)
 Related specs: [0101-mobile-food-log-timeline-and-calendar.md](./0101-mobile-food-log-timeline-and-calendar.md), [0132-mobile-ai-photo-post-snap-context.md](./0132-mobile-ai-photo-post-snap-context.md)
@@ -18,7 +18,7 @@ Related specs: [0101-mobile-food-log-timeline-and-calendar.md](./0101-mobile-foo
 ### Why
 
 - **Typing meal context or food queries one-handed while holding a plate or cooking is slow.** After snapping a photo in `AiFoodPhotoSheet`, users often want to add a quick clarification (e.g., *"cooked in a tablespoon of olive oil, 180 grams of chicken breast, no sugar"*) before tapping **Ask AI (1 credit)**. Likewise, when opening **Add Food** (`AddFoodSheet`), typing Polish or multi-word food names (e.g., *"twaróg półtłusty"*, *"pierś z kurczaka"*) takes multiple keystrokes.
-- **On-device speech recognition is instant, free, and private.** Both iOS (`SFSpeechRecognizer`) and Android (`android.speech.SpeechRecognizer`) provide native dictation with live partial transcripts and Polish/English locale support without spending AI credits, requiring a server round-trip, or storing audio.
+- **Native speech recognition is instant, free, and private.** Both iOS (`SFSpeechRecognizer`, preferring on-device recognition when supported) and Android (`android.speech.SpeechRecognizer` / API 31+ `createOnDeviceSpeechRecognizer` with `EXTRA_PREFER_OFFLINE`) provide native dictation with live partial transcripts and Polish/English locale support without spending AI credits or storing audio.
 
 ### What
 
@@ -76,12 +76,43 @@ Add a tap-to-dictate microphone button powered by on-device native speech recogn
 
 ## Requirements
 
-_To be written in Stage 2 (`build`)._
+- **Local on-device speech module (`apps/mobile/modules/diana-speech`):**
+  - Exposes `isSpeechRecognitionSupported()`, `requestSpeechPermissions()`, `startSpeechRecognition(options?)`, `stopSpeechRecognition()`, `abortSpeechRecognition()`, and `addSpeechEventListener(listener)` with typed `SpeechEvent` (`start`, `result`, `end`, `error`).
+  - **iOS (`DianaSpeechModule.swift`):** Uses `SFSpeechRecognizer` (preferring `requiresOnDeviceRecognition` when supported and resolving `Locale.preferredLanguages` against `SFSpeechRecognizer.supportedLocales()`) + `AVAudioEngine` + `AVAudioSession` (restoring prior session category on teardown), requests both speech recognition and microphone permissions, emits partial and final transcripts, supports graceful `stop` (awaiting final result with timeout) vs immediate `abort`, auto-stops on silence (2 s after speech / 6 s no-speech), and tears down on audio interruptions, engine config changes, or module destruction.
+  - **Android (`DianaSpeechModule.kt`):** Uses `android.speech.SpeechRecognizer` (API 31+ `createOnDeviceSpeechRecognizer` when available + `EXTRA_PREFER_OFFLINE`) on the main looper, requests `RECORD_AUDIO` runtime permission via Expo permissions, emits partial and final transcripts, supports graceful `stop` vs immediate `abort`, and destroys the recognizer on stop/error/destruction.
+  - **Web (`index.web.ts`):** Wraps `SpeechRecognition` / `webkitSpeechRecognition` when available and returns `isSpeechRecognitionSupported() === false` otherwise.
+  - **Native config (`apps/mobile/app.json`):** Declares `NSMicrophoneUsageDescription` and `NSSpeechRecognitionUsageDescription` on iOS, and `android.permission.RECORD_AUDIO` (plus `<queries>` for `android.speech.RecognitionService` in `diana-speech/android/src/main/AndroidManifest.xml`) on Android.
+- **Pure transcript helpers & dictation hook (`apps/mobile/src/features/shared/`):**
+  - `mergeDictationTranscript(baseText, transcript, mode, maxLength?)` cleanly handles `"append"` (preserves `baseText`, joins with a single space, trims, and caps at `maxLength` while allowing live partial updates to replace only the in-flight segment) and `"replace"` (trims and replaces the field value).
+  - `resolveDictationLocale()` picks a valid BCP-47 locale from device/Intl settings with safe fallback, and `formatDictationError(code)` maps native/web error codes to concise user-facing messages (suppressing benign cancel/no-speech noise cleanly).
+  - Unit tests in `dictationHelpers.test.ts` cover append, replace, partial-to-final updates, whitespace normalization, max-length capping, locale resolution, and error formatting.
+  - `useVoiceDictation` manages `idle | listening` state, inline error text (auto-clearing on next start or edit), permission checks, subtle `expo-haptics` feedback, and guaranteed `stopSpeechRecognition()` cleanup on unmount.
+- **UI primitives (`apps/mobile/src/ui/`):**
+  - `Icon.tsx` adds `"microphone"` (`microphone-outline`) and `"stop"` (`stop`) glyphs.
+  - `TextField.tsx` supports an optional `trailingAccessory` ReactNode and `activeBorderColor` / listening highlight without breaking existing callers.
+- **AI Food Photo context note dictation (`AiFoodPhotoSheet.tsx`):**
+  - Shows a compact microphone `IconButton` inside the `Optional context note` `TextField` on `preview` and recoverable `retry` steps whenever `isSpeechRecognitionSupported()` is true.
+  - Uses `"append"` mode capped at `AI_PHOTO_MAX_NOTE_LENGTH`, highlights the input and switches the button to a red stop state with a `Listening…` indicator while active, and automatically stops dictation on **Ask AI**, **Retake**, **Gallery**, or sheet close.
+- **Add Food search bar dictation (`AddFoodSheet.tsx`):**
+  - Shows a compact microphone `IconButton` in the `search` mode bottom entry bar alongside Clear / AI Photo / Barcode whenever `isSpeechRecognitionSupported()` is true.
+  - Uses `"replace"` mode so spoken food names stream directly into `query` and update search results live, highlights the search bar with a `Listening…` indicator while active, and automatically stops dictation on tab switch, opening AI Photo/Barcode, selecting a food, or closing the sheet.
 
 ## Implementation plan
 
-_To be written in Stage 2 (`build`)._
+- [x] **Slice 1 — Local Expo speech module (`diana-speech`) and native permissions (`@diana/mobile`).**
+  - **Files:** `apps/mobile/modules/diana-speech/expo-module.config.json`, `apps/mobile/modules/diana-speech/index.ts`, `apps/mobile/modules/diana-speech/index.web.ts`, `apps/mobile/modules/diana-speech/ios/DianaSpeech.podspec`, `apps/mobile/modules/diana-speech/ios/DianaSpeechModule.swift`, `apps/mobile/modules/diana-speech/android/build.gradle`, `apps/mobile/modules/diana-speech/android/src/main/AndroidManifest.xml`, `apps/mobile/modules/diana-speech/android/src/main/java/app/diana/calories/speech/DianaSpeechModule.kt`, `apps/mobile/app.json`
+  - **Interfaces:** `SpeechEvent`, `SpeechPermissionResult`, `StartSpeechOptions`, `isSpeechRecognitionSupported`, `requestSpeechPermissions`, `startSpeechRecognition`, `stopSpeechRecognition`, `addSpeechEventListener`.
+
+- [x] **Slice 2 — Pure transcript helpers, `useVoiceDictation` hook, and UI primitives (`@diana/mobile`).**
+  - **Files:** `apps/mobile/src/features/shared/dictationHelpers.ts`, `apps/mobile/src/features/shared/dictationHelpers.test.ts`, `apps/mobile/src/features/shared/useVoiceDictation.ts`, `apps/mobile/src/ui/Icon.tsx`, `apps/mobile/src/ui/TextField.tsx`
+  - **Interfaces:** `DictationMergeMode`, `mergeDictationTranscript`, `formatDictationError`, `resolveDictationLocale`, `useVoiceDictation`, `IconName` (`microphone`, `stop`), `TextField` (`trailingAccessory`, `listening`).
+
+- [x] **Slice 3 — Integrate voice dictation into `AiFoodPhotoSheet` and `AddFoodSheet` (`@diana/mobile`).**
+  - **Files:** `apps/mobile/src/features/entry/AiFoodPhotoSheet.tsx`, `apps/mobile/src/features/entry/AddFoodSheet.tsx`
+  - **Interfaces:** `AiFoodPhotoSheet` context note dictation (append mode, `AI_PHOTO_MAX_NOTE_LENGTH` cap, auto-stop on submit/retake/gallery/close) and `AddFoodSheet` search bar dictation (replace mode, live search, auto-stop on mode switch/modal/select/close).
 
 ## Shipped
 
-_To be filled in Stage 4 (`built`)._
+- Added the local zero-dependency Expo native speech module `apps/mobile/modules/diana-speech` (`DianaSpeechModule.swift` on iOS with `SFSpeechRecognizer` preferring on-device recognition, `Locale.preferredLanguages` resolution, silence auto-stop, interruption/config-change teardown, and audio session restore; `DianaSpeechModule.kt` on Android with API 31+ `createOnDeviceSpeechRecognizer` + `EXTRA_PREFER_OFFLINE` and graceful `stop` vs immediate `abort`; and `index.web.ts` Web Speech API wrapper) plus iOS/Android microphone and speech recognition permissions in `apps/mobile/app.json`.
+- Added pure transcript merging, locale resolution, error formatting, and a monotonic-generation `createDictationSessionController` state machine in `apps/mobile/src/features/shared/dictationHelpers.ts` (covered by 23 unit tests in `dictationHelpers.test.ts`), the `useVoiceDictation` hook (with `AppState` background abort and user-edit abort), shared `DictationButton` / `DictationStatusLine`, `microphone` / `stop` icons in `apps/mobile/src/ui/Icon.tsx`, and `trailingAccessory` / `listening` border support in `apps/mobile/src/ui/TextField.tsx`.
+- Integrated tap-to-dictate into **AI Food Photo** (`AiFoodPhotoSheet.tsx`, append mode in the post-snap `Optional context note` field) and **Add Food** (`AddFoodSheet.tsx`, replace mode in the bottom search bar with compact layout while a query is entered).

@@ -2,6 +2,8 @@
 
 ## Build 62 — unpushed
 
+- Added tap-to-dictate voice input (using native iOS/Android speech recognition preferring on-device recognition when available, with Web Speech fallback) to the **AI Food Photo** post-snap **Optional context note** (append mode) and the **Add Food** bottom search bar (replace mode with live search updates, silence auto-stop, and automatic stop on manual edits or navigation).
+
 - Removed the duplicate **Export CSV** button from the Dashboard **Bowel** card (bowel CSV export remains available in **More & Settings → Preferences**).
 - Added a **Dashboard** settings screen (**More & Settings → Dashboard**) to toggle individual Dashboard cards on or off, drag-to-reorder their vertical layout (with haptic feedback, accessible move-up/down buttons, and a **Reset** action), sync layout preferences across devices, and show a **Customize Dashboard** empty-state shortcut if no cards are shown (while keeping **Weekly Check-In** pinned at the top whenever due).
 - Added a pull-down search bar on **More & Settings** to search across all 10 settings subscreens and individual toggles, pickers, and actions (revealed by pulling down at the top of the screen or tapping the header search icon, with **Enter** opening the top-ranked match directly and **Cancel** collapsing back to the hub).

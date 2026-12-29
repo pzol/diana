@@ -1,3 +1,4 @@
+import type { ReactNode } from "react";
 import { Pressable, TextInput, View, type KeyboardTypeOptions, type StyleProp, type ViewStyle } from "react-native";
 import { Icon, type IconName } from "./Icon";
 import { Text } from "./Text";
@@ -20,6 +21,9 @@ const useSt = themedStyles((c) => ({
     borderWidth: 1,
     borderColor: c.borderStrong,
     backgroundColor: c.surface,
+  },
+  rowListening: {
+    borderColor: c.danger,
   },
   input: {
     flex: 1,
@@ -49,6 +53,8 @@ export function TextField({
   onSubmitEditing,
   clearable,
   suffix,
+  trailingAccessory,
+  listening,
   style,
 }: {
   label?: string;
@@ -63,6 +69,8 @@ export function TextField({
   onSubmitEditing?: () => void;
   clearable?: boolean;
   suffix?: string;
+  trailingAccessory?: ReactNode;
+  listening?: boolean;
   style?: StyleProp<ViewStyle>;
 }) {
   const st = useSt();
@@ -75,7 +83,7 @@ export function TextField({
           {label}
         </Text>
       ) : null}
-      <View style={st.row}>
+      <View style={[st.row, listening && st.rowListening]}>
         {leadingIcon ? <Icon name={leadingIcon} size={18} color="textMuted" /> : null}
         <TextInput
           value={value}
@@ -104,6 +112,7 @@ export function TextField({
             <Icon name="close" size={16} color="textMuted" />
           </Pressable>
         ) : null}
+        {trailingAccessory}
       </View>
     </View>
   );
