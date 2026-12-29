@@ -34,6 +34,7 @@
 0132-mobile-ai-photo-post-snap-context	Post-snap photo preview and context step with Ask AI button	[mobile, ai, camera, gallery, food-log, ux]	0132-mobile-ai-photo-post-snap-context.md
 0133-mobile-color-themes	Selectable color themes (6 curated palettes)	[mobile, ui, theme, colors, appearance, settings, ux]	0133-mobile-color-themes.md
 0134-mobile-bowel-tracking	Opt-in bowel movement tracking (Bristol Stool Scale) with timeline, trends, and CSV export	[mobile, api, contracts, bowel, gut-health, bristol-scale, timeline, dashboard, settings, csv, sync]	0134-mobile-bowel-tracking.md
+0135-mobile-settings-pull-to-search	Pull-down search bar on Settings to search all settings	[mobile, settings, search, navigation, ux]	0135-mobile-settings-pull-to-search.md
 0201-api-and-mobile-record-sync	Idempotent record-level sync backend (Turso / SQLite) and Xenia-style mobile sync queue	[api, mobile, contracts, sync, turso, sqlite, tailscale]	0201-api-and-mobile-record-sync.md
 0202-google-auth-and-owner-binding	Google Sign-In authentication and binding ownerId to Google accounts	[api, mobile, contracts, auth, google, sync]	0202-google-auth-and-owner-binding.md
 0203-apple-auth-and-owner-binding	Sign in with Apple authentication and ownerId binding alongside Google Sign-In	[api, mobile, contracts, auth, apple, ios, sync]	0203-apple-auth-and-owner-binding.md
