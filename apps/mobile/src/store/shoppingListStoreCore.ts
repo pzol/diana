@@ -1,18 +1,28 @@
 import {
+  buildShoppingItemKey,
   computeRangeCarryOver,
   DateKeySchema,
   enumerateShoppingDateRange,
   getWeekDateKeys,
   getWeekStartDateKey,
+  isFoldableManualItem,
   makeShoppingRangeKey,
+  roundTwo,
   ShoppingAcquiredRecordSchema,
+  ShoppingAddedMealSchema,
   ShoppingAisleSchema,
+  ShoppingDismissedRecordSchema,
+  ShoppingListViewModeSchema,
   ShoppingManualItemSchema,
   type DateKey,
   type FoodEntry,
+  type SharedShoppingSnapshotPayload,
   type ShoppingAcquiredRecord,
+  type ShoppingAddedMeal,
   type ShoppingAisle,
+  type ShoppingDismissedRecord,
   type ShoppingListRecord,
+  type ShoppingListViewMode,
   type ShoppingManualItem,
   type ShoppingTripRecord,
   type WeekPlan,
@@ -24,6 +34,7 @@ export type ShoppingListStoreSnapshot = {
   hydrated: boolean;
   listsByWeek: Record<DateKey, ShoppingListRecord>;
   aisleOverridesByKey: Record<string, ShoppingAisle>;
+  viewMode: ShoppingListViewMode;
 };
 
 export type ShoppingListStorageLike = {
@@ -37,6 +48,15 @@ export type SetItemAcquiredInput = {
   count?: number;
   name: string;
   aisle?: ShoppingAisle;
+  mealSourceKey?: string;
+  seedMealSources?: Readonly<Record<string, number>>;
+  checkedByOwnerId?: string;
+  checkedByName?: string;
+};
+
+export type ShoppingManualItemActor = {
+  ownerId?: string;
+  name?: string;
 };
 
 export type ShoppingTripRange = {
@@ -57,8 +77,25 @@ export type ShoppingRangeCarryContext = {
 export type AddManualShoppingItemInput = {
   name: string;
   quantityLabel?: string;
+  foodId?: string;
+  grams?: number;
+  count?: number;
+  unitLabel?: string;
   aisle: ShoppingAisle;
+  addedByOwnerId?: string;
+  addedByName?: string;
 };
+
+export type UpdateManualItemQuantityPatch = {
+  grams?: number;
+  count?: number;
+  quantityLabel?: string;
+  aisle?: ShoppingAisle;
+};
+
+export type AddMealToShoppingListInput = Omit<ShoppingAddedMeal, "id" | "createdAt">;
+
+export type DismissShoppingItemInput = Omit<ShoppingDismissedRecord, "dismissedAt">;
 
 export type ShoppingListStoreOptions = {
   nowIso?: () => string;
@@ -67,17 +104,20 @@ export type ShoppingListStoreOptions = {
 type ParsedShoppingListState = {
   listsByWeek: Record<DateKey, ShoppingListRecord>;
   aisleOverridesByKey: Record<string, ShoppingAisle>;
+  viewMode: ShoppingListViewMode;
 };
 
 type PersistedShoppingListPayload = {
   listsByWeek: Record<DateKey, ShoppingListRecord>;
   aisleOverrides: Record<string, ShoppingAisle>;
+  viewMode: ShoppingListViewMode;
 };
 
 function createEmptyParsedState(): ParsedShoppingListState {
   return {
     listsByWeek: {},
     aisleOverridesByKey: {},
+    viewMode: "aisle",
   };
 }
 
@@ -85,6 +125,7 @@ function createEmptyPersistedPayload(): PersistedShoppingListPayload {
   return {
     listsByWeek: {},
     aisleOverrides: {},
+    viewMode: "aisle",
   };
 }
 
@@ -128,6 +169,33 @@ function parseManualItems(raw: unknown): ShoppingManualItem[] {
   return items;
 }
 
+function parseAddedMeals(raw: unknown): ShoppingAddedMeal[] | undefined {
+  if (!Array.isArray(raw)) return undefined;
+  const meals: ShoppingAddedMeal[] = [];
+  for (const entry of raw) {
+    const parsedMeal = ShoppingAddedMealSchema.safeParse(entry);
+    if (parsedMeal.success) {
+      meals.push(parsedMeal.data);
+    }
+  }
+  return meals.length > 0 ? meals : undefined;
+}
+
+function parseDismissedByKey(raw: unknown): Record<string, ShoppingDismissedRecord> | undefined {
+  if (!isPlainObject(raw)) return undefined;
+  const result: Record<string, ShoppingDismissedRecord> = {};
+  let count = 0;
+  for (const [itemKey, itemValue] of Object.entries(raw)) {
+    const trimmedKey = itemKey.trim();
+    if (!trimmedKey) continue;
+    const parsed = ShoppingDismissedRecordSchema.safeParse(itemValue);
+    if (!parsed.success) continue;
+    result[trimmedKey] = parsed.data;
+    count += 1;
+  }
+  return count > 0 ? result : undefined;
+}
+
 function parseDateKeyArray(raw: unknown): DateKey[] | undefined {
   if (!Array.isArray(raw)) return undefined;
   const dates: DateKey[] = [];
@@ -160,6 +228,7 @@ function parseTripsByRange(raw: unknown): Record<string, ShoppingTripRecord> | u
     const eatenBeforeStartKeys = parseNonEmptyStringArray(tripValue.eatenBeforeStartKeys);
     const countedManualEntryIds = parseNonEmptyStringArray(tripValue.countedManualEntryIds);
     const droppedCoveredDates = parseDateKeyArray(tripValue.droppedCoveredDates);
+    const dismissedByKey = parseDismissedByKey(tripValue.dismissedByKey);
 
     result[trimmedKey] = {
       rangeStart: parsedStart.data,
@@ -169,6 +238,7 @@ function parseTripsByRange(raw: unknown): Record<string, ShoppingTripRecord> | u
       ...(countedManualEntryIds !== undefined ? { countedManualEntryIds } : {}),
       ...(droppedCoveredDates !== undefined && droppedCoveredDates.length > 0 ? { droppedCoveredDates } : {}),
       acquiredByKey: parseAcquiredByKey(tripValue.acquiredByKey),
+      ...(dismissedByKey !== undefined ? { dismissedByKey } : {}),
       updatedAt,
     };
   }
@@ -204,6 +274,8 @@ function parseListsByWeek(raw: unknown): Record<DateKey, ShoppingListRecord> {
     const countedManualEntryIds = parseNonEmptyStringArray(value.countedManualEntryIds);
     const tripsByRange = parseTripsByRange(value.tripsByRange);
     const roundUpRecipeIds = parseNonEmptyStringArray(value.roundUpRecipeIds) ?? [];
+    const dismissedByKey = parseDismissedByKey(value.dismissedByKey);
+    const addedMeals = parseAddedMeals(value.addedMeals);
 
     result[parsedKey.data] = {
       weekKey: parsedWeekKey.data,
@@ -212,9 +284,11 @@ function parseListsByWeek(raw: unknown): Record<DateKey, ShoppingListRecord> {
       ...(eatenBeforeStartKeys !== undefined ? { eatenBeforeStartKeys } : {}),
       ...(countedManualEntryIds !== undefined ? { countedManualEntryIds } : {}),
       acquiredByKey: parseAcquiredByKey(value.acquiredByKey),
+      ...(dismissedByKey !== undefined ? { dismissedByKey } : {}),
       ...(tripsByRange !== undefined ? { tripsByRange } : {}),
       roundUpRecipeIds,
       manualItems: parseManualItems(value.manualItems),
+      ...(addedMeals !== undefined ? { addedMeals } : {}),
       updatedAt,
     };
   }
@@ -247,9 +321,11 @@ function parsePersistedShoppingLists(raw: string | null): ParsedShoppingListStat
     if (!isPlainObject(parsed)) {
       return createEmptyParsedState();
     }
+    const parsedViewMode = ShoppingListViewModeSchema.safeParse(parsed.viewMode);
     return {
       listsByWeek: parseListsByWeek(parsed.listsByWeek),
       aisleOverridesByKey: parseAisleOverrides(parsed.aisleOverrides),
+      viewMode: parsedViewMode.success ? parsedViewMode.data : "aisle",
     };
   } catch {
     return createEmptyParsedState();
@@ -321,10 +397,12 @@ function getOrCreateTrip(
     if (existingTrip) return existingTrip;
   }
 
-  // Migrate legacy week-level acquired data into the first range trip when `tripsByRange` is absent.
+  // Migrate legacy week-level acquired/dismissed data into the first range trip when `tripsByRange` is absent.
   if (
     current.tripsByRange === undefined &&
-    (Object.keys(current.acquiredByKey).length > 0 || current.listStartedAt !== undefined)
+    (Object.keys(current.acquiredByKey).length > 0 ||
+      current.listStartedAt !== undefined ||
+      (current.dismissedByKey !== undefined && Object.keys(current.dismissedByKey).length > 0))
   ) {
     return {
       rangeStart,
@@ -337,6 +415,9 @@ function getOrCreateTrip(
         ? { countedManualEntryIds: [...current.countedManualEntryIds] }
         : {}),
       acquiredByKey: { ...current.acquiredByKey },
+      ...(current.dismissedByKey !== undefined && Object.keys(current.dismissedByKey).length > 0
+        ? { dismissedByKey: { ...current.dismissedByKey } }
+        : {}),
       updatedAt: nowIso,
     };
   }
@@ -354,6 +435,9 @@ function stripTripStartMetadata(trip: ShoppingTripRecord, nowIso: string): Shopp
     rangeStart: trip.rangeStart,
     rangeEnd: trip.rangeEnd,
     acquiredByKey: trip.acquiredByKey,
+    ...(trip.dismissedByKey !== undefined && Object.keys(trip.dismissedByKey).length > 0
+      ? { dismissedByKey: trip.dismissedByKey }
+      : {}),
     updatedAt: nowIso,
   };
 }
@@ -405,11 +489,13 @@ export function createShoppingListStore(storage: ShoppingListStorageLike, option
     hydrated: false,
     listsByWeek: {},
     aisleOverridesByKey: {},
+    viewMode: "aisle",
   };
   let hydratePromise: Promise<void> | null = null;
   let clearedBeforeHydrate = false;
   let loadFailed = false;
   let manualIdCounter = 0;
+  let addedMealIdCounter = 0;
   const listeners = new Set<() => void>();
   const getNowIso = options?.nowIso ?? (() => new Date().toISOString());
 
@@ -420,17 +506,20 @@ export function createShoppingListStore(storage: ShoppingListStorageLike, option
   async function persist(
     nextListsByWeek: Record<DateKey, ShoppingListRecord>,
     nextAisleOverridesByKey: Record<string, ShoppingAisle>,
+    nextViewMode: ShoppingListViewMode = snapshot.viewMode,
   ): Promise<void> {
     snapshot = {
       hydrated: true,
       listsByWeek: nextListsByWeek,
       aisleOverridesByKey: nextAisleOverridesByKey,
+      viewMode: nextViewMode,
     };
     emit();
     if (loadFailed) return;
     const payload: PersistedShoppingListPayload = {
       listsByWeek: nextListsByWeek,
       aisleOverrides: nextAisleOverridesByKey,
+      viewMode: nextViewMode,
     };
     try {
       await storage.setItem(SHOPPING_LIST_STORAGE_KEY, JSON.stringify(payload));
@@ -456,6 +545,7 @@ export function createShoppingListStore(storage: ShoppingListStorageLike, option
         hydrated: true,
         listsByWeek: persisted.listsByWeek,
         aisleOverridesByKey: persisted.aisleOverridesByKey,
+        viewMode: persisted.viewMode,
       };
       emit();
     })();
@@ -464,6 +554,49 @@ export function createShoppingListStore(storage: ShoppingListStorageLike, option
     } finally {
       hydratePromise = null;
     }
+  }
+
+  async function addManualItemInternal(
+    weekKey: DateKey,
+    input: AddManualShoppingItemInput,
+  ): Promise<ShoppingManualItem | null> {
+    const normalizedWeekKey = normalizeWeekKey(weekKey);
+    const trimmedName = input.name.trim();
+    const trimmedQty = input.quantityLabel?.trim();
+    const trimmedFoodId = input.foodId?.trim();
+    const trimmedUnitLabel = input.unitLabel?.trim();
+    const trimmedAddedByOwnerId = input.addedByOwnerId?.trim();
+    const trimmedAddedByName = input.addedByName?.trim();
+    if (!normalizedWeekKey || !trimmedName) return null;
+
+    const nowIso = getNowIso();
+    manualIdCounter += 1;
+    const parsedItem = ShoppingManualItemSchema.safeParse({
+      id: `manual:${Date.now()}:${manualIdCounter}`,
+      name: trimmedName,
+      ...(trimmedQty ? { quantityLabel: trimmedQty } : {}),
+      ...(trimmedFoodId ? { foodId: trimmedFoodId } : {}),
+      ...(input.grams !== undefined ? { grams: input.grams } : {}),
+      ...(input.count !== undefined ? { count: input.count } : {}),
+      ...(trimmedUnitLabel ? { unitLabel: trimmedUnitLabel } : {}),
+      aisle: input.aisle,
+      checked: false,
+      ...(trimmedAddedByOwnerId ? { addedByOwnerId: trimmedAddedByOwnerId } : {}),
+      ...(trimmedAddedByName ? { addedByName: trimmedAddedByName } : {}),
+      createdAt: nowIso,
+      updatedAt: nowIso,
+    });
+    if (!parsedItem.success) return null;
+
+    if (!snapshot.hydrated) await hydrate();
+    const current = getOrCreateWeekRecord(snapshot.listsByWeek, normalizedWeekKey, nowIso);
+    const updatedRecord: ShoppingListRecord = {
+      ...current,
+      manualItems: [...current.manualItems, parsedItem.data],
+      updatedAt: nowIso,
+    };
+    await persist({ ...snapshot.listsByWeek, [normalizedWeekKey]: updatedRecord }, snapshot.aisleOverridesByKey);
+    return parsedItem.data;
   }
 
   return {
@@ -506,12 +639,48 @@ export function createShoppingListStore(storage: ShoppingListStorageLike, option
           ).sort()
         : rangeDates;
 
+      const trimmedCheckedByOwnerId = acquired.checkedByOwnerId?.trim();
+      const trimmedCheckedByName = acquired.checkedByName?.trim();
+      const trimmedMealSourceKey = acquired.mealSourceKey?.trim();
+      const nextGrams = roundTwo(acquired.grams);
+
+      let nextAcquiredByMealSource: Record<string, number> | undefined;
+      if (trimmedMealSourceKey) {
+        const prevGrams = existingAcq?.grams ?? 0;
+        const delta = roundTwo(nextGrams - prevGrams);
+        const bySource: Record<string, number> = { ...(existingAcq?.acquiredByMealSource ?? {}) };
+
+        if (delta < 0 && Object.keys(bySource).length === 0 && acquired.seedMealSources) {
+          for (const [srcKey, srcGrams] of Object.entries(acquired.seedMealSources)) {
+            if (srcGrams > 0) {
+              bySource[srcKey] = roundTwo(srcGrams);
+            }
+          }
+        }
+
+        const currentSourceGrams = Object.hasOwn(bySource, trimmedMealSourceKey)
+          ? (bySource[trimmedMealSourceKey] ?? 0)
+          : 0;
+        const updatedSourceGrams = roundTwo(currentSourceGrams + delta);
+        if (updatedSourceGrams > 1) {
+          bySource[trimmedMealSourceKey] = updatedSourceGrams;
+        } else {
+          delete bySource[trimmedMealSourceKey];
+        }
+        if (Object.keys(bySource).length > 0) {
+          nextAcquiredByMealSource = bySource;
+        }
+      }
+
       const parsedAcquired = ShoppingAcquiredRecordSchema.safeParse({
-        grams: acquired.grams,
+        grams: nextGrams,
         ...(acquired.count !== undefined ? { count: acquired.count } : {}),
         name: trimmedName,
         ...(acquired.aisle !== undefined ? { aisle: acquired.aisle } : {}),
         coveredDates: nextCoveredDates,
+        ...(nextAcquiredByMealSource !== undefined ? { acquiredByMealSource: nextAcquiredByMealSource } : {}),
+        ...(trimmedCheckedByOwnerId ? { checkedByOwnerId: trimmedCheckedByOwnerId } : {}),
+        ...(trimmedCheckedByName ? { checkedByName: trimmedCheckedByName } : {}),
         updatedAt: nowIso,
       });
       if (!parsedAcquired.success) return;
@@ -536,6 +705,9 @@ export function createShoppingListStore(storage: ShoppingListStorageLike, option
           ...existingTrip.acquiredByKey,
           [trimmedItemKey]: parsedAcquired.data,
         },
+        ...(existingTrip.dismissedByKey !== undefined && Object.keys(existingTrip.dismissedByKey).length > 0
+          ? { dismissedByKey: existingTrip.dismissedByKey }
+          : {}),
         updatedAt: nowIso,
       };
 
@@ -650,38 +822,51 @@ export function createShoppingListStore(storage: ShoppingListStorageLike, option
       };
       await persist({ ...snapshot.listsByWeek, [normalizedWeekKey]: updatedRecord }, snapshot.aisleOverridesByKey);
     },
-    addManualItem: async (weekKey: DateKey, input: AddManualShoppingItemInput): Promise<ShoppingManualItem | null> => {
+    addManualItem: addManualItemInternal,
+    updateManualItemQuantity: async (
+      weekKey: DateKey,
+      itemId: string,
+      patch: UpdateManualItemQuantityPatch,
+    ): Promise<ShoppingManualItem | null> => {
+      if (!snapshot.hydrated) await hydrate();
       const normalizedWeekKey = normalizeWeekKey(weekKey);
-      const trimmedName = input.name.trim();
-      const trimmedQty = input.quantityLabel?.trim();
-      if (!normalizedWeekKey || !trimmedName) return null;
+      const trimmedId = itemId.trim();
+      if (!normalizedWeekKey || !trimmedId) return null;
+
+      const current = Object.hasOwn(snapshot.listsByWeek, normalizedWeekKey)
+        ? snapshot.listsByWeek[normalizedWeekKey]
+        : undefined;
+      if (!current) return null;
+      const target = current.manualItems.find((item) => item.id === trimmedId);
+      if (!target) return null;
 
       const nowIso = getNowIso();
-      manualIdCounter += 1;
-      const parsedItem = ShoppingManualItemSchema.safeParse({
-        id: `manual:${Date.now()}:${manualIdCounter}`,
-        name: trimmedName,
-        ...(trimmedQty ? { quantityLabel: trimmedQty } : {}),
-        aisle: input.aisle,
-        checked: false,
-        createdAt: nowIso,
-      });
-      if (!parsedItem.success) return null;
+      const trimmedQty = patch.quantityLabel !== undefined ? patch.quantityLabel.trim() : undefined;
+      const candidate: ShoppingManualItem = {
+        ...target,
+        ...(patch.grams !== undefined ? { grams: patch.grams } : {}),
+        ...(patch.count !== undefined ? { count: patch.count } : {}),
+        ...(trimmedQty !== undefined && trimmedQty.length > 0 ? { quantityLabel: trimmedQty } : {}),
+        ...(patch.aisle !== undefined ? { aisle: patch.aisle } : {}),
+        updatedAt: nowIso,
+      };
+      const parsed = ShoppingManualItemSchema.safeParse(candidate);
+      if (!parsed.success) return null;
 
-      if (!snapshot.hydrated) await hydrate();
-      const current = getOrCreateWeekRecord(snapshot.listsByWeek, normalizedWeekKey, nowIso);
+      const nextManualItems = current.manualItems.map((item) => (item.id === trimmedId ? parsed.data : item));
       const updatedRecord: ShoppingListRecord = {
         ...current,
-        manualItems: [...current.manualItems, parsedItem.data],
+        manualItems: nextManualItems,
         updatedAt: nowIso,
       };
       await persist({ ...snapshot.listsByWeek, [normalizedWeekKey]: updatedRecord }, snapshot.aisleOverridesByKey);
-      return parsedItem.data;
+      return parsed.data;
     },
     toggleManualItem: async (
       weekKey: DateKey,
       manualItemId: string,
       tripContext?: ShoppingTripStartContext,
+      actor?: ShoppingManualItemActor,
     ): Promise<void> => {
       if (!snapshot.hydrated) await hydrate();
       const normalizedWeekKey = normalizeWeekKey(weekKey);
@@ -697,9 +882,21 @@ export function createShoppingListStore(storage: ShoppingListStorageLike, option
 
       const nowIso = getNowIso();
       const nextChecked = !target.checked;
-      const nextManualItems = current.manualItems.map((item) =>
-        item.id === trimmedId ? { ...item, checked: nextChecked } : item,
-      );
+      const trimmedActorOwnerId = actor?.ownerId?.trim();
+      const trimmedActorName = actor?.name?.trim();
+      const nextManualItems = current.manualItems.map((item): ShoppingManualItem => {
+        if (item.id !== trimmedId) return item;
+        const { checkedByOwnerId: _cId, checkedByName: _cName, ...itemRest } = item;
+        void _cId;
+        void _cName;
+        return {
+          ...itemRest,
+          checked: nextChecked,
+          ...(nextChecked && trimmedActorOwnerId ? { checkedByOwnerId: trimmedActorOwnerId } : {}),
+          ...(nextChecked && trimmedActorName ? { checkedByName: trimmedActorName } : {}),
+          updatedAt: nowIso,
+        };
+      });
       const { rangeStart, rangeEnd, rangeKey } = resolveTripRange(normalizedWeekKey, current, tripContext);
       const existingTrip = getOrCreateTrip(current, rangeKey, rangeStart, rangeEnd, nowIso);
 
@@ -721,6 +918,9 @@ export function createShoppingListStore(storage: ShoppingListStorageLike, option
             ? { droppedCoveredDates: existingTrip.droppedCoveredDates }
             : {}),
           acquiredByKey: existingTrip.acquiredByKey,
+          ...(existingTrip.dismissedByKey !== undefined && Object.keys(existingTrip.dismissedByKey).length > 0
+            ? { dismissedByKey: existingTrip.dismissedByKey }
+            : {}),
           updatedAt: nowIso,
         };
         const nextTripsByRange: Record<string, ShoppingTripRecord> = {
@@ -923,6 +1123,307 @@ export function createShoppingListStore(storage: ShoppingListStorageLike, option
       };
       await persist({ ...snapshot.listsByWeek, [normalizedWeekKey]: updatedRecord }, snapshot.aisleOverridesByKey);
     },
+    setViewMode: async (mode: ShoppingListViewMode): Promise<void> => {
+      const parsed = ShoppingListViewModeSchema.safeParse(mode);
+      if (!parsed.success) return;
+      if (!snapshot.hydrated) await hydrate();
+      if (snapshot.viewMode === parsed.data) return;
+      await persist(snapshot.listsByWeek, snapshot.aisleOverridesByKey, parsed.data);
+    },
+    addMealToShoppingList: async (
+      weekKey: DateKey,
+      meal: AddMealToShoppingListInput,
+    ): Promise<ShoppingAddedMeal | null> => {
+      const normalizedWeekKey = normalizeWeekKey(weekKey);
+      if (!normalizedWeekKey) return null;
+
+      const nowIso = getNowIso();
+      addedMealIdCounter += 1;
+      const parsedMeal = ShoppingAddedMealSchema.safeParse({
+        ...meal,
+        id: `added-meal:${Date.now()}:${addedMealIdCounter}`,
+        createdAt: nowIso,
+      });
+      if (!parsedMeal.success) return null;
+
+      if (!snapshot.hydrated) await hydrate();
+      const current = getOrCreateWeekRecord(snapshot.listsByWeek, normalizedWeekKey, nowIso);
+      const updatedRecord: ShoppingListRecord = {
+        ...current,
+        addedMeals: [...(current.addedMeals ?? []), parsedMeal.data],
+        updatedAt: nowIso,
+      };
+      await persist({ ...snapshot.listsByWeek, [normalizedWeekKey]: updatedRecord }, snapshot.aisleOverridesByKey);
+      return parsedMeal.data;
+    },
+    removeAddedMeal: async (weekKey: DateKey, mealId: string): Promise<void> => {
+      if (!snapshot.hydrated) await hydrate();
+      const normalizedWeekKey = normalizeWeekKey(weekKey);
+      const trimmedId = mealId.trim();
+      if (!normalizedWeekKey || !trimmedId) return;
+
+      const current = Object.hasOwn(snapshot.listsByWeek, normalizedWeekKey)
+        ? snapshot.listsByWeek[normalizedWeekKey]
+        : undefined;
+      if (!current?.addedMeals || !current.addedMeals.some((meal) => meal.id === trimmedId)) return;
+
+      const nowIso = getNowIso();
+      const nextAddedMeals = current.addedMeals.filter((meal) => meal.id !== trimmedId);
+      const { addedMeals: _oldAddedMeals, ...rest } = current;
+      void _oldAddedMeals;
+
+      const updatedRecord: ShoppingListRecord = {
+        ...rest,
+        ...(nextAddedMeals.length > 0 ? { addedMeals: nextAddedMeals } : {}),
+        updatedAt: nowIso,
+      };
+      await persist({ ...snapshot.listsByWeek, [normalizedWeekKey]: updatedRecord }, snapshot.aisleOverridesByKey);
+    },
+    dismissItem: async (
+      weekKey: DateKey,
+      record: DismissShoppingItemInput,
+      range?: ShoppingTripRange,
+    ): Promise<void> => {
+      const normalizedWeekKey = normalizeWeekKey(weekKey);
+      const trimmedKey = record.key.trim();
+      if (!normalizedWeekKey || !trimmedKey) return;
+
+      const nowIso = getNowIso();
+      const parsedDismissed = ShoppingDismissedRecordSchema.safeParse({
+        ...record,
+        key: trimmedKey,
+        name: record.name.trim(),
+        dismissedAt: nowIso,
+      });
+      if (!parsedDismissed.success) return;
+
+      if (!snapshot.hydrated) await hydrate();
+      const current = getOrCreateWeekRecord(snapshot.listsByWeek, normalizedWeekKey, nowIso);
+      const { rangeStart, rangeEnd, rangeKey } = resolveTripRange(normalizedWeekKey, current, range);
+      const existingTrip = getOrCreateTrip(current, rangeKey, rangeStart, rangeEnd, nowIso);
+
+      const nextTripDismissed: Record<string, ShoppingDismissedRecord> = {
+        ...(existingTrip.dismissedByKey ?? {}),
+        [trimmedKey]: parsedDismissed.data,
+      };
+      const updatedTrip: ShoppingTripRecord = {
+        ...existingTrip,
+        dismissedByKey: nextTripDismissed,
+        updatedAt: nowIso,
+      };
+      const nextTripsByRange: Record<string, ShoppingTripRecord> = {
+        ...(current.tripsByRange ?? {}),
+        [rangeKey]: updatedTrip,
+      };
+      const nextRecordDismissed: Record<string, ShoppingDismissedRecord> = {
+        ...(current.dismissedByKey ?? {}),
+        [trimmedKey]: parsedDismissed.data,
+      };
+
+      const updatedRecord: ShoppingListRecord = {
+        ...current,
+        dismissedByKey: nextRecordDismissed,
+        tripsByRange: nextTripsByRange,
+        updatedAt: nowIso,
+      };
+      await persist({ ...snapshot.listsByWeek, [normalizedWeekKey]: updatedRecord }, snapshot.aisleOverridesByKey);
+    },
+    restoreDismissedItem: async (weekKey: DateKey, itemKey: string, range?: ShoppingTripRange): Promise<void> => {
+      if (!snapshot.hydrated) await hydrate();
+      const normalizedWeekKey = normalizeWeekKey(weekKey);
+      const trimmedKey = itemKey.trim();
+      if (!normalizedWeekKey || !trimmedKey) return;
+
+      const current = Object.hasOwn(snapshot.listsByWeek, normalizedWeekKey)
+        ? snapshot.listsByWeek[normalizedWeekKey]
+        : undefined;
+      if (!current) return;
+
+      const nowIso = getNowIso();
+      const { rangeKey } = resolveTripRange(normalizedWeekKey, current, range);
+      const existingTrip =
+        current.tripsByRange && Object.hasOwn(current.tripsByRange, rangeKey)
+          ? current.tripsByRange[rangeKey]
+          : undefined;
+      const inTrip = Boolean(existingTrip?.dismissedByKey && Object.hasOwn(existingTrip.dismissedByKey, trimmedKey));
+      const inRecord = Boolean(current.dismissedByKey && Object.hasOwn(current.dismissedByKey, trimmedKey));
+      if (!inTrip && !inRecord) return;
+
+      let nextTripsByRange = current.tripsByRange ? { ...current.tripsByRange } : undefined;
+      if (existingTrip?.dismissedByKey && inTrip) {
+        const nextTripDismissed = { ...existingTrip.dismissedByKey };
+        delete nextTripDismissed[trimmedKey];
+        const { dismissedByKey: _oldTripDismissed, ...tripRest } = existingTrip;
+        void _oldTripDismissed;
+        const updatedTrip: ShoppingTripRecord = {
+          ...tripRest,
+          ...(Object.keys(nextTripDismissed).length > 0 ? { dismissedByKey: nextTripDismissed } : {}),
+          updatedAt: nowIso,
+        };
+        nextTripsByRange = {
+          ...(nextTripsByRange ?? {}),
+          [rangeKey]: updatedTrip,
+        };
+      }
+
+      const nextRecordDismissed = current.dismissedByKey ? { ...current.dismissedByKey } : {};
+      delete nextRecordDismissed[trimmedKey];
+
+      const { dismissedByKey: _oldRecordDismissed, ...recordRest } = current;
+      void _oldRecordDismissed;
+
+      const updatedRecord: ShoppingListRecord = {
+        ...recordRest,
+        ...(Object.keys(nextRecordDismissed).length > 0 ? { dismissedByKey: nextRecordDismissed } : {}),
+        ...(nextTripsByRange !== undefined ? { tripsByRange: nextTripsByRange } : {}),
+        updatedAt: nowIso,
+      };
+      await persist({ ...snapshot.listsByWeek, [normalizedWeekKey]: updatedRecord }, snapshot.aisleOverridesByKey);
+    },
+    removeAddedPortionOfItem: async (weekKey: DateKey, itemKey: string): Promise<void> => {
+      if (!snapshot.hydrated) await hydrate();
+      const normalizedWeekKey = normalizeWeekKey(weekKey);
+      const trimmedKey = itemKey.trim();
+      if (!normalizedWeekKey || !trimmedKey) return;
+
+      const current = Object.hasOwn(snapshot.listsByWeek, normalizedWeekKey)
+        ? snapshot.listsByWeek[normalizedWeekKey]
+        : undefined;
+      if (!current) return;
+
+      let changed = false;
+      const nextAddedMeals: ShoppingAddedMeal[] = [];
+      for (const meal of current.addedMeals ?? []) {
+        const filteredIngredients = meal.ingredients.filter((ing) => {
+          const key = buildShoppingItemKey({ foodId: ing.foodId, name: ing.name });
+          if (key === trimmedKey) {
+            changed = true;
+            return false;
+          }
+          return true;
+        });
+        if (filteredIngredients.length > 0) {
+          nextAddedMeals.push(
+            filteredIngredients.length === meal.ingredients.length
+              ? meal
+              : { ...meal, ingredients: filteredIngredients },
+          );
+        }
+      }
+
+      const nextManualItems = current.manualItems.filter((manual) => {
+        if (
+          isFoldableManualItem(manual) &&
+          buildShoppingItemKey({ foodId: manual.foodId, name: manual.name }) === trimmedKey
+        ) {
+          changed = true;
+          return false;
+        }
+        return true;
+      });
+
+      if (!changed) return;
+
+      const nowIso = getNowIso();
+      const { addedMeals: _oldAddedMeals, ...rest } = current;
+      void _oldAddedMeals;
+      const updatedRecord: ShoppingListRecord = {
+        ...rest,
+        manualItems: nextManualItems,
+        ...(nextAddedMeals.length > 0 ? { addedMeals: nextAddedMeals } : {}),
+        updatedAt: nowIso,
+      };
+      await persist({ ...snapshot.listsByWeek, [normalizedWeekKey]: updatedRecord }, snapshot.aisleOverridesByKey);
+    },
+    applySharedSnapshotToLocal: async (
+      weekKey: DateKey,
+      sharedSnapshot: SharedShoppingSnapshotPayload,
+    ): Promise<void> => {
+      const normalizedWeekKey = normalizeWeekKey(weekKey);
+      if (!normalizedWeekKey) return;
+
+      if (!snapshot.hydrated) await hydrate();
+      const nowIso = getNowIso();
+      const current = getOrCreateWeekRecord(snapshot.listsByWeek, normalizedWeekKey, nowIso);
+      const { rangeStart, rangeEnd, rangeKey } = resolveTripRange(normalizedWeekKey, current, {
+        rangeStart: sharedSnapshot.rangeStart,
+        rangeEnd: sharedSnapshot.rangeEnd,
+      });
+      const existingTrip = getOrCreateTrip(current, rangeKey, rangeStart, rangeEnd, nowIso);
+
+      const mergedAcquiredByKey: Record<string, ShoppingAcquiredRecord> = {};
+      for (const [k, incoming] of Object.entries(sharedSnapshot.acquiredByKey)) {
+        if (!Object.hasOwn(sharedSnapshot.acquiredByKey, k)) continue;
+        const localExisting = Object.hasOwn(existingTrip.acquiredByKey, k) ? existingTrip.acquiredByKey[k] : undefined;
+        const coveredDates =
+          incoming.coveredDates && incoming.coveredDates.length > 0
+            ? [...incoming.coveredDates]
+            : localExisting?.coveredDates && localExisting.coveredDates.length > 0
+              ? [...localExisting.coveredDates]
+              : undefined;
+        const acquiredByMealSource = incoming.acquiredByMealSource ? { ...incoming.acquiredByMealSource } : undefined;
+        mergedAcquiredByKey[k] = {
+          ...incoming,
+          ...(coveredDates !== undefined ? { coveredDates } : {}),
+          ...(acquiredByMealSource !== undefined ? { acquiredByMealSource } : {}),
+        };
+      }
+
+      const hasStarted =
+        Object.keys(mergedAcquiredByKey).length > 0 || sharedSnapshot.manualItems.some((m) => m.checked);
+      const nextDismissed =
+        Object.keys(sharedSnapshot.dismissedByKey).length > 0 ? { ...sharedSnapshot.dismissedByKey } : undefined;
+      const nextAddedMeals = sharedSnapshot.addedMeals.length > 0 ? [...sharedSnapshot.addedMeals] : undefined;
+
+      const { dismissedByKey: _oldTripDismissed, listStartedAt: _oldTripStarted, ...tripRest } = existingTrip;
+      void _oldTripDismissed;
+      void _oldTripStarted;
+
+      const updatedTrip: ShoppingTripRecord = {
+        ...tripRest,
+        rangeStart,
+        rangeEnd,
+        ...(hasStarted ? { listStartedAt: existingTrip.listStartedAt ?? nowIso } : {}),
+        acquiredByKey: mergedAcquiredByKey,
+        ...(nextDismissed !== undefined ? { dismissedByKey: nextDismissed } : {}),
+        updatedAt: nowIso,
+      };
+
+      const nextTripsByRange: Record<string, ShoppingTripRecord> = {
+        ...(current.tripsByRange ?? {}),
+        [rangeKey]: updatedTrip,
+      };
+
+      const {
+        dismissedByKey: _oldRecordDismissed,
+        addedMeals: _oldRecordMeals,
+        listStartedAt: _oldRecordStarted,
+        ...recordRest
+      } = current;
+      void _oldRecordDismissed;
+      void _oldRecordMeals;
+      void _oldRecordStarted;
+
+      const updatedRecord: ShoppingListRecord = {
+        ...recordRest,
+        rangeStart,
+        rangeEnd,
+        ...(hasStarted ? { listStartedAt: updatedTrip.listStartedAt } : {}),
+        acquiredByKey: mergedAcquiredByKey,
+        ...(nextDismissed !== undefined ? { dismissedByKey: nextDismissed } : {}),
+        tripsByRange: nextTripsByRange,
+        manualItems: [...sharedSnapshot.manualItems],
+        ...(nextAddedMeals !== undefined ? { addedMeals: nextAddedMeals } : {}),
+        updatedAt: nowIso,
+      };
+
+      const nextAisleOverrides: Record<string, ShoppingAisle> = {
+        ...snapshot.aisleOverridesByKey,
+        ...sharedSnapshot.aisleOverrides,
+      };
+
+      await persist({ ...snapshot.listsByWeek, [normalizedWeekKey]: updatedRecord }, nextAisleOverrides);
+    },
     clear: async (clearOptions?: { throwOnError?: boolean }): Promise<void> => {
       clearedBeforeHydrate = true;
       loadFailed = false;
@@ -930,6 +1431,7 @@ export function createShoppingListStore(storage: ShoppingListStorageLike, option
         hydrated: true,
         listsByWeek: {},
         aisleOverridesByKey: {},
+        viewMode: "aisle",
       };
       emit();
       try {

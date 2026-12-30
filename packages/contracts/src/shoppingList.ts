@@ -45,25 +45,98 @@ export const SHOPPING_AISLE_LABELS: Readonly<Record<ShoppingAisle, string>> = {
   "other": "Other",
 };
 
+export const IsoDateTimeSchema = z.string().datetime({ offset: true });
+
+export const ShoppingListViewModeSchema = z.enum(["aisle", "meal"]);
+export type ShoppingListViewMode = z.infer<typeof ShoppingListViewModeSchema>;
+
+export const ShoppingItemStatusSchema = z.enum(["to-buy", "need-more", "acquired", "no-longer-needed"]);
+export type ShoppingItemStatus = z.infer<typeof ShoppingItemStatusSchema>;
+
+export const ShoppingItemMealContributionSchema = z.object({
+  sourceKind: z.enum(["week-plan", "added-meal", "added-item"]),
+  sourceId: z.string().min(1).max(200),
+  title: z.string().min(1).max(200),
+  mealCount: z.number().int().min(0),
+  grams: z.number().min(0),
+  count: z.number().min(0).optional(),
+});
+export type ShoppingItemMealContribution = z.infer<typeof ShoppingItemMealContributionSchema>;
+
 export const ShoppingAcquiredRecordSchema = z.object({
   grams: z.number().min(0),
   count: z.number().min(0).optional(),
-  name: z.string().min(1),
+  name: z.string().min(1).max(200),
   aisle: ShoppingAisleSchema.optional(),
-  coveredDates: z.array(DateKeySchema).optional(),
-  updatedAt: z.string().min(1),
+  coveredDates: z.array(DateKeySchema).max(31).optional(),
+  acquiredByMealSource: z.record(z.string().min(1).max(200), z.number().min(0)).optional(),
+  checkedByOwnerId: z.string().min(1).max(200).optional(),
+  checkedByName: z.string().min(1).max(200).optional(),
+  updatedAt: z.string().min(1).max(100),
 });
 export type ShoppingAcquiredRecord = z.infer<typeof ShoppingAcquiredRecordSchema>;
 
 export const ShoppingManualItemSchema = z.object({
-  id: z.string().min(1),
-  name: z.string().min(1),
-  quantityLabel: z.string().min(1).optional(),
+  id: z.string().min(1).max(200),
+  name: z.string().min(1).max(200),
+  quantityLabel: z.string().min(1).max(200).optional(),
+  foodId: z.string().min(1).max(200).optional(),
+  grams: z.number().min(0).optional(),
+  count: z.number().min(0).optional(),
+  unitLabel: z.string().min(1).max(100).optional(),
   aisle: ShoppingAisleSchema,
   checked: z.boolean(),
-  createdAt: z.string().min(1),
+  addedByOwnerId: z.string().min(1).max(200).optional(),
+  addedByName: z.string().min(1).max(200).optional(),
+  checkedByOwnerId: z.string().min(1).max(200).optional(),
+  checkedByName: z.string().min(1).max(200).optional(),
+  createdAt: z.string().min(1).max(100),
+  updatedAt: z.string().min(1).max(100).optional(),
 });
 export type ShoppingManualItem = z.infer<typeof ShoppingManualItemSchema>;
+
+export const ShoppingAddedMealIngredientSchema = z.object({
+  foodId: z.string().min(1).max(200).optional(),
+  name: z.string().min(1).max(200),
+  grams: z.number().min(0),
+  count: z.number().min(0).optional(),
+  unitLabel: z.string().min(1).max(100).optional(),
+  aisle: ShoppingAisleSchema.optional(),
+  isCooked: z.boolean().optional(),
+});
+export type ShoppingAddedMealIngredient = z.infer<typeof ShoppingAddedMealIngredientSchema>;
+
+export const ShoppingAddedMealSchema = z.object({
+  id: z.string().min(1).max(200),
+  sourceKind: z.enum(["recipe", "saved-meal", "frequent-meal"]),
+  sourceId: z.string().min(1).max(200),
+  title: z.string().min(1).max(200),
+  multiplierLabel: z.string().min(1).max(200),
+  servings: z.number().positive().optional(),
+  batches: z.number().positive().optional(),
+  ingredients: z.array(ShoppingAddedMealIngredientSchema).max(100),
+  addedByOwnerId: z.string().min(1).max(200).optional(),
+  addedByName: z.string().min(1).max(200).optional(),
+  createdAt: z.string().min(1).max(100),
+});
+export type ShoppingAddedMeal = z.infer<typeof ShoppingAddedMealSchema>;
+
+export const ShoppingDismissedRecordSchema = z.object({
+  key: z.string().min(1).max(200),
+  foodId: z.string().min(1).max(200).optional(),
+  name: z.string().min(1).max(200),
+  aisle: ShoppingAisleSchema,
+  dismissedRequiredGrams: z.number().min(0),
+  reason: z.enum(["already-have", "removed"]),
+  plannedGrams: z.number().min(0).optional(),
+  addedMealGrams: z.number().min(0).optional(),
+  addedMealCount: z.number().int().min(0).optional(),
+  mealContributions: z.array(ShoppingItemMealContributionSchema).max(100).optional(),
+  dismissedByOwnerId: z.string().min(1).max(200).optional(),
+  dismissedByName: z.string().min(1).max(200).optional(),
+  dismissedAt: z.string().min(1).max(100),
+});
+export type ShoppingDismissedRecord = z.infer<typeof ShoppingDismissedRecordSchema>;
 
 export const ShoppingTripRecordSchema = z.object({
   rangeStart: DateKeySchema,
@@ -73,6 +146,7 @@ export const ShoppingTripRecordSchema = z.object({
   countedManualEntryIds: z.array(z.string().min(1)).optional(),
   droppedCoveredDates: z.array(DateKeySchema).optional(),
   acquiredByKey: z.record(z.string(), ShoppingAcquiredRecordSchema),
+  dismissedByKey: z.record(z.string(), ShoppingDismissedRecordSchema).optional(),
   updatedAt: z.string().min(1),
 });
 export type ShoppingTripRecord = z.infer<typeof ShoppingTripRecordSchema>;
@@ -85,9 +159,11 @@ export const ShoppingListRecordSchema = z.object({
   eatenBeforeStartKeys: z.array(z.string().min(1)).optional(),
   countedManualEntryIds: z.array(z.string().min(1)).optional(),
   acquiredByKey: z.record(z.string(), ShoppingAcquiredRecordSchema),
+  dismissedByKey: z.record(z.string(), ShoppingDismissedRecordSchema).optional(),
   tripsByRange: z.record(z.string(), ShoppingTripRecordSchema).optional(),
   roundUpRecipeIds: z.array(z.string().min(1)),
   manualItems: z.array(ShoppingManualItemSchema),
+  addedMeals: z.array(ShoppingAddedMealSchema).optional(),
   updatedAt: z.string().min(1),
 });
 export type ShoppingListRecord = z.infer<typeof ShoppingListRecordSchema>;
@@ -95,6 +171,7 @@ export type ShoppingListRecord = z.infer<typeof ShoppingListRecordSchema>;
 export const ShoppingListStateSchema = z.object({
   listsByWeek: z.record(DateKeySchema, ShoppingListRecordSchema),
   aisleOverrides: z.record(z.string(), ShoppingAisleSchema),
+  viewMode: ShoppingListViewModeSchema.optional(),
 });
 export type ShoppingListState = z.infer<typeof ShoppingListStateSchema>;
 
@@ -102,7 +179,53 @@ export type ShoppingListState = z.infer<typeof ShoppingListStateSchema>;
 // View Types
 // ---------------------------------------------------------------------------
 
-export type ShoppingItemStatus = "to-buy" | "need-more" | "acquired" | "no-longer-needed";
+export type ShoppingMealGroupItem = {
+  key: string;
+  foodId?: string;
+  name: string;
+  aisle: ShoppingAisle;
+  grams: number;
+  requiredLabel: string;
+  totalRequiredGrams: number;
+  acquiredGrams: number;
+  checked: boolean;
+  partialAcquiredGrams?: number;
+  status: ShoppingItemStatus;
+  checkedByOwnerId?: string;
+  checkedByName?: string;
+  isCooked: boolean;
+};
+
+export type ShoppingMealGroup = {
+  id: string;
+  sourceKind: "week-plan" | "added-meal";
+  sourceId: string;
+  title: string;
+  subtitle: string;
+  multiplierLabel?: string;
+  addedByName?: string;
+  items: ShoppingMealGroupItem[];
+  totalItems: number;
+  boughtCount: number;
+  toBuyCount: number;
+};
+
+export type ShoppingHiddenItem = {
+  key: string;
+  foodId?: string;
+  name: string;
+  aisle: ShoppingAisle;
+  requiredGrams: number;
+  requiredLabel: string;
+  reason: "already-have" | "removed";
+  plannedGrams?: number;
+  addedMealGrams?: number;
+  addedMealCount?: number;
+  mealContributions?: ShoppingItemMealContribution[];
+  dismissedByOwnerId?: string;
+  dismissedByName?: string;
+  dismissedAt: string;
+};
 
 export type ShoppingListViewItem = {
   key: string;
@@ -115,6 +238,11 @@ export type ShoppingListViewItem = {
   hasMixedUnknownUnits: boolean;
   isCooked: boolean;
   mealCount: number;
+  plannedGrams: number;
+  addedMealGrams: number;
+  manualAddedGrams?: number;
+  addedMealCount: number;
+  mealContributions: ShoppingItemMealContribution[];
   acquiredGrams: number;
   acquiredCount?: number;
   droppedEatenGrams?: number;
@@ -125,6 +253,8 @@ export type ShoppingListViewItem = {
   deltaGrams?: number;
   spareGrams?: number;
   statusNote?: string;
+  checkedByOwnerId?: string;
+  checkedByName?: string;
 };
 
 export type ShoppingAisleGroup = {
@@ -160,6 +290,9 @@ export type ShoppingListView = {
   rangeEnd: DateKey;
   isFutureWeek: boolean;
   aisleGroups: ShoppingAisleGroup[];
+  mealGroups: ShoppingMealGroup[];
+  addedMeals: ShoppingAddedMeal[];
+  hiddenItems: ShoppingHiddenItem[];
   noLongerNeeded: ShoppingListViewItem[];
   recipeBatches: ShoppingRecipeBatchCandidate[];
   summary: ShoppingListSummary;
@@ -232,13 +365,41 @@ export function enumerateShoppingDateRange(start: DateKey, end: DateKey): DateKe
   return dates;
 }
 
-function isTimestampBefore(candidateIso: string, referenceIso: string): boolean {
-  const candidateMs = Date.parse(candidateIso);
-  const referenceMs = Date.parse(referenceIso);
-  if (Number.isFinite(candidateMs) && Number.isFinite(referenceMs)) {
-    return candidateMs < referenceMs;
+export function roundTwo(value: number): number {
+  return Math.round(value * 100) / 100;
+}
+
+export function compareTimestamps(a: string, b: string): number {
+  const aMs = Date.parse(a);
+  const bMs = Date.parse(b);
+  if (Number.isFinite(aMs) && Number.isFinite(bMs)) {
+    if (aMs < bMs) return -1;
+    if (aMs > bMs) return 1;
+    return 0;
   }
-  return candidateIso < referenceIso;
+  if (a < b) return -1;
+  if (a > b) return 1;
+  return 0;
+}
+
+export function isTimestampBefore(candidateIso: string, referenceIso: string): boolean {
+  return compareTimestamps(candidateIso, referenceIso) < 0;
+}
+
+export function clampTimestampToNow(ts: string, nowIso: string): string {
+  const tsMs = Date.parse(ts);
+  const nowMs = Date.parse(nowIso);
+  if (!Number.isFinite(tsMs)) {
+    return Number.isFinite(nowMs) ? nowIso : ts;
+  }
+  if (!Number.isFinite(nowMs)) {
+    return ts;
+  }
+  return tsMs > nowMs ? nowIso : ts;
+}
+
+export function isFoldableManualItem(manual: ShoppingManualItem): boolean {
+  return Boolean(manual.foodId && manual.foodId.trim().length > 0 && manual.grams !== undefined && manual.grams > 0);
 }
 
 // ---------------------------------------------------------------------------
@@ -403,9 +564,30 @@ type RawIngredientOccurrence = {
   totalGrams: number;
   countable?: boolean;
   mealOccurrenceId: string;
+  mealGroupId: string;
+  mealGroupSourceKind: "week-plan" | "added-meal" | "added-item";
+  mealGroupSourceId: string;
+  mealGroupTitle: string;
   date: DateKey;
   isEaten: boolean;
   recipeKey?: string;
+  isAddedMeal?: boolean;
+  addedMealId?: string;
+  isAddedItem?: boolean;
+  fallbackAisle?: ShoppingAisle;
+  isCookedExplicit?: boolean;
+};
+
+type MealGroupMeta = {
+  id: string;
+  sourceKind: "week-plan" | "added-meal";
+  sourceId: string;
+  title: string;
+  occurrenceIds: Set<string>;
+  recipeKey?: string;
+  multiplierLabel?: string;
+  addedByName?: string;
+  createdAt?: string;
 };
 
 type RecipeAccumulator = {
@@ -415,12 +597,27 @@ type RecipeAccumulator = {
   plannedServings: number;
 };
 
+type BucketContributionAccumulator = {
+  groupId: string;
+  sourceKind: "week-plan" | "added-meal" | "added-item";
+  sourceId: string;
+  title: string;
+  occurrenceIds: Set<string>;
+  grams: number;
+  count: number;
+  hasCount: boolean;
+};
+
 type ItemBucket = {
   key: string;
   foodId?: string;
   name: string;
   isCooked: boolean;
   totalGrams: number;
+  plannedGrams: number;
+  addedMealGrams: number;
+  manualAddedGrams: number;
+  addedMealIds: Set<string>;
   gramOnlyGrams: number;
   countablePieces: number;
   countableKnownWeight: boolean;
@@ -429,6 +626,8 @@ type ItemBucket = {
   hasCountableEntries: boolean;
   hasGramEntries: boolean;
   mealOccurrenceIds: Set<string>;
+  contributionsByGroupId: Map<string, BucketContributionAccumulator>;
+  fallbackAisle?: ShoppingAisle;
 };
 
 const ITEM_STATUS_SORT_ORDER: Readonly<Record<ShoppingItemStatus, number>> = {
@@ -598,6 +797,7 @@ function formatRequiredLabel(bucket: ItemBucket): {
 function buildItemFromSnapshot(
   item: WeekPlanMealItemSnapshot,
   mealOccurrenceId: string,
+  mealGroup: { id: string; sourceKind: "week-plan" | "added-meal"; sourceId: string; title: string },
   date: DateKey,
   isEaten: boolean,
   recipeKey?: string,
@@ -611,15 +811,308 @@ function buildItemFromSnapshot(
     totalGrams: item.totalGrams,
     countable: item.countable,
     mealOccurrenceId,
+    mealGroupId: mealGroup.id,
+    mealGroupSourceKind: mealGroup.sourceKind,
+    mealGroupSourceId: mealGroup.sourceId,
+    mealGroupTitle: mealGroup.title,
     date,
     isEaten,
     ...(recipeKey !== undefined ? { recipeKey } : {}),
   };
 }
 
+function formatMealGroupItemLabel(grams: number, count: number | undefined, isCooked: boolean): string {
+  const cookedSuffix = isCooked ? " cooked" : "";
+  if (count !== undefined && count > 0) {
+    if (grams > count + QUANTITY_DELTA_TOLERANCE_GRAMS) {
+      return `${formatPieceCount(count)} pcs (~${formatGramsWithUnit(grams)})${cookedSuffix}`;
+    }
+    return `${formatPieceCount(count)} pcs${cookedSuffix}`;
+  }
+  return `${formatGramsWithUnit(grams)}${cookedSuffix}`;
+}
+
+export type ShoppingMealGroupSourceItem = {
+  key: string;
+  foodId?: string;
+  name: string;
+  aisle: ShoppingAisle;
+  requiredGrams: number;
+  acquiredGrams: number;
+  status: ShoppingItemStatus;
+  isCooked: boolean;
+  checkedByOwnerId?: string;
+  checkedByName?: string;
+  mealContributions: readonly ShoppingItemMealContribution[];
+};
+
+export type ShoppingMealGroupMetaInput = {
+  id: string;
+  sourceKind: "week-plan" | "added-meal";
+  sourceId: string;
+  title: string;
+  subtitle: string;
+  multiplierLabel?: string;
+  addedByName?: string;
+  createdAt?: string;
+};
+
+export type BuildShoppingMealGroupsInput = {
+  items: readonly ShoppingMealGroupSourceItem[];
+  acquiredByKey?: Readonly<Record<string, ShoppingAcquiredRecord>>;
+  addedMeals?: readonly ShoppingAddedMeal[];
+  groupMetadata?: ReadonlyMap<string, ShoppingMealGroupMetaInput>;
+  existingMealGroups?: readonly ShoppingMealGroup[];
+};
+
 /**
- * Builds the live, aisle-grouped, deduplicated weekly shopping list view from
- * `WeekPlan`, manually planned `FoodEntry` items, and the persisted `ShoppingListRecord`.
+ * Shared pure meal-group builder used by both `buildWeeklyShoppingList` and
+ * `applySharedShoppingMutationToSnapshot`. Supports explicit per-meal attribution
+ * via `ShoppingAcquiredRecord.acquiredByMealSource` so ticking a later meal in
+ * `By meal` never erroneously checks an earlier meal in display order, and
+ * preserves piece/count labels (`requiredLabel`) when contribution counts exist.
+ */
+export function buildShoppingMealGroups(input: BuildShoppingMealGroupsInput): ShoppingMealGroup[] {
+  const existingMetaByKey = new Map<string, ShoppingMealGroup>();
+  for (const group of input.existingMealGroups ?? []) {
+    existingMetaByKey.set(`${group.sourceKind}:${group.sourceId}`, group);
+  }
+
+  const addedMealById = new Map<string, ShoppingAddedMeal>();
+  for (const meal of input.addedMeals ?? []) {
+    addedMealById.set(meal.id, meal);
+  }
+
+  const providedMetaByKey = new Map<string, ShoppingMealGroupMetaInput>();
+  if (input.groupMetadata) {
+    for (const meta of input.groupMetadata.values()) {
+      providedMetaByKey.set(`${meta.sourceKind}:${meta.sourceId}`, meta);
+    }
+  }
+
+  type GroupBucket = {
+    id: string;
+    compositeKey: string;
+    sourceKind: "week-plan" | "added-meal";
+    sourceId: string;
+    title: string;
+    subtitle: string;
+    multiplierLabel?: string;
+    addedByName?: string;
+    createdAt?: string;
+    items: ShoppingMealGroupItem[];
+  };
+
+  const groupsByCompositeKey = new Map<string, GroupBucket>();
+
+  const ensureGroup = (contrib: ShoppingItemMealContribution): GroupBucket | null => {
+    if (contrib.sourceKind === "added-item") return null;
+
+    const compositeKey = `${contrib.sourceKind}:${contrib.sourceId}`;
+    const existing = groupsByCompositeKey.get(compositeKey);
+    if (existing) return existing;
+
+    const provided = providedMetaByKey.get(compositeKey);
+    const prior = existingMetaByKey.get(compositeKey);
+    const addedMeal = contrib.sourceKind === "added-meal" ? addedMealById.get(contrib.sourceId) : undefined;
+
+    const subtitle =
+      provided?.subtitle ??
+      prior?.subtitle ??
+      (addedMeal
+        ? addedMeal.addedByName
+          ? `${addedMeal.multiplierLabel} · Added by ${addedMeal.addedByName}`
+          : `${addedMeal.multiplierLabel} · Added`
+        : `${contrib.mealCount} ${contrib.mealCount === 1 ? "meal" : "meals"}`);
+
+    const multiplierLabel = provided?.multiplierLabel ?? addedMeal?.multiplierLabel ?? prior?.multiplierLabel;
+    const addedByName = provided?.addedByName ?? addedMeal?.addedByName ?? prior?.addedByName;
+    const createdAt = provided?.createdAt ?? addedMeal?.createdAt;
+
+    const created: GroupBucket = {
+      id: provided?.id ?? prior?.id ?? compositeKey,
+      compositeKey,
+      sourceKind: contrib.sourceKind,
+      sourceId: contrib.sourceId,
+      title: provided?.title ?? addedMeal?.title ?? prior?.title ?? contrib.title,
+      subtitle,
+      ...(multiplierLabel !== undefined ? { multiplierLabel } : {}),
+      ...(addedByName !== undefined ? { addedByName } : {}),
+      ...(createdAt !== undefined ? { createdAt } : {}),
+      items: [],
+    };
+    groupsByCompositeKey.set(compositeKey, created);
+    return created;
+  };
+
+  for (const item of input.items) {
+    for (const contrib of item.mealContributions) {
+      ensureGroup(contrib);
+    }
+  }
+
+  const orderedGroups = Array.from(groupsByCompositeKey.values()).sort((a, b) => {
+    if (a.sourceKind !== b.sourceKind) {
+      return a.sourceKind === "week-plan" ? -1 : 1;
+    }
+    if (a.sourceKind === "added-meal" && a.createdAt !== undefined && b.createdAt !== undefined) {
+      const cmp = a.createdAt.localeCompare(b.createdAt);
+      if (cmp !== 0) return cmp;
+    }
+    return a.title.localeCompare(b.title, "pl");
+  });
+
+  const groupOrderIndex = new Map<string, number>();
+  orderedGroups.forEach((group, idx) => {
+    groupOrderIndex.set(group.compositeKey, idx);
+  });
+
+  for (const item of input.items) {
+    const mealContribs = item.mealContributions.filter(
+      (c): c is ShoppingItemMealContribution & { sourceKind: "week-plan" | "added-meal" } =>
+        c.sourceKind === "week-plan" || c.sourceKind === "added-meal",
+    );
+    if (mealContribs.length === 0) continue;
+
+    const orderedContribs = [...mealContribs].sort((a, b) => {
+      const idxA = groupOrderIndex.get(`${a.sourceKind}:${a.sourceId}`) ?? Number.MAX_SAFE_INTEGER;
+      const idxB = groupOrderIndex.get(`${b.sourceKind}:${b.sourceId}`) ?? Number.MAX_SAFE_INTEGER;
+      return idxA - idxB;
+    });
+
+    const isFullyAcquired =
+      item.status === "acquired" ||
+      (item.requiredGrams > 0 && item.acquiredGrams + QUANTITY_DELTA_TOLERANCE_GRAMS >= item.requiredGrams);
+
+    const acquiredRecord =
+      input.acquiredByKey && Object.hasOwn(input.acquiredByKey, item.key) ? input.acquiredByKey[item.key] : undefined;
+    const acquiredByMealSource = acquiredRecord?.acquiredByMealSource;
+
+    // First pass: honor explicit per-meal attributions so ticking Meal B never allocates to Meal A.
+    const allocatedByIdx = new Array<number>(orderedContribs.length).fill(0);
+    let totalExplicitAllocated = 0;
+
+    if (!isFullyAcquired && acquiredByMealSource) {
+      orderedContribs.forEach((contrib, idx) => {
+        const compositeKey = `${contrib.sourceKind}:${contrib.sourceId}`;
+        const group = groupsByCompositeKey.get(compositeKey);
+        if (!group) return;
+
+        const rawAttr = Object.hasOwn(acquiredByMealSource, group.id)
+          ? acquiredByMealSource[group.id]
+          : Object.hasOwn(acquiredByMealSource, compositeKey)
+            ? acquiredByMealSource[compositeKey]
+            : undefined;
+        if (rawAttr !== undefined && rawAttr > QUANTITY_DELTA_TOLERANCE_GRAMS) {
+          const contribGrams = roundTwo(contrib.grams);
+          const attributed = Math.min(roundTwo(rawAttr), contribGrams);
+          allocatedByIdx[idx] = attributed;
+          totalExplicitAllocated = roundTwo(totalExplicitAllocated + attributed);
+        }
+      });
+    }
+
+    // Second pass: distribute any remaining unattributed acquired grams in display order.
+    let unattributedRemaining = isFullyAcquired
+      ? 0
+      : Math.max(0, roundTwo(item.acquiredGrams - totalExplicitAllocated));
+
+    if (!isFullyAcquired && unattributedRemaining > QUANTITY_DELTA_TOLERANCE_GRAMS) {
+      orderedContribs.forEach((contrib, idx) => {
+        if (unattributedRemaining <= QUANTITY_DELTA_TOLERANCE_GRAMS) return;
+        const contribGrams = roundTwo(contrib.grams);
+        const already = allocatedByIdx[idx] ?? 0;
+        const needed = Math.max(0, roundTwo(contribGrams - already));
+        if (needed <= QUANTITY_DELTA_TOLERANCE_GRAMS) return;
+
+        if (unattributedRemaining + QUANTITY_DELTA_TOLERANCE_GRAMS >= needed) {
+          allocatedByIdx[idx] = contribGrams;
+          unattributedRemaining = Math.max(0, roundTwo(unattributedRemaining - needed));
+        } else {
+          allocatedByIdx[idx] = roundTwo(already + unattributedRemaining);
+          unattributedRemaining = 0;
+        }
+      });
+    }
+
+    orderedContribs.forEach((contrib, idx) => {
+      const compositeKey = `${contrib.sourceKind}:${contrib.sourceId}`;
+      const group = groupsByCompositeKey.get(compositeKey);
+      if (!group) return;
+
+      const contribGrams = roundTwo(contrib.grams);
+      const contribCount = contrib.count !== undefined ? Math.round(contrib.count * 10) / 10 : undefined;
+
+      let checked = false;
+      let itemAcquiredGrams = 0;
+      let partialAcquiredGrams: number | undefined;
+      let itemStatus: ShoppingItemStatus = "to-buy";
+
+      if (isFullyAcquired) {
+        checked = true;
+        itemAcquiredGrams = contribGrams;
+        itemStatus = "acquired";
+      } else {
+        const allocated = allocatedByIdx[idx] ?? 0;
+        if (allocated > QUANTITY_DELTA_TOLERANCE_GRAMS) {
+          if (allocated + QUANTITY_DELTA_TOLERANCE_GRAMS >= contribGrams) {
+            checked = true;
+            itemAcquiredGrams = contribGrams;
+            itemStatus = "acquired";
+          } else {
+            checked = false;
+            itemAcquiredGrams = allocated;
+            partialAcquiredGrams = allocated;
+            itemStatus = "need-more";
+          }
+        }
+      }
+
+      group.items.push({
+        key: item.key,
+        ...(item.foodId !== undefined ? { foodId: item.foodId } : {}),
+        name: item.name,
+        aisle: item.aisle,
+        grams: contribGrams,
+        requiredLabel: formatMealGroupItemLabel(contribGrams, contribCount, item.isCooked),
+        totalRequiredGrams: item.requiredGrams,
+        acquiredGrams: itemAcquiredGrams,
+        checked,
+        ...(partialAcquiredGrams !== undefined ? { partialAcquiredGrams } : {}),
+        status: itemStatus,
+        ...(checked && item.checkedByOwnerId !== undefined ? { checkedByOwnerId: item.checkedByOwnerId } : {}),
+        ...(checked && item.checkedByName !== undefined ? { checkedByName: item.checkedByName } : {}),
+        isCooked: item.isCooked,
+      });
+    });
+  }
+
+  const result: ShoppingMealGroup[] = [];
+  for (const group of orderedGroups) {
+    if (group.items.length === 0) continue;
+    group.items.sort((a, b) => Number(a.checked) - Number(b.checked) || a.name.localeCompare(b.name, "pl"));
+    const boughtCount = group.items.filter((i) => i.checked).length;
+    result.push({
+      id: group.id,
+      sourceKind: group.sourceKind,
+      sourceId: group.sourceId,
+      title: group.title,
+      subtitle: group.subtitle,
+      ...(group.multiplierLabel !== undefined ? { multiplierLabel: group.multiplierLabel } : {}),
+      ...(group.addedByName !== undefined ? { addedByName: group.addedByName } : {}),
+      items: group.items,
+      totalItems: group.items.length,
+      boughtCount,
+      toBuyCount: group.items.length - boughtCount,
+    });
+  }
+
+  return result;
+}
+
+/**
+ * Builds the live, aisle-grouped and meal-grouped, deduplicated weekly shopping list view from
+ * `WeekPlan`, manually planned `FoodEntry` items, added meals, and the persisted `ShoppingListRecord`.
  */
 export function buildWeeklyShoppingList(input: BuildWeeklyShoppingListInput): ShoppingListView {
   const weekKey =
@@ -644,14 +1137,28 @@ export function buildWeeklyShoppingList(input: BuildWeeklyShoppingListInput): Sh
     tripsByRange !== undefined ? activeTrip?.countedManualEntryIds : input.record?.countedManualEntryIds;
   const acquiredByKey: Readonly<Record<string, ShoppingAcquiredRecord>> =
     tripsByRange !== undefined ? (activeTrip?.acquiredByKey ?? {}) : (input.record?.acquiredByKey ?? {});
+  const dismissedByKey: Readonly<Record<string, ShoppingDismissedRecord>> =
+    tripsByRange !== undefined
+      ? (activeTrip?.dismissedByKey ?? input.record?.dismissedByKey ?? {})
+      : (input.record?.dismissedByKey ?? {});
 
   const eatenBeforeStartSet = eatenBeforeStartKeys !== undefined ? new Set<string>(eatenBeforeStartKeys) : undefined;
   const countedManualEntryIdSet = new Set<string>(countedManualEntryIds ?? []);
   const roundUpSet = new Set<string>(input.record?.roundUpRecipeIds ?? []);
   const manualItems = input.record?.manualItems ?? [];
+  const addedMeals = input.record?.addedMeals ?? [];
 
   const occurrences: RawIngredientOccurrence[] = [];
   const recipeAccumulators = new Map<string, RecipeAccumulator>();
+  const mealGroupMetas = new Map<string, MealGroupMeta>();
+
+  const ensureMealGroupMeta = (meta: Omit<MealGroupMeta, "occurrenceIds">): MealGroupMeta => {
+    const existing = mealGroupMetas.get(meta.id);
+    if (existing) return existing;
+    const created: MealGroupMeta = { ...meta, occurrenceIds: new Set<string>() };
+    mealGroupMetas.set(meta.id, created);
+    return created;
+  };
 
   // 1. Collect ingredients from active WeekPlan slots in [rangeStart, rangeEnd].
   const activeSlotIds = new Set<string>(input.plan?.slots.map((slot) => slot.id) ?? []);
@@ -693,8 +1200,30 @@ export function buildWeeklyShoppingList(input: BuildWeeklyShoppingListInput): Sh
           }
         }
 
+        const mealGroupSourceId = recipeKey ?? resolved.meal.sourceId ?? resolved.meal.id;
+        const mealGroupId = recipeKey
+          ? `week-plan:recipe:${recipeKey}`
+          : resolved.meal.sourceId
+            ? `week-plan:${resolved.meal.sourceKind}:${resolved.meal.sourceId}`
+            : `week-plan:${resolved.meal.id}`;
+        const groupMeta = ensureMealGroupMeta({
+          id: mealGroupId,
+          sourceKind: "week-plan",
+          sourceId: mealGroupSourceId,
+          title: resolved.meal.title,
+          ...(recipeKey !== undefined ? { recipeKey } : {}),
+        });
+        groupMeta.occurrenceIds.add(mealOccurrenceId);
+
+        const mealGroupRef = {
+          id: mealGroupId,
+          sourceKind: "week-plan" as const,
+          sourceId: mealGroupSourceId,
+          title: resolved.meal.title,
+        };
+
         for (const item of resolved.items) {
-          occurrences.push(buildItemFromSnapshot(item, mealOccurrenceId, date, isEaten, recipeKey));
+          occurrences.push(buildItemFromSnapshot(item, mealOccurrenceId, mealGroupRef, date, isEaten, recipeKey));
         }
       }
     }
@@ -716,6 +1245,15 @@ export function buildWeeklyShoppingList(input: BuildWeeklyShoppingListInput): Sh
     if (entry.status !== "planned" && !countedManualEntryIdSet.has(entry.id)) continue;
 
     const mealOccurrenceId = entry.mealId ? `manual:${entry.date}:${entry.mealId}` : `manual:${entry.id}`;
+    const manualGroupId = "week-plan:manual-planned";
+    const groupMeta = ensureMealGroupMeta({
+      id: manualGroupId,
+      sourceKind: "week-plan",
+      sourceId: "manual-planned",
+      title: "Planned entries",
+    });
+    groupMeta.occurrenceIds.add(mealOccurrenceId);
+
     occurrences.push({
       foodId: entry.foodId,
       name: entry.name,
@@ -724,8 +1262,100 @@ export function buildWeeklyShoppingList(input: BuildWeeklyShoppingListInput): Sh
       amount: entry.amount,
       totalGrams: entry.totalGrams,
       mealOccurrenceId,
+      mealGroupId: manualGroupId,
+      mealGroupSourceKind: "week-plan",
+      mealGroupSourceId: "manual-planned",
+      mealGroupTitle: "Planned entries",
       date: entry.date,
       isEaten: entry.status !== "planned",
+    });
+  }
+
+  // 2b. Collect ingredients from record.addedMeals (without modifying WeekPlan).
+  for (const addedMeal of addedMeals) {
+    const addedGroupId = `added-meal:${addedMeal.id}`;
+    const addedOccurrenceId = `added-meal:${addedMeal.id}`;
+    const groupMeta = ensureMealGroupMeta({
+      id: addedGroupId,
+      sourceKind: "added-meal",
+      sourceId: addedMeal.id,
+      title: addedMeal.title,
+      multiplierLabel: addedMeal.multiplierLabel,
+      ...(addedMeal.addedByName !== undefined ? { addedByName: addedMeal.addedByName } : {}),
+      createdAt: addedMeal.createdAt,
+    });
+    groupMeta.occurrenceIds.add(addedOccurrenceId);
+
+    for (const ingredient of addedMeal.ingredients) {
+      const unitLabel = ingredient.unitLabel ?? "g";
+      const countable =
+        ingredient.count !== undefined &&
+        ingredient.unitLabel !== undefined &&
+        isCountableMealItem({ servingLabel: ingredient.unitLabel });
+      const amount = countable && ingredient.count !== undefined ? ingredient.count : ingredient.grams;
+      const servingGrams =
+        countable && ingredient.count !== undefined && ingredient.count > 0 ? ingredient.grams / ingredient.count : 1;
+
+      occurrences.push({
+        ...(ingredient.foodId !== undefined ? { foodId: ingredient.foodId } : {}),
+        name: ingredient.name,
+        servingLabel: unitLabel,
+        servingGrams,
+        amount,
+        totalGrams: ingredient.grams,
+        countable,
+        mealOccurrenceId: addedOccurrenceId,
+        mealGroupId: addedGroupId,
+        mealGroupSourceKind: "added-meal",
+        mealGroupSourceId: addedMeal.id,
+        mealGroupTitle: addedMeal.title,
+        date: rangeStart,
+        isEaten: false,
+        isAddedMeal: true,
+        addedMealId: addedMeal.id,
+        ...(ingredient.aisle !== undefined ? { fallbackAisle: ingredient.aisle } : {}),
+        ...(ingredient.isCooked !== undefined ? { isCookedExplicit: ingredient.isCooked } : {}),
+      });
+    }
+  }
+
+  // 2c. Fold food-search manual items (foodId + grams > 0) into ingredient buckets;
+  // free-text / non-numeric manual items remain standalone manual items.
+  const standaloneManualItems: ShoppingManualItem[] = [];
+  for (const manual of manualItems) {
+    if (!isFoldableManualItem(manual)) {
+      standaloneManualItems.push(manual);
+      continue;
+    }
+
+    const grams = manual.grams ?? 0;
+    const unitLabel = manual.unitLabel ?? "g";
+    const countable =
+      manual.count !== undefined &&
+      manual.unitLabel !== undefined &&
+      isCountableMealItem({ servingLabel: manual.unitLabel });
+    const amount = countable && manual.count !== undefined ? manual.count : grams;
+    const servingGrams = countable && manual.count !== undefined && manual.count > 0 ? grams / manual.count : 1;
+    const addedItemGroupId = `added-item:${manual.id}`;
+    const addedItemTitle = manual.addedByName ? `Added by ${manual.addedByName}` : "Added item";
+
+    occurrences.push({
+      ...(manual.foodId !== undefined ? { foodId: manual.foodId } : {}),
+      name: manual.name,
+      servingLabel: unitLabel,
+      servingGrams,
+      amount,
+      totalGrams: grams,
+      countable,
+      mealOccurrenceId: addedItemGroupId,
+      mealGroupId: addedItemGroupId,
+      mealGroupSourceKind: "added-item",
+      mealGroupSourceId: manual.id,
+      mealGroupTitle: addedItemTitle,
+      date: rangeStart,
+      isEaten: false,
+      isAddedItem: true,
+      fallbackAisle: manual.aisle,
     });
   }
 
@@ -784,7 +1414,7 @@ export function buildWeeklyShoppingList(input: BuildWeeklyShoppingListInput): Sh
       continue;
     }
 
-    const itemIsCooked = isCookedFoodLabel(occ.name);
+    const itemIsCooked = occ.isCookedExplicit ?? isCookedFoodLabel(occ.name);
     const hasKnownPieceWeight = itemIsCountable && occ.servingGrams > 1;
 
     let bucket = buckets.get(key);
@@ -795,6 +1425,10 @@ export function buildWeeklyShoppingList(input: BuildWeeklyShoppingListInput): Sh
         name: occ.name,
         isCooked: itemIsCooked,
         totalGrams: 0,
+        plannedGrams: 0,
+        addedMealGrams: 0,
+        manualAddedGrams: 0,
+        addedMealIds: new Set<string>(),
         gramOnlyGrams: 0,
         countablePieces: 0,
         countableKnownWeight: true,
@@ -803,12 +1437,48 @@ export function buildWeeklyShoppingList(input: BuildWeeklyShoppingListInput): Sh
         hasCountableEntries: false,
         hasGramEntries: false,
         mealOccurrenceIds: new Set<string>(),
+        contributionsByGroupId: new Map<string, BucketContributionAccumulator>(),
+        ...(occ.fallbackAisle !== undefined ? { fallbackAisle: occ.fallbackAisle } : {}),
       };
       buckets.set(key, bucket);
+    } else if (bucket.fallbackAisle === undefined && occ.fallbackAisle !== undefined) {
+      bucket.fallbackAisle = occ.fallbackAisle;
     }
 
     bucket.totalGrams += scaledGrams;
+    if (occ.isAddedMeal) {
+      bucket.addedMealGrams += scaledGrams;
+      if (occ.addedMealId) {
+        bucket.addedMealIds.add(occ.addedMealId);
+      }
+    } else if (occ.isAddedItem) {
+      bucket.addedMealGrams += scaledGrams;
+      bucket.manualAddedGrams += scaledGrams;
+    } else {
+      bucket.plannedGrams += scaledGrams;
+    }
     bucket.mealOccurrenceIds.add(occ.mealOccurrenceId);
+
+    let contribution = bucket.contributionsByGroupId.get(occ.mealGroupId);
+    if (!contribution) {
+      contribution = {
+        groupId: occ.mealGroupId,
+        sourceKind: occ.mealGroupSourceKind,
+        sourceId: occ.mealGroupSourceId,
+        title: occ.mealGroupTitle,
+        occurrenceIds: new Set<string>(),
+        grams: 0,
+        count: 0,
+        hasCount: false,
+      };
+      bucket.contributionsByGroupId.set(occ.mealGroupId, contribution);
+    }
+    contribution.occurrenceIds.add(occ.mealOccurrenceId);
+    contribution.grams += scaledGrams;
+    if (itemIsCountable) {
+      contribution.count += scaledAmount;
+      contribution.hasCount = true;
+    }
 
     if (itemIsCountable) {
       bucket.hasCountableEntries = true;
@@ -921,9 +1591,11 @@ export function buildWeeklyShoppingList(input: BuildWeeklyShoppingListInput): Sh
     }
   }
 
-  // 5. Evaluate delta state machine against `acquiredByKey` and assign aisles.
+  // 5. Evaluate delta state machine against `acquiredByKey` & `dismissedByKey` and assign aisles.
   const activeItemsByAisle = new Map<ShoppingAisle, ShoppingListViewItem[]>();
   const manualItemsByAisle = new Map<ShoppingAisle, ShoppingManualItem[]>();
+  const activeItemsByKey = new Map<string, { viewItem: ShoppingListViewItem; bucket: ItemBucket }>();
+  const hiddenItems: ShoppingHiddenItem[] = [];
 
   for (const aisle of SHOPPING_AISLE_ORDER) {
     activeItemsByAisle.set(aisle, []);
@@ -933,21 +1605,15 @@ export function buildWeeklyShoppingList(input: BuildWeeklyShoppingListInput): Sh
   let acquiredCount = 0;
   let needMoreCount = 0;
   let toBuyCount = 0;
+  let activeBucketCount = 0;
 
   for (const bucket of buckets.values()) {
-    const requiredGrams = Math.round(bucket.totalGrams * 100) / 100;
+    const requiredGrams = roundTwo(bucket.totalGrams);
+    const plannedGrams = roundTwo(bucket.plannedGrams);
+    const addedMealGrams = roundTwo(bucket.addedMealGrams);
+    const manualAddedGrams = roundTwo(bucket.manualAddedGrams);
     const acquired = Object.hasOwn(acquiredByKey, bucket.key) ? acquiredByKey[bucket.key] : undefined;
-    const rawAcquiredGrams = acquired ? Math.round(acquired.grams * 100) / 100 : 0;
-    const droppedEatenGrams = Math.round((droppedEatenGramsByKey.get(bucket.key) ?? 0) * 100) / 100;
-    const effectiveAcquiredGrams = acquired
-      ? Math.max(0, Math.round((rawAcquiredGrams - droppedEatenGrams) * 100) / 100)
-      : 0;
-    const droppedEatenCount = Math.round((droppedEatenCountByKey.get(bucket.key) ?? 0) * 100) / 100;
-    const effectiveAcquiredCount =
-      acquired?.count !== undefined
-        ? Math.max(0, Math.round((acquired.count - droppedEatenCount) * 100) / 100)
-        : undefined;
-    const hasAcquired = acquired !== undefined && (effectiveAcquiredGrams > 0 || (effectiveAcquiredCount ?? 0) > 0);
+    const dismissed = Object.hasOwn(dismissedByKey, bucket.key) ? dismissedByKey[bucket.key] : undefined;
 
     const { requiredLabel, countablePieces, hasMixedUnknownUnits } = formatRequiredLabel(bucket);
     const aisle = resolveItemAisle(
@@ -956,8 +1622,59 @@ export function buildWeeklyShoppingList(input: BuildWeeklyShoppingListInput): Sh
       bucket.name,
       input.aisleOverrides,
       input.foodCategoriesById,
-      acquired?.aisle,
+      acquired?.aisle ?? bucket.fallbackAisle,
     );
+
+    const contribOrder: Readonly<Record<ShoppingItemMealContribution["sourceKind"], number>> = {
+      "week-plan": 0,
+      "added-meal": 1,
+      "added-item": 2,
+    };
+    const mealContributions: ShoppingItemMealContribution[] = Array.from(bucket.contributionsByGroupId.values())
+      .map((c) => ({
+        sourceKind: c.sourceKind,
+        sourceId: c.sourceId,
+        title: c.title,
+        mealCount: c.occurrenceIds.size,
+        grams: roundTwo(c.grams),
+        ...(c.hasCount ? { count: Math.round(c.count * 10) / 10 } : {}),
+      }))
+      .sort((a, b) => {
+        if (a.sourceKind !== b.sourceKind) {
+          return contribOrder[a.sourceKind] - contribOrder[b.sourceKind];
+        }
+        return a.title.localeCompare(b.title, "pl");
+      });
+
+    if (dismissed !== undefined && requiredGrams <= dismissed.dismissedRequiredGrams + QUANTITY_DELTA_TOLERANCE_GRAMS) {
+      hiddenItems.push({
+        key: bucket.key,
+        ...(bucket.foodId !== undefined ? { foodId: bucket.foodId } : {}),
+        name: bucket.name,
+        aisle,
+        requiredGrams,
+        requiredLabel,
+        reason: dismissed.reason,
+        plannedGrams,
+        addedMealGrams,
+        addedMealCount: bucket.addedMealIds.size,
+        mealContributions,
+        ...(dismissed.dismissedByOwnerId !== undefined ? { dismissedByOwnerId: dismissed.dismissedByOwnerId } : {}),
+        ...(dismissed.dismissedByName !== undefined ? { dismissedByName: dismissed.dismissedByName } : {}),
+        dismissedAt: dismissed.dismissedAt,
+      });
+      continue;
+    }
+
+    activeBucketCount += 1;
+
+    const rawAcquiredGrams = acquired ? roundTwo(acquired.grams) : 0;
+    const droppedEatenGrams = roundTwo(droppedEatenGramsByKey.get(bucket.key) ?? 0);
+    const effectiveAcquiredGrams = acquired ? Math.max(0, roundTwo(rawAcquiredGrams - droppedEatenGrams)) : 0;
+    const droppedEatenCount = roundTwo(droppedEatenCountByKey.get(bucket.key) ?? 0);
+    const effectiveAcquiredCount =
+      acquired?.count !== undefined ? Math.max(0, roundTwo(acquired.count - droppedEatenCount)) : undefined;
+    const hasAcquired = acquired !== undefined && (effectiveAcquiredGrams > 0 || (effectiveAcquiredCount ?? 0) > 0);
 
     let status: ShoppingItemStatus;
     let deltaGrams: number | undefined;
@@ -993,7 +1710,7 @@ export function buildWeeklyShoppingList(input: BuildWeeklyShoppingListInput): Sh
       }
     } else if (requiredGrams > effectiveAcquiredGrams + QUANTITY_DELTA_TOLERANCE_GRAMS) {
       status = "need-more";
-      deltaGrams = Math.round((requiredGrams - effectiveAcquiredGrams) * 100) / 100;
+      deltaGrams = roundTwo(requiredGrams - effectiveAcquiredGrams);
       statusNote = `Bought ${formatGramsWithUnit(effectiveAcquiredGrams)} · Need +${formatGramsWithUnit(deltaGrams)} more`;
       needMoreCount += 1;
       toBuyCount += 1;
@@ -1001,15 +1718,15 @@ export function buildWeeklyShoppingList(input: BuildWeeklyShoppingListInput): Sh
       status = "acquired";
       acquiredCount += 1;
       if (effectiveAcquiredGrams - requiredGrams > QUANTITY_DELTA_TOLERANCE_GRAMS) {
-        spareGrams = Math.round((effectiveAcquiredGrams - requiredGrams) * 100) / 100;
+        spareGrams = roundTwo(effectiveAcquiredGrams - requiredGrams);
         statusNote = `${formatGramsWithUnit(spareGrams)} spare`;
       } else {
         statusNote = `${formatGramsWithUnit(effectiveAcquiredGrams)} bought`;
       }
     }
 
-    const uncoveredEatenGrams = Math.round((uncoveredEatenGramsByKey.get(bucket.key) ?? 0) * 100) / 100;
-    const uncoveredEatenCount = Math.round((uncoveredEatenCountByKey.get(bucket.key) ?? 0) * 100) / 100;
+    const uncoveredEatenGrams = roundTwo(uncoveredEatenGramsByKey.get(bucket.key) ?? 0);
+    const uncoveredEatenCount = roundTwo(uncoveredEatenCountByKey.get(bucket.key) ?? 0);
 
     const viewItem: ShoppingListViewItem = {
       key: bucket.key,
@@ -1022,6 +1739,11 @@ export function buildWeeklyShoppingList(input: BuildWeeklyShoppingListInput): Sh
       hasMixedUnknownUnits,
       isCooked: bucket.isCooked,
       mealCount: bucket.mealOccurrenceIds.size,
+      plannedGrams,
+      addedMealGrams,
+      ...(manualAddedGrams > 0 ? { manualAddedGrams } : {}),
+      addedMealCount: bucket.addedMealIds.size,
+      mealContributions,
       acquiredGrams: effectiveAcquiredGrams,
       ...(effectiveAcquiredCount !== undefined ? { acquiredCount: effectiveAcquiredCount } : {}),
       ...(droppedEatenGrams > 0 ? { droppedEatenGrams } : {}),
@@ -1032,10 +1754,16 @@ export function buildWeeklyShoppingList(input: BuildWeeklyShoppingListInput): Sh
       ...(deltaGrams !== undefined ? { deltaGrams } : {}),
       ...(spareGrams !== undefined ? { spareGrams } : {}),
       ...(statusNote !== undefined ? { statusNote } : {}),
+      ...(hasAcquired && acquired.checkedByOwnerId !== undefined
+        ? { checkedByOwnerId: acquired.checkedByOwnerId }
+        : {}),
+      ...(hasAcquired && acquired.checkedByName !== undefined ? { checkedByName: acquired.checkedByName } : {}),
     };
 
     activeItemsByAisle.get(aisle)!.push(viewItem);
+    activeItemsByKey.set(bucket.key, { viewItem, bucket });
   }
+  hiddenItems.sort((a, b) => a.name.localeCompare(b.name, "pl"));
 
   // 6. Surface acquired items whose required total dropped to 0 under `noLongerNeeded`.
   const noLongerNeeded: ShoppingListViewItem[] = [];
@@ -1074,18 +1802,24 @@ export function buildWeeklyShoppingList(input: BuildWeeklyShoppingListInput): Sh
       hasMixedUnknownUnits: false,
       isCooked: isCookedFoodLabel(acquired.name),
       mealCount: 0,
+      plannedGrams: 0,
+      addedMealGrams: 0,
+      addedMealCount: 0,
+      mealContributions: [],
       acquiredGrams: effectiveAcquiredGrams,
       ...(effectiveAcquiredCount !== undefined ? { acquiredCount: effectiveAcquiredCount } : {}),
       ...(droppedEatenGrams > 0 ? { droppedEatenGrams } : {}),
       ...(droppedEatenCount > 0 ? { droppedEatenCount } : {}),
       status: "no-longer-needed",
       statusNote: `No longer needed (${boughtLabel} bought)`,
+      ...(acquired.checkedByOwnerId !== undefined ? { checkedByOwnerId: acquired.checkedByOwnerId } : {}),
+      ...(acquired.checkedByName !== undefined ? { checkedByName: acquired.checkedByName } : {}),
     });
   }
   noLongerNeeded.sort((a, b) => a.name.localeCompare(b.name, "pl"));
 
-  // 7. Place manual items into their aisles (untouched by plan edits).
-  for (const manual of manualItems) {
+  // 7. Place standalone manual items into their aisles (untouched by plan edits).
+  for (const manual of standaloneManualItems) {
     manualItemsByAisle.get(manual.aisle)!.push(manual);
     if (manual.checked) {
       acquiredCount += 1;
@@ -1120,7 +1854,55 @@ export function buildWeeklyShoppingList(input: BuildWeeklyShoppingListInput): Sh
     });
   }
 
-  const totalItems = buckets.size + manualItems.length;
+  // 8b. Build meal groups (`By meal` view) via the shared pure builder.
+  const recipeBatchByKey = new Map<string, ShoppingRecipeBatchCandidate>();
+  for (const batch of recipeBatches) {
+    recipeBatchByKey.set(batch.recipeKey, batch);
+  }
+
+  const mealGroupMetaMap = new Map<string, ShoppingMealGroupMetaInput>();
+  for (const meta of mealGroupMetas.values()) {
+    let subtitle: string;
+    if (meta.sourceKind === "added-meal") {
+      const label = meta.multiplierLabel ?? "Added";
+      subtitle = meta.addedByName ? `${label} · Added by ${meta.addedByName}` : `${label} · Added`;
+    } else if (meta.recipeKey !== undefined) {
+      const batch = recipeBatchByKey.get(meta.recipeKey);
+      const acc = recipeAccumulators.get(meta.recipeKey);
+      if (batch?.isRoundedUp) {
+        subtitle = `${batch.fullBatchesCount} ${batch.fullBatchesCount === 1 ? "batch" : "batches"} (${batch.fullBatchServings} servings)`;
+      } else if (acc) {
+        const servings = roundTwo(acc.plannedServings);
+        subtitle = `${servings} ${servings === 1 ? "serving" : "servings"}`;
+      } else {
+        const count = meta.occurrenceIds.size;
+        subtitle = `${count} ${count === 1 ? "meal" : "meals"}`;
+      }
+    } else {
+      const count = meta.occurrenceIds.size;
+      subtitle = `${count} ${count === 1 ? "meal" : "meals"}`;
+    }
+
+    mealGroupMetaMap.set(meta.id, {
+      id: meta.id,
+      sourceKind: meta.sourceKind,
+      sourceId: meta.sourceId,
+      title: meta.title,
+      subtitle,
+      ...(meta.multiplierLabel !== undefined ? { multiplierLabel: meta.multiplierLabel } : {}),
+      ...(meta.addedByName !== undefined ? { addedByName: meta.addedByName } : {}),
+      ...(meta.createdAt !== undefined ? { createdAt: meta.createdAt } : {}),
+    });
+  }
+
+  const mealGroups = buildShoppingMealGroups({
+    items: Array.from(activeItemsByKey.values(), ({ viewItem }) => viewItem),
+    acquiredByKey,
+    addedMeals,
+    groupMetadata: mealGroupMetaMap,
+  });
+
+  const totalItems = activeBucketCount + standaloneManualItems.length;
   const progressPct = totalItems === 0 ? 0 : Math.round((acquiredCount / totalItems) * 100);
 
   return {
@@ -1129,6 +1911,9 @@ export function buildWeeklyShoppingList(input: BuildWeeklyShoppingListInput): Sh
     rangeEnd,
     isFutureWeek: defaultRange.isFutureWeek,
     aisleGroups,
+    mealGroups,
+    addedMeals: [...addedMeals],
+    hiddenItems,
     noLongerNeeded,
     recipeBatches,
     summary: {
@@ -1205,6 +1990,7 @@ export function computeRangeCarryOver(input: ComputeRangeCarryOverInput): Comput
   }
 
   const mergedAcquiredByKey: Record<string, ShoppingAcquiredRecord> = {};
+  const mergedDismissedByKey: Record<string, ShoppingDismissedRecord> = {};
   const mergedEatenBeforeStartKeys = new Set<string>();
   const mergedCountedManualEntryIds = new Set<string>();
   const allCoveredDates = new Set<DateKey>();
@@ -1222,6 +2008,19 @@ export function computeRangeCarryOver(input: ComputeRangeCarryOverInput): Comput
       mergedCountedManualEntryIds.add(id);
     }
 
+    if (trip.dismissedByKey) {
+      for (const [itemKey, dismissed] of Object.entries(trip.dismissedByKey)) {
+        if (!Object.hasOwn(trip.dismissedByKey, itemKey)) continue;
+        const existing = Object.hasOwn(mergedDismissedByKey, itemKey) ? mergedDismissedByKey[itemKey] : undefined;
+        if (!existing || isTimestampBefore(existing.dismissedAt, dismissed.dismissedAt)) {
+          mergedDismissedByKey[itemKey] = {
+            ...dismissed,
+            dismissedRequiredGrams: Math.max(existing?.dismissedRequiredGrams ?? 0, dismissed.dismissedRequiredGrams),
+          };
+        }
+      }
+    }
+
     for (const [itemKey, acq] of Object.entries(trip.acquiredByKey)) {
       if (!Object.hasOwn(trip.acquiredByKey, itemKey)) continue;
       if (acq.grams <= 0 && (acq.count === undefined || acq.count <= 0)) continue;
@@ -1230,30 +2029,41 @@ export function computeRangeCarryOver(input: ComputeRangeCarryOverInput): Comput
 
       if (Object.hasOwn(mergedAcquiredByKey, itemKey)) {
         const existing = mergedAcquiredByKey[itemKey]!;
-        const nextGrams = Math.round((existing.grams + acq.grams) * 100) / 100;
+        const nextGrams = roundTwo(existing.grams + acq.grams);
         const nextCount =
           existing.count !== undefined || acq.count !== undefined
-            ? Math.round(((existing.count ?? 0) + (acq.count ?? 0)) * 100) / 100
+            ? roundTwo((existing.count ?? 0) + (acq.count ?? 0))
             : undefined;
         const resolvedAisle = existing.aisle ?? acq.aisle;
         const mergedCoveredDates = Array.from(
           new Set<DateKey>([...(existing.coveredDates ?? []), ...acqCovered]),
         ).sort();
+        const mergedByMealSource: Record<string, number> = { ...(existing.acquiredByMealSource ?? {}) };
+        if (acq.acquiredByMealSource) {
+          for (const [sourceKey, grams] of Object.entries(acq.acquiredByMealSource)) {
+            if (!Object.hasOwn(acq.acquiredByMealSource, sourceKey)) continue;
+            mergedByMealSource[sourceKey] = roundTwo((mergedByMealSource[sourceKey] ?? 0) + grams);
+          }
+        }
         mergedAcquiredByKey[itemKey] = {
           grams: nextGrams,
           ...(nextCount !== undefined ? { count: nextCount } : {}),
           name: existing.name,
           ...(resolvedAisle !== undefined ? { aisle: resolvedAisle } : {}),
           coveredDates: mergedCoveredDates,
+          ...(Object.keys(mergedByMealSource).length > 0 ? { acquiredByMealSource: mergedByMealSource } : {}),
           updatedAt: input.nowIso,
         };
       } else {
         mergedAcquiredByKey[itemKey] = {
-          grams: Math.round(acq.grams * 100) / 100,
-          ...(acq.count !== undefined ? { count: Math.round(acq.count * 100) / 100 } : {}),
+          grams: roundTwo(acq.grams),
+          ...(acq.count !== undefined ? { count: roundTwo(acq.count) } : {}),
           name: acq.name,
           ...(acq.aisle !== undefined ? { aisle: acq.aisle } : {}),
           coveredDates: Array.from(new Set<DateKey>(acqCovered)).sort(),
+          ...(acq.acquiredByMealSource && Object.keys(acq.acquiredByMealSource).length > 0
+            ? { acquiredByMealSource: { ...acq.acquiredByMealSource } }
+            : {}),
           updatedAt: input.nowIso,
         };
       }
@@ -1295,6 +2105,7 @@ export function computeRangeCarryOver(input: ComputeRangeCarryOverInput): Comput
       countedManualEntryIds: Array.from(mergedCountedManualEntryIds),
       ...(droppedCoveredDates.length > 0 ? { droppedCoveredDates } : {}),
       acquiredByKey: mergedAcquiredByKey,
+      ...(Object.keys(mergedDismissedByKey).length > 0 ? { dismissedByKey: mergedDismissedByKey } : {}),
       updatedAt: input.nowIso,
     },
   };

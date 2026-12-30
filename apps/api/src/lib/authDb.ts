@@ -453,6 +453,10 @@ const ACCOUNT_DELETE_TARGETS: readonly AccountDeleteTarget[] = [
   { table: "ai_credit_ledger", ownerColumn: "owner_id", optional: true },
   { table: "ai_credit_accounts", ownerColumn: "owner_id", optional: true },
   { table: "leaderboard_entries", ownerColumn: "owner_id", optional: true },
+  { table: "shopping_list_shares", ownerColumn: "owner_id", optional: true },
+  { table: "shopping_list_shares", ownerColumn: "member_owner_id", optional: true },
+  { table: "shared_shopping_lists", ownerColumn: "owner_id", optional: true },
+  { table: "shared_shopping_owner_state", ownerColumn: "owner_id", optional: true },
 ];
 
 export async function deleteAccountByOwnerId(client: Client, ownerId: string): Promise<DeleteAccountResponse> {
@@ -463,7 +467,7 @@ export async function deleteAccountByOwnerId(client: Client, ownerId: string): P
   try {
     const nowIso = new Date().toISOString();
 
-    const optionalTables = ACCOUNT_DELETE_TARGETS.filter((t) => t.optional).map((t) => t.table);
+    const optionalTables = Array.from(new Set(ACCOUNT_DELETE_TARGETS.filter((t) => t.optional).map((t) => t.table)));
     const placeholders = optionalTables.map(() => "?").join(", ");
     const tableResult = await tx.execute({
       sql: `SELECT name FROM sqlite_master WHERE type = 'table' AND name IN (${placeholders})`,

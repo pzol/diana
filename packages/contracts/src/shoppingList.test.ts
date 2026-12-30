@@ -2,17 +2,23 @@ import assert from "node:assert/strict";
 import { describe, it } from "node:test";
 import type { FoodEntry } from "./schemas";
 import {
+  IsoDateTimeSchema,
   SHOPPING_AISLE_LABELS,
   SHOPPING_AISLE_ORDER,
   ShoppingAcquiredRecordSchema,
+  ShoppingAddedMealSchema,
   ShoppingAisleSchema,
+  ShoppingDismissedRecordSchema,
   ShoppingListRecordSchema,
   ShoppingListStateSchema,
+  ShoppingListViewModeSchema,
   ShoppingManualItemSchema,
   ShoppingTripRecordSchema,
   buildShoppingItemKey,
+  buildShoppingMealGroups,
   buildWeeklyShoppingList,
   captureShoppingStartSnapshot,
+  clampTimestampToNow,
   formatGramsWithUnit,
   formatShoppingListShareText,
   getDefaultShoppingRange,
@@ -1245,5 +1251,492 @@ describe("Stage 3 review regressions", () => {
     assert.equal(inferShoppingAisle("Dżem truskawkowy"), "pantry-dry");
     assert.equal(inferShoppingAisle("Passata pomidorowa"), "pantry-dry");
     assert.equal(inferShoppingAisle("Sos pomidorowy"), "pantry-dry");
+  });
+});
+
+describe("Spec 0219 dual views, addedMeals, and dismissedByKey", () => {
+  it("validates new 0219 schemas (viewMode, addedMeals, dismissedByKey, actor fields)", () => {
+    assert.equal(ShoppingListViewModeSchema.parse("aisle"), "aisle");
+    assert.equal(ShoppingListViewModeSchema.parse("meal"), "meal");
+
+    const addedMeal = ShoppingAddedMealSchema.parse({
+      id: "added-1",
+      sourceKind: "recipe",
+      sourceId: "recipe-pasta",
+      title: "Makaron z indykiem",
+      multiplierLabel: "2 batches = 8 servings",
+      servings: 8,
+      batches: 2,
+      ingredients: [
+        { foodId: "food-tomatoes", name: "Pomidory krojone", grams: 400, aisle: "produce" },
+        { foodId: "food-turkey", name: "Indyk mielony", grams: 600 },
+      ],
+      addedByOwnerId: "owner-anna",
+      addedByName: "Anna",
+      createdAt: "2026-01-05T10:00:00.000Z",
+    });
+    assert.equal(addedMeal.ingredients.length, 2);
+
+    const dismissed = ShoppingDismissedRecordSchema.parse({
+      key: "food-cabbage:raw",
+      name: "Red cabbage",
+      aisle: "produce",
+      dismissedRequiredGrams: 300,
+      reason: "already-have",
+      dismissedByOwnerId: "owner-piotr",
+      dismissedByName: "Piotr",
+      dismissedAt: "2026-01-05T10:05:00.000Z",
+    });
+    assert.equal(dismissed.reason, "already-have");
+
+    const state = ShoppingListStateSchema.parse({
+      listsByWeek: {},
+      aisleOverrides: {},
+      viewMode: "meal",
+    });
+    assert.equal(state.viewMode, "meal");
+  });
+
+  it("merges addedMeals with WeekPlan, tracks mealContributions, and reopens already-acquired items", () => {
+    const plan = createEmptyWeekPlan("2026-01-05", "2026-01-04T18:00:00.000Z");
+    const lunch = plan.slots.find((s) => s.id === "lunch")!;
+    lunch.rules.push({
+      id: "rule-pasta",
+      meal: makeMeal({
+        id: "meal-tomato-lunch",
+        title: "Kurczak w sosie",
+        items: [makeItem({ foodId: "food-tomatoes", name: "Pomidory krojone", totalGrams: 100, amount: 100 })],
+      }),
+      days: [0, 1, 2, 3, 4], // 5 * 100 g = 500 g planned
+    });
+
+    const record = makeRecord({
+      acquiredByKey: {
+        "food-tomatoes:raw": {
+          grams: 500,
+          name: "Pomidory krojone",
+          aisle: "produce",
+          checkedByOwnerId: "owner-anna",
+          checkedByName: "Anna",
+          updatedAt: "2026-01-05T09:00:00.000Z",
+        },
+      },
+      addedMeals: [
+        {
+          id: "added-meal-1",
+          sourceKind: "recipe",
+          sourceId: "recipe-makaron",
+          title: "Makaron z indykiem",
+          multiplierLabel: "2 batches = 8 servings",
+          batches: 2,
+          servings: 8,
+          ingredients: [
+            { foodId: "food-tomatoes", name: "Pomidory krojone", grams: 400 },
+            { foodId: "food-turkey", name: "Indyk mielony", grams: 600 },
+          ],
+          addedByOwnerId: "owner-anna",
+          addedByName: "Anna",
+          createdAt: "2026-01-05T10:00:00.000Z",
+        },
+      ],
+    });
+
+    const view = buildWeeklyShoppingList({
+      plan,
+      entries: [],
+      todayDateKey: "2026-01-04",
+      record,
+    });
+
+    const tomatoes = findItem(view, "food-tomatoes:raw");
+    assert.ok(tomatoes);
+    assert.equal(tomatoes.plannedGrams, 500);
+    assert.equal(tomatoes.addedMealGrams, 400);
+    assert.equal(tomatoes.addedMealCount, 1);
+    assert.equal(tomatoes.requiredGrams, 900);
+    assert.equal(tomatoes.status, "need-more");
+    assert.equal(tomatoes.deltaGrams, 400);
+    assert.equal(tomatoes.statusNote, "Bought 500 g · Need +400 g more");
+    assert.equal(tomatoes.checkedByOwnerId, "owner-anna");
+    assert.equal(tomatoes.checkedByName, "Anna");
+    assert.equal(tomatoes.mealContributions.length, 2);
+    assert.deepEqual(
+      tomatoes.mealContributions.map((c) => ({ sourceKind: c.sourceKind, title: c.title, grams: c.grams })),
+      [
+        { sourceKind: "week-plan", title: "Kurczak w sosie", grams: 500 },
+        { sourceKind: "added-meal", title: "Makaron z indykiem", grams: 400 },
+      ],
+    );
+
+    const turkey = findItem(view, "food-turkey:raw");
+    assert.ok(turkey);
+    assert.equal(turkey.plannedGrams, 0);
+    assert.equal(turkey.addedMealGrams, 600);
+    assert.equal(turkey.status, "to-buy");
+    assert.equal(view.addedMeals.length, 1);
+  });
+
+  it("builds By meal groups with bidirectional check-off and partial acquired accounting", () => {
+    const plan = createEmptyWeekPlan("2026-01-05", "2026-01-04T18:00:00.000Z");
+    const breakfast = plan.slots.find((s) => s.id === "breakfast")!;
+    breakfast.rules.push({
+      id: "rule-bf",
+      meal: makeMeal({
+        id: "meal-bf",
+        title: "Jajecznica",
+        items: [makeItem({ foodId: "food-tomatoes", name: "Pomidory krojone", totalGrams: 200, amount: 200 })],
+      }),
+      days: [0, 1], // 400 g
+    });
+    const lunch = plan.slots.find((s) => s.id === "lunch")!;
+    lunch.rules.push({
+      id: "rule-lunch",
+      meal: makeMeal({
+        id: "meal-lunch",
+        title: "Makaron",
+        items: [makeItem({ foodId: "food-tomatoes", name: "Pomidory krojone", totalGrams: 500, amount: 500 })],
+      }),
+      days: [0], // 500 g
+    });
+
+    // Case 1: Partially acquired (650 g of 900 g) -> covers Jajecznica (400 g) completely, partially covers Makaron (250 g)
+    const partialView = buildWeeklyShoppingList({
+      plan,
+      entries: [],
+      todayDateKey: "2026-01-04",
+      record: makeRecord({
+        acquiredByKey: {
+          "food-tomatoes:raw": {
+            grams: 650,
+            name: "Pomidory krojone",
+            checkedByName: "Anna",
+            updatedAt: "2026-01-05T09:00:00.000Z",
+          },
+        },
+      }),
+    });
+
+    assert.equal(partialView.mealGroups.length, 2);
+    const bfGroup = partialView.mealGroups.find((g) => g.title === "Jajecznica");
+    const lunchGroup = partialView.mealGroups.find((g) => g.title === "Makaron");
+    assert.ok(bfGroup);
+    assert.ok(lunchGroup);
+    assert.equal(bfGroup.subtitle, "2 meals");
+    assert.equal(bfGroup.boughtCount, 1);
+    assert.equal(bfGroup.toBuyCount, 0);
+    assert.equal(bfGroup.items[0]?.checked, true);
+    assert.equal(bfGroup.items[0]?.acquiredGrams, 400);
+    assert.equal(bfGroup.items[0]?.checkedByName, "Anna");
+
+    assert.equal(lunchGroup.boughtCount, 0);
+    assert.equal(lunchGroup.toBuyCount, 1);
+    assert.equal(lunchGroup.items[0]?.checked, false);
+    assert.equal(lunchGroup.items[0]?.partialAcquiredGrams, 250);
+    assert.equal(lunchGroup.items[0]?.status, "need-more");
+
+    // Case 2: Fully acquired (900 g) -> both meal groups marked checked
+    const fullView = buildWeeklyShoppingList({
+      plan,
+      entries: [],
+      todayDateKey: "2026-01-04",
+      record: makeRecord({
+        acquiredByKey: {
+          "food-tomatoes:raw": {
+            grams: 900,
+            name: "Pomidory krojone",
+            updatedAt: "2026-01-05T09:10:00.000Z",
+          },
+        },
+      }),
+    });
+    assert.equal(
+      fullView.mealGroups.every((g) => g.boughtCount === g.totalItems && g.toBuyCount === 0),
+      true,
+    );
+  });
+
+  it("hides dismissed items while requiredGrams <= dismissedRequiredGrams and resurfaces on delta increase", () => {
+    const plan = createEmptyWeekPlan("2026-01-05", "2026-01-04T18:00:00.000Z");
+    const lunch = plan.slots.find((s) => s.id === "lunch")!;
+    lunch.rules.push({
+      id: "rule-cabbage",
+      meal: makeMeal({
+        id: "meal-cabbage",
+        title: "Surówka",
+        items: [
+          makeItem({ foodId: "food-cabbage", name: "Red cabbage", totalGrams: 150, amount: 150 }),
+          makeItem({ foodId: "food-chicken", name: "Pierś z kurczaka", totalGrams: 200, amount: 200 }),
+        ],
+      }),
+      days: [0, 1], // 300 g cabbage, 400 g chicken
+    });
+
+    const dismissedRecord = makeRecord({
+      dismissedByKey: {
+        "food-cabbage:raw": {
+          key: "food-cabbage:raw",
+          name: "Red cabbage",
+          aisle: "produce",
+          dismissedRequiredGrams: 300,
+          reason: "already-have",
+          dismissedByOwnerId: "owner-piotr",
+          dismissedByName: "Piotr",
+          dismissedAt: "2026-01-05T08:00:00.000Z",
+        },
+      },
+    });
+
+    const hiddenView = buildWeeklyShoppingList({
+      plan,
+      entries: [],
+      todayDateKey: "2026-01-04",
+      record: dismissedRecord,
+    });
+
+    assert.equal(findItem(hiddenView, "food-cabbage:raw"), undefined);
+    assert.equal(hiddenView.hiddenItems.length, 1);
+    assert.equal(hiddenView.hiddenItems[0]?.key, "food-cabbage:raw");
+    assert.equal(hiddenView.hiddenItems[0]?.reason, "already-have");
+    assert.equal(hiddenView.hiddenItems[0]?.dismissedByName, "Piotr");
+    assert.equal(hiddenView.noLongerNeeded.length, 0);
+    assert.equal(hiddenView.summary.toBuyCount, 1); // Only chicken!
+    assert.equal(hiddenView.mealGroups[0]?.items.length, 1);
+
+    // Adding an addedMeal with +200 g cabbage raises required to 500 g > 300 g -> resurfaces!
+    const resurfacedView = buildWeeklyShoppingList({
+      plan,
+      entries: [],
+      todayDateKey: "2026-01-04",
+      record: {
+        ...dismissedRecord,
+        addedMeals: [
+          {
+            id: "added-coleslaw",
+            sourceKind: "saved-meal",
+            sourceId: "saved-1",
+            title: "Coleslaw",
+            multiplierLabel: "1 meal",
+            ingredients: [{ foodId: "food-cabbage", name: "Red cabbage", grams: 200 }],
+            createdAt: "2026-01-05T09:00:00.000Z",
+          },
+        ],
+      },
+    });
+
+    const cabbage = findItem(resurfacedView, "food-cabbage:raw");
+    assert.ok(cabbage);
+    assert.equal(cabbage.requiredGrams, 500);
+    assert.equal(resurfacedView.hiddenItems.length, 0);
+    assert.equal(resurfacedView.summary.toBuyCount, 2);
+  });
+
+  it("P0 #5 & P2 #19: buildWeeklyShoppingList honors acquiredByMealSource so ticking Meal B checks Meal B ONLY and preserves piece labels", () => {
+    const plan = createEmptyWeekPlan("2026-01-05", "2026-01-04T18:00:00.000Z");
+    const lunch = plan.slots.find((s) => s.id === "lunch")!;
+    lunch.rules.push({
+      id: "rule-a",
+      meal: makeMeal({
+        id: "meal-a",
+        title: "Meal A",
+        items: [
+          makeItem({ foodId: "food-tomatoes", name: "Pomidory krojone", totalGrams: 500, amount: 500 }),
+          makeItem({
+            foodId: "food-eggs",
+            name: "Jaja kurze",
+            servingLabel: "szt.",
+            servingGrams: 60,
+            amount: 3,
+            totalGrams: 180,
+            countable: true,
+          }),
+        ],
+      }),
+      days: [0],
+    });
+    const dinner = plan.slots.find((s) => s.id === "dinner")!;
+    dinner.rules.push({
+      id: "rule-b",
+      meal: makeMeal({
+        id: "meal-b",
+        title: "Meal B",
+        items: [makeItem({ foodId: "food-tomatoes", name: "Pomidory krojone", totalGrams: 400, amount: 400 })],
+      }),
+      days: [0],
+    });
+
+    const view = buildWeeklyShoppingList({
+      plan,
+      entries: [],
+      todayDateKey: "2026-01-04",
+      record: makeRecord({
+        acquiredByKey: {
+          "food-tomatoes:raw": {
+            grams: 400,
+            name: "Pomidory krojone",
+            acquiredByMealSource: {
+              "week-plan:meal-b": 400,
+            },
+            updatedAt: "2026-01-05T09:00:00.000Z",
+          },
+        },
+      }),
+    });
+
+    const tomatoes = findItem(view, "food-tomatoes:raw");
+    assert.ok(tomatoes);
+    assert.equal(tomatoes.status, "need-more");
+    assert.equal(tomatoes.statusNote, "Bought 400 g · Need +500 g more");
+
+    const groupA = view.mealGroups.find((g) => g.title === "Meal A");
+    const groupB = view.mealGroups.find((g) => g.title === "Meal B");
+    assert.ok(groupA);
+    assert.ok(groupB);
+
+    const tomA = groupA.items.find((i) => i.key === "food-tomatoes:raw");
+    const tomB = groupB.items.find((i) => i.key === "food-tomatoes:raw");
+    assert.equal(tomB?.checked, true);
+    assert.equal(tomB?.acquiredGrams, 400);
+    assert.equal(tomA?.checked, false);
+    assert.equal(tomA?.acquiredGrams, 0);
+
+    // Piece label preserved via buildShoppingMealGroups (P2 #19)
+    const eggsA = groupA.items.find((i) => i.key === "food-eggs:raw");
+    assert.equal(eggsA?.requiredLabel, "3 pcs (~180 g)");
+
+    // Direct call to exported buildShoppingMealGroups matches
+    assert.equal(
+      buildShoppingMealGroups({
+        items: [tomatoes],
+        acquiredByKey: {
+          "food-tomatoes:raw": {
+            grams: 400,
+            name: "Pomidory krojone",
+            acquiredByMealSource: { "week-plan:meal-b": 400 },
+            updatedAt: "2026-01-05T09:00:00.000Z",
+          },
+        },
+      }).find((g) => g.sourceId === "meal-b")?.items[0]?.checked,
+      true,
+    );
+  });
+
+  it("P1 #7: folds food-search manual items (foodId + grams > 0) into ingredient buckets and keeps free-text manual items standalone", () => {
+    const plan = createEmptyWeekPlan("2026-01-05", "2026-01-04T18:00:00.000Z");
+    const lunch = plan.slots.find((s) => s.id === "lunch")!;
+    lunch.rules.push({
+      id: "rule-tom",
+      meal: makeMeal({
+        id: "meal-tom",
+        title: "Kurczak w sosie",
+        items: [makeItem({ foodId: "food-tomatoes", name: "Pomidory krojone", totalGrams: 500, amount: 500 })],
+      }),
+      days: [0],
+    });
+
+    const view = buildWeeklyShoppingList({
+      plan,
+      entries: [],
+      todayDateKey: "2026-01-04",
+      record: makeRecord({
+        acquiredByKey: {
+          "food-tomatoes:raw": {
+            grams: 500,
+            name: "Pomidory krojone",
+            updatedAt: "2026-01-05T08:00:00.000Z",
+          },
+        },
+        manualItems: [
+          {
+            id: "manual-search-tomatoes",
+            name: "Pomidory krojone",
+            foodId: "food-tomatoes",
+            grams: 300,
+            quantityLabel: "300 g",
+            aisle: "produce",
+            checked: false,
+            addedByName: "Anna",
+            createdAt: "2026-01-05T09:00:00.000Z",
+          },
+          {
+            id: "manual-free-text",
+            name: "Paper towels",
+            aisle: "other",
+            checked: false,
+            createdAt: "2026-01-05T09:05:00.000Z",
+          },
+        ],
+      }),
+    });
+
+    // Folded into food-tomatoes:raw and reopened to need-more
+    const tomatoes = findItem(view, "food-tomatoes:raw");
+    assert.ok(tomatoes);
+    assert.equal(tomatoes.plannedGrams, 500);
+    assert.equal(tomatoes.addedMealGrams, 300);
+    assert.equal(tomatoes.manualAddedGrams, 300);
+    assert.equal(tomatoes.requiredGrams, 800);
+    assert.equal(tomatoes.status, "need-more");
+    assert.equal(tomatoes.deltaGrams, 300);
+    assert.equal(
+      tomatoes.mealContributions.some((c) => c.sourceKind === "added-item" && c.sourceId === "manual-search-tomatoes"),
+      true,
+    );
+
+    // Not duplicated as standalone manual item in Produce; Paper towels stays standalone in Other
+    const produceGroup = view.aisleGroups.find((g) => g.aisle === "produce");
+    const otherGroup = view.aisleGroups.find((g) => g.aisle === "other");
+    assert.equal(produceGroup?.manualItems.length, 0);
+    assert.equal(otherGroup?.manualItems.length, 1);
+    assert.equal(otherGroup?.manualItems[0]?.name, "Paper towels");
+    assert.equal(view.summary.totalItems, 2); // 1 bucket + 1 standalone manual item
+  });
+
+  it("P1 #15 & P2 #18: validates IsoDateTimeSchema, clampTimestampToNow, and preserves mealContributions on hiddenItems", () => {
+    assert.equal(IsoDateTimeSchema.parse("2026-01-05T10:00:00.000Z"), "2026-01-05T10:00:00.000Z");
+    assert.equal(IsoDateTimeSchema.parse("2026-01-05T10:00:00+02:00"), "2026-01-05T10:00:00+02:00");
+    assert.throws(() => IsoDateTimeSchema.parse("2026-01-05"));
+    assert.throws(() => IsoDateTimeSchema.parse("not-a-date"));
+
+    assert.equal(
+      clampTimestampToNow("2099-01-01T00:00:00.000Z", "2026-01-05T10:00:00.000Z"),
+      "2026-01-05T10:00:00.000Z",
+    );
+    assert.equal(
+      clampTimestampToNow("2026-01-05T09:00:00.000Z", "2026-01-05T10:00:00.000Z"),
+      "2026-01-05T09:00:00.000Z",
+    );
+
+    const plan = createEmptyWeekPlan("2026-01-05", "2026-01-04T18:00:00.000Z");
+    const lunch = plan.slots.find((s) => s.id === "lunch")!;
+    lunch.rules.push({
+      id: "rule-cabbage",
+      meal: makeMeal({
+        id: "meal-cabbage",
+        title: "Surówka",
+        items: [makeItem({ foodId: "food-cabbage", name: "Red cabbage", totalGrams: 300, amount: 300 })],
+      }),
+      days: [0],
+    });
+    const view = buildWeeklyShoppingList({
+      plan,
+      entries: [],
+      todayDateKey: "2026-01-04",
+      record: makeRecord({
+        dismissedByKey: {
+          "food-cabbage:raw": {
+            key: "food-cabbage:raw",
+            name: "Red cabbage",
+            aisle: "produce",
+            dismissedRequiredGrams: 300,
+            reason: "already-have",
+            dismissedAt: "2026-01-05T08:00:00.000Z",
+          },
+        },
+      }),
+    });
+    assert.equal(view.hiddenItems.length, 1);
+    assert.equal(view.hiddenItems[0]?.plannedGrams, 300);
+    assert.equal(view.hiddenItems[0]?.mealContributions?.length, 1);
+    assert.equal(view.hiddenItems[0]?.mealContributions?.[0]?.title, "Surówka");
   });
 });

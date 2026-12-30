@@ -35,3 +35,4 @@ export * from "./foodGraph";
 export * from "./weekPlan";
 export * from "./weekPlanScaling";
 export * from "./shoppingList";
+export * from "./sharedShoppingList";
