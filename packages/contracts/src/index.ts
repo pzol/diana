@@ -34,3 +34,4 @@ export * from "./dashboardLayout";
 export * from "./foodGraph";
 export * from "./weekPlan";
 export * from "./weekPlanScaling";
+export * from "./shoppingList";
