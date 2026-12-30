@@ -122,19 +122,32 @@ describe("weekPlan schemas & FoodEntry slot links", () => {
     assert.equal(result.success, false);
   });
 
-  it("rejects more than 2 rules in a slot", () => {
-    const result = WeekPlanSlotSchema.safeParse({
+  it("accepts up to 7 exclusive rules in a slot and rejects more than 7", () => {
+    const valid = WeekPlanSlotSchema.safeParse({
       id: "lunch",
       label: "Lunch",
       hour: 13,
       rules: [
         { id: "r1", meal: makeMeal({ id: "m1" }), days: [0, 1] },
         { id: "r2", meal: makeMeal({ id: "m2" }), days: [2, 3] },
-        { id: "r3", meal: makeMeal({ id: "m3" }), days: [4, 5] },
+        { id: "r3", meal: makeMeal({ id: "m3" }), days: [4, 5, 6] },
       ],
       overrides: {},
     });
-    assert.equal(result.success, false);
+    assert.equal(valid.success, true);
+
+    const tooMany = WeekPlanSlotSchema.safeParse({
+      id: "lunch",
+      label: "Lunch",
+      hour: 13,
+      rules: Array.from({ length: 8 }, (_, idx) => ({
+        id: `r${idx}`,
+        meal: makeMeal({ id: `m${idx}` }),
+        days: idx < 7 ? [idx] : [],
+      })),
+      overrides: {},
+    });
+    assert.equal(tooMany.success, false);
   });
 
   it("enforces Monday weekKey on WeekPlanSchema", () => {

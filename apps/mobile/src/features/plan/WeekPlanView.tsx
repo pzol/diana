@@ -20,8 +20,10 @@ import {
   type DateKey,
   type FitToGoalScope,
   type FoodEntry,
+  type FoodItem,
   type Hour,
   type NutriScoreSystem,
+  type RecentFood,
   type Recipe,
   type WeekPlan,
   type WeekPlanApplyDiff,
@@ -67,6 +69,8 @@ export type WeekPlanViewProps = {
   onChangeWeekKey: (weekKey: DateKey) => void;
   frequentBundles: readonly FrequentMealBundle[];
   recipes: readonly Recipe[];
+  recents?: readonly RecentFood[];
+  customFoods?: readonly FoodItem[];
   entries: readonly FoodEntry[];
   targets: DailyTargets;
   nutriScoreSystem: NutriScoreSystem;
@@ -112,7 +116,7 @@ const useSt = themedStyles((c) => ({
   content: {
     paddingHorizontal: space.lg,
     paddingTop: space.xs,
-    paddingBottom: 120,
+    paddingBottom: 184,
     gap: space.md,
   },
   weekHeaderCard: {
@@ -156,16 +160,39 @@ const useSt = themedStyles((c) => ({
   },
   dayCell: {
     flex: 1,
-    minHeight: 62,
+    minHeight: 70,
     paddingVertical: 6,
-    paddingHorizontal: 2,
+    paddingHorizontal: 3,
     borderRadius: radius.md,
     borderWidth: 1,
     borderColor: c.border,
     backgroundColor: c.surface,
     alignItems: "center",
     justifyContent: "center",
-    gap: 2,
+    gap: 3,
+  },
+  dayMiniTrack: {
+    width: "84%",
+    height: 4,
+    borderRadius: radius.pill,
+    backgroundColor: c.surfaceMuted,
+    overflow: "hidden",
+  },
+  dayMiniFill: {
+    height: "100%",
+    borderRadius: radius.pill,
+  },
+  dayMiniFillOk: {
+    backgroundColor: c.success,
+  },
+  dayMiniFillUnder: {
+    backgroundColor: c.primary,
+  },
+  dayMiniFillWarn: {
+    backgroundColor: c.warning,
+  },
+  dayMiniFillOver: {
+    backgroundColor: c.danger,
   },
   dayCellSelected: {
     borderColor: c.primary,
@@ -376,6 +403,8 @@ export function WeekPlanView({
   onChangeWeekKey,
   frequentBundles,
   recipes,
+  recents = [],
+  customFoods = [],
   entries,
   targets,
   nutriScoreSystem,
@@ -844,27 +873,35 @@ export function WeekPlanView({
               {daySummaries.map((day) => {
                 const isSelected = day.dateKey === selectedDate;
                 const isToday = day.dateKey === todayDateKey;
-                const indicatorText =
+                const fillPct =
+                  day.target.kcal > 0 ? Math.min(100, Math.round((day.totals.kcal / day.target.kcal) * 100)) : 0;
+                const fillStyle =
                   day.indicator === "ok"
-                    ? "✓"
+                    ? st.dayMiniFillOk
                     : day.indicator === "incomplete"
-                      ? "!"
+                      ? st.dayMiniFillWarn
                       : day.indicator === "over"
-                        ? "↑"
-                        : "·";
-                const indicatorColor =
-                  day.indicator === "ok"
-                    ? "success"
+                        ? st.dayMiniFillOver
+                        : st.dayMiniFillUnder;
+                const shortKcal =
+                  day.totals.kcal >= 1000
+                    ? `${(day.totals.kcal / 1000).toFixed(1)}k`
+                    : day.totals.kcal > 0
+                      ? `${Math.round(day.totals.kcal)}`
+                      : "—";
+                const kcalColor =
+                  day.indicator === "over"
+                    ? "danger"
                     : day.indicator === "incomplete"
                       ? "warning"
-                      : day.indicator === "over"
-                        ? "danger"
-                        : "textSubtle";
+                      : isSelected
+                        ? "primary"
+                        : "textMuted";
 
                 return (
                   <Tappable
                     key={day.dateKey}
-                    label={`${day.weekdayShort} ${day.dayNumber}`}
+                    label={`${day.weekdayShort} ${day.dayNumber}, ${formatKcal(day.totals.kcal)} of ${formatKcal(day.target.kcal)} kcal`}
                     selected={isSelected}
                     onPress={() => {
                       setRawSelectedDate(day.dateKey);
@@ -883,8 +920,11 @@ export function WeekPlanView({
                     <Text variant="smallStrong" color={isSelected ? "primary" : "text"} tabular>
                       {day.dayNumber}
                     </Text>
-                    <Text variant="caption" color={indicatorColor}>
-                      {indicatorText}
+                    <View style={st.dayMiniTrack}>
+                      <View style={[st.dayMiniFill, fillStyle, { width: `${fillPct}%` }]} />
+                    </View>
+                    <Text variant="caption" color={kcalColor} tabular>
+                      {shortKcal}
                     </Text>
                   </Tappable>
                 );
@@ -1220,7 +1260,10 @@ export function WeekPlanView({
             <MealPickerList
               frequentBundles={frequentBundles}
               recipes={recipes}
+              recents={recents}
+              customFoods={customFoods}
               nutriScoreSystem={nutriScoreSystem}
+              targetHour={swapTargetSlot.hour}
               query={swapQuery}
               onChangeQuery={setSwapQuery}
               onSelectMeal={(meal) => handleSwapMealForDay(swapTargetSlot.id, meal)}

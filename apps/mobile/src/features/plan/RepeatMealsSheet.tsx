@@ -8,7 +8,9 @@ import {
   WEEKDAY_SHORT_LABELS,
   WEEKDAY_TINY_LABELS,
   type DateKey,
+  type FoodItem,
   type NutriScoreSystem,
+  type RecentFood,
   type Recipe,
   type WeekdayIndex,
   type WeekPlan,
@@ -39,6 +41,8 @@ export type RepeatMealsSheetProps = {
   nutriScoreSystem: NutriScoreSystem;
   frequentBundles: readonly FrequentMealBundle[];
   recipes: readonly Recipe[];
+  recents?: readonly RecentFood[];
+  customFoods?: readonly FoodItem[];
   onSavePlan: (nextPlan: WeekPlan) => void;
 };
 
@@ -191,6 +195,8 @@ function RepeatMealsSheetContent({
   nutriScoreSystem,
   frequentBundles,
   recipes,
+  recents = [],
+  customFoods = [],
   onSavePlan,
 }: RepeatMealsSheetProps) {
   const st = useSt();
@@ -229,7 +235,7 @@ function RepeatMealsSheetContent({
         };
       }
 
-      if (slot.rules.length >= 2) return slot;
+      if (slot.rules.length >= 7) return slot;
 
       const newRuleId = `rule:${slot.id}:${meal.id}:${Date.now()}`;
       if (slot.rules.length === 0) {
@@ -239,10 +245,11 @@ function RepeatMealsSheetContent({
         };
       }
 
-      // 2nd meal in the slot: assign unassigned days, or Sat–Sun if all 7 days are currently taken.
+      // Additional meal in the slot: assign unassigned days, or Sat–Sun for a 2nd meal, or empty for user to pick.
       const usedDays = new Set<WeekdayIndex>(slot.rules.flatMap((r) => r.days));
       const freeDays = ALL_DAYS.filter((d) => !usedDays.has(d));
-      const initialDays = freeDays.length > 0 ? freeDays : WEEKEND;
+      const initialDays: readonly WeekdayIndex[] =
+        freeDays.length > 0 ? freeDays : slot.rules.length === 1 ? WEEKEND : [];
       const withNewRule: WeekPlanSlot = {
         ...slot,
         rules: [...slot.rules, { id: newRuleId, meal, days: [] }],
@@ -316,7 +323,7 @@ function RepeatMealsSheetContent({
       onClose={onClose}
       onBack={onBack}
       title="Repeating meals"
-      subtitle="Tap days to assign · Up to 2 meals per slot with exclusive days"
+      subtitle="Tap days to assign · Add as many meals per slot as needed (up to 7)"
       footer={
         <View style={{ flexDirection: "row", gap: space.sm }}>
           {onBack ? <Button title="Back" icon="chevronLeft" variant="secondary" onPress={onBack} /> : null}
@@ -472,10 +479,10 @@ function RepeatMealsSheetContent({
                 })
               )}
 
-              {slot.rules.length === 1 ? (
+              {slot.rules.length >= 1 && slot.rules.length < 7 ? (
                 <View style={{ alignItems: "flex-start", paddingTop: 2 }}>
                   <Button
-                    title="+ Add 2nd meal for other days"
+                    title="+ Add another meal for other days"
                     variant="ghost"
                     size="sm"
                     onPress={() => {
@@ -519,7 +526,10 @@ function RepeatMealsSheetContent({
                   <MealPickerList
                     frequentBundles={frequentBundles}
                     recipes={recipes}
+                    recents={recents}
+                    customFoods={customFoods}
                     nutriScoreSystem={nutriScoreSystem}
+                    targetHour={slot.hour}
                     query={pickerQuery}
                     onChangeQuery={setPickerQuery}
                     onSelectMeal={(meal) => handlePickMeal(slot.id, activePicker.ruleId, meal)}

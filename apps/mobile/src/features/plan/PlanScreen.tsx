@@ -865,6 +865,8 @@ export function PlanScreen() {
           onChangeWeekKey={setActiveWeekKey}
           frequentBundles={frequentMeals}
           recipes={recipes}
+          recents={state.recents}
+          customFoods={state.customFoods}
           entries={entries}
           targets={state.targets}
           nutriScoreSystem={state.nutriScoreSystem}
@@ -1673,6 +1675,8 @@ export function PlanScreen() {
           nutriScoreSystem={state.nutriScoreSystem}
           frequentBundles={frequentMeals}
           recipes={recipes}
+          recents={state.recents}
+          customFoods={state.customFoods}
           onSavePlan={(nextPlan) => {
             persistWeekPlanChange(nextPlan, repeatSheetState.isDraft);
           }}

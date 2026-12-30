@@ -26,8 +26,10 @@ import {
   matchesMealPickerQuery,
   recipeToWeekPlanMealSnapshot,
   resolveLibraryTargetSlot,
+  searchMealPickerFoods,
   seedStarterBreakfastDraft,
   slotIdForTypicalHour,
+  sortMealPickerBundlesByHour,
   STARTER_BREAKFAST_MEALS,
 } from "./weekPlanUiHelpers";
 
@@ -561,6 +563,57 @@ describe("weekPlanUiHelpers", () => {
         resolveWeekDayMeals(withSnack, "2026-12-30").find((m) => m.slotId === snackSlot.id)?.status,
         "skipped",
       );
+    });
+  });
+
+  describe("sortMealPickerBundlesByHour", () => {
+    it("places meals within ±2h of targetHour first (by frequency), then remaining meals by hour proximity", () => {
+      const dinner = makeBundle({ id: "din", title: "PZO Sandwich Dinner", typicalHour: 18, timesLogged: 50 });
+      const psyBf = makeBundle({ id: "psy", title: "PZO PSY Breakfast", typicalHour: 8, timesLogged: 4 });
+      const earlyBf = makeBundle({ id: "early", title: "Early Breakfast", typicalHour: 7, timesLogged: 12 });
+      const lateBf = makeBundle({ id: "late", title: "Late Breakfast", typicalHour: 10, timesLogged: 2 });
+      const lunch = makeBundle({ id: "lun", title: "Penne Bolognese", typicalHour: 13, timesLogged: 30 });
+
+      const sorted = sortMealPickerBundlesByHour([dinner, psyBf, earlyBf, lateBf, lunch], 8);
+      assert.deepEqual(
+        sorted.map((b) => b.id),
+        ["early", "psy", "late", "lun", "din"],
+      );
+    });
+  });
+
+  describe("searchMealPickerFoods", () => {
+    it("finds matching recent foods (using remembered serving) and bundled Polish staples", () => {
+      const biscoffFood = {
+        id: "recent-biscoff",
+        name: "Biscoff Europe's Favourite Cookie With Coffee",
+        source: "openfoodfacts-pl" as const,
+        per100g: { kcal: 484, protein: 4.9, fat: 19, carbs: 72.6 },
+        servings: [
+          { id: "cookie", label: "cookie", grams: 8 },
+          { id: "g", label: "g", grams: 1 },
+        ],
+        defaultServingId: "cookie",
+        defaultAmount: 1,
+      };
+      const recents = [
+        {
+          food: biscoffFood,
+          lastServingId: "cookie",
+          lastAmount: 2,
+          lastUsedAt: "2026-12-29T10:00:00.000Z",
+          useCount: 5,
+        },
+      ];
+
+      const biscoffResults = searchMealPickerFoods("Biscof", recents, [], 10);
+      assert.equal(biscoffResults.length, 1);
+      assert.equal(biscoffResults[0]?.title, biscoffFood.name);
+      assert.equal(biscoffResults[0]?.items[0]?.amount, 2);
+      assert.equal(biscoffResults[0]?.items[0]?.totalGrams, 16);
+
+      const stapleResults = searchMealPickerFoods("skyr", [], [], 10);
+      assert.ok(stapleResults.length >= 1);
     });
   });
 });

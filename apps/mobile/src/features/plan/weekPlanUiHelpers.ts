@@ -3,25 +3,33 @@ import {
   computeEntryNutrition,
   computeMealNutriScore,
   computeRecipeNutrition,
+  computeTotalGrams,
   createEmptyWeekPlan,
   getWeekDateKeys,
   getWeekStartDateKey,
   normalizePolish,
   parseDateKey,
+  pickExtendedNutrients,
+  pickFoodHealthMetadata,
+  POLISH_FOOD_STAPLES,
   pruneStaleScaleOverrides,
+  resolveServing,
   resolveWeekDayMeals,
   roundKcal,
   roundMacro,
+  searchFoodsLocally,
   setSlotMealDays,
   sumMacros,
   WEEKDAY_SHORT_LABELS,
   weekdayIndexFromDateKey,
   type DateKey,
   type FoodEntry,
+  type FoodItem,
   type FrequentMealSeedBundle,
   type Hour,
   type MealNutriScoreResult,
   type NutriScoreSystem,
+  type RecentFood,
   type Recipe,
   type WeekdayIndex,
   type WeekPlan,
@@ -47,6 +55,115 @@ export function computeMealSnapshotNutriScore(
 ): MealNutriScoreResult | null {
   if (nutriScoreSystem === "off" || items.length === 0) return null;
   return computeMealNutriScore(aggregateMealNutriScoreInput(items), nutriScoreSystem);
+}
+
+/**
+ * Sorts frequent/saved meal bundles for a slot picker so meals whose typical hour is within ±2h
+ * of `targetHour` appear first (most frequently logged first, then closest hour), followed by
+ * other meals sorted by closeness to `targetHour` and frequency.
+ */
+export function sortMealPickerBundlesByHour(
+  bundles: readonly FrequentMealBundle[],
+  targetHour?: Hour,
+): FrequentMealBundle[] {
+  if (targetHour === undefined) return [...bundles];
+  return [...bundles].sort((a, b) => {
+    const distA = Math.abs(a.typicalHour - targetHour);
+    const distB = Math.abs(b.typicalHour - targetHour);
+    const inWindowA = distA <= 2 ? 0 : 1;
+    const inWindowB = distB <= 2 ? 0 : 1;
+    if (inWindowA !== inWindowB) return inWindowA - inWindowB;
+    if (inWindowA === 0) {
+      if (b.timesLogged !== a.timesLogged) return b.timesLogged - a.timesLogged;
+      if (distA !== distB) return distA - distB;
+    } else {
+      if (distA !== distB) return distA - distB;
+      if (b.timesLogged !== a.timesLogged) return b.timesLogged - a.timesLogged;
+    }
+    return a.title.localeCompare(b.title);
+  });
+}
+
+/** Converts a single FoodItem (e.g. from recents, custom foods, or local catalog) into a 1-item WeekPlanMealSnapshot. */
+export function foodItemToWeekPlanMealSnapshot(
+  food: FoodItem,
+  servingId?: string,
+  amount?: number,
+): WeekPlanMealSnapshot {
+  const serving = resolveServing(food, servingId ?? food.defaultServingId);
+  const resolvedAmount = amount && Number.isFinite(amount) && amount > 0 ? amount : food.defaultAmount;
+  const totalGrams = computeTotalGrams(serving.grams, resolvedAmount);
+  const macros = computeEntryNutrition(food.per100g, totalGrams);
+  const item: WeekPlanMealItemSnapshot = {
+    foodId: food.id,
+    name: food.name,
+    ...(food.brand !== undefined ? { brand: food.brand } : {}),
+    source: food.source,
+    ...(food.aiRecognized ? { aiRecognized: true } : {}),
+    servingId: serving.id,
+    servingLabel: serving.label,
+    servingGrams: serving.grams,
+    amount: resolvedAmount,
+    totalGrams,
+    kcal: macros.kcal,
+    protein: macros.protein,
+    fat: macros.fat,
+    carbs: macros.carbs,
+    ...pickExtendedNutrients(macros),
+    ...pickFoodHealthMetadata(food),
+  };
+
+  return {
+    id: `food:${food.id}`,
+    title: food.name,
+    sourceKind: "logged-meal",
+    sourceId: food.id,
+    items: [item],
+    baseKcal: macros.kcal,
+    baseProtein: macros.protein,
+    baseFat: macros.fat,
+    baseCarbs: macros.carbs,
+  };
+}
+
+/** Searches recents, custom foods, and bundled Polish staples for single-food picker results. */
+export function searchMealPickerFoods(
+  query: string,
+  recents: readonly RecentFood[],
+  customFoods: readonly FoodItem[],
+  limit = 10,
+): WeekPlanMealSnapshot[] {
+  const trimmed = query.trim();
+  if (!trimmed) return [];
+
+  const recentById = new Map<string, RecentFood>();
+  const combined: FoodItem[] = [];
+  const seen = new Set<string>();
+
+  for (const recent of recents) {
+    recentById.set(recent.food.id, recent);
+    if (!seen.has(recent.food.id)) {
+      seen.add(recent.food.id);
+      combined.push(recent.food);
+    }
+  }
+  for (const custom of customFoods) {
+    if (!seen.has(custom.id)) {
+      seen.add(custom.id);
+      combined.push(custom);
+    }
+  }
+  for (const staple of POLISH_FOOD_STAPLES) {
+    if (!seen.has(staple.id)) {
+      seen.add(staple.id);
+      combined.push(staple);
+    }
+  }
+
+  return searchFoodsLocally(combined, trimmed, limit).map((food) => {
+    const recent = recentById.get(food.id);
+    return foodItemToWeekPlanMealSnapshot(food, recent?.lastServingId, recent?.lastAmount);
+  });
 }
 
 // ---------------------------------------------------------------------------

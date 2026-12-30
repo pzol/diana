@@ -120,7 +120,7 @@ export const WeekPlanSlotSchema = z
     hour: HourSchema,
     lockedByDefault: z.boolean().optional(),
     optionalDays: z.boolean().optional(),
-    rules: z.array(WeekPlanRepeatRuleSchema).max(2),
+    rules: z.array(WeekPlanRepeatRuleSchema).max(7),
     overrides: z.record(DateKeySchema, WeekPlanDayOverrideSchema),
   })
   .refine(

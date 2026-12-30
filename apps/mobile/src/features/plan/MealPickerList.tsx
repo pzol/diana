@@ -3,7 +3,10 @@ import { View } from "react-native";
 import {
   formatGrams,
   formatKcal,
+  type FoodItem,
+  type Hour,
   type NutriScoreSystem,
+  type RecentFood,
   type Recipe,
   type WeekPlanMealSnapshot,
 } from "@diana/contracts";
@@ -16,13 +19,18 @@ import {
   formatMealItemsPreview,
   matchesMealPickerQuery,
   recipeToWeekPlanMealSnapshot,
+  searchMealPickerFoods,
+  sortMealPickerBundlesByHour,
   STARTER_BREAKFAST_MEALS,
 } from "./weekPlanUiHelpers";
 
 export type MealPickerListProps = {
   frequentBundles: readonly FrequentMealBundle[];
   recipes: readonly Recipe[];
+  recents?: readonly RecentFood[];
+  customFoods?: readonly FoodItem[];
   nutriScoreSystem: NutriScoreSystem;
+  targetHour?: Hour;
   query: string;
   onChangeQuery: (query: string) => void;
   onSelectMeal: (meal: WeekPlanMealSnapshot) => void;
@@ -70,7 +78,10 @@ const useSt = themedStyles((c) => ({
 export function MealPickerList({
   frequentBundles,
   recipes,
+  recents = [],
+  customFoods = [],
   nutriScoreSystem,
+  targetHour,
   query,
   onChangeQuery,
   onSelectMeal,
@@ -80,8 +91,12 @@ export function MealPickerList({
   const st = useSt();
 
   const frequentSnapshots = useMemo(
-    () => frequentBundles.filter((b) => b.items.length > 0).map(bundleToWeekPlanMealSnapshot),
-    [frequentBundles],
+    () =>
+      sortMealPickerBundlesByHour(
+        frequentBundles.filter((b) => b.items.length > 0),
+        targetHour,
+      ).map(bundleToWeekPlanMealSnapshot),
+    [frequentBundles, targetHour],
   );
   const recipeSnapshots = useMemo(() => recipes.map((r) => recipeToWeekPlanMealSnapshot(r, 1)), [recipes]);
 
@@ -97,8 +112,16 @@ export function MealPickerList({
     () => STARTER_BREAKFAST_MEALS.filter((m) => matchesMealPickerQuery(m, query)),
     [query],
   );
+  const filteredFoods = useMemo(
+    () => searchMealPickerFoods(query, recents, customFoods, maxPerSection),
+    [query, recents, customFoods, maxPerSection],
+  );
 
-  const hasAny = filteredFrequent.length > 0 || filteredRecipes.length > 0 || filteredStarters.length > 0;
+  const hasAny =
+    filteredFrequent.length > 0 ||
+    filteredRecipes.length > 0 ||
+    filteredStarters.length > 0 ||
+    filteredFoods.length > 0;
 
   const renderMealRow = (
     key: string,
@@ -148,10 +171,25 @@ export function MealPickerList({
       <TextField
         value={query}
         onChangeText={onChangeQuery}
-        placeholder="Search saved meals, recipes, or starters…"
+        placeholder="Search meals, recipes, or foods…"
         leadingIcon="search"
         clearable
       />
+
+      {filteredFoods.length > 0 ? (
+        <View style={st.section}>
+          <Text variant="caption" color="textMuted">
+            FOODS
+          </Text>
+          {filteredFoods.map((meal) => {
+            const firstItem = meal.items[0];
+            const servingText = firstItem
+              ? `${firstItem.amount} × ${firstItem.servingLabel} (${formatGrams(firstItem.totalGrams)}g)`
+              : "Food";
+            return renderMealRow(`food-${meal.id}`, meal, servingText, "primary");
+          })}
+        </View>
+      ) : null}
 
       {filteredFrequent.length > 0 ? (
         <View style={st.section}>
