@@ -5,46 +5,18 @@ import {
   ShareIdSchema,
   SharedMealPayloadSchema,
   formatKcal,
-  pickExtendedNutrients,
   sumMacros,
+  type SendMealToFriendResponse,
   type SharedMealPayload,
 } from "@diana/contracts";
 import { getAuthSessionSnapshot } from "@/lib/auth/authStore";
 import { getSyncApiUrl } from "@/lib/sync/syncClient";
 import type { FrequentMealBundle } from "@/store/foodLogEngine";
+import { MealShareApiError, bundleToSharedMealPayload, sendMealToFriendRequest } from "./mealShareClient";
 
 const SHARE_TIMEOUT_MS = 10_000;
 
-export function bundleToSharedMealPayload(bundle: FrequentMealBundle): SharedMealPayload {
-  return SharedMealPayloadSchema.parse({
-    title: bundle.title,
-    typicalHour: bundle.typicalHour,
-    items: bundle.items.map((item) => {
-      const extended = pickExtendedNutrients(item);
-      // Omit alcohol when 0 so older app builds with `.strict()` still open non-alcoholic shares cleanly.
-      if (extended.alcohol === 0) {
-        delete extended.alcohol;
-      }
-      return {
-        foodId: item.foodId,
-        name: item.name,
-        ...(item.brand ? { brand: item.brand } : {}),
-        source: item.source,
-        servingId: item.servingId,
-        servingLabel: item.servingLabel,
-        servingGrams: item.servingGrams,
-        amount: item.amount,
-        totalGrams: item.totalGrams,
-        kcal: item.kcal,
-        protein: item.protein,
-        fat: item.fat,
-        carbs: item.carbs,
-        ...extended,
-        ...(item.glycemicIndex !== undefined ? { glycemicIndex: item.glycemicIndex } : {}),
-      };
-    }),
-  });
-}
+export { MealShareApiError, bundleToSharedMealPayload };
 
 async function fetchWithTimeout(url: string, init: RequestInit, timeoutMs = SHARE_TIMEOUT_MS): Promise<Response> {
   const controller = new AbortController();
@@ -159,4 +131,16 @@ export async function shareMealBundle(bundle: FrequentMealBundle): Promise<{ sha
   }
 
   return { shareId: created.shareId, url: created.url };
+}
+
+export async function sendMealToFriend(
+  bundle: FrequentMealBundle,
+  friendOwnerId: string,
+): Promise<SendMealToFriendResponse> {
+  return sendMealToFriendRequest({
+    apiUrl: getSyncApiUrl(),
+    bearerToken: getAuthSessionSnapshot().sessionToken ?? "",
+    bundle,
+    friendOwnerId,
+  });
 }

@@ -164,13 +164,13 @@ export async function listActiveFriendOwnerIds(client: Client, ownerId: string):
   return ids;
 }
 
-function optionalNonEmptyString(value: unknown): string | undefined {
+export function optionalNonEmptyString(value: unknown): string | undefined {
   if (value == null) return undefined;
   const trimmed = String(value).trim();
   return trimmed.length > 0 ? trimmed : undefined;
 }
 
-function maskOptionalEmail(value: unknown): string {
+export function maskOptionalEmail(value: unknown): string {
   const email = optionalNonEmptyString(value);
   return email ? maskEmailForDisplay(email) : "•••";
 }
@@ -815,6 +815,9 @@ export async function removeFriendship(
     return { ok: true };
   }
 
+  const requesterOwnerId = String(row.requester_owner_id);
+  const recipientOwnerId = String(row.recipient_owner_id);
+
   await client.execute({
     sql: `DELETE FROM friendships
           WHERE friendship_id = ?
@@ -822,6 +825,19 @@ export async function removeFriendship(
             AND (requester_owner_id = ? OR recipient_owner_id = ?)`,
     args: [friendshipId, ownerId, ownerId],
   });
+
+  const notificationsTable = await client.execute({
+    sql: `SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'in_app_notifications' LIMIT 1`,
+    args: [],
+  });
+  if (notificationsTable.rows.length > 0) {
+    await client.execute({
+      sql: `DELETE FROM in_app_notifications
+            WHERE (recipient_owner_id = ? AND sender_owner_id = ?)
+               OR (recipient_owner_id = ? AND sender_owner_id = ?)`,
+      args: [requesterOwnerId, recipientOwnerId, recipientOwnerId, requesterOwnerId],
+    });
+  }
 
   return { ok: true };
 }

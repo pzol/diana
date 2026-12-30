@@ -6,6 +6,7 @@
 - Grouped **Food Log** entries within each hour by meal label so the meal badge appears once on top of its entries instead of repeating inside every item card.
 - Consolidated the **Food Log** top bars into one compact header bar (date heading + inline **Today** jump chip on non-today dates, **Calendar**, and a **`•••` Day actions** sheet housing **What should I eat?**, **Select entries**, **Copy entire day**, **Log bowel movement**, and **Switch food log**) and simplified the read-only friend log view into a single tinted header bar with `< Date >` stepping, **Copy day**, and 1-tap **My log**.
 - Surfaced existing Diana friends first in **Plan → Shopping → Share** (`SUGGESTED FRIENDS`) so signed-in users can invite friends to permanent live shopping-list sharing with 1 tap (backed by backwards-compatible friend-ID invites and active-friend deduplication) before falling back to inviting by email.
+- Added **in-app notifications** (global top banner across all tabs plus **More** and **Plan** tab badges) whenever someone sends you a friend invite, shares a shopping list with you, or shares a meal with you directly in-app, and added a friends-first **Share meal** sheet to **Food Log** and **Plan → Library** so tapping a shared-meal notification opens the standard meal import/confirm screen.
 
 ## Build 68 — 2026-12-30
 

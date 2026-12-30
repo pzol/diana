@@ -49,6 +49,19 @@ export interface FetchedShareRecord {
   createdAt: string;
 }
 
+export function buildInsertSharedMealStatement(params: {
+  shareId: string;
+  meal: SharedMealPayload;
+  createdByOwnerId?: string | null;
+  createdAt: string;
+}): { sql: string; args: [string, string, string | null, string] } {
+  return {
+    sql: `INSERT INTO shared_meals (share_id, payload_json, created_by_owner_id, created_at)
+          VALUES (?, ?, ?, ?)`,
+    args: [params.shareId, JSON.stringify(params.meal), params.createdByOwnerId ?? null, params.createdAt],
+  };
+}
+
 export async function createSharedMeal(
   client: Client,
   rawMeal: SharedMealPayload,
@@ -59,11 +72,14 @@ export async function createSharedMeal(
   const shareId = generateOpaqueShareId();
   const createdAt = options?.nowIso ?? new Date().toISOString();
 
-  await client.execute({
-    sql: `INSERT INTO shared_meals (share_id, payload_json, created_by_owner_id, created_at)
-          VALUES (?, ?, ?, ?)`,
-    args: [shareId, JSON.stringify(meal), options?.createdByOwnerId ?? null, createdAt],
-  });
+  await client.execute(
+    buildInsertSharedMealStatement({
+      shareId,
+      meal,
+      createdByOwnerId: options?.createdByOwnerId ?? null,
+      createdAt,
+    }),
+  );
 
   return {
     shareId,

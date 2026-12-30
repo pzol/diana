@@ -35,3 +35,4 @@ export * from "./foodGraph";
 export * from "./shoppingList";
 export * from "./sharedShoppingList";
 export * from "./friends";
+export * from "./notifications";

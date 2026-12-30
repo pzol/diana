@@ -45,6 +45,8 @@ import {
   type MealInsightsData,
 } from "@/features/shared/MealInsightsSheet";
 import { NutriScoreBadge } from "@/features/shared/NutriScoreBadge";
+import { ShareMealSheet } from "@/features/share/ShareMealSheet";
+import { shouldOpenShareMealSheet } from "@/features/share/shareMealSheetHelpers";
 import { useTimedUndo } from "@/features/shared/useTimedUndo";
 import { useAuthSession } from "@/lib/auth/authStore";
 import { getFoodConceptImageForFood } from "@/lib/foodConceptAssets";
@@ -558,6 +560,7 @@ export function TimelineScreen() {
   const [bowelSheet, setBowelSheet] = useState<BowelSheetState | null>(null);
   const [mealDraft, setMealDraft] = useState<EditMealDraft | null>(null);
   const [sharingHour, setSharingHour] = useState<Hour | null>(null);
+  const [shareMealBundleDraft, setShareMealBundleDraft] = useState<FrequentMealBundle | null>(null);
   const [selectionMode, setSelectionMode] = useState(false);
   const [selectedIds, setSelectedIds] = useState<Set<string>>(() => new Set());
   const [dayActionsOpen, setDayActionsOpen] = useState(false);
@@ -819,6 +822,11 @@ export function TimelineScreen() {
   };
 
   const handleShareHourBundle = async (bundle: FrequentMealBundle, hour: Hour) => {
+    if (shouldOpenShareMealSheet({ isSignedIn, friendsCount: friendsState.friends.length })) {
+      void friendsActions.refreshFriends();
+      setShareMealBundleDraft(bundle);
+      return;
+    }
     if (sharingHour !== null) return;
     setSharingHour(hour);
     try {
@@ -1839,6 +1847,13 @@ export function TimelineScreen() {
         photo={lightboxPhoto?.photo ?? null}
         title={lightboxPhoto?.title}
         onClose={() => setLightboxPhoto(null)}
+      />
+
+      <ShareMealSheet
+        visible={shareMealBundleDraft !== null}
+        bundle={shareMealBundleDraft}
+        friends={friendsState.friends}
+        onClose={() => setShareMealBundleDraft(null)}
       />
 
       {state.showBowelTracking ? (

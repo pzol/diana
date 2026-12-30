@@ -3,7 +3,19 @@ import { router } from "expo-router";
 import { Tabs, type BottomTabBarProps } from "expo-router/js-tabs";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 import { openAddFoodModal } from "@/store/addFoodModalStore";
-import { Icon, Tappable, Text, fontScaleCap, layout, radius, space, themedStyles, type IconName } from "@/ui";
+import { getTabBadgeCounts, useNotificationsStore } from "@/store/notificationsStore";
+import {
+  Icon,
+  Tappable,
+  Text,
+  fontFamily,
+  fontScaleCap,
+  layout,
+  radius,
+  space,
+  themedStyles,
+  type IconName,
+} from "@/ui";
 
 const useSt = themedStyles((c) => ({
   outer: {
@@ -30,6 +42,30 @@ const useSt = themedStyles((c) => ({
     minHeight: 48,
     paddingVertical: 4,
   },
+  iconWrap: {
+    position: "relative",
+    alignItems: "center",
+    justifyContent: "center",
+  },
+  badge: {
+    position: "absolute",
+    top: -4,
+    right: -10,
+    minWidth: 16,
+    height: 16,
+    borderRadius: radius.pill,
+    paddingHorizontal: 4,
+    backgroundColor: c.primary,
+    borderWidth: 1.5,
+    borderColor: c.surface,
+    alignItems: "center",
+    justifyContent: "center",
+  },
+  badgeText: {
+    fontFamily: fontFamily.bold,
+    fontSize: 10,
+    lineHeight: 12,
+  },
   addSlot: {
     flex: 1,
     alignItems: "center",
@@ -50,6 +86,8 @@ const useSt = themedStyles((c) => ({
 function DianaTabBar({ state }: BottomTabBarProps) {
   const st = useSt();
   const insets = useSafeAreaInsets();
+  const notificationsState = useNotificationsStore();
+  const { moreCount, planCount } = getTabBadgeCounts(notificationsState);
   const activeRoute = state.routes[state.index]?.name ?? "index";
 
   const renderTab = (
@@ -57,19 +95,30 @@ function DianaTabBar({ state }: BottomTabBarProps) {
     href: "/" | "/food-log" | "/plan" | "/more",
     label: string,
     icon: IconName,
+    badgeCount = 0,
   ) => {
     const focused = activeRoute === name;
+    const badgeLabel = badgeCount > 9 ? "9+" : String(badgeCount);
     return (
       <Tappable
         key={name}
-        label={label}
+        label={badgeCount > 0 ? `${label}, ${badgeCount} pending` : label}
         selected={focused}
         onPress={() => {
           if (!focused) router.navigate(href);
         }}
         style={st.tabItem}
       >
-        <Icon name={icon} size={23} color={focused ? "primary" : "textMuted"} />
+        <View style={st.iconWrap}>
+          <Icon name={icon} size={23} color={focused ? "primary" : "textMuted"} />
+          {badgeCount > 0 ? (
+            <View style={st.badge}>
+              <Text color="onPrimary" style={st.badgeText} maxFontSizeMultiplier={1} numberOfLines={1}>
+                {badgeLabel}
+              </Text>
+            </View>
+          ) : null}
+        </View>
         <Text
           variant="tab"
           color={focused ? "primary" : "textMuted"}
@@ -94,8 +143,8 @@ function DianaTabBar({ state }: BottomTabBarProps) {
           </Tappable>
         </View>
 
-        {renderTab("plan", "/plan", "Plan", "plan")}
-        {renderTab("more", "/more", "More", "dots")}
+        {renderTab("plan", "/plan", "Plan", "plan", planCount)}
+        {renderTab("more", "/more", "More", "dots", moreCount)}
       </View>
     </View>
   );
