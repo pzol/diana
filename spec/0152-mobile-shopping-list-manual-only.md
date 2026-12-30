@@ -20,6 +20,7 @@ Related specs: [0149-mobile-drop-week-plan-keep-shopping-library-recipes.md](./0
 - **Planned Food Log entries pollute the Shopping List without being asked.** `buildWeeklyShoppingList` currently auto-imports every `status: "planned"` Food Log entry in the active date range, filling **Plan → Shopping** with items the user never added to their grocery list.
 - **Removing unwanted auto-imported items creates a cluttered `HIDDEN BY YOU` list.** Because auto-imported Food Log entries cannot be deleted from Shopping, removing them records `dismissedByKey` tombstones and displays them in an always-expanded **`HIDDEN BY YOU (N)`** card at the bottom of the screen.
 - **Shopping should be strictly opt-in.** Only foods and meals explicitly added on the Shopping screen (`+ Add item` and `+ Add meal`) belong on the shopping list.
+- **Food-search items added via `+ Add item` are invisible in the `By meal` view.** Because food-search items with `foodId` + `grams > 0` are folded out of `manualItems` into `aisleGroups[].items` with `sourceKind: "added-item"`, and `buildShoppingMealGroups` skips `"added-item"` contributions, the **By meal** view renders neither a meal card nor an *Extras & added items* row for them — leaving the screen blank while the header says `0 / 1 in cart · 1 to buy`.
 
 ### What
 
@@ -43,6 +44,8 @@ After:
   - Previously dismissed Food Log items automatically disappear from `hiddenItems` (because they are no longer generated as occurrences), without requiring any destructive storage migration.
 - **True deletion for standalone search-added items:**
   - Deleting a standalone food-search item (folded from `manualItems`, not linked to any added meal) via swipe-left **Delete** or `••• → Remove from shopping list` permanently removes its underlying `manualItem`(s) with a timed **Undo** toast instead of calling `dismissItem` and leaving a tombstone in `HIDDEN BY YOU`.
+- **Show food-search added items in `By meal` view:**
+  - In **By meal** view, render any standalone search-added items (items in `allActiveItems` that have `"added-item"` contributions and are not already inside a meal group — i.e., `!isShoppingItemMealLinked(item)`) inside the **Extras & added items** card alongside free-text `allManualItems` (with full swipe-to-done, swipe-to-delete, tap-to-toggle, and `•••` support, and accurate `bought/total` badge counts).
 - **Keep `HIDDEN BY YOU` collapsed by default:**
   - When the user explicitly hides an ingredient from an `+ Add meal` (via `Already have it` or `Remove from shopping list`), render the hidden section collapsed behind a compact expandable header (`HIDDEN BY YOU (N) ▾`) instead of always expanded.
 - **Backwards compatibility:**
