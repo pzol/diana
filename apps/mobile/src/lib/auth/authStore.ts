@@ -21,6 +21,7 @@ import {
   triggerSyncNow,
 } from "@/lib/sync/syncClient";
 import { resetAiCreditsCache } from "@/lib/aiFoodClient";
+import { dianaApiFetch } from "@/lib/dianaApiFetch";
 import { cancelAllManagedReminders } from "@/lib/localReminders";
 import { activityStoreActions } from "@/store/activityStore";
 import { applyPulledSyncRecords, foodLogActions, resetLocalFoodLogForAccountDeletion } from "@/store/foodLogStore";
@@ -185,7 +186,7 @@ async function exchangeProviderToken(
   path: "/api/auth/google" | "/api/auth/apple",
   body: GoogleAuthExchangeRequest | AppleAuthExchangeRequest,
 ): Promise<AuthUser> {
-  const res = await fetch(`${getSyncApiUrl()}${path}`, {
+  const res = await dianaApiFetch(`${getSyncApiUrl()}${path}`, {
     method: "POST",
     headers: buildAuthExchangeHeaders(authState.sessionToken),
     body: JSON.stringify(body),
@@ -280,7 +281,7 @@ export async function signOutAccount(): Promise<void> {
   if (token) {
     const controller = new AbortController();
     const timer = setTimeout(() => controller.abort(), 5_000);
-    void fetch(`${getSyncApiUrl()}/api/auth/logout`, {
+    void dianaApiFetch(`${getSyncApiUrl()}/api/auth/logout`, {
       method: "POST",
       headers: { Authorization: `Bearer ${token}` },
       signal: controller.signal,

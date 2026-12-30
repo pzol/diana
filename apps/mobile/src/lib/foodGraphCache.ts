@@ -3,6 +3,7 @@ import AsyncStorage from "@react-native-async-storage/async-storage";
 import { z } from "zod";
 import { BUNDLED_FOOD_GRAPH_SNAPSHOT, FoodGraphSnapshotSchema, type FoodGraphSnapshot } from "@diana/contracts";
 import { resolveApiBaseUrl, shouldSkipLocalBff } from "./apiBaseUrl";
+import { dianaApiFetch } from "./dianaApiFetch";
 
 export const FOOD_GRAPH_STORAGE_KEY = "diana.foodGraphOverlay.v1";
 export const FOOD_GRAPH_REFRESH_TTL_MS = 30 * 60 * 1000;
@@ -151,10 +152,11 @@ export async function refreshFoodGraph(options?: RefreshFoodGraphOptions): Promi
       if (cacheState.etag) {
         headers["If-None-Match"] = cacheState.etag;
       }
-      const res = await fetchImpl(`${baseUrl}/api/foods/graph`, {
+      const res = await dianaApiFetch(`${baseUrl}/api/foods/graph`, {
         headers,
         signal: controller.signal,
         ...(force ? { cache: "no-store" as const } : {}),
+        fetchImpl,
       });
 
       if (res.status === 304) {

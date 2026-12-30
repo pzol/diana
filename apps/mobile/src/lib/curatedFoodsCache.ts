@@ -4,6 +4,7 @@ import { z } from "zod";
 import { CuratedFoodCatalogResponseSchema, FoodItemSchema, type FoodItem } from "@diana/contracts";
 import { resolveApiBaseUrl, shouldSkipLocalBff } from "./apiBaseUrl";
 import { findCustomFoodByBarcode } from "./customBarcodeMatch";
+import { dianaApiFetch } from "./dianaApiFetch";
 
 export const CURATED_FOODS_STORAGE_KEY = "diana.curatedFoodsOverlay.v1";
 export const CURATED_FOODS_REFRESH_TTL_MS = 15 * 60 * 1000;
@@ -169,10 +170,11 @@ export async function refreshCuratedFoodsCache(
       if (cacheState.etag) {
         headers["If-None-Match"] = cacheState.etag;
       }
-      const res = await fetchImpl(`${baseUrl}/api/foods/curated`, {
+      const res = await dianaApiFetch(`${baseUrl}/api/foods/curated`, {
         headers,
         signal: controller.signal,
         ...(force ? { cache: "no-store" as const } : {}),
+        fetchImpl,
       });
 
       if (res.status === 304) {

@@ -28,6 +28,7 @@ import { startBridgedApiSpan } from "../features/telemetry/apiSpanBridge";
 import { resolveApiBaseUrl, shouldSkipLocalBff } from "./apiBaseUrl";
 import { findCuratedFoodByBarcode, getCuratedFoodsSnapshot, refreshCuratedFoodsCache } from "./curatedFoodsCache";
 import { findCustomFoodByBarcode } from "./customBarcodeMatch";
+import { dianaApiFetch } from "./dianaApiFetch";
 import { getLocalSqliteFoodStats, lookupLocalSqliteBarcode, searchLocalSqliteFoods } from "./localSqliteFoods";
 
 export { resolveApiBaseUrl } from "./apiBaseUrl";
@@ -108,13 +109,15 @@ function offRequestHeaders(): Record<string, string> {
   return { "User-Agent": USER_AGENT, Accept: "application/json" };
 }
 
-async function fetchJsonWithTimeout(
-  url: string,
-  timeoutMs: number,
-  headers?: Record<string, string>,
-  signal?: AbortSignal,
-  onResponseStatus?: (status: number) => void,
-): Promise<unknown> {
+type FetchJsonOptions = {
+  headers?: Record<string, string>;
+  signal?: AbortSignal;
+  onResponseStatus?: (status: number) => void;
+  useDianaApi?: boolean;
+};
+
+async function fetchJsonWithTimeout(url: string, timeoutMs: number, options?: FetchJsonOptions): Promise<unknown> {
+  const { headers, signal, onResponseStatus, useDianaApi = false } = options ?? {};
   if (signal?.aborted) throw new Error("Request aborted");
   // Linked by hand because React Native's AbortSignal does not reliably provide `any` / `timeout`.
   const controller = new AbortController();
@@ -122,7 +125,9 @@ async function fetchJsonWithTimeout(
   signal?.addEventListener("abort", abortFromCaller);
   const timer = setTimeout(() => controller.abort(), timeoutMs);
   try {
-    const res = await fetch(url, { signal: controller.signal, headers });
+    const res = useDianaApi
+      ? await dianaApiFetch(url, { signal: controller.signal, headers })
+      : await fetch(url, { signal: controller.signal, headers });
     onResponseStatus?.(res.status);
     if (!res.ok) throw new Error(`HTTP ${res.status}`);
     return (await res.json()) as unknown;
@@ -270,15 +275,14 @@ async function loadRemotePolishFoods(
       if (!onlineEnabled) searchParams.set("pl", "0");
       if (usEnabled) searchParams.set("us", "1");
       if (fatSecretEnabled) searchParams.set("fs", "1");
-      const raw = await fetchJsonWithTimeout(
-        `${apiBase}/api/foods/search?${searchParams.toString()}`,
-        1800,
-        span.traceparent ? { traceparent: span.traceparent } : undefined,
+      const raw = await fetchJsonWithTimeout(`${apiBase}/api/foods/search?${searchParams.toString()}`, 1800, {
+        headers: span.traceparent ? { traceparent: span.traceparent } : undefined,
         signal,
-        (status) => {
+        onResponseStatus: (status) => {
           statusCode = status;
         },
-      );
+        useDianaApi: true,
+      });
       span.end({ statusCode: statusCode ?? 200 });
       const parsed = FoodSearchResponseSchema.safeParse(raw);
       if (parsed.success) {
@@ -345,12 +349,10 @@ async function loadRemotePolishFoods(
       page_size: String(pageSize),
       fields: OFF_SEARCH_FIELDS,
     });
-    const payload = (await fetchJsonWithTimeout(
-      `${OFF_SEARCH_BASE}?${params.toString()}`,
-      5500,
-      offRequestHeaders(),
-      requestSignal,
-    )) as { hits?: OffProduct[]; products?: OffProduct[] };
+    const payload = (await fetchJsonWithTimeout(`${OFF_SEARCH_BASE}?${params.toString()}`, 5500, {
+      headers: offRequestHeaders(),
+      signal: requestSignal,
+    })) as { hits?: OffProduct[]; products?: OffProduct[] };
     return payload.hits ?? payload.products ?? [];
   };
 
@@ -559,15 +561,13 @@ async function loadBarcodePolish(
     const span = startBridgedApiSpan("GET", barcodePath);
     let statusCode: number | undefined;
     try {
-      const raw = await fetchJsonWithTimeout(
-        `${apiBase}${barcodePath}${querySuffix}`,
-        1800,
-        span.traceparent ? { traceparent: span.traceparent } : undefined,
-        undefined,
-        (status) => {
+      const raw = await fetchJsonWithTimeout(`${apiBase}${barcodePath}${querySuffix}`, 1800, {
+        headers: span.traceparent ? { traceparent: span.traceparent } : undefined,
+        onResponseStatus: (status) => {
           statusCode = status;
         },
-      );
+        useDianaApi: true,
+      });
       span.end({ statusCode: statusCode ?? 200 });
       const parsed = BarcodeLookupResponseSchema.safeParse(raw);
       if (parsed.success) {
@@ -685,7 +685,7 @@ async function loadPolishFoodDatabaseStats(forceRefresh: boolean, onlineEnabled:
   const apiBase = resolveApiBaseUrl();
   if (onlineEnabled && !shouldSkipLocalBff(apiBase)) {
     try {
-      const raw = (await fetchJsonWithTimeout(`${apiBase}/api/health`, 1800)) as {
+      const raw = (await fetchJsonWithTimeout(`${apiBase}/api/health`, 1800, { useDianaApi: true })) as {
         ok?: boolean;
         sqlite?: { available?: boolean; productCount?: number; importedAt?: string | null };
       };
@@ -713,11 +713,9 @@ async function loadPolishFoodDatabaseStats(forceRefresh: boolean, onlineEnabled:
         page_size: "1",
         fields: "code",
       });
-      const payload = (await fetchJsonWithTimeout(
-        `${OFF_SEARCH_BASE}?${params.toString()}`,
-        4500,
-        offRequestHeaders(),
-      )) as { count?: unknown; is_count_exact?: unknown };
+      const payload = (await fetchJsonWithTimeout(`${OFF_SEARCH_BASE}?${params.toString()}`, 4500, {
+        headers: offRequestHeaders(),
+      })) as { count?: unknown; is_count_exact?: unknown };
       const count = typeof payload.count === "number" && Number.isFinite(payload.count) ? payload.count : 0;
       const isCountExact = payload.is_count_exact === true;
       return {

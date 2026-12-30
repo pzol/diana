@@ -1,5 +1,10 @@
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
+import {
+  API_VERSION_UNSUPPORTED_MESSAGE,
+  DIANA_API_VERSION_HEADER,
+  DIANA_REQUIRED_API_VERSION_HEADER,
+} from "@diana/contracts";
 import { z } from "zod";
 import { parseErrorDetail, requestAuthedJson, requestJson } from "./authedJsonClient";
 
@@ -130,5 +135,104 @@ describe("requestJson and requestAuthedJson", () => {
       TEST_ERRORS,
     );
     assert.equal(capturedAuth, "Bearer secret-tok");
+  });
+
+  it("sends default X-Diana-Required-Api-Version: 1 and allows per-call override of options.requiredApiVersion", async () => {
+    const capturedVersions: (string | null)[] = [];
+
+    await requestJson(
+      {
+        apiUrl: "https://sync.example.test",
+        fetchImpl: async (_url, init) => {
+          capturedVersions.push(new Headers(init?.headers).get(DIANA_REQUIRED_API_VERSION_HEADER));
+          return Response.json({ ok: true });
+        },
+      },
+      "/api/default",
+      { method: "GET" },
+      z.object({ ok: z.boolean() }),
+      TEST_ERRORS,
+    );
+
+    await requestAuthedJson(
+      {
+        apiUrl: "https://sync.example.test",
+        bearerToken: "tok",
+        requiredApiVersion: 2,
+        fetchImpl: async (_url, init) => {
+          capturedVersions.push(new Headers(init?.headers).get(DIANA_REQUIRED_API_VERSION_HEADER));
+          return Response.json({ ok: true }, { headers: { [DIANA_API_VERSION_HEADER]: "3" } });
+        },
+      },
+      "/api/override",
+      { method: "GET", requiredApiVersion: 3 },
+      z.object({ ok: z.boolean() }),
+      TEST_ERRORS,
+    );
+
+    assert.deepEqual(capturedVersions, ["1", "3"]);
+  });
+
+  it("translates un-updated server responses for requiredApiVersion > 1 into clean 426 httpError instead of HTML or invalidSchema", async () => {
+    await assert.rejects(
+      () =>
+        requestAuthedJson(
+          {
+            apiUrl: "https://sync.example.test",
+            bearerToken: "tok",
+            requiredApiVersion: 2,
+            fetchImpl: async () =>
+              new Response("<!DOCTYPE html><html><body>404</body></html>", {
+                status: 404,
+                headers: { "content-type": "text/html" },
+              }),
+          },
+          "/api/v2-only",
+          { method: "GET" },
+          z.object({ ok: z.boolean() }),
+          TEST_ERRORS,
+        ),
+      (err: unknown) =>
+        err instanceof TestClientError &&
+        err.kind === "http" &&
+        err.status === 426 &&
+        err.detail === API_VERSION_UNSUPPORTED_MESSAGE,
+    );
+
+    await assert.rejects(
+      () =>
+        requestJson(
+          {
+            apiUrl: "https://sync.example.test",
+            fetchImpl: async () => Response.json({ legacyPayload: true }, { status: 200 }),
+          },
+          "/api/v2-shape",
+          { method: "GET", requiredApiVersion: 2 },
+          z.object({ newRequiredField: z.string() }),
+          TEST_ERRORS,
+        ),
+      (err: unknown) =>
+        err instanceof TestClientError &&
+        err.kind === "http" &&
+        err.status === 426 &&
+        err.detail === API_VERSION_UNSUPPORTED_MESSAGE,
+    );
+  });
+
+  it("succeeds for requiredApiVersion > 1 when server advertises a compatible X-Diana-Api-Version", async () => {
+    const data = await requestAuthedJson(
+      {
+        apiUrl: "https://sync.example.test",
+        bearerToken: "tok",
+        requiredApiVersion: 2,
+        fetchImpl: async () => Response.json({ ok: true }, { headers: { [DIANA_API_VERSION_HEADER]: "2" } }),
+      },
+      "/api/v2-ready",
+      { method: "GET" },
+      z.object({ ok: z.boolean() }),
+      TEST_ERRORS,
+    );
+
+    assert.deepEqual(data, { ok: true });
   });
 });

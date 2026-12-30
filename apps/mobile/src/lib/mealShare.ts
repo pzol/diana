@@ -10,6 +10,7 @@ import {
   type SharedMealPayload,
 } from "@diana/contracts";
 import { getAuthSessionSnapshot } from "@/lib/auth/authStore";
+import { dianaApiFetch } from "@/lib/dianaApiFetch";
 import { getSyncApiUrl } from "@/lib/sync/syncClient";
 import type { FrequentMealBundle } from "@/store/foodLogEngine";
 import { MealShareApiError, bundleToSharedMealPayload, sendMealToFriendRequest } from "./mealShareClient";
@@ -22,7 +23,7 @@ async function fetchWithTimeout(url: string, init: RequestInit, timeoutMs = SHAR
   const controller = new AbortController();
   const timer = setTimeout(() => controller.abort(), timeoutMs);
   try {
-    return await fetch(url, { ...init, signal: controller.signal });
+    return await dianaApiFetch(url, { ...init, signal: controller.signal });
   } finally {
     clearTimeout(timer);
   }

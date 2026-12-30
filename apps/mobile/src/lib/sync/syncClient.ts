@@ -9,6 +9,7 @@ import {
 } from "@diana/contracts";
 import { track } from "@/features/analytics";
 import { startBridgedApiSpan } from "@/features/telemetry/apiSpanBridge";
+import { dianaApiFetch } from "@/lib/dianaApiFetch";
 import { getIsOnline } from "@/lib/networkState";
 import { getSyncApiUrl, makeUuidV4, resolveBuildNumber, resolveRuntimePlatform } from "@/lib/runtimeInfo";
 import type { FoodLogState } from "../../store/foodLogEngine";
@@ -61,7 +62,7 @@ function getEngine(): SyncEngine {
           headers.set("traceparent", span.traceparent);
         }
         try {
-          const res = await fetch(input, { ...init, headers });
+          const res = await dianaApiFetch(input, { ...init, headers });
           span.end({ statusCode: res.status });
           return res;
         } catch (err) {

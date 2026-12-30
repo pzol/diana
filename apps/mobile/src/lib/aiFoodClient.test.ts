@@ -1020,6 +1020,23 @@ describe("aiFoodClient", () => {
           }),
         (err: unknown) => err instanceof AiFoodClientError && err.code === "RATE_LIMITED" && err.status === 429,
       );
+
+      const upgradeRequiredFetch: typeof fetch = async () =>
+        jsonResponse({ ok: false, code: "api_version_unsupported", error: "Server update needed." }, 426);
+      await assert.rejects(
+        () =>
+          requestAiCredits({
+            sessionToken: TOKEN,
+            requestedAmount: 200,
+            baseUrl: BASE_URL,
+            fetchImpl: upgradeRequiredFetch,
+          }),
+        (err: unknown) =>
+          err instanceof AiFoodClientError &&
+          err.code === "SERVER_ERROR" &&
+          err.status === 426 &&
+          err.message === "Server update needed.",
+      );
     });
   });
 });

@@ -89,6 +89,23 @@ function makeDeps(overrides: Partial<DeleteAccountDeps> = {}): {
 }
 
 describe("executeDeleteAccount", () => {
+  it("clears deleteAttempted marker and surfaces clean ApiVersionUnsupportedError on HTTP 426", async () => {
+    const { deps, state } = makeDeps({
+      fetchFn: async () =>
+        Response.json(
+          { ok: false, code: "api_version_unsupported", error: "Server update required." },
+          { status: 426 },
+        ),
+    });
+
+    await assert.rejects(
+      () => executeDeleteAccount(deps),
+      (err: unknown) => err instanceof Error && err.message === "Server update required.",
+    );
+    assert.equal(state.deleteAttempted, false);
+    assert.equal(state.pendingWipe, false);
+  });
+
   it("calls DELETE /api/auth/account with Bearer header and runs pending-wipe-guarded cleanup in order on HTTP 200", async () => {
     let requestedUrl = "";
     let requestedMethod = "";

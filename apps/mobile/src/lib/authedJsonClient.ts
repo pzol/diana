@@ -1,4 +1,5 @@
 import type { z } from "zod";
+import { dianaApiFetch, isApiVersionUnsupportedError } from "./dianaApiFetch";
 
 export const DEFAULT_AUTHED_JSON_TIMEOUT_MS = 15_000;
 
@@ -6,6 +7,7 @@ export type PublicJsonClientBaseOptions = {
   apiUrl: string;
   fetchImpl?: typeof fetch;
   timeoutMs?: number;
+  requiredApiVersion?: number;
 };
 
 export type AuthedJsonClientBaseOptions = PublicJsonClientBaseOptions & {
@@ -52,14 +54,14 @@ export function parseErrorDetail(bodyText: string, contentType?: string | null, 
 export async function requestJson<T, E extends Error>(
   options: PublicJsonClientBaseOptions & { bearerToken?: string },
   path: string,
-  init: { method: "GET" | "POST" | "PUT" | "PATCH" | "DELETE"; body?: unknown },
+  init: { method: "GET" | "POST" | "PUT" | "PATCH" | "DELETE"; body?: unknown; requiredApiVersion?: number },
   schema: z.ZodType<T>,
   errors: JsonErrorFactory<E>,
 ): Promise<T> {
   const token = options.bearerToken?.trim();
   const baseUrl = options.apiUrl.replace(/\/+$/, "");
-  const fetchFn = options.fetchImpl ?? fetch;
   const timeoutMs = options.timeoutMs ?? DEFAULT_AUTHED_JSON_TIMEOUT_MS;
+  const requiredApiVersion = init.requiredApiVersion ?? options.requiredApiVersion;
 
   const controller = new AbortController();
   const timer = setTimeout(() => controller.abort(), timeoutMs);
@@ -76,13 +78,25 @@ export async function requestJson<T, E extends Error>(
     if (init.body !== undefined) {
       headers["Content-Type"] = "application/json";
     }
-    res = await fetchFn(`${baseUrl}${path}`, {
+    res = await dianaApiFetch(`${baseUrl}${path}`, {
       method: init.method,
       headers,
       ...(init.body !== undefined ? { body: JSON.stringify(init.body) } : {}),
       signal: controller.signal,
+      ...(options.fetchImpl ? { fetchImpl: options.fetchImpl } : {}),
+      ...(requiredApiVersion !== undefined ? { requiredApiVersion } : {}),
     });
     bodyText = await res.text();
+  } catch (err) {
+    if (isApiVersionUnsupportedError(err)) {
+      throw errors.httpError({
+        status: 426,
+        detail: err.message,
+        res: new Response(null, { status: 426 }),
+        bodyText: "",
+      });
+    }
+    throw err;
   } finally {
     clearTimeout(timer);
   }
@@ -110,7 +124,7 @@ export async function requestJson<T, E extends Error>(
 export async function requestAuthedJson<T, E extends Error>(
   options: AuthedJsonClientBaseOptions,
   path: string,
-  init: { method: "GET" | "POST" | "PUT" | "PATCH" | "DELETE"; body?: unknown },
+  init: { method: "GET" | "POST" | "PUT" | "PATCH" | "DELETE"; body?: unknown; requiredApiVersion?: number },
   schema: z.ZodType<T>,
   errors: AuthedJsonErrorFactory<E>,
 ): Promise<T> {
