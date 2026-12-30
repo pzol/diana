@@ -457,6 +457,8 @@ const ACCOUNT_DELETE_TARGETS: readonly AccountDeleteTarget[] = [
   { table: "shopping_list_shares", ownerColumn: "member_owner_id", optional: true },
   { table: "shared_shopping_lists", ownerColumn: "owner_id", optional: true },
   { table: "shared_shopping_owner_state", ownerColumn: "owner_id", optional: true },
+  { table: "friendships", ownerColumn: "requester_owner_id", optional: true },
+  { table: "friendships", ownerColumn: "recipient_owner_id", optional: true },
 ];
 
 export async function deleteAccountByOwnerId(client: Client, ownerId: string): Promise<DeleteAccountResponse> {

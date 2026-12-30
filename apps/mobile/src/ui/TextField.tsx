@@ -48,6 +48,8 @@ export function TextField({
   placeholder,
   leadingIcon,
   keyboardType,
+  autoCapitalize,
+  autoCorrect,
   autoFocus,
   returnKeyType,
   onSubmitEditing,
@@ -66,6 +68,8 @@ export function TextField({
   placeholder?: string;
   leadingIcon?: IconName;
   keyboardType?: KeyboardTypeOptions;
+  autoCapitalize?: "none" | "sentences" | "words" | "characters";
+  autoCorrect?: boolean;
   autoFocus?: boolean;
   returnKeyType?: "done" | "search" | "next" | "go";
   onSubmitEditing?: () => void;
@@ -95,6 +99,8 @@ export function TextField({
           placeholder={placeholder}
           placeholderTextColor={c.textSubtle}
           keyboardType={keyboardType}
+          autoCapitalize={autoCapitalize}
+          autoCorrect={autoCorrect}
           autoFocus={autoFocus}
           returnKeyType={returnKeyType}
           onSubmitEditing={onSubmitEditing}

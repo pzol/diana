@@ -13,6 +13,7 @@ export type RateLimitBucket =
   | "foods-fatsecret"
   | "mcp"
   | "share"
+  | "friends"
   | "analytics"
   | "diagnostics"
   | "ai"
@@ -28,6 +29,7 @@ export const RATE_LIMIT_RULES: Record<RateLimitBucket, RateLimitRule> = {
   "foods-fatsecret": { maxRequests: 15, windowMs: 60_000 },
   mcp: { maxRequests: 60, windowMs: 60_000 },
   share: { maxRequests: 60, windowMs: 60_000 },
+  friends: { maxRequests: 60, windowMs: 60_000 },
   analytics: { maxRequests: 60, windowMs: 60_000 },
   diagnostics: { maxRequests: 30, windowMs: 60_000 },
   ai: { maxRequests: 10, windowMs: 60_000 },

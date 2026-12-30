@@ -60,6 +60,9 @@ function makeDeps(overrides: Partial<DeleteAccountDeps> = {}): {
     resetSharedShopping: async () => {
       events.push("resetSharedShopping");
     },
+    resetFriends: async () => {
+      events.push("resetFriends");
+    },
     resetActivity: async () => {
       events.push("resetActivity");
     },
@@ -121,6 +124,7 @@ describe("executeDeleteAccount", () => {
       "resetWeekPlans",
       "resetShoppingLists",
       "resetSharedShopping",
+      "resetFriends",
       "resetActivity",
       "resetWeeklyCheckIn",
       "resetReminders",
@@ -286,6 +290,7 @@ describe("executeDeleteAccount", () => {
       "resetWeekPlans",
       "resetShoppingLists",
       "resetSharedShopping",
+      "resetFriends",
       "resetActivity",
       "resetWeeklyCheckIn",
       "resetReminders",
@@ -315,6 +320,7 @@ describe("executeDeleteAccount", () => {
       "resetWeekPlans",
       "resetShoppingLists",
       "resetSharedShopping",
+      "resetFriends",
       "resetActivity",
     ]);
   });
@@ -382,6 +388,30 @@ describe("executeDeleteAccount", () => {
       "resetWeekPlans",
       "resetShoppingLists",
       "resetSharedShopping",
+    ]);
+  });
+
+  it("propagates resetFriends errors before clearPendingWipe so friends wipe is retried", async () => {
+    const { deps, events, state } = makeDeps({
+      fetchFn: async () => Response.json(makeValidDeleteResponse("owner-friends-err"), { status: 200 }),
+      resetFriends: async () => {
+        events.push("resetFriends");
+        throw new Error("Failed to reset friends state");
+      },
+    });
+
+    await assert.rejects(() => executeDeleteAccount(deps), AccountLocalWipeError);
+    assert.equal(state.pendingWipe, true);
+    assert.deepEqual(events, [
+      "markDeleteAttempted",
+      "markPendingWipe",
+      "clearAuthSession",
+      "resetSync",
+      "resetFoodLog",
+      "resetWeekPlans",
+      "resetShoppingLists",
+      "resetSharedShopping",
+      "resetFriends",
     ]);
   });
 });

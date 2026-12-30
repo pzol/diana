@@ -1,0 +1,93 @@
+import type { z } from "zod";
+
+export const DEFAULT_AUTHED_JSON_TIMEOUT_MS = 15_000;
+
+export type AuthedJsonClientBaseOptions = {
+  apiUrl: string;
+  bearerToken: string;
+  fetchImpl?: typeof fetch;
+  timeoutMs?: number;
+};
+
+export type AuthedJsonErrorFactory<E extends Error> = {
+  unauthenticated: () => E;
+  httpError: (params: { status: number; detail: string | undefined; res: Response; bodyText: string }) => E;
+  invalidJson: (status: number) => E;
+  invalidSchema: (status: number) => E;
+};
+
+export function parseErrorDetail(bodyText: string): string | undefined {
+  const trimmed = bodyText.trim();
+  if (!trimmed) return undefined;
+  try {
+    const parsed: unknown = JSON.parse(trimmed);
+    if (parsed && typeof parsed === "object" && !Array.isArray(parsed)) {
+      const record = parsed as Record<string, unknown>;
+      if (typeof record.error === "string" && record.error.trim()) return record.error.trim();
+      if (typeof record.message === "string" && record.message.trim()) return record.message.trim();
+    }
+  } catch {
+    // Plain text error body.
+  }
+  return trimmed.slice(0, 200);
+}
+
+export async function requestAuthedJson<T, E extends Error>(
+  options: AuthedJsonClientBaseOptions,
+  path: string,
+  init: { method: "GET" | "POST" | "PUT" | "PATCH" | "DELETE"; body?: unknown },
+  schema: z.ZodType<T>,
+  errors: AuthedJsonErrorFactory<E>,
+): Promise<T> {
+  const token = options.bearerToken.trim();
+  if (!token) {
+    throw errors.unauthenticated();
+  }
+
+  const baseUrl = options.apiUrl.replace(/\/+$/, "");
+  const fetchFn = options.fetchImpl ?? fetch;
+  const timeoutMs = options.timeoutMs ?? DEFAULT_AUTHED_JSON_TIMEOUT_MS;
+
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), timeoutMs);
+
+  let res: Response;
+  let bodyText = "";
+  try {
+    const headers: Record<string, string> = {
+      Authorization: `Bearer ${token}`,
+      Accept: "application/json",
+    };
+    if (init.body !== undefined) {
+      headers["Content-Type"] = "application/json";
+    }
+    res = await fetchFn(`${baseUrl}${path}`, {
+      method: init.method,
+      headers,
+      ...(init.body !== undefined ? { body: JSON.stringify(init.body) } : {}),
+      signal: controller.signal,
+    });
+    bodyText = await res.text();
+  } finally {
+    clearTimeout(timer);
+  }
+
+  if (!res.ok) {
+    const detail = parseErrorDetail(bodyText);
+    throw errors.httpError({ status: res.status, detail, res, bodyText });
+  }
+
+  let json: unknown;
+  try {
+    json = bodyText ? JSON.parse(bodyText) : {};
+  } catch {
+    throw errors.invalidJson(res.status);
+  }
+
+  const parsed = schema.safeParse(json);
+  if (!parsed.success) {
+    throw errors.invalidSchema(res.status);
+  }
+
+  return parsed.data;
+}

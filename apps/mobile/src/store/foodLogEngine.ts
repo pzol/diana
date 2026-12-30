@@ -813,6 +813,66 @@ export function restoreEntries(
   };
 }
 
+function entryToSyntheticFoodItem(entry: FoodEntry): FoodItem {
+  const safeTotalGrams = Math.max(0.1, entry.totalGrams);
+  const factorTo100g = 100 / safeTotalGrams;
+  const extended = scaleExtendedNutrients(entry, factorTo100g);
+  const servings: ServingOption[] =
+    entry.servingId === "g"
+      ? [{ id: "g", label: "g", grams: 1 }]
+      : [
+          { id: entry.servingId, label: entry.servingLabel, grams: entry.servingGrams },
+          { id: "g", label: "g", grams: 1 },
+        ];
+
+  return {
+    id: entry.foodId,
+    name: entry.name,
+    ...(entry.brand ? { brand: entry.brand } : {}),
+    source: entry.source,
+    per100g: {
+      kcal: roundKcal(entry.kcal * factorTo100g),
+      protein: roundMacro(entry.protein * factorTo100g),
+      fat: roundMacro(entry.fat * factorTo100g),
+      carbs: roundMacro(entry.carbs * factorTo100g),
+      ...extended,
+    },
+    ...(entry.glycemicIndex !== undefined ? { glycemicIndex: entry.glycemicIndex } : {}),
+    ...pickFoodHealthMetadata(entry),
+    servings,
+    defaultServingId: entry.servingId,
+    defaultAmount: entry.amount,
+  };
+}
+
+export function addCopiedEntries(state: FoodLogState, entries: readonly FoodEntry[]): FoodLogState {
+  if (entries.length === 0) return state;
+  const existingEntryIds = new Set(state.entries.map((e) => e.id));
+  const missingEntries = entries.filter((e) => !existingEntryIds.has(e.id));
+  if (missingEntries.length === 0) return state;
+
+  const knownFoodById = new Map<string, FoodItem>();
+  for (const recent of state.recents) {
+    if (!knownFoodById.has(recent.food.id)) knownFoodById.set(recent.food.id, recent.food);
+  }
+  for (const custom of state.customFoods) {
+    if (!knownFoodById.has(custom.id)) knownFoodById.set(custom.id, custom);
+  }
+
+  const touches: RecentTouch[] = missingEntries.map((entry) => ({
+    food: knownFoodById.get(entry.foodId) ?? entryToSyntheticFoodItem(entry),
+    servingId: entry.servingId,
+    amount: entry.amount,
+    nowIso: entry.loggedAt,
+  }));
+
+  return {
+    ...state,
+    entries: [...state.entries, ...missingEntries],
+    recents: upsertRecentsBatch(state.recents, touches),
+  };
+}
+
 export function moveEntries(
   state: FoodLogState,
   entryIds: readonly string[],

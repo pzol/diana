@@ -1,7 +1,7 @@
 ---
 id: 0220-api-and-mobile-friends-and-shared-food-log
 title: Friends management in Settings, read-only friend food log viewing, and copying meals/items from friends
-status: spec
+status: built
 created: 2026-12-30
 updated: 2026-12-30
 owner: pzol
@@ -36,7 +36,7 @@ Add a **Friends** management subscreen in **More & Settings** (reusing the same 
   [ Settings → Friends ]
   ┌──────────────────────────────────────────────────────────────────┐
   │  ADD A FRIEND                                                    │
-  │  [ friend@example.com                    ] [ Contacts ] [ Add ]  │
+  │  [ friend@example.com                              ]  [ Add ]    │
   │  [✓] Allow this friend to see my food log                        │
   ├──────────────────────────────────────────────────────────────────┤
   │  PENDING INVITES (1)                                             │
@@ -78,9 +78,9 @@ Add a **Friends** management subscreen in **More & Settings** (reusing the same 
 - **Entry point & searchability:** Adds a **Friends** row under **Account & Sync** in `MoreHubScreen` (route `/settings/friends`), with a badge when incoming friend invites are pending, and indexes it in Settings pull-to-search (`friends`, `share log`, `invites`, `copy meals`).
 - **Auth requirement:** Requires a signed-in Diana account (Google or Apple Bearer session) with cloud sync enabled. Signed-out users see an explanation and a direct button to **Account & Server Sync** to sign in.
 - **Add friend by email (mirroring `0219`):**
-  - Enter a registered Diana user's email (or pick an email from device Contacts when permitted).
+  - Enter a registered Diana user's email (manual email entry on all platforms; optional Contacts picker deferred to avoid adding a native dependency).
   - Shows a confirmation step (*"Send friend invite to a•••@example.com?"*) before creating the invite.
-  - Starts in **`Pending`** until the recipient accepts in their app, never revealing the recipient's display name or existence to the sender prior to acceptance.
+  - Starts in **`Pending`** until the recipient accepts in their app, never revealing the recipient's display name or owner ID to the sender prior to acceptance.
   - **Unregistered fallback:** If no Diana account exists for that email, keeps the typed email and offers a **Send invite** button (native OS share sheet) so the person can install and sign in to Diana.
   - Applies the same per-owner rate limits and 24-hour decline cooldown as `0219`, and rejects self-invites.
 - **Per-friend directional food-log permission:**
@@ -106,7 +106,7 @@ Add a **Friends** management subscreen in **More & Settings** (reusing the same 
   2. **Copy whole meal (hour):** Tapping **`Copy meal`** on any hour header opens the copy target sheet (target date + target hour, defaulting to Today at that hour) and copies all items in that hour into **My log**.
   3. **Copy whole day:** Tapping **`Copy day`** in the friend's day banner opens a target-date picker (defaulting to Today) and copies all entries from that day into **My log**, preserving each entry's hour.
 - **Local-first independence & Undo:**
-  - Copied entries get fresh local IDs, `planned: false`, and land in the viewer's own `foodLogStore` (updating recents and pushing via normal sync). Later edits or deletes by either user never affect the other's log.
+  - Copied entries get fresh local IDs, `status: "planned"` when copied to a future date (matching Diana's existing copy flow) or `status: "eaten"` for today/past dates, and land in the viewer's own `foodLogStore` (updating recents and pushing via normal sync). Later edits or deletes by either user never affect the other's log.
   - Every copy shows an inline toast (**`Copied N items to Today HH:00`**) with **`View`** (switches back to `My log` on the target date) and **`Undo`** (deletes the newly created local entries).
 
 ### What it costs
@@ -117,12 +117,33 @@ Add a **Friends** management subscreen in **More & Settings** (reusing the same 
 
 ## Requirements
 
-<!-- Filled in Stage 2 (build) before coding. -->
+- **R1 (Settings → Friends management & invites):** Signed-in users can open **More & Settings → Account & Sync → Friends** (`/settings/friends`, indexed in Settings pull-to-search, with a pending-invite badge on the hub row). Users can invite registered Diana accounts by email (confirmation dialog, hidden recipient name/ownerId until acceptance, unregistered OS-share fallback, per-owner rate limits, 24-hour directional decline cooldown, and self-invite rejection), cancel outgoing pending invites, accept or decline incoming invites, and remove active friends with confirmation. Signed-out users see a clear sign-in CTA.
+- **R2 (Per-friend directional food-log permission & account deletion):** Each accepted friendship has independent per-direction `canViewMyLog` / `canViewTheirLog` flags. Inviters pick whether to share their log on invite (default ON); recipients pick **Accept & share my log** (default) or **Accept (view only)** on acceptance. Either user can toggle **`Can see my food log`** ON/OFF anytime, immediately granting or revoking access without unfriending. `DELETE /api/auth/account` purges all friendships and pending invites referencing the deleted user, and local sign-out / account wipe clears cached friend state.
+- **R3 (Read-only friend food log viewer & privacy boundary):** When at least one active friend shares their food log with the current user, the **Food Log** tab displays a log switcher (`My log` | `<Friend>'s log` pills for 2 logs, compact dropdown for 3+). Viewing a friend's log shows a clear read-only banner, day navigation (`<` / `>` / `Today`), pull-to-refresh, consumed macro totals only (kcal, P, C, F, fiber), and the hourly food timeline of synced `food_entry` records. All mutating controls are hidden/disabled. Private data (weight, bowel entries, AI photos, calorie/macro targets, TDEE, goal plan, health profiles, settings) is never returned by the API or shown in the UI. Offline, empty-day, and revoked-access states are clearly surfaced.
+- **R4 (Copy items, whole meals, and full days from a friend's log):** From a friend's food log, users can copy (1) a **single food item** (with editable target date, target hour, and gram/serving quantity), (2) a **whole meal (hour)** (target date + target hour, excluding planned items by default), or (3) a **whole day** (target date, preserving each entry's hour, excluding planned items by default). Copied entries are created as independent local `FoodEntry` records (`status: "planned"` for future dates, `"eaten"` for today/past, fresh IDs, updating recents and syncing normally) and show an inline toast with **`View`** (switches to `My log` on the target date) and **`Undo`** (deletes the newly created entries).
 
 ## Implementation plan
 
-<!-- Filled in Stage 2 (build) before coding. -->
+- [x] **Slice 1 — Contracts: Friends, invites, log-sharing permissions, and read-only friend food log schemas**
+  - *Files:* `packages/contracts/src/friends.ts`, `packages/contracts/src/friends.test.ts`, `packages/contracts/src/index.ts`
+  - *Interfaces:* `FriendshipStatusSchema`, `FriendMemberSchema`, `FriendInviteSchema`, `ListFriendsResponseSchema`, `InviteFriendRequestSchema`, `InviteFriendResponseSchema`, `RespondFriendInviteRequestSchema`, `RespondFriendInviteResponseSchema`, `UpdateFriendSharingRequestSchema`, `UpdateFriendSharingResponseSchema`, `FriendFoodLogEntrySchema`, `FriendFoodLogResponseSchema`, `sanitizeFoodEntryForFriendLog`, `buildCopiedEntriesFromFriendEntries`.
+- [x] **Slice 2 — API: Friends DB table, authenticated REST routes, read-only friend food log endpoint, and account-deletion cleanup**
+  - *Files:* `apps/api/src/lib/friendsDb.ts`, `apps/api/src/lib/friendsDb.test.ts`, `apps/api/src/lib/friendsRoute.ts`, `apps/api/src/lib/authDb.ts`, `apps/api/src/app/api/friends/route.ts`, `apps/api/src/app/api/friends/route.test.ts`, `apps/api/src/app/api/friends/invite/route.ts`, `apps/api/src/app/api/friends/[friendshipId]/route.ts`, `apps/api/src/app/api/friends/[friendshipId]/respond/route.ts`, `apps/api/src/app/api/friends/[friendshipId]/sharing/route.ts`, `apps/api/src/app/api/friends/[friendshipId]/food-log/route.ts`, `apps/api/src/app/api/friends/[friendshipId]/food-log/route.test.ts`
+  - *Interfaces:* `ensureFriendsSchema`, `listFriendsForUser`, `inviteFriendByEmail`, `respondToFriendInvite`, `updateFriendLogSharing`, `removeFriendship`, `getFriendFoodLogForDate`, authenticated/rate-limited route handlers, and `deleteAccountByOwnerId` cleanup.
+- [x] **Slice 3 — Mobile Client & Store: Friends API client, friends & friend-food-log store, and auth/account-wipe wiring**
+  - *Files:* `apps/mobile/src/lib/friendsClient.ts`, `apps/mobile/src/lib/friendsClient.test.ts`, `apps/mobile/src/store/friendsStoreCore.ts`, `apps/mobile/src/store/friendsStoreCore.test.ts`, `apps/mobile/src/store/friendsStore.ts`, `apps/mobile/src/lib/auth/deleteAccountCore.ts`, `apps/mobile/src/lib/auth/deleteAccountCore.test.ts`, `apps/mobile/src/lib/auth/authStore.ts`
+  - *Interfaces:* `friendsClient` (`listFriends`, `inviteFriend`, `respondToFriendInvite`, `updateFriendSharing`, `removeFriend`, `getFriendFoodLog`), `createFriendsStore` / `useFriendsStore` (session-generation guard, per-friend/date cache, offline/revoked error states), and `resetFriends` wipe integration.
+- [x] **Slice 4 — Mobile Settings UI: Friends subscreen (`/settings/friends`), MoreHub entry + pending badge, and Settings search index**
+  - *Files:* `apps/mobile/src/app/settings/friends.tsx`, `apps/mobile/src/features/settings/FriendsSettingsScreen.tsx`, `apps/mobile/src/features/settings/MoreHubScreen.tsx`, `apps/mobile/src/features/settings/settingsSearchIndex.ts`, `apps/mobile/src/features/settings/settingsSearchIndex.test.ts`
+  - *Interfaces:* `FriendsSettingsRoute`, `FriendsSettingsScreen` (add friend by email + confirmation + unregistered OS-share fallback, pending incoming/outgoing invites, active friends list with `Can see my food log` toggle and confirmed Remove), `MoreHubScreen` Friends row + badge, and `/settings/friends` search entries.
+- [x] **Slice 5 — Mobile Food Log UI: Log switcher, read-only friend timeline, and Copy-from-Friend sheet (item, meal, day)**
+  - *Files:* `apps/mobile/src/features/timeline/FriendCopySheet.tsx`, `apps/mobile/src/features/timeline/FriendLogView.tsx`, `apps/mobile/src/features/timeline/friendCopyHelpers.ts`, `apps/mobile/src/features/timeline/friendCopyHelpers.test.ts`, `apps/mobile/src/features/timeline/TimelineScreen.tsx`
+  - *Interfaces:* `FriendCopySheet` (single-item with portion scaling, whole-meal, and whole-day copy targets), `FriendLogView` (read-only banner, consumed-only macro summary, hourly timeline, `Copy` / `Copy meal` / `Copy day`, offline/empty/revoked states), `friendCopyHelpers`, and `TimelineScreen` log switcher + copy toast (`View` / `Undo`).
 
 ## Shipped
 
-<!-- Filled in Stage 4 (built) after review. -->
+- Extended `@diana/contracts` (`packages/contracts/src/friends.ts`, `friends.test.ts`, `index.ts`) with Zod 4 schemas for friendships, pending invites, directional log-sharing permissions, strictly allowlisted read-only `FriendFoodLogEntry` sanitization (stripping photos, notes, and meal/plan links while truncating oversized display strings), `scaleFriendFoodLogEntry`, and `buildCopiedEntriesFromFriendEntries` (setting future target dates to `status: "planned"` and today/past to `status: "eaten"`).
+- Implemented Friends management and read-only food log sharing in `@diana/api` (`apps/api/src/lib/friendsDb.ts`, `friendsRoute.ts`, shared `authedRoute.ts`, `rateLimit.ts`, `authDb.ts`, `/api/friends/*`, and unit/route tests) with unordered `pair_key` uniqueness, hidden pending recipient identity, directional 24-hour decline cooldown, concurrent `rowsAffected === 0` race handling, dedicated `friends` rate-limit bucket, privacy-sanitized reads from existing `sync_records`, and full account-deletion cleanup.
+- Added `@diana/mobile` friends client, store, and auth-wipe integration (`friendsClient.ts`, shared `authedJsonClient.ts`, `friendsStoreCore.ts`, `friendsStore.ts`, `deleteAccountCore.ts`, `authStore.ts`, and unit tests) with 30-second per-date log caching, in-flight request deduplication, `mutationEpoch` and `sessionGeneration` guards, optimistic sharing toggle with rollback, and sign-out / account-deletion reset.
+- Built **More & Settings → Friends** (`FriendsSettingsScreen.tsx`, `/settings/friends`, `MoreHubScreen.tsx` row + pending-invite badge, `settingsSearchIndex.ts`, `_layout.tsx`) with registered-user email invites, confirmation step, unregistered OS-share fallback, incoming/outgoing invite actions, per-friend `Can see my food log` switches, and confirmed removal.
+- Built the read-only **Food Log** friend viewer and copy workflows (`TimelineScreen.tsx` log switcher, `FriendLogView.tsx`, `FriendCopySheet.tsx`, `friendCopyHelpers.ts`, `foodLogEngine.ts`, `foodLogStore.ts`, and unit tests) with consumed-only macro totals, planned-item badges, pull-to-refresh, offline/error/access-removed states, and single-item (with live gram scaling), whole-meal, and whole-day copy into `My log` with `View` and `Undo` toast.

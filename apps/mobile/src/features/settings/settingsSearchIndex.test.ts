@@ -11,6 +11,7 @@ import {
 
 const ALL_SETTINGS_ROUTES: readonly SettingsRoute[] = [
   "/settings/sync",
+  "/settings/friends",
   "/settings/ai-credits",
   "/settings/weight",
   "/settings/appearance",
@@ -24,7 +25,7 @@ const ALL_SETTINGS_ROUTES: readonly SettingsRoute[] = [
 ];
 
 describe("settingsSearchIndex", () => {
-  it("covers all 11 settings routes with unique item IDs", () => {
+  it("covers all 12 settings routes with unique item IDs", () => {
     const routes = new Set(SETTINGS_SEARCH_ITEMS.map((item) => item.route));
     for (const route of ALL_SETTINGS_ROUTES) {
       assert.ok(routes.has(route), `Missing route in SETTINGS_SEARCH_ITEMS: ${route}`);
@@ -111,6 +112,8 @@ describe("settingsSearchIndex", () => {
     assert.equal(searchSettings("quiet")[0]?.id, "reminders-quiet-hours");
     assert.equal(searchSettings("fatsecret")[0]?.id, "fooddb-fatsecret");
     assert.equal(searchSettings("delete account")[0]?.id, "sync-delete-account");
+    assert.equal(searchSettings("friends")[0]?.route, "/settings/friends");
+    assert.equal(searchSettings("copy meals")[0]?.route, "/settings/friends");
     assert.equal(searchSettings("reorder dashboard")[0]?.route, "/settings/dashboard");
     assert.deepEqual(searchSettings("Żółć"), searchSettings("zolc"));
   });

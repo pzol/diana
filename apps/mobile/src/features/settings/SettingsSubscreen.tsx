@@ -1,4 +1,4 @@
-import type { ReactNode } from "react";
+import type { ComponentProps, ReactNode } from "react";
 import { ScrollView, View } from "react-native";
 import { router } from "expo-router";
 import { Heading, IconButton, Screen, space, themedStyles } from "@/ui";
@@ -28,12 +28,14 @@ export function SettingsSubscreen({
   right,
   fallbackHref = "/more",
   scrollEnabled = true,
+  refreshControl,
   children,
 }: {
   title: string;
   right?: ReactNode;
   fallbackHref?: "/" | "/more";
   scrollEnabled?: boolean;
+  refreshControl?: ComponentProps<typeof ScrollView>["refreshControl"];
   children: ReactNode;
 }) {
   const st = useSt();
@@ -55,7 +57,12 @@ export function SettingsSubscreen({
         </Heading>
         {right ?? null}
       </View>
-      <ScrollView scrollEnabled={scrollEnabled} contentContainerStyle={st.content} keyboardShouldPersistTaps="handled">
+      <ScrollView
+        scrollEnabled={scrollEnabled}
+        refreshControl={refreshControl}
+        contentContainerStyle={st.content}
+        keyboardShouldPersistTaps="handled"
+      >
         {children}
       </ScrollView>
     </Screen>

@@ -29,6 +29,7 @@ export type AccountDeletionWipeDeps = {
   resetWeekPlans: () => Promise<void>;
   resetShoppingLists: () => Promise<void>;
   resetSharedShopping: () => Promise<void>;
+  resetFriends: () => Promise<void>;
   resetActivity: () => Promise<void>;
   resetWeeklyCheckIn: () => Promise<void>;
   resetReminders: () => Promise<void>;
@@ -74,6 +75,7 @@ export async function runAccountDeletionWipe(deps: AccountDeletionWipeDeps): Pro
   await deps.resetWeekPlans();
   await deps.resetShoppingLists();
   await deps.resetSharedShopping();
+  await deps.resetFriends();
   await deps.resetActivity();
   await deps.resetWeeklyCheckIn();
   await deps.resetReminders();

@@ -18,6 +18,7 @@ import { getSyncApiUrl } from "@/lib/runtimeInfo";
 import { useSyncStatus } from "@/lib/sync/syncClient";
 import { computeWeightTrend } from "@/lib/weightSync";
 import { useFoodLog } from "@/store/foodLogStore";
+import { friendsActions, useFriendsStore } from "@/store/friendsStore";
 import { useRemindersStore } from "@/store/remindersStore";
 import {
   Badge,
@@ -200,6 +201,7 @@ export function MoreHubScreen() {
   const privacy = usePrivacyPrefs();
   const syncStatus = useSyncStatus();
   const auth = useAuthSession();
+  const friendsState = useFriendsStore();
   const authOwnerId = auth.user?.ownerId ?? null;
   const cachedAiCredits = useSyncExternalStore(
     subscribeAiCreditsCache,
@@ -274,6 +276,9 @@ export function MoreHubScreen() {
       }).catch(() => {
         // Non-fatal: fallback subtitle remains visible until next focus or user opens AI Credits.
       });
+      void friendsActions.refreshFriends().catch(() => {
+        // Non-fatal: fallback subtitle remains visible until next focus or user opens Friends.
+      });
     }, [authOwnerId, auth.sessionToken]),
   );
 
@@ -286,6 +291,27 @@ export function MoreHubScreen() {
       return "View balance & 7-day usage";
     }
     return `Sign in for ${AI_DEFAULT_INITIAL_FREE_CREDITS} free credits`;
+  })();
+
+  const friendsBadge =
+    auth.sessionToken && friendsState.incomingInvites.length > 0
+      ? `${friendsState.incomingInvites.length} ${friendsState.incomingInvites.length === 1 ? "invite" : "invites"}`
+      : undefined;
+
+  const friendsSubtitle = (() => {
+    if (!auth.sessionToken?.trim()) {
+      return "Sign in to add friends";
+    }
+    const friendCount = friendsState.friends.length;
+    const pendingCount = friendsState.incomingInvites.length;
+    const parts: string[] = [];
+    if (friendCount > 0) {
+      parts.push(`${friendCount} ${friendCount === 1 ? "friend" : "friends"}`);
+    }
+    if (pendingCount > 0) {
+      parts.push(`${pendingCount} pending ${pendingCount === 1 ? "invite" : "invites"}`);
+    }
+    return parts.length > 0 ? parts.join(" · ") : "Add friends & share food logs";
   })();
 
   const syncSubtitle = (() => {
@@ -466,6 +492,14 @@ export function MoreHubScreen() {
                     title="Account & Server Sync"
                     subtitle={syncSubtitle}
                     onPress={() => router.push("/settings/sync")}
+                  />
+                  <View style={st.divider} />
+                  <HubRow
+                    icon="users"
+                    title="Friends"
+                    subtitle={friendsSubtitle}
+                    badge={friendsBadge}
+                    onPress={() => router.push("/settings/friends")}
                   />
                   <View style={st.divider} />
                   <HubRow
