@@ -103,7 +103,34 @@ describe("maskEmailForDisplay", () => {
 
 describe("sharedShoppingList schemas", () => {
   it("validates request/response envelopes and snapshots", () => {
-    assert.equal(InviteShoppingMemberRequestSchema.parse({ email: "anna@example.com" }).email, "anna@example.com");
+    const emailInvite = InviteShoppingMemberRequestSchema.parse({ email: "anna@example.com" });
+    assert.equal(emailInvite.email, "anna@example.com");
+    assert.equal(emailInvite.friendOwnerId, undefined);
+
+    const friendInvite = InviteShoppingMemberRequestSchema.parse({ friendOwnerId: "  owner-anna  " });
+    assert.equal(friendInvite.friendOwnerId, "owner-anna");
+    assert.equal(friendInvite.email, undefined);
+
+    // Extra unknown keys are ignored (non-strict for backwards/forwards compatibility)
+    const emailInviteWithExtra = InviteShoppingMemberRequestSchema.parse({
+      email: "anna@example.com",
+      legacyField: "ignored",
+    });
+    assert.equal(emailInviteWithExtra.email, "anna@example.com");
+
+    const friendInviteWithExtra = InviteShoppingMemberRequestSchema.parse({
+      friendOwnerId: "owner-anna",
+      futureField: true,
+    });
+    assert.equal(friendInviteWithExtra.friendOwnerId, "owner-anna");
+
+    // Rejects neither, both, and blank friendOwnerId
+    assert.throws(() => InviteShoppingMemberRequestSchema.parse({}));
+    assert.throws(() =>
+      InviteShoppingMemberRequestSchema.parse({ email: "anna@example.com", friendOwnerId: "owner-anna" }),
+    );
+    assert.throws(() => InviteShoppingMemberRequestSchema.parse({ friendOwnerId: "   " }));
+    assert.throws(() => InviteShoppingMemberRequestSchema.parse({ friendOwnerId: "x".repeat(201) }));
     assert.equal(
       InviteShoppingMemberResponseSchema.parse({
         ok: true,

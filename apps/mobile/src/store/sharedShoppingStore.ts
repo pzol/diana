@@ -93,6 +93,7 @@ export const sharedShoppingActions = {
   enqueueAndMutate: store.enqueueAndMutate,
   publishSnapshot: store.publishSnapshot,
   inviteMember: store.inviteMember,
+  inviteFriend: store.inviteFriend,
   respondInvite: store.respondInvite,
   revokeMember: store.revokeMember,
   clear: store.clear,

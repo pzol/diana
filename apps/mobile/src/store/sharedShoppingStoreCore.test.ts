@@ -802,4 +802,62 @@ describe("sharedShoppingStoreCore", () => {
     assert.equal(store.getSnapshot().pendingQueue.length, 0);
     assert.equal(store.getSnapshot().isOffline, false);
   });
+
+  it("inviteFriend posts friendOwnerId and upserts the returned member into ownedMembers", async () => {
+    const storage = makeMemoryStorage();
+    const store = createSharedShoppingStore(storage);
+
+    let capturedBody: unknown;
+    const res = await store.inviteFriend(
+      makeAuth(async (_url, init) => {
+        capturedBody = typeof init?.body === "string" ? (JSON.parse(init.body) as unknown) : undefined;
+        return Response.json({
+          ok: true,
+          status: "invited",
+          member: {
+            shareId: "share-friend-1",
+            ownerId: "owner-anna",
+            memberOwnerId: "owner-marek",
+            memberEmailMasked: "m•••@example.com",
+            memberName: "Marek",
+            status: "pending",
+            createdAt: "2026-05-04T12:10:00.000Z",
+          },
+        });
+      }),
+      "owner-marek",
+    );
+
+    assert.deepEqual(capturedBody, { friendOwnerId: "owner-marek" });
+    assert.equal(res.status, "invited");
+    assert.equal(store.getSnapshot().ownedMembers.length, 1);
+    assert.equal(store.getSnapshot().ownedMembers[0]?.shareId, "share-friend-1");
+    assert.equal(store.getSnapshot().ownedMembers[0]?.memberOwnerId, "owner-marek");
+    assert.equal(store.getSnapshot().ownedMembers[0]?.memberName, "Marek");
+
+    // Re-inviting the same shareId updates in place without duplicating.
+    await store.inviteFriend(
+      makeAuth(async () =>
+        Response.json({
+          ok: true,
+          status: "already-shared",
+          member: {
+            shareId: "share-friend-1",
+            ownerId: "owner-anna",
+            memberOwnerId: "owner-marek",
+            memberEmailMasked: "m•••@example.com",
+            memberName: "Marek Z.",
+            status: "active",
+            createdAt: "2026-05-04T12:10:00.000Z",
+            acceptedAt: "2026-05-04T12:15:00.000Z",
+          },
+        }),
+      ),
+      "owner-marek",
+    );
+
+    assert.equal(store.getSnapshot().ownedMembers.length, 1);
+    assert.equal(store.getSnapshot().ownedMembers[0]?.status, "active");
+    assert.equal(store.getSnapshot().ownedMembers[0]?.memberName, "Marek Z.");
+  });
 });

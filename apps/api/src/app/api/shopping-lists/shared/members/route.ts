@@ -28,18 +28,22 @@ export async function POST(request: Request) {
       request,
       INVITE_MAX_BODY_BYTES,
       InviteShoppingMemberRequestSchema,
-      "Invalid email address",
+      "Invalid invite request",
     );
     if (!bodyResult.ok) {
       return bodyResult.response;
     }
 
     try {
+      const target =
+        bodyResult.data.friendOwnerId !== undefined
+          ? { friendOwnerId: bodyResult.data.friendOwnerId }
+          : { targetEmail: bodyResult.data.email };
       const result = await inviteShoppingListMember(auth.client, {
         ownerId: auth.session.ownerId,
         ...(auth.session.name !== undefined ? { ownerName: auth.session.name } : {}),
         ...(auth.session.email !== undefined ? { ownerEmail: auth.session.email } : {}),
-        targetEmail: bodyResult.data.email,
+        ...target,
       });
 
       const validated = InviteShoppingMemberResponseSchema.parse(result);

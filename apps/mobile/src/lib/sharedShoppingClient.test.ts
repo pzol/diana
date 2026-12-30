@@ -139,6 +139,43 @@ describe("sharedShoppingClient", () => {
     ]);
   });
 
+  it("invites a friend by trimmed friendOwnerId", async () => {
+    let capturedUrl = "";
+    let capturedMethod = "";
+    let capturedBody: unknown;
+
+    const invited = await inviteShoppingMember({
+      apiUrl: "https://sync.example.test",
+      bearerToken: "tok",
+      friendOwnerId: "  owner-friend-2  ",
+      fetchImpl: async (url, init) => {
+        capturedUrl = String(url);
+        capturedMethod = init?.method ?? "GET";
+        capturedBody = typeof init?.body === "string" ? (JSON.parse(init.body) as unknown) : undefined;
+        return Response.json({
+          ok: true,
+          status: "invited",
+          member: {
+            shareId: "share-friend-1",
+            ownerId: "owner-1",
+            memberOwnerId: "owner-friend-2",
+            memberEmailMasked: "m•••@example.com",
+            memberName: "Marek",
+            status: "pending",
+            createdAt: "2026-05-04T10:00:00.000Z",
+          },
+        });
+      },
+    });
+
+    assert.equal(capturedMethod, "POST");
+    assert.equal(capturedUrl, "https://sync.example.test/api/shopping-lists/shared/members");
+    assert.deepEqual(capturedBody, { friendOwnerId: "owner-friend-2" });
+    assert.equal(invited.status, "invited");
+    assert.equal(invited.member?.memberOwnerId, "owner-friend-2");
+    assert.equal(invited.member?.memberName, "Marek");
+  });
+
   it("publishes snapshots and submits mutations", async () => {
     const snap = makeEmptySnapshot();
     const pub = await publishSharedShoppingSnapshot({

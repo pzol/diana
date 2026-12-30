@@ -1,7 +1,7 @@
 ---
 id: 0222-api-and-mobile-shopping-share-friend-suggestions
 title: Suggest Diana friends first when sharing the live shopping list
-status: spec
+status: built
 created: 2026-12-30
 updated: 2026-12-30
 owner: pzol
@@ -74,12 +74,24 @@ Surface the user's Diana friends at the top of the **Share shopping list** sheet
 
 ## Requirements
 
-<!-- Filled during Stage 2 (build). -->
+- **R1 (Additive friend-invite contract):** `InviteShoppingMemberRequestSchema` accepts either `{ email }` (existing) or `{ friendOwnerId }` (new, non-empty string up to 200 chars), rejecting requests that supply neither or both, while keeping all existing response schemas backwards-compatible with older mobile clients.
+- **R2 (Server-side friend verification & member metadata):** `POST /api/shopping-lists/shared/members` accepts `{ friendOwnerId }`, verifies an active mutual friendship exists in `friendships` and the friend is not in `deleted_owners` (returning `403` when not friends and `404` when the friend's account is unavailable/deleted), resolves the friend's current email and display name from `owner_identities`, and reuses existing share creation, `already-shared`, and declined-cooldown behavior. Both `POST /api/shopping-lists/shared/members` and `GET /api/shopping-lists/shared` include `memberOwnerId` and `memberName` on pending `ownedMembers` entries whose recipient is an active friend of the owner, while continuing to omit them for non-friend pending email invites.
+- **R3 (Friends-first shopping share sheet):** When a signed-in user opens **Share shopping list**, `ShoppingListView` refreshes friends from `friendsStore` and passes active friends plus an `onInviteFriend` handler into `ShoppingShareSheet`. `ShoppingShareSheet` displays a **SUGGESTED FRIENDS** card above the email input listing active friends not already present in `members` (matched by `memberOwnerId`), each with name/masked email and an **Invite** button that opens the existing inline permanent-sharing confirmation card and submits by `friendOwnerId`. When there are no unshared friends, the **SUGGESTED FRIENDS** card is hidden and the email input is shown directly without the *"Or invite by email"* divider label.
 
 ## Implementation plan
 
-<!-- Filled during Stage 2 (build). -->
+- [x] **Slice 1 — Contracts: Additive `friendOwnerId` invite request schema**
+  - *Files:* `packages/contracts/src/sharedShoppingList.ts`, `packages/contracts/src/sharedShoppingList.test.ts`
+  - *Interfaces:* `InviteShoppingMemberRequestSchema`, `InviteShoppingMemberRequest` (union of `{ email }` and `{ friendOwnerId }`).
+- [x] **Slice 2 — API: Friend-verified shopping list invite and friend-aware pending member metadata**
+  - *Files:* `apps/api/src/lib/sharedShoppingDb.ts`, `apps/api/src/lib/sharedShoppingDb.test.ts`, `apps/api/src/app/api/shopping-lists/shared/members/route.ts`, `apps/api/src/app/api/shopping-lists/shared/route.test.ts`
+  - *Interfaces:* `InviteShoppingListMemberParams` (`targetEmail` | `friendOwnerId`), `inviteShoppingListMember`, `listSharedShoppingLists` (attaching `memberOwnerId` and `memberName` for active-friend pending shares), `POST /api/shopping-lists/shared/members`.
+- [x] **Slice 3 — Mobile: Friends-first suggestions in `ShoppingShareSheet` and store/client wiring**
+  - *Files:* `apps/mobile/src/lib/sharedShoppingClient.ts`, `apps/mobile/src/lib/sharedShoppingClient.test.ts`, `apps/mobile/src/store/sharedShoppingStoreCore.ts`, `apps/mobile/src/store/sharedShoppingStoreCore.test.ts`, `apps/mobile/src/features/plan/ShoppingShareSheet.tsx`, `apps/mobile/src/features/plan/ShoppingShareSheetHelpers.ts`, `apps/mobile/src/features/plan/ShoppingShareSheetHelpers.test.ts`, `apps/mobile/src/features/plan/ShoppingListView.tsx`
+  - *Interfaces:* `InviteShoppingMemberOptions` (`email` | `friendOwnerId`), `inviteShoppingMember`, `sharedShoppingStoreCore.inviteFriend`, `filterSuggestedFriendsForShoppingShare`, `ShoppingShareSheetProps` (`friends`, `onInviteFriend`).
 
 ## Shipped
 
-<!-- Filled during Stage 4 (built / WRAPUP). -->
+- Extended `@diana/contracts` (`packages/contracts/src/sharedShoppingList.ts`, `sharedShoppingList.test.ts`) so `InviteShoppingMemberRequestSchema` additively accepts either `{ email }` or `{ friendOwnerId }` (non-strict, backwards-compatible with older mobile clients).
+- Updated `@diana/api` (`apps/api/src/lib/inviteConstants.ts`, `friendsDb.ts`, `sharedShoppingDb.ts`, `sharedShoppingDb.test.ts`, `apps/api/src/app/api/shopping-lists/shared/members/route.ts`, `apps/api/src/app/api/shopping-lists/shared/route.test.ts`) to support `friendOwnerId` invites with active-friendship verification (`403` for non-friends, `404` for deleted/missing accounts, `400` for self, `429` for 24h decline cooldown) and to include `memberOwnerId` and `memberName` on pending `ownedMembers` entries whose recipient is an active friend while keeping non-friend pending invites anonymous.
+- Updated `@diana/mobile` (`apps/mobile/src/lib/sharedShoppingClient.ts`, `sharedShoppingClient.test.ts`, `apps/mobile/src/store/sharedShoppingStoreCore.ts`, `sharedShoppingStore.ts`, `sharedShoppingStoreCore.test.ts`, `apps/mobile/src/features/plan/ShoppingShareSheetHelpers.ts`, `ShoppingShareSheetHelpers.test.ts`, `ShoppingShareSheet.tsx`, `ShoppingListView.tsx`) to refresh friends on sheet open, surface unshared active Diana friends first in a **SUGGESTED FRIENDS** card above **"Or invite by email"** with 1-tap **Invite** + inline confirmation, and map `403`/`404`/`429` errors cleanly with automatic friends refresh on `403`/`404`.
