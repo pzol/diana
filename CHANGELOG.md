@@ -2,6 +2,7 @@
 
 ## Build 69 — unpushed
 
+- Updated the **Plan → Shopping** header card to show a tappable shared-status pill on the left (`Shared with <name>`, `Shared with N people`, `Shared · pending <name>`, or `Shared by <owner>` in collaborator view) and aligned the **Share** / **Export text** button to the right.
 - Added bidirectional swipe actions to active **Plan → Shopping** items in both **By aisle** and **By meal** views (personal and shared collaborator lists): swipe right to mark **Done** (or **Undo** when already checked) and swipe left to **Delete** (removing standalone/manual items immediately with timed **Undo**, or opening the meal-aware removal breakdown for meal-linked items).
 - Grouped **Food Log** entries within each hour by meal label so the meal badge appears once on top of its entries instead of repeating inside every item card.
 - Consolidated the **Food Log** top bars into one compact header bar (date heading + inline **Today** jump chip on non-today dates, **Calendar**, and a **`•••` Day actions** sheet housing **What should I eat?**, **Select entries**, **Copy entire day**, **Log bowel movement**, and **Switch food log**) and simplified the read-only friend log view into a single tinted header bar with `< Date >` stepping, **Copy day**, and 1-tap **My log**.

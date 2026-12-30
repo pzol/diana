@@ -70,6 +70,7 @@ import { ShoppingAddItemSheet } from "./ShoppingAddItemSheet";
 import { ShoppingAddMealSheet } from "./ShoppingAddMealSheet";
 import { ShoppingItemActionSheet, type ShoppingItemActionTarget } from "./ShoppingItemActionSheet";
 import { ShoppingShareSheet } from "./ShoppingShareSheet";
+import { formatShoppingShareStatusSummary } from "./ShoppingShareSheetHelpers";
 import { ShoppingSwipeRow } from "./ShoppingSwipeRow";
 import { isShoppingItemMealLinked } from "./shoppingSwipeHelpers";
 import {
@@ -293,7 +294,40 @@ const useSt = themedStyles((c) => ({
     flexDirection: "row",
     flexWrap: "wrap",
     alignItems: "center",
+    justifyContent: "space-between",
+    gap: space.sm,
+  },
+  actionRowLeft: {
+    flexShrink: 1,
+    minWidth: 0,
+    flexDirection: "row",
+    alignItems: "center",
     gap: space.xs,
+  },
+  actionRowRight: {
+    flexDirection: "row",
+    alignItems: "center",
+    gap: space.xs,
+    marginLeft: "auto",
+  },
+  sharedStatusPill: {
+    flexDirection: "row",
+    alignItems: "center",
+    gap: 6,
+    paddingHorizontal: space.sm,
+    paddingVertical: 6,
+    borderRadius: radius.pill,
+    borderWidth: 1,
+    borderColor: c.primary,
+    backgroundColor: c.primarySoft,
+    maxWidth: "100%",
+  },
+  sharedStatusPillPending: {
+    borderColor: c.warning,
+    backgroundColor: c.warningBg,
+  },
+  sharedStatusText: {
+    flexShrink: 1,
   },
   noticeBanner: {
     flexDirection: "row",
@@ -616,6 +650,10 @@ export function ShoppingListView({
   const activeOwnedMembers = useMemo(
     () => sharedSnap.ownedMembers.filter((m) => m.status === "active"),
     [sharedSnap.ownedMembers],
+  );
+  const ownedShareSummary = useMemo(
+    () => (isSignedIn ? formatShoppingShareStatusSummary(sharedSnap.ownedMembers) : null),
+    [isSignedIn, sharedSnap.ownedMembers],
   );
   const hasActiveOwnedShares = activeOwnedMembers.length > 0;
   const hasActiveShare = hasActiveOwnedShares || sharedSnap.activeMemberships.length > 0;
@@ -2088,32 +2126,66 @@ export function ShoppingListView({
           <View style={st.actionRow}>
             {!isCollaboratorView ? (
               <>
-                <Button
-                  title={hasActiveOwnedShares ? `Share (${activeOwnedMembers.length})` : "Share"}
-                  icon="share"
-                  variant="outline"
-                  size="sm"
-                  onPress={() => setShareSheetOpen(true)}
-                />
-                {canResetChecks ? (
-                  <Button title="Reset checks" icon="refresh" variant="ghost" size="sm" onPress={handleResetChecks} />
+                {ownedShareSummary ? (
+                  <View style={st.actionRowLeft}>
+                    <Tappable
+                      label={`${ownedShareSummary.label}. Manage sharing`}
+                      onPress={() => setShareSheetOpen(true)}
+                      style={[
+                        st.sharedStatusPill,
+                        ownedShareSummary.tone === "warning" ? st.sharedStatusPillPending : null,
+                      ]}
+                    >
+                      <Icon name="users" size={14} color={ownedShareSummary.tone} />
+                      <Text
+                        variant="caption"
+                        color={ownedShareSummary.tone}
+                        numberOfLines={1}
+                        style={st.sharedStatusText}
+                      >
+                        {ownedShareSummary.label}
+                      </Text>
+                    </Tappable>
+                  </View>
                 ) : null}
+                <View style={st.actionRowRight}>
+                  {canResetChecks ? (
+                    <Button title="Reset checks" icon="refresh" variant="ghost" size="sm" onPress={handleResetChecks} />
+                  ) : null}
+                  <Button
+                    title="Share"
+                    icon="share"
+                    variant="outline"
+                    size="sm"
+                    onPress={() => setShareSheetOpen(true)}
+                  />
+                </View>
               </>
             ) : (
               <>
-                <Button
-                  title="Export text"
-                  icon="share"
-                  variant="outline"
-                  size="sm"
-                  disabled={activeView.summary.totalItems === 0}
-                  onPress={() => {
-                    void handleShareText(false);
-                  }}
-                />
-                {activeEnvelope?.shareId && !isAccessRemoved ? (
-                  <Button title="Leave" variant="ghost" size="sm" onPress={handleLeaveSharedList} />
-                ) : null}
+                <View style={st.actionRowLeft}>
+                  <View style={st.sharedStatusPill}>
+                    <Icon name="users" size={14} color="primary" />
+                    <Text variant="caption" color="primary" numberOfLines={1} style={st.sharedStatusText}>
+                      Shared by {activeOwnerName ?? "Partner"}
+                    </Text>
+                  </View>
+                </View>
+                <View style={st.actionRowRight}>
+                  {activeEnvelope?.shareId && !isAccessRemoved ? (
+                    <Button title="Leave" variant="ghost" size="sm" onPress={handleLeaveSharedList} />
+                  ) : null}
+                  <Button
+                    title="Export text"
+                    icon="share"
+                    variant="outline"
+                    size="sm"
+                    disabled={activeView.summary.totalItems === 0}
+                    onPress={() => {
+                      void handleShareText(false);
+                    }}
+                  />
+                </View>
               </>
             )}
           </View>
