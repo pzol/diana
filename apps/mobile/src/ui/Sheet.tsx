@@ -161,6 +161,7 @@ const useSt = themedStyles((c) => ({
 export function Sheet({
   visible,
   onClose,
+  onBack,
   title,
   subtitle,
   variant = "bottom",
@@ -171,6 +172,7 @@ export function Sheet({
 }: {
   visible: boolean;
   onClose: () => void;
+  onBack?: () => void;
   title: string;
   subtitle?: string;
   variant?: "bottom" | "full";
@@ -192,6 +194,7 @@ export function Sheet({
 
   const header = (
     <View style={st.header}>
+      {onBack ? <IconButton icon="chevronLeft" label="Back" onPress={onBack} /> : null}
       <View style={st.headerText}>
         <Heading level={2} numberOfLines={1}>
           {title}

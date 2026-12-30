@@ -1,10 +1,19 @@
 import { useMemo } from "react";
 import { View } from "react-native";
-import { formatGrams, formatKcal, type Recipe, type WeekPlanMealSnapshot } from "@diana/contracts";
+import {
+  formatGrams,
+  formatKcal,
+  type NutriScoreSystem,
+  type Recipe,
+  type WeekPlanMealSnapshot,
+} from "@diana/contracts";
+import { NutriScoreBadge } from "@/features/shared/NutriScoreBadge";
 import type { FrequentMealBundle } from "@/store/foodLogEngine";
 import { Badge, Tappable, Text, TextField, themedStyles, radius, space } from "@/ui";
 import {
   bundleToWeekPlanMealSnapshot,
+  computeMealSnapshotNutriScore,
+  formatMealItemsPreview,
   matchesMealPickerQuery,
   recipeToWeekPlanMealSnapshot,
   STARTER_BREAKFAST_MEALS,
@@ -13,6 +22,7 @@ import {
 export type MealPickerListProps = {
   frequentBundles: readonly FrequentMealBundle[];
   recipes: readonly Recipe[];
+  nutriScoreSystem: NutriScoreSystem;
   query: string;
   onChangeQuery: (query: string) => void;
   onSelectMeal: (meal: WeekPlanMealSnapshot) => void;
@@ -28,27 +38,39 @@ const useSt = themedStyles((c) => ({
     gap: 6,
   },
   row: {
-    flexDirection: "row",
-    alignItems: "center",
-    justifyContent: "space-between",
-    gap: space.sm,
-    paddingVertical: space.xs,
+    gap: 6,
+    paddingVertical: space.sm,
     paddingHorizontal: space.sm,
     borderRadius: radius.md,
     borderWidth: 1,
     borderColor: c.border,
     backgroundColor: c.surface,
   },
-  rowInfo: {
+  rowTop: {
+    flexDirection: "row",
+    alignItems: "center",
+    justifyContent: "space-between",
+    gap: space.xs,
+  },
+  rowTitleGroup: {
     flex: 1,
     minWidth: 0,
-    gap: 2,
+    flexDirection: "row",
+    alignItems: "center",
+    gap: 6,
+  },
+  macroRow: {
+    flexDirection: "row",
+    flexWrap: "wrap",
+    alignItems: "center",
+    gap: 5,
   },
 }));
 
 export function MealPickerList({
   frequentBundles,
   recipes,
+  nutriScoreSystem,
   query,
   onChangeQuery,
   onSelectMeal,
@@ -78,6 +100,49 @@ export function MealPickerList({
 
   const hasAny = filteredFrequent.length > 0 || filteredRecipes.length > 0 || filteredStarters.length > 0;
 
+  const renderMealRow = (
+    key: string,
+    meal: WeekPlanMealSnapshot,
+    sourceLabel: string,
+    sourceTone: "primary" | "warning" | "success",
+  ) => {
+    const nutriScore = computeMealSnapshotNutriScore(meal.items, nutriScoreSystem);
+    const itemsPreview = formatMealItemsPreview(meal.items);
+    return (
+      <Tappable
+        key={key}
+        label={`${actionLabelPrefix} ${meal.title}`}
+        onPress={() => onSelectMeal(meal)}
+        style={st.row}
+      >
+        <View style={st.rowTop}>
+          <View style={st.rowTitleGroup}>
+            {nutriScore ? (
+              <NutriScoreBadge grade={nutriScore.grade} isEstimated={nutriScore.isEstimated} size="sm" />
+            ) : null}
+            <Text variant="smallStrong" numberOfLines={2} style={{ flexShrink: 1 }}>
+              {meal.title}
+            </Text>
+          </View>
+          <Text variant="smallStrong" color="primary" tabular>
+            {formatKcal(meal.baseKcal)} kcal
+          </Text>
+        </View>
+        {itemsPreview ? (
+          <Text variant="caption" color="textMuted" numberOfLines={2}>
+            {itemsPreview}
+          </Text>
+        ) : null}
+        <View style={st.macroRow}>
+          <Badge label={`P ${formatGrams(meal.baseProtein)}g`} tone="protein" />
+          <Badge label={`F ${formatGrams(meal.baseFat)}g`} tone="fat" />
+          <Badge label={`C ${formatGrams(meal.baseCarbs)}g`} tone="carbs" />
+          <Badge label={sourceLabel} tone={sourceTone} />
+        </View>
+      </Tappable>
+    );
+  };
+
   return (
     <View style={st.root}>
       <TextField
@@ -93,24 +158,16 @@ export function MealPickerList({
           <Text variant="caption" color="textMuted">
             FREQUENT &amp; SAVED MEALS
           </Text>
-          {filteredFrequent.slice(0, maxPerSection).map((meal) => (
-            <Tappable
-              key={`freq-${meal.id}`}
-              label={`${actionLabelPrefix} ${meal.title}`}
-              onPress={() => onSelectMeal(meal)}
-              style={st.row}
-            >
-              <View style={st.rowInfo}>
-                <Text variant="smallStrong" numberOfLines={2}>
-                  {meal.title}
-                </Text>
-                <Text variant="caption" color="textMuted" tabular>
-                  {formatKcal(meal.baseKcal)} kcal · P {formatGrams(meal.baseProtein)}g
-                </Text>
-              </View>
-              <Badge label={meal.sourceKind === "saved-meal" ? "Saved" : "Frequent"} tone="primary" />
-            </Tappable>
-          ))}
+          {filteredFrequent
+            .slice(0, maxPerSection)
+            .map((meal) =>
+              renderMealRow(
+                `freq-${meal.id}`,
+                meal,
+                meal.sourceKind === "saved-meal" ? "Saved" : "Frequent",
+                "primary",
+              ),
+            )}
         </View>
       ) : null}
 
@@ -119,24 +176,9 @@ export function MealPickerList({
           <Text variant="caption" color="textMuted">
             RECIPES
           </Text>
-          {filteredRecipes.slice(0, maxPerSection).map((meal) => (
-            <Tappable
-              key={`rec-${meal.id}`}
-              label={`${actionLabelPrefix} recipe ${meal.title}`}
-              onPress={() => onSelectMeal(meal)}
-              style={st.row}
-            >
-              <View style={st.rowInfo}>
-                <Text variant="smallStrong" numberOfLines={2}>
-                  {meal.title}
-                </Text>
-                <Text variant="caption" color="textMuted" tabular>
-                  {formatKcal(meal.baseKcal)} kcal · P {formatGrams(meal.baseProtein)}g
-                </Text>
-              </View>
-              <Badge label="Recipe" tone="warning" />
-            </Tappable>
-          ))}
+          {filteredRecipes
+            .slice(0, maxPerSection)
+            .map((meal) => renderMealRow(`rec-${meal.id}`, meal, "Recipe", "warning"))}
         </View>
       ) : null}
 
@@ -145,24 +187,7 @@ export function MealPickerList({
           <Text variant="caption" color="textMuted">
             STARTER MEALS
           </Text>
-          {filteredStarters.map((meal) => (
-            <Tappable
-              key={`starter-${meal.id}`}
-              label={`${actionLabelPrefix} starter ${meal.title}`}
-              onPress={() => onSelectMeal(meal)}
-              style={st.row}
-            >
-              <View style={st.rowInfo}>
-                <Text variant="smallStrong" numberOfLines={2}>
-                  {meal.title}
-                </Text>
-                <Text variant="caption" color="textMuted" tabular>
-                  {formatKcal(meal.baseKcal)} kcal · P {formatGrams(meal.baseProtein)}g
-                </Text>
-              </View>
-              <Badge label="Starter" tone="success" />
-            </Tappable>
-          ))}
+          {filteredStarters.map((meal) => renderMealRow(`starter-${meal.id}`, meal, "Starter", "success"))}
         </View>
       ) : null}
 

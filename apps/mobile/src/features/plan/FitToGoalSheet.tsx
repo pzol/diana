@@ -273,16 +273,22 @@ function FitToGoalSheetContent({
       visible
       variant="full"
       onClose={onClose}
+      onBack={onClose}
       title="Fit to goal"
       subtitle="Scales from base portions (0.8×–1.25×) · ceiling-biased"
       footer={
-        <Button
-          title="Apply fitted portions"
-          icon="check"
-          fullWidth
-          disabled={!hasApplicableChanges}
-          onPress={handleApply}
-        />
+        <View style={{ flexDirection: "row", gap: space.sm }}>
+          <Button title="Back" icon="chevronLeft" variant="secondary" onPress={onClose} />
+          <View style={{ flex: 1 }}>
+            <Button
+              title="Apply fitted portions"
+              icon="check"
+              fullWidth
+              disabled={!hasApplicableChanges}
+              onPress={handleApply}
+            />
+          </View>
+        </View>
       }
     >
       <ScrollView contentContainerStyle={st.content} keyboardShouldPersistTaps="handled">

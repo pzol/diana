@@ -194,16 +194,22 @@ function StartWeekSheetContent({
       visible
       variant="bottom"
       onClose={onClose}
+      onBack={onClose}
       title="Plan a week"
       subtitle="Draft stays separate until you add it to your Food Log"
       footer={
-        <Button
-          title={ctaTitle}
-          icon={effectiveSource?.skipsRepeatSheet ? "check" : "chevronRight"}
-          fullWidth
-          disabled={!effectiveSource}
-          onPress={handleContinue}
-        />
+        <View style={{ flexDirection: "row", gap: space.sm }}>
+          <Button title="Back" icon="chevronLeft" variant="secondary" onPress={onClose} />
+          <View style={{ flex: 1 }}>
+            <Button
+              title={ctaTitle}
+              icon={effectiveSource?.skipsRepeatSheet ? "check" : "chevronRight"}
+              fullWidth
+              disabled={!effectiveSource}
+              onPress={handleContinue}
+            />
+          </View>
+        </View>
       }
     >
       <ScrollView contentContainerStyle={st.content} keyboardShouldPersistTaps="handled">

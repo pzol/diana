@@ -357,7 +357,11 @@ export function PlanScreen() {
 
   const weekPlanSnap = useWeekPlanStore();
   const [startSheetOpen, setStartSheetOpen] = useState(false);
-  const [repeatSheetState, setRepeatSheetState] = useState<{ plan: WeekPlan; isDraft: boolean } | null>(null);
+  const [repeatSheetState, setRepeatSheetState] = useState<{
+    plan: WeekPlan;
+    isDraft: boolean;
+    openedFromStart?: boolean;
+  } | null>(null);
   const [fitSheetState, setFitSheetState] = useState<{ plan: WeekPlan; scope: FitToGoalScope } | null>(null);
   const [pendingSwapRequest, setPendingSwapRequest] = useState<PendingSwapRequest | null>(null);
 
@@ -863,13 +867,14 @@ export function PlanScreen() {
           recipes={recipes}
           entries={entries}
           targets={state.targets}
+          nutriScoreSystem={state.nutriScoreSystem}
           todayDateKey={todayKey}
           onPersistPlanChange={persistWeekPlanChange}
           pendingSwapRequest={pendingSwapRequest}
           onClearPendingSwapRequest={clearPendingSwapRequest}
           onOpenShoppingTab={() => setTopTab("shopping")}
           onOpenStartSheet={() => setStartSheetOpen(true)}
-          onOpenRepeatSheet={(plan, isDraft) => setRepeatSheetState({ plan, isDraft })}
+          onOpenRepeatSheet={(plan, isDraft) => setRepeatSheetState({ plan, isDraft, openedFromStart: isDraft })}
           onOpenFitSheet={(plan, scope) => setFitSheetState({ plan, scope })}
         />
       ) : topTab === "shopping" ? (
@@ -1647,7 +1652,7 @@ export function PlanScreen() {
           setActiveWeekKey(draft.weekKey);
           setTopTab("week");
           if (openRepeatSheet) {
-            setRepeatSheetState({ plan: draft, isDraft: true });
+            setRepeatSheetState({ plan: draft, isDraft: true, openedFromStart: true });
           }
         }}
       />
@@ -1656,8 +1661,16 @@ export function PlanScreen() {
         <RepeatMealsSheet
           visible
           onClose={() => setRepeatSheetState(null)}
+          onBack={() => {
+            const fromStart = Boolean(repeatSheetState.openedFromStart);
+            setRepeatSheetState(null);
+            if (fromStart) {
+              setStartSheetOpen(true);
+            }
+          }}
           plan={repeatSheetState.plan}
           isDraft={repeatSheetState.isDraft}
+          nutriScoreSystem={state.nutriScoreSystem}
           frequentBundles={frequentMeals}
           recipes={recipes}
           onSavePlan={(nextPlan) => {

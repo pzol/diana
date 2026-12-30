@@ -1,5 +1,7 @@
 import {
+  aggregateMealNutriScoreInput,
   computeEntryNutrition,
+  computeMealNutriScore,
   computeRecipeNutrition,
   createEmptyWeekPlan,
   getWeekDateKeys,
@@ -18,6 +20,8 @@ import {
   type FoodEntry,
   type FrequentMealSeedBundle,
   type Hour,
+  type MealNutriScoreResult,
+  type NutriScoreSystem,
   type Recipe,
   type WeekdayIndex,
   type WeekPlan,
@@ -27,6 +31,23 @@ import {
   type WeekPlanSlot,
 } from "@diana/contracts";
 import type { FrequentMealBundle, FrequentMealItemSnapshot } from "@/store/foodLogEngine";
+
+/** Formats a compact dot-separated preview of a meal's contained ingredients. */
+export function formatMealItemsPreview(items: readonly { name: string }[]): string {
+  return items
+    .map((item) => item.name.trim())
+    .filter((name) => name.length > 0)
+    .join(" · ");
+}
+
+/** Computes the meal Nutri-Score for a list of WeekPlan meal item snapshots. */
+export function computeMealSnapshotNutriScore(
+  items: readonly WeekPlanMealItemSnapshot[],
+  nutriScoreSystem: NutriScoreSystem,
+): MealNutriScoreResult | null {
+  if (nutriScoreSystem === "off" || items.length === 0) return null;
+  return computeMealNutriScore(aggregateMealNutriScoreInput(items), nutriScoreSystem);
+}
 
 // ---------------------------------------------------------------------------
 // Mapping Helpers (FrequentMealBundle & Recipe -> WeekPlanMealSnapshot)

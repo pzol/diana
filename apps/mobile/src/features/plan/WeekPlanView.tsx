@@ -21,12 +21,14 @@ import {
   type FitToGoalScope,
   type FoodEntry,
   type Hour,
+  type NutriScoreSystem,
   type Recipe,
   type WeekPlan,
   type WeekPlanApplyDiff,
   type WeekPlanDayOverride,
   type WeekPlanMealSnapshot,
 } from "@diana/contracts";
+import { NutriScoreBadge } from "@/features/shared/NutriScoreBadge";
 import type { FrequentMealBundle } from "@/store/foodLogEngine";
 import { foodLogActions } from "@/store/foodLogStore";
 import { useWeekPlanStore, weekPlanActions, type WeekPlanUndoToken } from "@/store/weekPlanStore";
@@ -46,6 +48,8 @@ import {
 } from "@/ui";
 import { MealPickerList } from "./MealPickerList";
 import {
+  computeMealSnapshotNutriScore,
+  formatMealItemsPreview,
   formatWeekRangeLabel,
   isExternalPlannedEntry,
   seedStarterBreakfastDraft,
@@ -65,6 +69,7 @@ export type WeekPlanViewProps = {
   recipes: readonly Recipe[];
   entries: readonly FoodEntry[];
   targets: DailyTargets;
+  nutriScoreSystem: NutriScoreSystem;
   todayDateKey: DateKey;
   onPersistPlanChange: (nextPlan: WeekPlan, targetIsDraft: boolean) => void;
   pendingSwapRequest?: PendingSwapRequest | null;
@@ -373,6 +378,7 @@ export function WeekPlanView({
   recipes,
   entries,
   targets,
+  nutriScoreSystem,
   todayDateKey,
   onPersistPlanChange,
   pendingSwapRequest,
@@ -983,6 +989,10 @@ export function WeekPlanView({
 
               if (!resolved.meal || !resolved.totals) return null;
               const isExpanded = !isPastSelectedDay && expandedSlotId === resolved.slotId;
+              const nutriScore = resolved.items
+                ? computeMealSnapshotNutriScore(resolved.items, nutriScoreSystem)
+                : null;
+              const itemsPreview = resolved.items ? formatMealItemsPreview(resolved.items) : "";
 
               return (
                 <Card key={resolved.slotId} style={st.mealCard}>
@@ -998,12 +1008,24 @@ export function WeekPlanView({
                       <View style={st.mealLeft}>
                         <View style={st.mealMetaRow}>
                           <Badge label={formatHour(resolved.hour)} tone="neutral" />
-                          <Badge label={`P ${formatGrams(resolved.totals.protein)}g`} tone="protein" />
+                          {nutriScore ? (
+                            <NutriScoreBadge grade={nutriScore.grade} isEstimated={nutriScore.isEstimated} size="sm" />
+                          ) : null}
                           {resolved.isException ? (
                             <Badge label={`Only ${selectedDaySummary.weekdayShort}`} tone="warning" />
                           ) : null}
                         </View>
                         <Text variant="bodyStrong">{resolved.meal.title}</Text>
+                        {itemsPreview ? (
+                          <Text variant="small" color="textMuted" numberOfLines={2}>
+                            {itemsPreview}
+                          </Text>
+                        ) : null}
+                        <View style={st.mealMetaRow}>
+                          <Badge label={`P ${formatGrams(resolved.totals.protein)}g`} tone="protein" />
+                          <Badge label={`F ${formatGrams(resolved.totals.fat)}g`} tone="fat" />
+                          <Badge label={`C ${formatGrams(resolved.totals.carbs)}g`} tone="carbs" />
+                        </View>
                       </View>
                       <Text variant="h3" color="primary" tabular>
                         {formatKcal(resolved.totals.kcal)} kcal
@@ -1127,12 +1149,19 @@ export function WeekPlanView({
       </ScrollView>
 
       {/* Draft Sticky Bar */}
-      {isDraft && draftDiff ? (
+      {isDraft && draftDiff && activePlan ? (
         <View style={st.stickyBar}>
           <Text variant="caption" color="textMuted" tabular>
             Draft · Adds {draftDiff.adds} · Replaces {draftDiff.replaces} · Keeps {draftDiff.keepsLogged} logged
           </Text>
           <View style={st.stickyActions}>
+            <Button
+              title="Back"
+              icon="chevronLeft"
+              variant="secondary"
+              size="sm"
+              onPress={() => onOpenRepeatSheet(activePlan, true)}
+            />
             <Button title="Discard" variant="outline" size="sm" onPress={handleDiscardDraft} />
             <Button
               title="Add to Food Log"
@@ -1191,6 +1220,7 @@ export function WeekPlanView({
             <MealPickerList
               frequentBundles={frequentBundles}
               recipes={recipes}
+              nutriScoreSystem={nutriScoreSystem}
               query={swapQuery}
               onChangeQuery={setSwapQuery}
               onSelectMeal={(meal) => handleSwapMealForDay(swapTargetSlot.id, meal)}

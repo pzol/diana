@@ -8,6 +8,7 @@ import {
   WEEKDAY_SHORT_LABELS,
   WEEKDAY_TINY_LABELS,
   type DateKey,
+  type NutriScoreSystem,
   type Recipe,
   type WeekdayIndex,
   type WeekPlan,
@@ -15,22 +16,27 @@ import {
   type WeekPlanRepeatRule,
   type WeekPlanSlot,
 } from "@diana/contracts";
+import { NutriScoreBadge } from "@/features/shared/NutriScoreBadge";
 import type { FrequentMealBundle } from "@/store/foodLogEngine";
 import { Badge, Button, Card, Icon, IconButton, Sheet, Tappable, Text, themedStyles, radius, space } from "@/ui";
 import { MealPickerList } from "./MealPickerList";
 import {
   applyRepeatSlotUpdatePreservingExceptions,
   clearSlotExceptions,
+  computeMealSnapshotNutriScore,
   findNextFreeSnackHour,
   formatExceptionDaysLabel,
+  formatMealItemsPreview,
   formatWeekdayRangeLabel,
 } from "./weekPlanUiHelpers";
 
 export type RepeatMealsSheetProps = {
   visible: boolean;
   onClose: () => void;
+  onBack?: () => void;
   plan: WeekPlan;
   isDraft: boolean;
+  nutriScoreSystem: NutriScoreSystem;
   frequentBundles: readonly FrequentMealBundle[];
   recipes: readonly Recipe[];
   onSavePlan: (nextPlan: WeekPlan) => void;
@@ -179,8 +185,10 @@ export function RepeatMealsSheet(props: RepeatMealsSheetProps) {
 
 function RepeatMealsSheetContent({
   onClose,
+  onBack,
   plan,
   isDraft,
+  nutriScoreSystem,
   frequentBundles,
   recipes,
   onSavePlan,
@@ -306,9 +314,17 @@ function RepeatMealsSheetContent({
       visible
       variant="full"
       onClose={onClose}
+      onBack={onBack}
       title="Repeating meals"
       subtitle="Tap days to assign · Up to 2 meals per slot with exclusive days"
-      footer={<Button title={isDraft ? "Preview week" : "Update week"} icon="check" fullWidth onPress={handleSave} />}
+      footer={
+        <View style={{ flexDirection: "row", gap: space.sm }}>
+          {onBack ? <Button title="Back" icon="chevronLeft" variant="secondary" onPress={onBack} /> : null}
+          <View style={{ flex: 1 }}>
+            <Button title={isDraft ? "Preview week" : "Update week"} icon="check" fullWidth onPress={handleSave} />
+          </View>
+        </View>
+      }
     >
       <ScrollView contentContainerStyle={st.content} keyboardShouldPersistTaps="handled">
         {workingPlan.slots.map((slot) => {
@@ -348,81 +364,112 @@ function RepeatMealsSheetContent({
                   />
                 </View>
               ) : (
-                slot.rules.map((rule) => (
-                  <View key={rule.id} style={st.ruleBlock}>
-                    <View style={st.ruleHeader}>
-                      <View style={st.ruleInfo}>
-                        <Text variant="bodyStrong" numberOfLines={2}>
-                          {rule.meal.title}
-                        </Text>
-                        <Text variant="caption" color="textMuted" tabular>
-                          {formatKcal(rule.meal.baseKcal)} kcal · P {formatGrams(rule.meal.baseProtein)}g · Repeats:{" "}
-                          {formatWeekdayRangeLabel(rule.days)}
-                        </Text>
-                      </View>
-                      <View style={st.ruleActions}>
-                        <Tappable
-                          label={`Change ${rule.meal.title}`}
-                          onPress={() => {
-                            setActivePicker({ slotId: slot.id, ruleId: rule.id });
-                            setPickerQuery("");
-                          }}
-                          style={st.changePill}
-                        >
-                          <Text variant="caption" color="primary">
-                            Change
-                          </Text>
-                          <Icon name="chevronDown" size={14} color="primary" />
-                        </Tappable>
-                        <IconButton
-                          icon="close"
-                          label={`Remove ${rule.meal.title} from ${slot.label}`}
-                          size={16}
-                          color="textMuted"
-                          onPress={() => handleRemoveRule(slot.id, rule.id)}
-                        />
-                      </View>
-                    </View>
-
-                    <View style={st.daysRow}>
-                      {ALL_DAYS.map((day) => {
-                        const active = rule.days.includes(day);
-                        return (
-                          <Tappable
-                            key={day}
-                            label={`Toggle ${WEEKDAY_SHORT_LABELS[day]} for ${rule.meal.title}`}
-                            selected={active}
-                            onPress={() => handleToggleDay(slot.id, rule, day)}
-                            style={[st.dayPill, active ? st.dayPillActive : null]}
-                          >
-                            <Text variant="smallStrong" color={active ? "onPrimary" : "textBody"}>
-                              {WEEKDAY_TINY_LABELS[day]}
+                slot.rules.map((rule) => {
+                  const nutriScore = computeMealSnapshotNutriScore(rule.meal.items, nutriScoreSystem);
+                  const itemsPreview = formatMealItemsPreview(rule.meal.items);
+                  return (
+                    <View key={rule.id} style={st.ruleBlock}>
+                      <View style={st.ruleHeader}>
+                        <View style={st.ruleInfo}>
+                          <View style={{ flexDirection: "row", alignItems: "center", gap: 6, flexWrap: "wrap" }}>
+                            {nutriScore ? (
+                              <NutriScoreBadge
+                                grade={nutriScore.grade}
+                                isEstimated={nutriScore.isEstimated}
+                                size="sm"
+                              />
+                            ) : null}
+                            <Text variant="bodyStrong" numberOfLines={2} style={{ flexShrink: 1 }}>
+                              {rule.meal.title}
                             </Text>
-                          </Tappable>
-                        );
-                      })}
-                    </View>
-
-                    <View style={st.presetsRow}>
-                      {DAY_PRESETS.map((preset) => {
-                        const active = sameDaySet(rule.days, preset.days);
-                        return (
-                          <Tappable
-                            key={preset.label}
-                            label={`Set ${rule.meal.title} to ${preset.label}`}
-                            selected={active}
-                            onPress={() => handleApplyPreset(slot.id, rule.id, preset.days)}
-                            style={[st.presetChip, active ? st.presetChipActive : null]}
-                          >
-                            <Text variant="caption" color={active ? "primary" : "textMuted"}>
-                              {preset.label}
+                            <Text variant="smallStrong" color="primary" tabular>
+                              {formatKcal(rule.meal.baseKcal)} kcal
                             </Text>
+                          </View>
+                          {itemsPreview ? (
+                            <Text variant="small" color="textMuted" numberOfLines={2}>
+                              {itemsPreview}
+                            </Text>
+                          ) : null}
+                          <View
+                            style={{
+                              flexDirection: "row",
+                              flexWrap: "wrap",
+                              alignItems: "center",
+                              gap: 5,
+                              marginTop: 2,
+                            }}
+                          >
+                            <Badge label={`P ${formatGrams(rule.meal.baseProtein)}g`} tone="protein" />
+                            <Badge label={`F ${formatGrams(rule.meal.baseFat)}g`} tone="fat" />
+                            <Badge label={`C ${formatGrams(rule.meal.baseCarbs)}g`} tone="carbs" />
+                            <Badge label={formatWeekdayRangeLabel(rule.days)} tone="neutral" />
+                          </View>
+                        </View>
+                        <View style={st.ruleActions}>
+                          <Tappable
+                            label={`Change ${rule.meal.title}`}
+                            onPress={() => {
+                              setActivePicker({ slotId: slot.id, ruleId: rule.id });
+                              setPickerQuery("");
+                            }}
+                            style={st.changePill}
+                          >
+                            <Text variant="caption" color="primary">
+                              Change
+                            </Text>
+                            <Icon name="chevronDown" size={14} color="primary" />
                           </Tappable>
-                        );
-                      })}
+                          <IconButton
+                            icon="close"
+                            label={`Remove ${rule.meal.title} from ${slot.label}`}
+                            size={16}
+                            color="textMuted"
+                            onPress={() => handleRemoveRule(slot.id, rule.id)}
+                          />
+                        </View>
+                      </View>
+
+                      <View style={st.daysRow}>
+                        {ALL_DAYS.map((day) => {
+                          const active = rule.days.includes(day);
+                          return (
+                            <Tappable
+                              key={day}
+                              label={`Toggle ${WEEKDAY_SHORT_LABELS[day]} for ${rule.meal.title}`}
+                              selected={active}
+                              onPress={() => handleToggleDay(slot.id, rule, day)}
+                              style={[st.dayPill, active ? st.dayPillActive : null]}
+                            >
+                              <Text variant="smallStrong" color={active ? "onPrimary" : "textBody"}>
+                                {WEEKDAY_TINY_LABELS[day]}
+                              </Text>
+                            </Tappable>
+                          );
+                        })}
+                      </View>
+
+                      <View style={st.presetsRow}>
+                        {DAY_PRESETS.map((preset) => {
+                          const active = sameDaySet(rule.days, preset.days);
+                          return (
+                            <Tappable
+                              key={preset.label}
+                              label={`Set ${rule.meal.title} to ${preset.label}`}
+                              selected={active}
+                              onPress={() => handleApplyPreset(slot.id, rule.id, preset.days)}
+                              style={[st.presetChip, active ? st.presetChipActive : null]}
+                            >
+                              <Text variant="caption" color={active ? "primary" : "textMuted"}>
+                                {preset.label}
+                              </Text>
+                            </Tappable>
+                          );
+                        })}
+                      </View>
                     </View>
-                  </View>
-                ))
+                  );
+                })
               )}
 
               {slot.rules.length === 1 ? (
@@ -472,6 +519,7 @@ function RepeatMealsSheetContent({
                   <MealPickerList
                     frequentBundles={frequentBundles}
                     recipes={recipes}
+                    nutriScoreSystem={nutriScoreSystem}
                     query={pickerQuery}
                     onChangeQuery={setPickerQuery}
                     onSelectMeal={(meal) => handlePickMeal(slot.id, activePicker.ruleId, meal)}
