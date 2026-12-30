@@ -1,7 +1,8 @@
 ---
 id: 0154-mobile-plus-hold-add-menu
 title: Long-press Plus button menu for all addable items
-status: built
+status: release
+build: 70
 created: 2026-12-30
 updated: 2026-12-30
 owner: pzol

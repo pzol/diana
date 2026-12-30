@@ -1,6 +1,6 @@
 # Changelog
 
-## Build 70 — unpushed
+## Build 70 — 2026-12-30
 
 - Added remote **push notifications** (direct APNs on iOS and FCM HTTP v1 on Android) whenever someone sends you a friend invite, shares their live shopping list, or shares a meal directly in-app, so recipients get notified even when Diana is closed and tapping the notification opens Friends, Prep → Shopping, or the shared meal import screen directly.
 - Added a long-press menu on the center **`+`** tab button (with subtle haptic feedback) opening a compact 2-column **Add** bottom sheet with quick access to every addable item across Diana — **Food Log** (Add food, AI photo, Barcode, Quick add, Custom food, Scan nutrition label), **Body & Health** (inline **Log weight** sheet and **Bowel movement** when enabled), and **Prep** (Shopping item, Saved meal, Recipe) — while keeping single-tap **`+`** unchanged.

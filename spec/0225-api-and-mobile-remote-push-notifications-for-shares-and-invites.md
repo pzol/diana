@@ -1,7 +1,8 @@
 ---
 id: 0225-api-and-mobile-remote-push-notifications-for-shares-and-invites
 title: Remote push notifications (APNs & FCM) for in-app notifications and shares
-status: built
+status: release
+build: 70
 created: 2026-12-30
 updated: 2026-12-30
 owner: pzol

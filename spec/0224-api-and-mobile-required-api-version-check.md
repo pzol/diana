@@ -1,7 +1,8 @@
 ---
 id: 0224-api-and-mobile-required-api-version-check
 title: Built-in required API version negotiation in standard mobile and API wrappers
-status: built
+status: release
+build: 70
 created: 2026-12-30
 updated: 2026-12-30
 owner: pzol
