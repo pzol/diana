@@ -1,4 +1,4 @@
-import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import {
   InviteShoppingMemberResponseSchema,
   ListSharedShoppingListsResponseSchema,
@@ -8,6 +8,7 @@ import {
 } from "@diana/contracts";
 import { bindGoogleAccountAndCreateSession } from "@/lib/authDb";
 import { inviteFriendByEmail, respondToFriendInvite } from "@/lib/friendsDb";
+import { setPushDispatcherForTests, type PushNotificationMessage } from "@/lib/pushDelivery";
 import { resetRateLimiterForTests } from "@/lib/rateLimit";
 import { closeSyncDbForTests, getDefaultSyncDb, hashOwnerId } from "@/lib/syncDb";
 import { GET as sharedGet, OPTIONS as sharedOptions } from "./route";
@@ -63,6 +64,7 @@ describe("/api/shopping-lists/shared routes", () => {
   });
 
   afterEach(() => {
+    setPushDispatcherForTests(null);
     closeSyncDbForTests();
     resetRateLimiterForTests();
     if (originalDbUrl === undefined) {
@@ -597,5 +599,54 @@ describe("/api/shopping-lists/shared routes", () => {
       }),
     );
     expect(deletedFriendRes.status).toBe(404);
+  });
+
+  it("dispatches a best-effort shopping_list_invite push notification and never fails if dispatch throws", async () => {
+    const { client } = getDefaultSyncDb();
+    const piotr = await bindGoogleAccountAndCreateSession(
+      client,
+      { sub: "sub-piotr", email: "piotr@example.com", name: "Piotr" },
+      { currentOwnerId: "owner-piotr" },
+    );
+    await bindGoogleAccountAndCreateSession(
+      client,
+      { sub: "sub-anna", email: "anna@example.com", name: "Anna" },
+      { currentOwnerId: "owner-anna" },
+    );
+
+    const dispatched: Array<{ ownerId: string; message: PushNotificationMessage }> = [];
+    setPushDispatcherForTests(
+      vi.fn((_client, ownerId: string, message: PushNotificationMessage) => {
+        dispatched.push({ ownerId, message });
+        throw new Error("simulated push provider failure");
+      }),
+    );
+
+    const inviteRes = await membersPost(
+      new Request("http://localhost:8000/api/shopping-lists/shared/members", {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+          Authorization: `Bearer ${piotr.sessionToken}`,
+        },
+        body: JSON.stringify({ email: "anna@example.com" }),
+      }),
+    );
+    expect(inviteRes.status).toBe(200);
+    const inviteBody = InviteShoppingMemberResponseSchema.parse(await inviteRes.json());
+    expect(inviteBody.status).toBe("invited");
+    await vi.waitFor(() => expect(dispatched).toHaveLength(1));
+    expect(dispatched[0]).toEqual({
+      ownerId: "owner-anna",
+      message: {
+        title: "Shared shopping list",
+        body: "Piotr shared their shopping list with you",
+        data: {
+          kind: "shopping_list_invite",
+          shareId: inviteBody.member!.shareId,
+          ownerId: "owner-piotr",
+        },
+      },
+    });
   });
 });

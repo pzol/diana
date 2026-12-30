@@ -200,6 +200,13 @@ function main() {
   };
 
   const totalStart = Date.now();
+  const googleServicesPath = join(MOBILE_DIR, "google-services.json");
+  if (!existsSync(googleServicesPath)) {
+    console.warn(
+      `\nWARNING: ${googleServicesPath} not found. Building Android APK without Firebase Cloud Messaging (remote push notifications will not work on Android).`,
+    );
+  }
+
   const gradlewPath = join(ANDROID_DIR, IS_WIN ? "gradlew.bat" : "gradlew");
   const prebuildDecision = shouldRunPrebuild({
     forcePrebuild: opts.prebuild,

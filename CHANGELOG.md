@@ -2,6 +2,7 @@
 
 ## Build 70 — unpushed
 
+- Added remote **push notifications** (direct APNs on iOS and FCM HTTP v1 on Android) whenever someone sends you a friend invite, shares their live shopping list, or shares a meal directly in-app, so recipients get notified even when Diana is closed and tapping the notification opens Friends, Prep → Shopping, or the shared meal import screen directly.
 - Added built-in API version negotiation across all mobile API calls (`dianaApiFetch` + `authedJsonClient`) and the server (`X-Diana-Api-Version` / `X-Diana-Required-Api-Version` with `426` enforcement) so features requiring a newer server show a clean plain-language message instead of random errors while remaining 100% backwards-compatible with older mobile builds and un-updated servers.
 - Renamed the **Plan** bottom tab and screen header to **Prep** (keeping **Shopping**, **Library**, and **Recipes** inside).
 - Fixed **Health Connect / Apple Health** automatic sync on app open and foreground resume so it runs immediately after local hydration (without waiting on server sync), uses a shorter 10-second foreground cooldown, and always updates the **Last synced** timestamp even when weight readings are unchanged.

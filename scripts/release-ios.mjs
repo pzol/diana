@@ -32,6 +32,7 @@ const SIGNING_XCCONFIG = "/tmp/DianaReleaseSigning.xcconfig";
 
 export const REQUIRED_ENTITLEMENTS = {
   "Diana.app": {
+    "aps-environment": "production",
     "com.apple.developer.healthkit": true,
     "com.apple.developer.applesignin": ["Default"],
     "com.apple.security.application-groups": ["group.app.diana.calories"],
@@ -616,7 +617,7 @@ async function main() {
   }
   const summaryJson = execFileSync("plutil", ["-convert", "json", "-o", "-", summaryPlistPath], { encoding: "utf8" });
   verifyDistributionEntitlements(JSON.parse(summaryJson));
-  console.log("Verified exported IPA entitlements (HealthKit, Sign in with Apple, App Groups).");
+  console.log("Verified exported IPA entitlements (APNs, HealthKit, Sign in with Apple, App Groups).");
 
   if (!opts.noUpload) {
     const keyId = detectApiKeyId();

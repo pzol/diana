@@ -1,7 +1,7 @@
 ---
 id: 0225-api-and-mobile-remote-push-notifications-for-shares-and-invites
 title: Remote push notifications (APNs & FCM) for in-app notifications and shares
-status: spec
+status: built
 created: 2026-12-30
 updated: 2026-12-30
 owner: pzol
@@ -52,7 +52,7 @@ Add end-to-end **self-hosted remote push notifications** using direct **Apple AP
 - **Mobile lifecycle (`apps/mobile`):**
   - When signed in on a physical iOS or Android device with notification permission granted, fetch the native device token via `Notifications.getDevicePushTokenAsync()` and register it via `POST /api/push/tokens` on startup (after auth hydration), on foreground resume when the token changes, and via `addPushTokenListener` on OS token rotation.
   - Request OS notification permission cleanly (reusing existing `expo-notifications` permission flow without nagging signed-out users or users who declined; on Android 13+, create a dedicated `diana-social-notifications` channel titled **"Friends & Shares"** at high importance).
-  - On sign-out or account deletion, unregister the current device token via `DELETE /api/push/tokens` before clearing the local auth session.
+  - On sign-out or account deletion, unregister the current device token via `DELETE /api/push/tokens` before revoking the session (non-blocking; if offline during sign-out, the next sign-in on that device automatically reassigns the token to the new account).
 
 #### 2. Push Dispatch on Every In-App Notification & Share (`apps/api`)
 
@@ -68,7 +68,7 @@ Whenever one of the three recipient-targeted events succeeds on `apps/api`, disp
 - **Direct native providers (zero third-party relay):**
   - **iOS (APNs HTTP/2):** Signs short-lived ES256 JWTs in Node (`node:crypto`) using `APNS_KEY_ID`, `APNS_TEAM_ID`, and `APNS_PRIVATE_KEY` (`.p8`), sends to `api.push.apple.com` (production) or `api.sandbox.push.apple.com` (sandbox, matching the token's `apns_environment` or `APNS_USE_SANDBOX` default) with `apns-topic: app.diana.calories` and `apns-push-type: alert`.
   - **Android (FCM HTTP v1):** Exchanges the Firebase service account (`FCM_SERVICE_ACCOUNT_JSON`) for a cached short-lived Google OAuth2 access token (`https://oauth2.googleapis.com/token`) and POSTs to `https://fcm.googleapis.com/v1/projects/<project_id>/messages:send` targeting `channel_id: "diana-social-notifications"`.
-- **Automatic stale-token cleanup:** When APNs responds `410` (`Unregistered`) or `400` (`BadDeviceToken`) or FCM responds `UNREGISTERED` / `INVALID_ARGUMENT`, `apps/api` automatically deletes that token from `push_device_tokens`.
+- **Automatic stale-token cleanup:** When APNs responds `410` (`Unregistered`) or `400` (`BadDeviceToken`) or FCM responds `UNREGISTERED` or token-specific `INVALID_ARGUMENT`, `apps/api` automatically deletes that token from `push_device_tokens`.
 - **Privacy & security:** Push bodies include only the sender's display name (or masked email fallback) and meal title/kcal — never raw email addresses, auth tokens, or private health details.
 
 #### 3. Deep-Link Routing on Push Tap (`apps/mobile`)
@@ -96,12 +96,30 @@ Whenever one of the three recipient-targeted events succeeds on `apps/api`, disp
 
 ## Requirements
 
-_To be written in Stage 2 (`build`)._
+- **R1 (Push token & payload contracts + API version bump):** `@diana/contracts` bumps `DIANA_API_VERSION` to `2` (exporting `PUSH_TOKENS_REQUIRED_API_VERSION = 2`) and exports Zod schemas for `PushPlatformSchema` (`"ios" | "android"`), `ApnsEnvironmentSchema` (`"production" | "sandbox"`), `RegisterPushTokenRequestSchema`, `RegisterPushTokenResponseSchema`, `UnregisterPushTokenRequestSchema`, `UnregisterPushTokenResponseSchema`, and `RemotePushPayloadDataSchema` (discriminated by `kind`: `friend_invite`, `shopping_list_invite`, `meal_share`).
+- **R2 (Push token persistence & endpoints):** `apps/api` creates an idempotent `push_device_tokens` table, exposes authenticated, rate-limited `POST /api/push/tokens` (upserts token and reassigns `owner_id` if previously bound to another user) and `DELETE /api/push/tokens` (deletes token only if owned by the caller), and purges all `push_device_tokens` rows for the owner inside `DELETE /api/auth/account`. Existing endpoints and sync push/pull remain 100% backwards-compatible.
+- **R3 (Direct APNs & FCM HTTP v1 push dispatch on notifications & shares):** `apps/api` implements direct APNs HTTP/2 (`.p8` ES256 JWT) and FCM HTTP v1 (service account OAuth2) senders using Node built-ins (`node:crypto`, `node:http2`, `fetch`) with short timeouts, clean no-op when credentials are unset, and automatic deletion of tokens reported invalid/unregistered by APNs (`410`/`BadDeviceToken`) or FCM (`UNREGISTERED` or token-specific `INVALID_ARGUMENT`). Best-effort, non-blocking push dispatch is triggered whenever:
+  1. `POST /api/friends/invite` creates a new pending `friend_invite` (`status === "invited"`).
+  2. `POST /api/shopping-lists/shared/members` creates a new pending `shopping_list_invite` (`status === "invited"`).
+  3. `POST /api/shares/send-to-friend` creates a new `meal_share` notification.
+  Push failures never fail or delay the primary HTTP response, and payloads never expose raw recipient/sender emails or secrets.
+- **R4 (Mobile token lifecycle, deep-link tap routing & native config):** `apps/mobile` enables `"enableRemoteNotifications": true` and Android `POST_NOTIFICATIONS` (with optional `google-services.json` wiring in `app.config.ts`), creates the Android `diana-social-notifications` ("Friends & Shares") channel, registers the native device push token via `dianaApiFetch`/`requestAuthedJson` with `requiredApiVersion: PUSH_TOKENS_REQUIRED_API_VERSION` (failing silently on older un-updated servers returning `426`/`404`/missing version header), refreshes on auth hydration/foreground/token rotation, unregisters on sign-out, refreshes `notificationsStore` when a push arrives in foreground, and routes cold-start and warm taps to `/settings/friends` (`friend_invite`), `/plan` Shopping tab (`shopping_list_invite`), or `/share/[shareId]` with server dismissal (`meal_share`).
 
 ## Implementation plan
 
-_To be written in Stage 2 (`build`)._
+- [x] **Slice 1 — Contracts: Push token & remote payload schemas + `DIANA_API_VERSION = 2`**
+  - *Files:* `packages/contracts/src/apiVersion.ts`, `packages/contracts/src/apiVersion.test.ts`, `packages/contracts/src/pushNotifications.ts`, `packages/contracts/src/pushNotifications.test.ts`, `packages/contracts/src/index.ts`
+  - *Interfaces:* `DIANA_API_VERSION` (2), `PUSH_TOKENS_REQUIRED_API_VERSION` (2), `PushPlatformSchema`, `ApnsEnvironmentSchema`, `RegisterPushTokenRequestSchema`, `RegisterPushTokenResponseSchema`, `UnregisterPushTokenRequestSchema`, `UnregisterPushTokenResponseSchema`, `RemotePushPayloadDataSchema`, `parseRemotePushPayloadData`.
+- [x] **Slice 2 — API: `push_device_tokens` DB, `/api/push/tokens`, direct APNs & FCM HTTP v1 senders, and dispatch hooks**
+  - *Files:* `apps/api/src/lib/pushTokensDb.ts`, `apps/api/src/lib/pushTokensDb.test.ts`, `apps/api/src/lib/pushDelivery.ts`, `apps/api/src/lib/pushDelivery.test.ts`, `apps/api/src/lib/rateLimit.ts`, `apps/api/src/lib/authDb.ts`, `apps/api/src/app/api/push/tokens/route.ts`, `apps/api/src/app/api/push/tokens/route.test.ts`, `apps/api/src/app/api/friends/invite/route.ts`, `apps/api/src/app/api/shopping-lists/shared/members/route.ts`, `apps/api/src/app/api/shares/send-to-friend/route.ts`, `apps/api/src/lib/friendsDb.ts`, `apps/api/src/lib/sharedShoppingDb.ts`
+  - *Interfaces:* `ensurePushTokensSchema`, `upsertPushDeviceToken`, `deletePushDeviceToken`, `listPushDeviceTokensForOwner`, `deletePushDeviceTokensByTokens`, `sendPushNotificationToOwner`, `dispatchPushNotificationBestEffort`, `POST /api/push/tokens`, `DELETE /api/push/tokens`, account-deletion cleanup, and best-effort dispatch in friend invite, shopping list invite, and direct meal share routes.
+- [x] **Slice 3 — Mobile: Remote push client, registration/unregister lifecycle, tap routing & native config**
+  - *Files:* `apps/mobile/app.json`, `apps/mobile/app.config.ts`, `apps/mobile/src/lib/pushNotificationsClient.ts`, `apps/mobile/src/lib/pushNotificationsClient.test.ts`, `apps/mobile/src/lib/remotePushCore.ts`, `apps/mobile/src/lib/remotePushCore.test.ts`, `apps/mobile/src/lib/remotePush.ts`, `apps/mobile/src/lib/auth/authStore.ts`, `apps/mobile/src/app/_layout.tsx`
+  - *Interfaces:* `registerPushToken`, `unregisterPushToken`, `extractRemotePushTap`, `shouldSyncPushTokenRegistration`, `syncPushTokenRegistration`, `unregisterCurrentPushToken`, `subscribeRemotePushNotifications`, `SOCIAL_NOTIFICATIONS_ANDROID_CHANNEL_ID`.
 
 ## Shipped
 
-_To be written in Stage 4 (`built`)._
+- Bumped `DIANA_API_VERSION` to `2` (`PUSH_TOKENS_REQUIRED_API_VERSION = 2`) and added push token registration and discriminated remote push payload schemas (`friend_invite`, `shopping_list_invite`, `meal_share`, `SOCIAL_NOTIFICATIONS_ANDROID_CHANNEL_ID`) in `@diana/contracts` (`packages/contracts/src/apiVersion.ts`, `pushNotifications.ts`, `pushNotifications.test.ts`, `index.ts`).
+- Added idempotent `push_device_tokens` persistence (`apps/api/src/lib/pushTokensDb.ts`, `pushTokensDb.test.ts`) with shared-device owner reassignment, 20-token per-owner cap, `deleted_owners` write guard, and `DELETE /api/auth/account` cleanup (`apps/api/src/lib/authDb.ts`), plus authenticated rate-limited `POST`/`DELETE /api/push/tokens` endpoints (`apps/api/src/app/api/push/tokens/route.ts`, `route.test.ts`, `rateLimit.ts`).
+- Implemented direct self-hosted APNs HTTP/2 (`.p8` ES256 JWT, `expo-notifications`-compatible `{ aps, body }` payload) and FCM HTTP v1 (service account OAuth2, `diana-social-notifications` channel) push delivery (`apps/api/src/lib/pushDelivery.ts`, `pushDelivery.test.ts`) with strict stale-token pruning, sanitized aggregate failure logging, and non-blocking `after()` dispatch hooks on `POST /api/friends/invite`, `POST /api/shopping-lists/shared/members`, and `POST /api/shares/send-to-friend`.
+- Enabled remote notifications in `apps/mobile` (`app.json`, `app.config.ts`), added the version-checked push client (`pushNotificationsClient.ts`, `pushNotificationsClient.test.ts`), token lifecycle and deep-link tap routing (`remotePush.ts`, `remotePushCore.ts`, `remotePushCore.test.ts`, `_layout.tsx`, `authStore.ts`, `localReminders.ts`) with one-time permission prompting, 8-second token-fetch timeout, 5-minute unsupported-server backoff, non-blocking sign-out unregister before logout, foreground OS banner dedup, and added `aps-environment: "production"` verification to `scripts/release-ios.mjs` plus a missing `google-services.json` warning to `scripts/build-android.mjs`.

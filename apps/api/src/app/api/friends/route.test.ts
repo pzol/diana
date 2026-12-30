@@ -1,4 +1,4 @@
-import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import {
   InviteFriendResponseSchema,
   ListFriendsResponseSchema,
@@ -7,6 +7,7 @@ import {
   UpdateFriendSharingResponseSchema,
 } from "@diana/contracts";
 import { bindGoogleAccountAndCreateSession } from "@/lib/authDb";
+import { setPushDispatcherForTests, type PushNotificationMessage } from "@/lib/pushDelivery";
 import { resetRateLimiterForTests } from "@/lib/rateLimit";
 import { closeSyncDbForTests, getDefaultSyncDb } from "@/lib/syncDb";
 import { GET as friendsGet, OPTIONS as friendsOptions } from "./route";
@@ -25,6 +26,7 @@ describe("/api/friends routes", () => {
   });
 
   afterEach(() => {
+    setPushDispatcherForTests(null);
     closeSyncDbForTests();
     resetRateLimiterForTests();
     if (originalDbUrl === undefined) {
@@ -230,5 +232,49 @@ describe("/api/friends routes", () => {
     );
     expect(cooldownRes.status).toBe(429);
     expect(Number(cooldownRes.headers.get("Retry-After"))).toBeGreaterThan(0);
+  });
+
+  it("dispatches a best-effort friend_invite push notification and never fails if dispatch throws", async () => {
+    const { client } = getDefaultSyncDb();
+    const piotr = await bindGoogleAccountAndCreateSession(
+      client,
+      { sub: "sub-piotr", email: "piotr@example.com", name: "Piotr" },
+      { currentOwnerId: "owner-piotr" },
+    );
+    await bindGoogleAccountAndCreateSession(
+      client,
+      { sub: "sub-anna", email: "anna@example.com", name: "Anna K." },
+      { currentOwnerId: "owner-anna" },
+    );
+
+    const dispatched: Array<{ ownerId: string; message: PushNotificationMessage }> = [];
+    const dispatcher = vi.fn((_client, ownerId: string, message: PushNotificationMessage) => {
+      dispatched.push({ ownerId, message });
+      throw new Error("simulated push provider failure");
+    });
+    setPushDispatcherForTests(dispatcher);
+
+    const invRes = await invitePost(
+      new Request("http://localhost:8000/api/friends/invite", {
+        method: "POST",
+        headers: { Authorization: `Bearer ${piotr.sessionToken}`, "Content-Type": "application/json" },
+        body: JSON.stringify({ email: "anna@example.com", shareMyLog: true }),
+      }),
+    );
+    expect(invRes.status).toBe(200);
+    const invBody = InviteFriendResponseSchema.parse(await invRes.json());
+    expect(invBody.status).toBe("invited");
+    await vi.waitFor(() => expect(dispatched).toHaveLength(1));
+    expect(dispatched[0]).toEqual({
+      ownerId: "owner-anna",
+      message: {
+        title: "Friend invite",
+        body: "Piotr wants to be friends on Diana",
+        data: {
+          kind: "friend_invite",
+          friendshipId: invBody.invite!.friendshipId,
+        },
+      },
+    });
   });
 });

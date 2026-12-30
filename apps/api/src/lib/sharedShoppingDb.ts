@@ -1533,3 +1533,15 @@ export async function applySharedShoppingMutation(
     tx.close();
   }
 }
+
+export async function getShoppingShareMemberOwnerId(client: Client, shareId: string): Promise<string | null> {
+  await ensureSharedShoppingSchema(client);
+  const res = await client.execute({
+    sql: `SELECT member_owner_id FROM shopping_list_shares WHERE share_id = ? LIMIT 1`,
+    args: [shareId],
+  });
+  const raw = res.rows[0]?.member_owner_id;
+  if (raw == null) return null;
+  const trimmed = String(raw).trim();
+  return trimmed.length > 0 ? trimmed : null;
+}

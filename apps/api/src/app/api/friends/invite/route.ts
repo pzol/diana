@@ -1,8 +1,9 @@
 import { InviteFriendRequestSchema, InviteFriendResponseSchema } from "@diana/contracts";
 import { jsonNoStore, optionsCors } from "@/lib/cors";
-import { inviteFriendByEmail } from "@/lib/friendsDb";
+import { getFriendshipRecipientOwnerId, inviteFriendByEmail, maskOptionalEmail } from "@/lib/friendsDb";
 import { mapFriendsError, readBoundedJsonBody, requireFriendsSession } from "@/lib/friendsRoute";
 import { withOtelRoute } from "@/lib/otel";
+import { buildFriendInvitePushMessage, runPushNotificationBestEffort, schedulePushDispatch } from "@/lib/pushDelivery";
 import { checkRateLimitByKey, rateLimitedResponse } from "@/lib/rateLimit";
 
 const INVITE_MAX_BODY_BYTES = 8 * 1024;
@@ -43,6 +44,26 @@ export async function POST(request: Request) {
       );
       const validated = InviteFriendResponseSchema.parse(result);
       addAttrs({ "friends.invite_status": validated.status });
+      if (validated.status === "invited" && validated.invite) {
+        const friendshipId = validated.invite.friendshipId;
+        schedulePushDispatch(
+          async () => {
+            const recipientOwnerId = await getFriendshipRecipientOwnerId(auth.client, friendshipId);
+            if (recipientOwnerId) {
+              await runPushNotificationBestEffort(
+                auth.client,
+                recipientOwnerId,
+                buildFriendInvitePushMessage({
+                  ...(auth.session.name !== undefined ? { senderName: auth.session.name } : {}),
+                  senderEmailMasked: maskOptionalEmail(auth.session.email),
+                  friendshipId,
+                }),
+              );
+            }
+          },
+          { kind: "friend_invite" },
+        );
+      }
       return jsonNoStore(validated, 200, request);
     } catch (error) {
       return mapFriendsError(error, request);

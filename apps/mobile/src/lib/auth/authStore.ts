@@ -23,6 +23,7 @@ import {
 import { resetAiCreditsCache } from "@/lib/aiFoodClient";
 import { dianaApiFetch } from "@/lib/dianaApiFetch";
 import { cancelAllManagedReminders } from "@/lib/localReminders";
+import { clearPersistedPushTokenRegistration, unregisterCurrentPushToken } from "@/lib/remotePush";
 import { activityStoreActions } from "@/store/activityStore";
 import { applyPulledSyncRecords, foodLogActions, resetLocalFoodLogForAccountDeletion } from "@/store/foodLogStore";
 import { resetFriendsState } from "@/store/friendsStore";
@@ -121,6 +122,7 @@ function makeAccountDeletionWipeDeps(): AccountDeletionWipeDeps {
     resetFriends: async () => {
       await resetFriendsState();
       resetNotificationsState();
+      await clearPersistedPushTokenRegistration();
     },
     resetActivity: () => activityStoreActions.clear({ throwOnError: true }),
     resetWeeklyCheckIn: () => weeklyCheckInStoreActions.clear({ throwOnError: true }),
@@ -260,6 +262,7 @@ export async function exchangeAppleIdentityToken(input: AppleIdentityTokenInput)
 
 export async function signOutAccount(): Promise<void> {
   const token = authState.sessionToken;
+  const apiUrl = getSyncApiUrl();
 
   // Clear local session state immediately so sign-out never blocks on network availability.
   await Promise.all([
@@ -279,15 +282,25 @@ export async function signOutAccount(): Promise<void> {
   foodLogActions.setLeaderboardSettings({ optIn: false, alias: "" });
 
   if (token) {
-    const controller = new AbortController();
-    const timer = setTimeout(() => controller.abort(), 5_000);
-    void dianaApiFetch(`${getSyncApiUrl()}/api/auth/logout`, {
-      method: "POST",
-      headers: { Authorization: `Bearer ${token}` },
-      signal: controller.signal,
-    })
-      .catch(() => {})
-      .finally(() => clearTimeout(timer));
+    // Unregister the device push token BEFORE revoking the session so the bearer token is still valid.
+    void (async () => {
+      await unregisterCurrentPushToken({ apiUrl, bearerToken: token }).catch(() => {});
+      const controller = new AbortController();
+      const timer = setTimeout(() => controller.abort(), 5_000);
+      try {
+        await dianaApiFetch(`${apiUrl}/api/auth/logout`, {
+          method: "POST",
+          headers: { Authorization: `Bearer ${token}` },
+          signal: controller.signal,
+        });
+      } catch {
+        // Non-fatal background logout error.
+      } finally {
+        clearTimeout(timer);
+      }
+    })();
+  } else {
+    void clearPersistedPushTokenRegistration();
   }
 }
 

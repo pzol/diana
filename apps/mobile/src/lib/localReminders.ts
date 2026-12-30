@@ -29,6 +29,7 @@ import {
   type NotificationPermissionStatus,
   type ScheduledReminderDescriptor,
 } from "./localRemindersCore";
+import { shouldShowForegroundBannerForNotificationData } from "./remotePushCore";
 
 export type { ExactAlarmPermissionStatus, NotificationPermissionStatus };
 
@@ -63,12 +64,15 @@ function ensureNotificationHandler(): void {
   notificationHandlerConfigured = true;
   try {
     setNotificationHandler({
-      handleNotification: async () => ({
-        shouldPlaySound: false,
-        shouldSetBadge: false,
-        shouldShowBanner: true,
-        shouldShowList: true,
-      }),
+      handleNotification: async (notification) => {
+        const showForegroundBanner = shouldShowForegroundBannerForNotificationData(notification.request.content.data);
+        return {
+          shouldPlaySound: false,
+          shouldSetBadge: false,
+          shouldShowBanner: showForegroundBanner,
+          shouldShowList: showForegroundBanner,
+        };
+      },
     });
   } catch {
     // Non-fatal on unsupported environments.

@@ -34,7 +34,12 @@ import {
   startScreenNavigation,
 } from "@/features/telemetry";
 import { WhatsNewModal } from "@/features/whatsNew/WhatsNewModal";
-import { completePendingAccountWipeIfNeeded, hydrateAuthSession, useAuthSession } from "@/lib/auth/authStore";
+import {
+  completePendingAccountWipeIfNeeded,
+  getAuthSessionSnapshot,
+  hydrateAuthSession,
+  useAuthSession,
+} from "@/lib/auth/authStore";
 import { hydrateCuratedFoodsCache, refreshCuratedFoodsCache } from "@/lib/curatedFoodsCache";
 import {
   formatMissingHealthPermissionsPromptBody,
@@ -53,6 +58,8 @@ import { preloadLocalSqliteFoods } from "@/lib/localSqliteFoods";
 import { getIsOnline, initNetworkMonitor, subscribeReconnect, useNetworkState } from "@/lib/networkState";
 import { hydratePrivacyPrefs } from "@/lib/privacyClient";
 import { reconcileRemindersNow, scheduleReminderReconciliation } from "@/lib/reminderReconciler";
+import { subscribeRemotePushNotifications, syncPushTokenRegistration } from "@/lib/remotePush";
+import { getSyncApiUrl } from "@/lib/runtimeInfo";
 import {
   handleSyncAppStateChange,
   handleSyncOnline,
@@ -70,6 +77,7 @@ import {
   resetDatesToToday,
   syncFoodLogWidget,
 } from "@/store/foodLogStore";
+import { friendsActions } from "@/store/friendsStore";
 import {
   getVisibleBannerNotifications,
   notificationsActions,
@@ -77,6 +85,7 @@ import {
   useShoppingTabActive,
 } from "@/store/notificationsStore";
 import { remindersStoreActions } from "@/store/remindersStore";
+import { sharedShoppingActions } from "@/store/sharedShoppingStore";
 import {
   ConnectivityBanner,
   ThemeProvider,
@@ -275,6 +284,7 @@ export default function RootLayout() {
     if (AppState.currentState === "active") {
       void notificationsActions.refresh();
     }
+    void syncPushTokenRegistration();
 
     const intervalId = setInterval(() => {
       if (AppState.currentState === "active" && getIsOnline()) {
@@ -304,6 +314,7 @@ export default function RootLayout() {
       if (!startupHydrated) return;
       void handleSyncOnline(applyPulledSyncRecords);
       void refreshCuratedFoodsCache({ onlineEnabled: getFoodLogStateSnapshot().onlineFoodDbEnabled });
+      void syncPushTokenRegistration();
     });
     void (async () => {
       try {
@@ -345,6 +356,7 @@ export default function RootLayout() {
         if (startupHydrated) {
           void reconcileRemindersNow(getFoodLogStateSnapshot());
           void maybeAutoSyncHealthConnectWeights({ assumeActive: true });
+          void syncPushTokenRegistration();
         }
         void pullSyncIfNewer(applyPulledSyncRecords);
         void refreshCuratedFoodsCache({ onlineEnabled: getFoodLogStateSnapshot().onlineFoodDbEnabled });
@@ -431,6 +443,7 @@ export default function RootLayout() {
   }, [startupSyncDone, whatsNewSettled]);
 
   const ready = fontsReady && !appearanceLoading;
+  const authReady = !authSession.loading;
 
   useEffect(() => {
     if (!ready) return;
@@ -443,6 +456,61 @@ export default function RootLayout() {
       }
     });
   }, [ready]);
+
+  useEffect(() => {
+    if (!ready || !authReady) return;
+    const refreshSharedShoppingIfSignedIn = () => {
+      const session = getAuthSessionSnapshot();
+      const token = session.sessionToken?.trim() ?? "";
+      const ownerId = session.user?.ownerId?.trim() ?? "";
+      if (!token || !ownerId) return;
+      void sharedShoppingActions.refresh({
+        apiUrl: getSyncApiUrl(),
+        bearerToken: token,
+        currentOwnerId: ownerId,
+        ...(session.user?.name ? { currentUserName: session.user.name } : {}),
+      });
+    };
+
+    return subscribeRemotePushNotifications({
+      onForegroundReceive: (payload) => {
+        void notificationsActions.refresh({ force: true });
+        if (payload.kind === "friend_invite") {
+          void friendsActions.refreshFriends();
+        } else if (payload.kind === "shopping_list_invite") {
+          refreshSharedShoppingIfSignedIn();
+        }
+      },
+      onTap: (tap) => {
+        resetDatesToToday();
+        switch (tap.kind) {
+          case "friend_invite":
+            void friendsActions.refreshFriends();
+            void notificationsActions.refresh({ force: true });
+            router.push(tap.route);
+            break;
+          case "shopping_list_invite":
+            refreshSharedShoppingIfSignedIn();
+            void notificationsActions.refresh({ force: true });
+            router.navigate({
+              pathname: tap.route,
+              params: {
+                ...(tap.openShoppingTab ? { tab: "shopping" } : {}),
+                ts: String(Date.now()),
+              },
+            });
+            break;
+          case "meal_share":
+            if (tap.notificationId) {
+              void notificationsActions.dismissOnServer(tap.notificationId);
+            }
+            void notificationsActions.refresh({ force: true });
+            router.push(tap.route);
+            break;
+        }
+      },
+    });
+  }, [ready, authReady]);
 
   useEffect(() => {
     if (ready) {

@@ -42,6 +42,7 @@ import { ensureMcpOAuthSchema } from "./mcpOAuth";
 import { getOrCreateAiCredits, grantAiCredits, hashProviderIdentityForCredits } from "./aiCreditsDb";
 import { createSharedMeal, ensureShareSchema, getSharedMeal } from "./shareDb";
 import { upsertLeaderboardEntry } from "./leaderboardDb";
+import { listPushDeviceTokensForOwner, upsertPushDeviceToken } from "./pushTokensDb";
 import { OPTIONS as appleOptions, POST as applePost } from "@/app/api/auth/apple/route";
 import { OPTIONS as googleOptions, POST as googlePost } from "@/app/api/auth/google/route";
 import { GET as meGet, OPTIONS as meOptions } from "@/app/api/auth/me/route";
@@ -1408,6 +1409,35 @@ describe("authDb", () => {
       });
       expect(bobRows.rows).toHaveLength(1);
       expect(String(bobRows.rows[0]?.alias)).toBe("bob_lb");
+    });
+
+    it("purges push_device_tokens for the deleted owner while leaving other owners intact", async () => {
+      await bindGoogleAccountAndCreateSession(
+        client,
+        { sub: "sub-alice-push", email: "alice-push@example.com" },
+        { currentOwnerId: "owner-alice-push" },
+      );
+      await bindGoogleAccountAndCreateSession(
+        client,
+        { sub: "sub-bob-push", email: "bob-push@example.com" },
+        { currentOwnerId: "owner-bob-push" },
+      );
+
+      await upsertPushDeviceToken(client, "owner-alice-push", {
+        platform: "ios",
+        token: "apns-alice-token-delete-1",
+      });
+      await upsertPushDeviceToken(client, "owner-bob-push", {
+        platform: "android",
+        token: "fcm-bob-token-keep-12345",
+      });
+
+      await deleteAccountByOwnerId(client, "owner-alice-push");
+
+      expect(await listPushDeviceTokensForOwner(client, "owner-alice-push")).toEqual([]);
+      expect((await listPushDeviceTokensForOwner(client, "owner-bob-push")).map((t) => t.token)).toEqual([
+        "fcm-bob-token-keep-12345",
+      ]);
     });
   });
 
