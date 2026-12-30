@@ -1,5 +1,9 @@
 # Changelog
 
+## Build 68 — unpushed
+
+- Added 1-tap **Share friend invite link** in **More & Settings → Friends** (minting a single-use, 7-day invite link via the native OS share sheet with a web redirect page to `diana://friends/invite/<token>` and deep-link acceptance screen for **Accept & share my food log** or **Accept (view only)**), plus clean plain-language error messages when an API endpoint returns an HTML error page.
+
 ## Build 67 — 2026-12-30
 
 - Added **Friends** management under **More & Settings → Account & Sync → Friends** (registered-user email invites with confirmation, unregistered OS-share fallback, incoming/outgoing invite actions, per-friend **Can see my food log** switches, and full account-deletion cleanup) plus a read-only **Food Log** friend switcher (`My log` | `<Friend>'s log`) with consumed-only macro totals, planned-item badges, and 1-tap copying of single items (with live gram scaling), whole meals, or full days into your own log with **View** and **Undo**.
