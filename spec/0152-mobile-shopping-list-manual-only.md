@@ -42,12 +42,12 @@ After:
   - `buildWeeklyShoppingList` in `@diana/contracts` no longer reads `status: "planned"` or counted-eaten Food Log `entries` into shopping occurrences, meal groups, or `noLongerNeeded` deltas.
   - Shopping lists contain **only** `record.addedMeals` (added via `+ Add meal`) and `record.manualItems` (added via `+ Add item`, both food-search and custom text).
   - Previously dismissed Food Log items automatically disappear from `hiddenItems` (because they are no longer generated as occurrences), without requiring any destructive storage migration.
-- **True deletion for standalone search-added items:**
-  - Deleting a standalone food-search item (folded from `manualItems`, not linked to any added meal) via swipe-left **Delete** or `••• → Remove from shopping list` permanently removes its underlying `manualItem`(s) with a timed **Undo** toast instead of calling `dismissItem` and leaving a tombstone in `HIDDEN BY YOU`.
+- **True deletion for all shopping items (no `HIDDEN BY YOU` graveyard):**
+  - Deleting a free-text manual item calls `removeManualItem` (as today) with timed **Undo**.
+  - Deleting any food-search item or `+ Add meal` ingredient — via swipe-left **Delete** or `••• → Remove from shopping list` — permanently removes it using the existing `removeAddedPortionOfItem` action and `remove-added-portion` shared mutation (which removes matching foldable `manualItems` and strips the ingredient from `addedMeals`, dropping any emptied meal, and clearing its `acquiredByKey` entry) with a timed **Undo** toast. It never writes to `dismissedByKey` or `HIDDEN BY YOU`.
+  - Remove the now-redundant **Already have it** (hide) action from `ShoppingItemActionSheet` for manual/added items; only if viewing a legacy collaborator snapshot from an older client that still contains `plannedGrams > 0` or `hiddenItems` do those legacy fallbacks appear (with legacy `HIDDEN` collapsed behind a compact toggle).
 - **Show food-search added items in `By meal` view:**
   - In **By meal** view, render any standalone search-added items (items in `allActiveItems` that have `"added-item"` contributions and are not already inside a meal group — i.e., `!isShoppingItemMealLinked(item)`) inside the **Extras & added items** card alongside free-text `allManualItems` (with full swipe-to-done, swipe-to-delete, tap-to-toggle, and `•••` support, and accurate `bought/total` badge counts).
-- **Keep `HIDDEN BY YOU` collapsed by default:**
-  - When the user explicitly hides an ingredient from an `+ Add meal` (via `Already have it` or `Remove from shopping list`), render the hidden section collapsed behind a compact expandable header (`HIDDEN BY YOU (N) ▾`) instead of always expanded.
 - **Backwards compatibility:**
   - Keep `entries` optional on `BuildWeeklyShoppingListInput` and preserve all existing `@diana/contracts` and `apps/api` sync/shared-shopping schemas (including `"week-plan"`, `plannedGrams`, `dismissedByKey`, and `tripsByRange`) untouched so older mobile clients and live-shared lists continue working with zero breakage.
 
