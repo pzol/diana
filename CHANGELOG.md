@@ -1,6 +1,6 @@
 # Changelog
 
-## Build 66 — unpushed
+## Build 66 — 2026-12-30
 
 - Added a visible **Change** pill on unlocked meal cards in **Plan → Week** so editing or swapping a planned meal is immediately discoverable.
 - Upgraded **Plan → Shopping** with dual **By aisle** and **By meal** views, normal food-search and barcode item addition (with pack/serving stepping, duplicate/already-bought reopen warnings, keep-open multi-item Undo, and a pinned custom-item fallback), separate **+ Add meal** breakdown for Recipes, Saved Meals, and Frequent Meals (`Batches | Servings` scaling and pre-ticked ingredient checkboxes), fast **Already have it** and meal-aware item removal (with merged planned + added split choice and 1-tap restore), and permanent live shopping-list sharing with registered Diana users (pending invite acceptance, global check-offs with actor attribution, owner-locked date ranges, collaborator view parity, and offline queue sync).

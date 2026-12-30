@@ -1,7 +1,8 @@
 ---
 id: 0219-api-and-mobile-shopping-list-food-search-and-live-sharing
 title: Shopping list dual views (aisle/meal), food & meal search add, meal-aware removal, and live sharing
-status: built
+status: release
+build: 66
 created: 2026-12-30
 updated: 2026-12-30
 owner: pzol
