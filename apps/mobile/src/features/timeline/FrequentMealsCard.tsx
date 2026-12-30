@@ -1,6 +1,8 @@
+import { useMemo } from "react";
 import { View } from "react-native";
 import { formatGrams, formatHour, formatKcal } from "@diana/contracts";
 import { track } from "@/features/analytics";
+import { sortFrequentMeals } from "@/features/plan/planHelpers";
 import type { FrequentMealBundle } from "@/store/foodLogEngine";
 import { Badge, Button, Card, Heading, Icon, Tappable, Text, themedStyles, radius, space } from "@/ui";
 
@@ -59,7 +61,8 @@ export function FrequentMealsCard({
   onPlanAll?: () => void;
 }) {
   const st = useSt();
-  if (bundles.length === 0) return null;
+  const sortedBundles = useMemo(() => sortFrequentMeals(bundles, "hour-frequency"), [bundles]);
+  if (sortedBundles.length === 0) return null;
 
   return (
     <Card style={st.wrap}>
@@ -88,7 +91,7 @@ export function FrequentMealsCard({
         ) : null}
       </View>
 
-      {bundles.map((bundle) => {
+      {sortedBundles.map((bundle) => {
         const ingredients = bundle.items.map((item) => item.name).join(" · ");
         return (
           <View key={bundle.id} style={st.bundleCard}>
