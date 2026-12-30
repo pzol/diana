@@ -16,6 +16,7 @@ import {
   type AiPhotoMimeType,
 } from "@diana/contracts";
 import { startBridgedApiSpan } from "../features/telemetry/apiSpanBridge";
+import { dianaApiFetch, isApiVersionUnsupportedError } from "./dianaApiFetch";
 
 const DEFAULT_CREDITS_TIMEOUT_MS = 12_000;
 const DEFAULT_RECOGNIZE_TIMEOUT_MS = 45_000;
@@ -642,15 +643,20 @@ async function fetchWithSpanAndTimeout(
   const requestUrl = init.query ? `${baseUrl}${path}?${init.query}` : `${baseUrl}${path}`;
 
   try {
-    const res = await init.fetchImpl(requestUrl, {
+    const res = await dianaApiFetch(requestUrl, {
       method,
       headers,
       ...(init.body !== undefined ? { body: init.body } : {}),
       signal: controller.signal,
+      fetchImpl: init.fetchImpl,
     });
     span.end({ statusCode: res.status });
     return res;
   } catch (err) {
+    if (isApiVersionUnsupportedError(err)) {
+      span.end({ statusCode: 426, error: err });
+      throw new AiFoodClientError("SERVER_ERROR", 426, err.message);
+    }
     span.end({ error: err });
     if (timedOut) {
       throw new AiFoodClientError(

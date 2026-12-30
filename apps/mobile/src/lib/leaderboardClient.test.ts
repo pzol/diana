@@ -247,6 +247,14 @@ describe("leaderboardClient", () => {
         },
       });
       assert.equal(offline.ok, false);
+
+      const upgradeRequired = await optOutLeaderboard({
+        baseUrl: BASE_URL,
+        sessionToken: TOKEN,
+        fetchImpl: async () =>
+          jsonResponse({ ok: false, code: "api_version_unsupported", error: "Server update required." }, 426),
+      });
+      assert.deepEqual(upgradeRequired, { ok: false, error: "Server update required." });
     });
   });
 });

@@ -7,6 +7,7 @@ import {
   type LeaderboardUpsertRequest,
 } from "@diana/contracts";
 import { startBridgedApiSpan } from "../features/telemetry/apiSpanBridge";
+import { dianaApiFetch, isApiVersionUnsupportedError } from "./dianaApiFetch";
 
 const DEFAULT_LEADERBOARD_TIMEOUT_MS = 12_000;
 
@@ -91,7 +92,7 @@ async function fetchWithSpanAndTimeout(
     timeoutMs: number;
     fetchImpl: typeof fetch;
   },
-): Promise<{ ok: true; response: Response } | { ok: false; timedOut: boolean }> {
+): Promise<{ ok: true; response: Response } | { ok: false; timedOut: boolean; error?: string }> {
   const span = startBridgedApiSpan(method, path, { detached: true });
   const headers: Record<string, string> = { ...init.headers };
   if (span.traceparent) {
@@ -118,15 +119,20 @@ async function fetchWithSpanAndTimeout(
   const requestUrl = init.query ? `${baseUrl}${path}?${init.query}` : `${baseUrl}${path}`;
 
   try {
-    const response = await init.fetchImpl(requestUrl, {
+    const response = await dianaApiFetch(requestUrl, {
       method,
       headers,
       ...(init.body !== undefined ? { body: init.body } : {}),
       signal: controller.signal,
+      fetchImpl: init.fetchImpl,
     });
     span.end({ statusCode: response.status });
     return { ok: true, response };
   } catch (err) {
+    if (isApiVersionUnsupportedError(err)) {
+      span.end({ statusCode: 426, error: err });
+      return { ok: false, timedOut: false, error: err.message };
+    }
     span.end({ error: err });
     return { ok: false, timedOut };
   } finally {
@@ -209,9 +215,11 @@ export async function syncLeaderboardMe(
     if (!result.ok) {
       return {
         ok: false,
-        error: result.timedOut
-          ? "Request timed out while updating the leaderboard."
-          : "Could not reach the leaderboard server.",
+        error:
+          result.error ??
+          (result.timedOut
+            ? "Request timed out while updating the leaderboard."
+            : "Could not reach the leaderboard server."),
       };
     }
 
@@ -258,9 +266,11 @@ export async function optOutLeaderboard(deps?: LeaderboardClientDeps): Promise<L
     if (!result.ok) {
       return {
         ok: false,
-        error: result.timedOut
-          ? "Request timed out while opting out of the leaderboard."
-          : "Could not reach the leaderboard server.",
+        error:
+          result.error ??
+          (result.timedOut
+            ? "Request timed out while opting out of the leaderboard."
+            : "Could not reach the leaderboard server."),
       };
     }
 

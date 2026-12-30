@@ -1,6 +1,7 @@
 import { useSyncExternalStore } from "react";
 import AsyncStorage from "@react-native-async-storage/async-storage";
 import type { AppAnalyticsEventId, AppAnalyticsEventParamsMap } from "@diana/contracts";
+import { dianaApiFetch } from "@/lib/dianaApiFetch";
 import { getPrivacySnapshot, hydratePrivacyPrefs, subscribePrivacyPrefs } from "@/lib/privacyClient";
 import {
   getSyncApiUrl,
@@ -22,7 +23,7 @@ function getEngine(): AnalyticsEngine {
     const privacy = getPrivacySnapshot();
     engineInstance = new AnalyticsEngine({
       storage: AsyncStorage,
-      fetchFn: (url, init) => fetch(url, init),
+      fetchFn: (url, init) => dianaApiFetch(url, init),
       serverUrl: getSyncApiUrl,
       platform: resolveRuntimePlatform(),
       appVersion: resolveAppVersion(),

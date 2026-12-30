@@ -1,4 +1,5 @@
 import { DeleteAccountResponseSchema, type DeleteAccountResponse } from "@diana/contracts";
+import { dianaApiFetch, isApiVersionUnsupportedError } from "../dianaApiFetch";
 import { parseAuthErrorDetail } from "./authHelpers";
 
 const DELETE_ACCOUNT_TIMEOUT_MS = 15_000;
@@ -107,17 +108,24 @@ export async function executeDeleteAccount(deps: DeleteAccountDeps): Promise<Del
   let res: Response;
   let bodyText = "";
   try {
-    res = await fetchFn(`${baseUrl}/api/auth/account`, {
+    res = await dianaApiFetch(`${baseUrl}/api/auth/account`, {
       method: "DELETE",
       headers: {
         Authorization: `Bearer ${token}`,
       },
       signal: controller.signal,
+      fetchImpl: fetchFn,
     });
     if (res.status !== 401) {
       bodyText = await readTextWithSignal(res, controller.signal);
     }
   } catch (err) {
+    if (isApiVersionUnsupportedError(err)) {
+      if (!hadPriorDeleteAttempt) {
+        await deps.clearDeleteAttempted().catch(() => {});
+      }
+      throw err;
+    }
     if (timedOut) {
       throw new Error("Unable to reach server: account deletion request timed out. Please try again.");
     }

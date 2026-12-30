@@ -1,5 +1,6 @@
 import { useSyncExternalStore } from "react";
 import * as Crypto from "expo-crypto";
+import { dianaApiFetch } from "@/lib/dianaApiFetch";
 import { getPrivacySnapshot, hydratePrivacyPrefs, subscribePrivacyPrefs } from "@/lib/privacyClient";
 import {
   getSyncApiUrl,
@@ -46,7 +47,7 @@ function getEngine(): TelemetryEngine {
   if (!engineInstance) {
     const privacy = getPrivacySnapshot();
     engineInstance = new TelemetryEngine({
-      fetchFn: (url, init) => fetch(url, init),
+      fetchFn: (url, init) => dianaApiFetch(url, init),
       serverUrl: getSyncApiUrl,
       platform: resolveRuntimePlatform(),
       appVersion: resolveAppVersion(),
