@@ -59,6 +59,20 @@ export function roundWeightKg(kg: number): number {
   return Math.round(kg * 100) / 100;
 }
 
+const MANUAL_WEIGHT_RANGE_ERROR = "Enter a valid weight between 20 and 400 kg.";
+
+export function parseManualWeightKg(raw: string): { ok: true; weightKg: number } | { ok: false; error: string } {
+  const normalized = raw.trim().replaceAll(",", ".");
+  if (normalized.length === 0) {
+    return { ok: false, error: MANUAL_WEIGHT_RANGE_ERROR };
+  }
+  const parsed = Number(normalized);
+  if (!Number.isFinite(parsed) || parsed < 20 || parsed > 400) {
+    return { ok: false, error: MANUAL_WEIGHT_RANGE_ERROR };
+  }
+  return { ok: true, weightKg: parsed };
+}
+
 function isValidWeightEntry(entry: WeightEntry): boolean {
   return (
     entry.id.trim().length > 0 &&

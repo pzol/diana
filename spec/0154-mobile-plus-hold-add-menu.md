@@ -1,7 +1,7 @@
 ---
 id: 0154-mobile-plus-hold-add-menu
 title: Long-press Plus button menu for all addable items
-status: spec
+status: built
 created: 2026-12-30
 updated: 2026-12-30
 owner: pzol
@@ -61,7 +61,7 @@ Add a long-press gesture to the center `+` button in the bottom tab bar (`DianaT
   - **Custom food** opens `AddFoodSheet` directly in `custom` mode.
   - **Scan nutrition label** opens `AddFoodSheet` in `custom` mode with `initialOpenLabelScanner: true` (shown only when `isNutritionOcrSupported()` is true).
 - **Body & Health actions:**
-  - **Log weight** opens a compact global `LogWeightSheet` (`variant="bottom"`) with a kg input (latest scale weight as placeholder) and date defaulting to today, saving directly via `foodLogActions.upsertWeightEntry` so users can log weight from any tab without navigating into Settings.
+  - **Log weight** opens a compact global `LogWeightSheet` (`variant="bottom"`) with a kg input (latest scale weight as placeholder) and date defaulting to today, saving directly via `logManualWeightAndSync` so users can log weight from any tab without navigating into Settings.
   - **Log bowel movement** is shown only when `showBowelTracking` is enabled and opens `BowelLogSheet` directly (defaulting to current date and time) from any tab.
 - **Prep actions:**
   - **Shopping item** opens `ShoppingAddItemSheet` directly from any tab and saves into the shopping list store.
@@ -77,12 +77,33 @@ No material cost. Mobile UI only (`apps/mobile`); reuses existing `Sheet`, `AddF
 
 ## Requirements
 
-_Pending Stage 2 (`build`)._
+- Holding (`onLongPress`) the center `+` tab button in `DianaTabBar` triggers light haptic feedback on iOS/Android (`expo-haptics`, no-op on web) and opens the global **Add** bottom sheet (`variant="bottom"`).
+- Single-tapping `+` remains unchanged and immediately opens `AddFoodSheet` in `search` mode with zero added latency.
+- The `+` button includes an accessibility hint announcing that holding opens the full add menu.
+- The **Add** bottom sheet renders a compact **2-column tile grid** grouped into three sections (`Food Log`, `Body & Health`, `Prep`) so all items fit on screen without scrolling on standard phones:
+  - **Food Log:** `Add food` (search & recents), `AI photo` (omitted on web), `Barcode`, `Quick add`, `Custom food`, `Scan label` (shown only when `isNutritionOcrSupported()` is true).
+  - **Body & Health:** `Weight` (opens compact global `LogWeightSheet`), `Bowel` (shown only when `showBowelTracking` is true; opens `BowelLogSheet` for today at the current time).
+  - **Prep:** `Shopping item` (navigates to `/plan` shopping tab and opens `ShoppingAddItemSheet` with full shared-list support), `Saved meal` (opens `EditMealSheet` in create mode), `Recipe` (opens `EditRecipeSheet` in create mode).
+- `openAddFoodModal` supports optional `initialMode?: "search" | "quick" | "custom"` and `initialOpenLabelScanner?: boolean`, and `AddFoodSheet` honors them when opened.
+- `LogWeightSheet` (`variant="bottom"`) validates manual weight input (`20–400 kg`, supporting both `.` and `,` decimal separators), shows the latest scale weight as placeholder, saves via `logManualWeightAndSync`, tracks `weight_log`, and closes cleanly on success.
+- Selecting any tile closes the **Add** sheet before opening the target sheet/route so modals never stack simultaneously.
+- All pure menu-section filtering and weight-input parsing helpers live in a React-Native-free module with Node unit tests.
 
 ## Implementation plan
 
-_Pending Stage 2 (`build`)._
+- [x] **Slice 1 — Quick Add menu helpers, modal stores & `AddFoodSheet` initial-mode support**
+  - **Files:** `apps/mobile/src/features/entry/quickAddMenuHelpers.ts`, `apps/mobile/src/features/entry/quickAddMenuHelpers.test.ts`, `apps/mobile/src/store/addFoodModalStore.ts`, `apps/mobile/src/store/quickAddMenuStore.ts`, `apps/mobile/src/features/entry/AddFoodSheet.tsx`
+  - **Interfaces:** `buildQuickAddMenuSections({ isWeb, ocrSupported, showBowelTracking })`, `parseManualWeightKg(raw)`, `QuickAddActionId`, `QuickAddSection`; extend `openAddFoodModal` with `initialMode` and `initialOpenLabelScanner`; `openQuickAddMenu()`, `closeQuickAddMenu()`, `requestOpenShoppingAddItem()`, `consumeShoppingAddItemRequest()`, `useQuickAddMenu()`.
+- [x] **Slice 2 — `LogWeightSheet`, `QuickAddMenuSheet` & `QuickAddMenuHost` components**
+  - **Files:** `apps/mobile/src/features/entry/LogWeightSheet.tsx`, `apps/mobile/src/features/entry/QuickAddMenuSheet.tsx`, `apps/mobile/src/features/entry/QuickAddMenuHost.tsx`
+  - **Interfaces:** `LogWeightSheet({ visible, latestScaleKg, onClose })`, `QuickAddMenuSheet({ visible, sections, onClose, onSelect })`, `QuickAddMenuHost()` hosting the menu and global sheets (`LogWeightSheet`, `BowelLogSheet`, `EditMealSheet`, `EditRecipeSheet`).
+- [x] **Slice 3 — Tab bar long-press trigger, `AppStack` mount & Prep shopping-item handoff**
+  - **Files:** `apps/mobile/src/ui/Tappable.tsx`, `apps/mobile/src/app/(tabs)/_layout.tsx`, `apps/mobile/src/app/_layout.tsx`, `apps/mobile/src/features/plan/PlanScreen.tsx`, `apps/mobile/src/features/plan/ShoppingListView.tsx`
+  - **Interfaces:** `Tappable` optional `hint?: string` (`accessibilityHint`); `DianaTabBar` `+` button `onLongPress`; `<QuickAddMenuHost />` in `AppStack`; `PlanScreen` / `ShoppingListView` consuming `shoppingAddItemRequestId` to switch to `shopping` tab and open `ShoppingAddItemSheet`.
 
 ## Shipped
 
-_Pending Stage 4 (`built`)._
+- Added pure menu-section builder (`buildQuickAddMenuSections`) in `apps/mobile/src/features/entry/quickAddMenuHelpers.ts`, shared manual weight parser (`parseManualWeightKg`) in `apps/mobile/src/lib/weightSync.ts` (reused by both `LogWeightSheet` and `HealthConnectCard`), pure `addFoodModalStoreCore.ts` state transitions, and `quickAddMenuStore.ts` with 9 Node unit tests in `quickAddMenuHelpers.test.ts`.
+- Extended `openAddFoodModal` and `AddFoodSheet` to support `initialMode` (`"search" | "quick" | "custom"`) and `initialOpenLabelScanner`, resetting cleanly on plain single-tap opens.
+- Built `LogWeightSheet`, `QuickAddMenuSheet` (compact 2-column grouped grid in a `variant="bottom"` sheet), `QuickAddMenuHost`, and shared `useModalHandoff` (deferring modal-to-modal handoffs on iOS to avoid UIKit dismissal races while keeping single-tap `+` synchronous).
+- Wired `onLongPress` + native light haptic feedback (`expo-haptics`) and accessibility hint onto the center `+` button in `DianaTabBar`, mounted `QuickAddMenuHost` in `AppStack`, and wired `PlanScreen` / `ShoppingListView` to switch to the Shopping tab (clearing any Library selection mode) and open `ShoppingAddItemSheet` while respecting the `isAccessRemoved` guard.

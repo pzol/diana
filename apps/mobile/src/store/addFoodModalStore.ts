@@ -1,24 +1,18 @@
 import { useSyncExternalStore } from "react";
-import { clampHour, toDateKey, type DateKey, type Hour } from "@diana/contracts";
+import type { DateKey, Hour } from "@diana/contracts";
+import {
+  createInitialAddFoodModalState,
+  resolveCloseAddFoodModalState,
+  resolveOpenAddFoodModalState,
+  type AddFoodInitialMode,
+  type AddFoodModalState,
+  type OpenAddFoodModalOptions,
+} from "./addFoodModalStoreCore";
 import { getSelectedDateSnapshot } from "./foodLogStore";
 
-export type AddFoodModalState = {
-  visible: boolean;
-  date: DateKey;
-  hour: Hour;
-  initialOpenScanner: boolean;
-  initialOpenAiPhoto: boolean;
-  requestId: number;
-};
+export type { AddFoodInitialMode, AddFoodModalState, OpenAddFoodModalOptions };
 
-let modalState: AddFoodModalState = {
-  visible: false,
-  date: toDateKey(new Date()),
-  hour: clampHour(new Date().getHours()),
-  initialOpenScanner: false,
-  initialOpenAiPhoto: false,
-  requestId: 0,
-};
+let modalState: AddFoodModalState = createInitialAddFoodModalState();
 
 const listeners = new Set<() => void>();
 
@@ -26,28 +20,20 @@ function emit() {
   for (const listener of listeners) listener();
 }
 
-export function openAddFoodModal(
-  date?: DateKey,
-  hour?: Hour,
-  options?: { initialOpenScanner?: boolean; initialOpenAiPhoto?: boolean },
-): void {
-  const today = toDateKey(new Date());
-  const resolvedDate = date ?? getSelectedDateSnapshot();
-  const defaultHour = resolvedDate === today ? clampHour(new Date().getHours()) : 12;
-  modalState = {
-    visible: true,
-    date: resolvedDate,
-    hour: hour ?? defaultHour,
-    initialOpenScanner: Boolean(options?.initialOpenScanner),
-    initialOpenAiPhoto: Boolean(options?.initialOpenAiPhoto),
-    requestId: modalState.requestId + 1,
-  };
+export function openAddFoodModal(date?: DateKey, hour?: Hour, options?: OpenAddFoodModalOptions): void {
+  modalState = resolveOpenAddFoodModalState(modalState, {
+    ...(date !== undefined ? { date } : {}),
+    ...(hour !== undefined ? { hour } : {}),
+    selectedDate: getSelectedDateSnapshot(),
+    ...(options !== undefined ? { options } : {}),
+  });
   emit();
 }
 
 export function closeAddFoodModal(): void {
-  if (!modalState.visible) return;
-  modalState = { ...modalState, visible: false, initialOpenScanner: false, initialOpenAiPhoto: false };
+  const next = resolveCloseAddFoodModalState(modalState);
+  if (next === modalState) return;
+  modalState = next;
   emit();
 }
 

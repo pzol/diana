@@ -24,6 +24,7 @@ import {
   track,
 } from "@/features/analytics";
 import { AddFoodSheet } from "@/features/entry/AddFoodSheet";
+import { QuickAddMenuHost } from "@/features/entry/QuickAddMenuHost";
 import { InAppNotificationBanner } from "@/features/notifications/InAppNotificationBanner";
 import {
   AppErrorBoundary,
@@ -247,6 +248,7 @@ function AppStack({ onWhatsNewSettled }: { onWhatsNewSettled: () => void }) {
         </View>
       </NavigationTheme>
       <AddFoodSheet />
+      <QuickAddMenuHost />
       <WhatsNewModal onSettled={onWhatsNewSettled} />
     </>
   );

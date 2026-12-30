@@ -50,6 +50,7 @@ import { extractFrequentMeals, type FrequentMealBundle, type FrequentMealItemSna
 import { foodLogActions, useFoodLog } from "@/store/foodLogStore";
 import { friendsActions, useFriendsStore } from "@/store/friendsStore";
 import { notificationsActions } from "@/store/notificationsStore";
+import { useQuickAddMenu } from "@/store/quickAddMenuStore";
 import { useSharedShoppingStore } from "@/store/sharedShoppingStore";
 import { useShoppingListStore } from "@/store/shoppingListStore";
 import {
@@ -424,6 +425,7 @@ export function PlanScreen() {
   const yesterdayKey = shiftDateKey(todayKey, -1);
 
   const [activeTab, setActiveTab] = useState<PlanTab>("shopping");
+  const quickAddMenu = useQuickAddMenu();
   const { tab: tabParam, ts: tsParam } = useLocalSearchParams<{ tab?: string | string[]; ts?: string | string[] }>();
   const requestedTab = Array.isArray(tabParam) ? tabParam[0] : tabParam;
   const requestedTs = Array.isArray(tsParam) ? tsParam[0] : tsParam;
@@ -560,6 +562,18 @@ export function PlanScreen() {
 
   const [selectionMode, setSelectionMode] = useState(false);
   const [selectedIds, setSelectedIds] = useState<Set<string>>(() => new Set());
+
+  const [handledShoppingRequestId, setHandledShoppingRequestId] = useState(0);
+  if (quickAddMenu.shoppingAddItemRequestId > 0 && quickAddMenu.shoppingAddItemRequestId !== handledShoppingRequestId) {
+    setHandledShoppingRequestId(quickAddMenu.shoppingAddItemRequestId);
+    if (selectionMode) {
+      setSelectionMode(false);
+      setSelectedIds(new Set());
+    }
+    if (activeTab !== "shopping") {
+      setActiveTab("shopping");
+    }
+  }
   const [sharingBundleId, setSharingBundleId] = useState<string | null>(null);
   const [shareMealBundleDraft, setShareMealBundleDraft] = useState<FrequentMealBundle | null>(null);
   const [notice, setNotice] = useState<{ text: string; openDate: DateKey } | null>(null);
