@@ -343,6 +343,23 @@ const useSt = themedStyles((c) => ({
     minWidth: 0,
     gap: 6,
   },
+  mealRight: {
+    alignItems: "flex-end",
+    justifyContent: "space-between",
+    alignSelf: "stretch",
+    gap: space.sm,
+  },
+  changePill: {
+    flexDirection: "row",
+    alignItems: "center",
+    gap: 4,
+    paddingHorizontal: space.sm,
+    paddingVertical: 6,
+    borderRadius: radius.pill,
+    borderWidth: 1,
+    borderColor: c.primaryTint,
+    backgroundColor: c.primarySoft,
+  },
   mealMetaRow: {
     flexDirection: "row",
     flexWrap: "wrap",
@@ -1437,7 +1454,11 @@ export function WeekPlanView({
               return (
                 <Card key={resolved.slotId} style={st.mealCard}>
                   <Tappable
-                    label={`${resolved.meal.title}, ${formatKcal(resolved.totals.kcal)} kcal`}
+                    label={
+                      isLocked
+                        ? `${resolved.meal.title}, ${formatKcal(resolved.totals.kcal)} kcal`
+                        : `Change ${resolved.meal.title}, ${formatKcal(resolved.totals.kcal)} kcal`
+                    }
                     disabled={isLocked}
                     onPress={() => {
                       if (isLocked) return;
@@ -1473,9 +1494,19 @@ export function WeekPlanView({
                           <Badge label={`C ${formatGrams(resolved.totals.carbs)}g`} tone="carbs" />
                         </View>
                       </View>
-                      <Text variant="h3" color="primary" tabular>
-                        {formatKcalNbsp(resolved.totals.kcal)} kcal
-                      </Text>
+                      <View style={st.mealRight}>
+                        <Text variant="h3" color="primary" tabular>
+                          {formatKcalNbsp(resolved.totals.kcal)} kcal
+                        </Text>
+                        {!isLocked ? (
+                          <View style={st.changePill}>
+                            <Text variant="caption" color="primary">
+                              Change
+                            </Text>
+                            <Icon name="chevronDown" size={14} color="primary" />
+                          </View>
+                        ) : null}
+                      </View>
                     </View>
                   </Tappable>
                 </Card>
