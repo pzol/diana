@@ -39,6 +39,7 @@ export const FOOD_CONCEPT_IMAGE_KEYS = [
   "vanilla_protein",
   "cheese",
   "bread",
+  "white_bread",
   "tortilla",
   "oats",
   "pasta",
@@ -51,6 +52,7 @@ export const FOOD_CONCEPT_IMAGE_KEYS = [
   "mushrooms",
   "berries",
   "banana",
+  "apple",
   "citrus",
   "grapes",
   "avocado",
@@ -74,6 +76,7 @@ export const FOOD_CONCEPT_IMAGE_KEYS = [
   "flour_baking",
   "pizza",
   "mayo_sauce",
+  "red_sauce",
   "mixed_veg",
   "fiber_powder",
   "snack_drink",
@@ -145,7 +148,7 @@ export const FoodGraphOverlaySchema = z.object({
 });
 export type FoodGraphOverlay = z.infer<typeof FoodGraphOverlaySchema>;
 
-export const BUNDLED_FOOD_GRAPH_VERSION = 5;
+export const BUNDLED_FOOD_GRAPH_VERSION = 6;
 
 export const BUNDLED_FOOD_CONCEPTS: ReadonlyArray<FoodConcept> = [
   // Proteins
@@ -440,7 +443,7 @@ export const BUNDLED_FOOD_CONCEPTS: ReadonlyArray<FoodConcept> = [
     flavorProfile: "neutral",
     representativeFoodId: "pl-chleb-pszenny",
     typicalPortionGrams: 70,
-    imageKey: "bread",
+    imageKey: "white_bread",
     categoryFallback: "Pieczywo i zboża",
   },
   {
@@ -608,11 +611,21 @@ export const BUNDLED_FOOD_CONCEPTS: ReadonlyArray<FoodConcept> = [
     categoryFallback: "Owoce i warzywa",
   },
   {
-    id: "fruit.apple_citrus",
-    label: "Apples & citrus",
+    id: "fruit.apple",
+    label: "Apples & pears",
     mealRole: "fruit",
     flavorProfile: "sweet",
     representativeFoodId: "pl-jablko",
+    typicalPortionGrams: 160,
+    imageKey: "apple",
+    categoryFallback: "Owoce i warzywa",
+  },
+  {
+    id: "fruit.apple_citrus",
+    label: "Citrus & orchard fruits",
+    mealRole: "fruit",
+    flavorProfile: "sweet",
+    representativeFoodId: "pl-mandarynka",
     typicalPortionGrams: 160,
     imageKey: "citrus",
     categoryFallback: "Owoce i warzywa",
@@ -681,12 +694,22 @@ export const BUNDLED_FOOD_CONCEPTS: ReadonlyArray<FoodConcept> = [
   },
   {
     id: "condiment.savory",
-    label: "Savory sauces",
+    label: "Creamy sauces & dips",
+    mealRole: "condiment",
+    flavorProfile: "savory",
+    representativeFoodId: "pl-majonez",
+    typicalPortionGrams: 20,
+    imageKey: "mayo_sauce",
+    categoryFallback: "Tłuszcze i orzechy",
+  },
+  {
+    id: "condiment.red_sauce",
+    label: "Ketchup, chili & BBQ sauces",
     mealRole: "condiment",
     flavorProfile: "savory",
     representativeFoodId: "pl-ketchup",
     typicalPortionGrams: 20,
-    imageKey: "mayo_sauce",
+    imageKey: "red_sauce",
     categoryFallback: "Tłuszcze i orzechy",
   },
   {
@@ -921,7 +944,7 @@ export const POLISH_STAPLE_CONCEPT_MAP: Readonly<Record<string, string>> = {
 
   // Owoce i warzywa
   "pl-banan": "fruit.banana",
-  "pl-jablko": "fruit.apple_citrus",
+  "pl-jablko": "fruit.apple",
   "pl-pomarancza": "fruit.apple_citrus",
   "pl-mandarynka": "fruit.apple_citrus",
   "pl-pomelo": "fruit.apple_citrus",
@@ -955,7 +978,7 @@ export const POLISH_STAPLE_CONCEPT_MAP: Readonly<Record<string, string>> = {
   "pl-orzechy-nerkowca": "fat.nuts_seeds",
   "pl-pestki-dyni": "fat.nuts_seeds",
   "pl-majonez": "condiment.savory",
-  "pl-ketchup": "condiment.savory",
+  "pl-ketchup": "condiment.red_sauce",
   "pl-hummus": "legume.hummus",
   "pl-miod-pszczeli": "condiment.sweet",
 
@@ -1552,10 +1575,11 @@ const CONCEPT_KEYWORD_RULES: ReadonlyArray<ConceptKeywordRule> = [
       /\b(?:borowk\w*|truskawk\w*|malin\w*|jagod\w*|jezyn\w*|porzeczk\w*|berr\w*|blueberr\w*|strawberr\w*|raspberr\w*)\b/,
   },
   { conceptId: "fruit.grapes", pattern: /\b(?:winogron\w*|grapes?)\b/ },
+  { conceptId: "fruit.apple", pattern: /\b(?:jablk\w*|gruszk\w*|apple\w*|pear\w*)\b/ },
   {
     conceptId: "fruit.apple_citrus",
     pattern:
-      /\b(?:jablk\w*|gruszk\w*|pomarancz\w*|mandarynk\w*|klementynk\w*|pomelo|grejpfrut\w*|cytryn\w*|kiwi|mango|brzoskwini\w*|sliwk\w*|morel\w*|nektarynk\w*|ananas\w*|arbuz\w*|melon\w*|apple\w*|pear\w*|orange\w*|clementine\w*|tangerine\w*|grapefruit\w*|lemon\w*|lime\w*|peach\w*|nectarine\w*|plum\w*|apricot\w*|watermelon\w*|pineapple\w*|citrus)\b/,
+      /\b(?:pomarancz\w*|mandarynk\w*|klementynk\w*|pomelo|grejpfrut\w*|cytryn\w*|kiwi|mango|brzoskwini\w*|sliwk\w*|morel\w*|nektarynk\w*|ananas\w*|arbuz\w*|melon\w*|orange\w*|clementine\w*|tangerine\w*|grapefruit\w*|lemon\w*|lime\w*|peach\w*|nectarine\w*|plum\w*|apricot\w*|watermelon\w*|pineapple\w*|citrus)\b/,
   },
 
   // Oils, butter & nuts/seeds (after proteins, starches, veggies & oats so "Mashed Potatoes With Butter" / "Tomato with olive oil" / "Muesli with seeds" resolve to the main food)
@@ -1567,12 +1591,16 @@ const CONCEPT_KEYWORD_RULES: ReadonlyArray<ConceptKeywordRule> = [
       /\b(?:orzech\w*|migdal\w*|nerkowc\w*|pistacj\w*|pestk\w*|siemie|chia|slonecznik|sezam|walnut\w*|almond\w*|cashew\w*|hazelnut\w*|nuts?\b|seeds?\b)\b/,
   },
 
-  // Water, savory condiments & leavening/salt last so inner seasoning words never hijack real foods
+  // Water, sauces & leavening/salt last so inner seasoning words never hijack real foods
   { conceptId: "drink.water", pattern: /\b(?:wod[ay]\b|water\b)/ },
+  {
+    conceptId: "condiment.red_sauce",
+    pattern: /\b(?:ketchup|sriracha|chili\s+sauce|bbc\s+sauce|bbq)\b/,
+  },
   {
     conceptId: "condiment.savory",
     pattern:
-      /\b(?:majonez\w*|mayonnaise|mayo\b|aioli|sriracha|chili\s+sauce|ketchup|musztard\w*|mustard|sos\w*\s+sojow\w*|soy sauce|pesto|bbq|sauce|sos\b)\b/,
+      /\b(?:majonez\w*|mayonnaise|mayo\b|aioli|musztard\w*|mustard|sos\w*\s+sojow\w*|soy sauce|pesto|sauce|sos\b)\b/,
   },
   {
     conceptId: "baking.leavening_salt",

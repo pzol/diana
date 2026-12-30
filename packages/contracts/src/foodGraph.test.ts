@@ -53,11 +53,11 @@ function makeEntry(
 describe("foodGraph ontology & bundled data", () => {
   test("bundled snapshot passes FoodGraphSnapshotSchema and has valid referential integrity", () => {
     const parsed = FoodGraphSnapshotSchema.parse(BUNDLED_FOOD_GRAPH_SNAPSHOT);
-    assert.ok(parsed.concepts.length >= 50 && parsed.concepts.length <= 70);
+    assert.ok(parsed.concepts.length >= 50 && parsed.concepts.length <= 100);
     assert.ok(parsed.edges.length >= 120);
 
     const imageKeySet = new Set<string>(FOOD_CONCEPT_IMAGE_KEYS);
-    assert.equal(imageKeySet.size, 56);
+    assert.equal(imageKeySet.size, 59);
 
     const conceptIds = new Set<string>();
     const stapleIds = new Set(POLISH_FOOD_STAPLES.map((s) => s.id));

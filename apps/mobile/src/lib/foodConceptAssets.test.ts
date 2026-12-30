@@ -47,6 +47,9 @@ void test("resolveFoodConceptImageKeyForFood resolves staples and English/Polish
   assert.equal(resolveFoodConceptImageKeyForFood({ id: "off-2", name: "Skyr Naturalny" }), "yogurt");
   assert.equal(resolveFoodConceptImageKeyForFood({ id: "off-3", name: "Chicken Breast" }), "poultry");
   assert.equal(resolveFoodConceptImageKeyForFood({ id: "off-4", name: "Clementine, Fresh" }), "citrus");
+  assert.equal(resolveFoodConceptImageKeyForFood({ id: "off-4b", name: "Apple, Fresh, With Skin" }), "apple");
+  assert.equal(resolveFoodConceptImageKeyForFood({ id: "off-4c", name: "Ciabatta Roll" }), "white_bread");
+  assert.equal(resolveFoodConceptImageKeyForFood({ id: "off-4d", name: "Hot Chili Sauce (Sriracha)" }), "red_sauce");
   assert.equal(resolveFoodConceptImageKeyForFood({ id: "off-5", name: "Tiramisu" }), "pastry_dessert");
   assert.equal(
     resolveFoodConceptImageKeyForFood({ id: "off-6", name: "Pan-fried dumpling (half piece, gyoza/potsticker style)" }),
