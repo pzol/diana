@@ -3,6 +3,7 @@
 ## Build 70 — unpushed
 
 - Renamed the **Plan** bottom tab and screen header to **Prep** (keeping **Shopping**, **Library**, and **Recipes** inside).
+- Fixed **Health Connect / Apple Health** automatic sync on app open and foreground resume so it runs immediately after local hydration (without waiting on server sync), uses a shorter 10-second foreground cooldown, and always updates the **Last synced** timestamp even when weight readings are unchanged.
 
 ## Build 69 — 2026-12-30
 

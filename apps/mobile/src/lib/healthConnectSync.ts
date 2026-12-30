@@ -28,7 +28,11 @@ import {
   mergeBodyFatEntries,
   mergeLeanBodyMassEntries,
 } from "./bodyCompositionSync";
-import { normalizePlatformHealthPermissions } from "./healthConnectState";
+import {
+  AUTO_HEALTH_SYNC_MIN_INTERVAL_MS,
+  normalizePlatformHealthPermissions,
+  shouldRunAutoHealthSync,
+} from "./healthConnectState";
 import {
   areWeightEntriesEqual,
   computeHealthConnectReplaceWindow,
@@ -53,11 +57,8 @@ export type HealthConnectSyncResult =
   | { status: "no-permission" }
   | { status: "error"; message: string };
 
-const AUTO_SYNC_MIN_INTERVAL_MS = 60_000;
-
 let syncInFlight: Promise<HealthConnectSyncResult> | null = null;
 let syncInFlightDays = 0;
-let syncInFlightRequiresTimestamp = false;
 let lastAutoSyncAttemptMs = 0;
 
 const EMPTY_PERMISSIONS: HealthConnectPermissions = {
@@ -176,15 +177,10 @@ function countChangedReadings(prev: readonly WeightEntry[], next: readonly Weigh
   return changes;
 }
 
-export async function syncHealthConnectWeights(options?: {
-  days?: number;
-  silentIfUnchanged?: boolean;
-}): Promise<HealthConnectSyncResult> {
+export async function syncHealthConnectWeights(options?: { days?: number }): Promise<HealthConnectSyncResult> {
   const requestedDays = options?.days ?? DEFAULT_HEALTH_CONNECT_SYNC_DAYS;
-  const requiresTimestamp = !options?.silentIfUnchanged;
 
   while (syncInFlight) {
-    if (requiresTimestamp) syncInFlightRequiresTimestamp = true;
     if (requestedDays <= syncInFlightDays) {
       return syncInFlight;
     }
@@ -192,7 +188,6 @@ export async function syncHealthConnectWeights(options?: {
   }
 
   syncInFlightDays = requestedDays;
-  syncInFlightRequiresTimestamp = requiresTimestamp;
 
   const task = (async (): Promise<HealthConnectSyncResult> => {
     if (!isNativeHealthSyncSupported()) {
@@ -267,7 +262,7 @@ export async function syncHealthConnectWeights(options?: {
       const syncedAt = new Date().toISOString();
 
       let timestampPersisted = false;
-      if (!unchanged || syncInFlightRequiresTimestamp) {
+      if (!unchanged) {
         foodLogActions.mergeWeightEntries(mapped, { syncedAt, replaceWindow });
         timestampPersisted = true;
       }
@@ -296,7 +291,7 @@ export async function syncHealthConnectWeights(options?: {
             : {}),
           syncedAt,
         });
-      } else if (!timestampPersisted && syncInFlightRequiresTimestamp) {
+      } else if (!timestampPersisted) {
         foodLogActions.mergeBodyCompositionEntries({ syncedAt });
       }
 
@@ -342,22 +337,29 @@ export async function syncHealthConnectWeights(options?: {
     if (syncInFlight === task) {
       syncInFlight = null;
       syncInFlightDays = 0;
-      syncInFlightRequiresTimestamp = false;
     }
   }
 }
 
-export async function maybeAutoSyncHealthConnectWeights(): Promise<void> {
-  if (!isNativeHealthSyncSupported()) return;
-  if (AppState.currentState !== "active") return;
-  const state = getFoodLogStateSnapshot();
-  if (!state.healthConnectEnabled) return;
-
+export async function maybeAutoSyncHealthConnectWeights(options?: { assumeActive?: boolean }): Promise<void> {
   const now = Date.now();
-  if (now - lastAutoSyncAttemptMs < AUTO_SYNC_MIN_INTERVAL_MS) return;
+  const state = getFoodLogStateSnapshot();
+  if (
+    !shouldRunAutoHealthSync({
+      supported: isNativeHealthSyncSupported(),
+      appState: AppState.currentState,
+      assumeActive: options?.assumeActive,
+      healthConnectEnabled: state.healthConnectEnabled,
+      nowMs: now,
+      lastAttemptMs: lastAutoSyncAttemptMs,
+      minIntervalMs: AUTO_HEALTH_SYNC_MIN_INTERVAL_MS,
+    })
+  ) {
+    return;
+  }
   lastAutoSyncAttemptMs = now;
 
-  const result = await syncHealthConnectWeights({ days: DEFAULT_HEALTH_CONNECT_SYNC_DAYS, silentIfUnchanged: true });
+  const result = await syncHealthConnectWeights({ days: DEFAULT_HEALTH_CONNECT_SYNC_DAYS });
   if (result.status === "no-permission") {
     foodLogActions.setHealthConnectEnabled(false);
   } else if (result.status === "synced" && result.changedCount > 0) {

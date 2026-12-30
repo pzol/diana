@@ -318,12 +318,15 @@ export default function RootLayout() {
       startupHydrated = true;
       void refreshCuratedFoodsCache({ onlineEnabled: getFoodLogStateSnapshot().onlineFoodDbEnabled });
       const forceFullPull = getFoodLogStateSnapshot().entries.length === 0;
-      await pullSyncIfNewer(applyPulledSyncRecords, {
-        force: true,
-        ...(forceFullPull ? { forceFullPull: true } : {}),
-      });
+      const healthSyncPromise = maybeAutoSyncHealthConnectWeights();
+      await Promise.allSettled([
+        pullSyncIfNewer(applyPulledSyncRecords, {
+          force: true,
+          ...(forceFullPull ? { forceFullPull: true } : {}),
+        }),
+        healthSyncPromise,
+      ]);
       void maybeInitialBackfill(getFoodLogStateSnapshot);
-      await maybeAutoSyncHealthConnectWeights();
       void reconcileRemindersNow(getFoodLogStateSnapshot());
       setStartupSyncDone(true);
     })();
@@ -341,10 +344,10 @@ export default function RootLayout() {
         syncFoodLogWidget();
         if (startupHydrated) {
           void reconcileRemindersNow(getFoodLogStateSnapshot());
+          void maybeAutoSyncHealthConnectWeights({ assumeActive: true });
         }
         void pullSyncIfNewer(applyPulledSyncRecords);
         void refreshCuratedFoodsCache({ onlineEnabled: getFoodLogStateSnapshot().onlineFoodDbEnabled });
-        void maybeAutoSyncHealthConnectWeights();
         void notificationsActions.refresh();
       }
     });

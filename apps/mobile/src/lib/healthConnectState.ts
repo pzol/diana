@@ -62,6 +62,27 @@ export function getAutoSyncControlState(params: {
   };
 }
 
+export const AUTO_HEALTH_SYNC_MIN_INTERVAL_MS = 10_000;
+
+export function shouldRunAutoHealthSync(params: {
+  supported: boolean;
+  appState: string | null | undefined;
+  assumeActive?: boolean;
+  healthConnectEnabled: boolean;
+  nowMs: number;
+  lastAttemptMs: number;
+  minIntervalMs?: number;
+}): boolean {
+  if (!params.supported) return false;
+  if (!params.assumeActive && params.appState !== "active") return false;
+  if (!params.healthConnectEnabled) return false;
+  const minInterval = params.minIntervalMs ?? AUTO_HEALTH_SYNC_MIN_INTERVAL_MS;
+  if (params.lastAttemptMs > 0 && params.nowMs - params.lastAttemptMs < minInterval) {
+    return false;
+  }
+  return true;
+}
+
 /**
  * Returns true when a persisted `healthConnectEnabled` flag should be turned off because
  * the native health integration SDK is available on Android or iOS and read permission is

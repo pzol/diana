@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
 import {
+  AUTO_HEALTH_SYNC_MIN_INTERVAL_MS,
   formatMissingHealthPermissionsPromptBody,
   getAutoSyncControlState,
   getMissingHealthPermissionLabels,
@@ -10,6 +11,7 @@ import {
   normalizePlatformHealthPermissions,
   parseDismissedPermissionLabels,
   shouldDisableAutoSyncForStatus,
+  shouldRunAutoHealthSync,
   type HealthConnectionStatus,
 } from "./healthConnectState";
 
@@ -272,5 +274,87 @@ describe("getMissingHealthPermissionLabels", () => {
     const mixedIos = formatMissingHealthPermissionsPromptBody(["Body Fat", "Steps", "Active Calories"], "Apple Health");
     assert.match(mixedIos, /read Body Fat, Steps, and Active Calories from Apple Health/);
     assert.match(mixedIos, /body trends, Activity chart, and Goal Plan/);
+  });
+});
+
+describe("shouldRunAutoHealthSync", () => {
+  it("runs on initial app open when supported, active, and enabled", () => {
+    assert.equal(
+      shouldRunAutoHealthSync({
+        supported: true,
+        appState: "active",
+        healthConnectEnabled: true,
+        nowMs: 1_000,
+        lastAttemptMs: 0,
+      }),
+      true,
+    );
+  });
+
+  it("skips when unsupported, disabled, or not active (unless assumeActive is set)", () => {
+    assert.equal(
+      shouldRunAutoHealthSync({
+        supported: false,
+        appState: "active",
+        healthConnectEnabled: true,
+        nowMs: 1_000,
+        lastAttemptMs: 0,
+      }),
+      false,
+    );
+    assert.equal(
+      shouldRunAutoHealthSync({
+        supported: true,
+        appState: "active",
+        healthConnectEnabled: false,
+        nowMs: 1_000,
+        lastAttemptMs: 0,
+      }),
+      false,
+    );
+    assert.equal(
+      shouldRunAutoHealthSync({
+        supported: true,
+        appState: "background",
+        healthConnectEnabled: true,
+        nowMs: 1_000,
+        lastAttemptMs: 0,
+      }),
+      false,
+    );
+    assert.equal(
+      shouldRunAutoHealthSync({
+        supported: true,
+        appState: "inactive",
+        assumeActive: true,
+        healthConnectEnabled: true,
+        nowMs: 1_000,
+        lastAttemptMs: 0,
+      }),
+      true,
+    );
+  });
+
+  it("respects the short foreground cooldown window", () => {
+    assert.equal(
+      shouldRunAutoHealthSync({
+        supported: true,
+        appState: "active",
+        healthConnectEnabled: true,
+        nowMs: 10_000 + AUTO_HEALTH_SYNC_MIN_INTERVAL_MS - 1,
+        lastAttemptMs: 10_000,
+      }),
+      false,
+    );
+    assert.equal(
+      shouldRunAutoHealthSync({
+        supported: true,
+        appState: "active",
+        healthConnectEnabled: true,
+        nowMs: 10_000 + AUTO_HEALTH_SYNC_MIN_INTERVAL_MS,
+        lastAttemptMs: 10_000,
+      }),
+      true,
+    );
   });
 });
