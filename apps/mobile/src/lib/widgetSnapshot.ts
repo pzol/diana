@@ -280,11 +280,19 @@ export function resetWidgetPayloadCache(channel?: WidgetChannel): void {
   else lastDelivered.clear();
 }
 
-export function parseWidgetScanParam(scan: string | string[] | undefined): boolean {
-  const raw = Array.isArray(scan) ? scan[0] : scan;
+function parseWidgetBoolParam(value: string | string[] | undefined): boolean {
+  const raw = Array.isArray(value) ? value[0] : value;
   if (!raw) return false;
   const normalized = raw.trim().toLowerCase();
   return normalized === "1" || normalized === "true";
+}
+
+export function parseWidgetScanParam(scan: string | string[] | undefined): boolean {
+  return parseWidgetBoolParam(scan);
+}
+
+export function parseWidgetAiSnapParam(aiSnap: string | string[] | undefined): boolean {
+  return parseWidgetBoolParam(aiSnap);
 }
 
 export function parseWidgetDateParam(date: string | string[] | undefined): DateKey | null {

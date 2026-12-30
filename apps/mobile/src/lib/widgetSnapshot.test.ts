@@ -7,6 +7,7 @@ import {
   computeWidgetSnapshot,
   isWidgetPayloadDelivered,
   markWidgetPayloadDelivered,
+  parseWidgetAiSnapParam,
   parseWidgetDateParam,
   parseWidgetScanParam,
   resetWidgetPayloadCache,
@@ -161,6 +162,16 @@ test("parseWidgetScanParam accepts truthy widget deep-link scan values", () => {
   assert.equal(parseWidgetScanParam("0"), false);
   assert.equal(parseWidgetScanParam("false"), false);
   assert.equal(parseWidgetScanParam(undefined), false);
+});
+
+test("parseWidgetAiSnapParam accepts truthy widget deep-link aiSnap values", () => {
+  assert.equal(parseWidgetAiSnapParam("1"), true);
+  assert.equal(parseWidgetAiSnapParam("true"), true);
+  assert.equal(parseWidgetAiSnapParam(" TRUE "), true);
+  assert.equal(parseWidgetAiSnapParam(["1", "0"]), true);
+  assert.equal(parseWidgetAiSnapParam("0"), false);
+  assert.equal(parseWidgetAiSnapParam("false"), false);
+  assert.equal(parseWidgetAiSnapParam(undefined), false);
 });
 
 test("parseWidgetDateParam validates calendar DateKeys and rejects malformed values", () => {

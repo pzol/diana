@@ -1,0 +1,17 @@
+<?xml version="1.0" encoding="utf-8"?>
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+  android:width="24dp"
+  android:height="24dp"
+  android:viewportWidth="24"
+  android:viewportHeight="24">
+  <!-- AI Snap sparkles (primary 4-point star + two accent stars) -->
+  <path
+    android:fillColor="#FFFFFF"
+    android:pathData="M10.5,5.2L12.15,10.35L17.3,12L12.15,13.65L10.5,18.8L8.85,13.65L3.7,12L8.85,10.35Z" />
+  <path
+    android:fillColor="#FFFFFF"
+    android:pathData="M18,2.8L18.95,5.25L21.4,6.2L18.95,7.15L18,9.6L17.05,7.15L14.6,6.2L17.05,5.25Z" />
+  <path
+    android:fillColor="#FFFFFF"
+    android:pathData="M18.4,15.1L19.05,16.95L20.9,17.6L19.05,18.25L18.4,20.1L17.75,18.25L15.9,17.6L17.75,16.95Z" />
+</vector>

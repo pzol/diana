@@ -646,6 +646,7 @@ type AddFoodSheetContentProps = {
   date: DateKey;
   initialHour: Hour;
   initialOpenScanner?: boolean;
+  initialOpenAiPhoto?: boolean;
 };
 
 export function AddFoodSheet() {
@@ -657,11 +658,12 @@ export function AddFoodSheet() {
       date={modal.date}
       initialHour={modal.hour}
       initialOpenScanner={modal.initialOpenScanner}
+      initialOpenAiPhoto={modal.initialOpenAiPhoto}
     />
   );
 }
 
-function AddFoodSheetContent({ date, initialHour, initialOpenScanner }: AddFoodSheetContentProps) {
+function AddFoodSheetContent({ date, initialHour, initialOpenScanner, initialOpenAiPhoto }: AddFoodSheetContentProps) {
   const { state: logState } = useFoodLog();
   const {
     entries,
@@ -710,7 +712,7 @@ function AddFoodSheetContent({ date, initialHour, initialOpenScanner }: AddFoodS
   const [scannerOpen, setScannerOpen] = useState(Boolean(initialOpenScanner));
   const [labelScannerOpen, setLabelScannerOpen] = useState(false);
   const [labelScannerBarcode, setLabelScannerBarcode] = useState<string | undefined>(undefined);
-  const [aiPhotoOpen, setAiPhotoOpen] = useState(false);
+  const [aiPhotoOpen, setAiPhotoOpen] = useState(Boolean(initialOpenAiPhoto) && !initialOpenScanner);
   const authOwnerId = authSession.user?.ownerId ?? null;
   const cachedAiCredits = useSyncExternalStore(
     subscribeAiCreditsCache,

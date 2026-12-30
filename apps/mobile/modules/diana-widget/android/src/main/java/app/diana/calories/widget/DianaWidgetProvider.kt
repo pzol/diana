@@ -52,7 +52,7 @@ class DianaWidgetProvider : AppWidgetProvider() {
     private const val MAX_RING_BITMAP_PX = 280
 
     private const val REQ_SUMMARY = 1001
-    private const val REQ_FOOD_LOG = 1002
+    private const val REQ_AI_SNAP = 1002
     private const val REQ_SCAN = 1003
     private const val REQ_SEARCH = 1004
 
@@ -187,8 +187,8 @@ class DianaWidgetProvider : AppWidgetProvider() {
         buildDeepLinkIntent(context, "diana://food-log", REQ_SUMMARY),
       )
       views.setOnClickPendingIntent(
-        R.id.widget_action_food_log,
-        buildDeepLinkIntent(context, "diana://food-log", REQ_FOOD_LOG),
+        R.id.widget_action_ai_snap,
+        buildDeepLinkIntent(context, "diana://add-food?aiSnap=1", REQ_AI_SNAP),
       )
       views.setOnClickPendingIntent(
         R.id.widget_action_scan,

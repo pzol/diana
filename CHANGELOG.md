@@ -1,5 +1,9 @@
 # Changelog
 
+## Build 67 — unpushed
+
+- Replaced the top shortcut icon on the **Diana Calories** home-screen widget (Android & iOS) with an **AI Snap** sparkle button that deep-links (`diana://add-food?aiSnap=1`) straight into the AI food photo camera, while keeping the calorie ring and macro summary area linked to **Food Log**.
+
 ## Build 66 — 2026-12-30
 
 - Added a visible **Change** pill on unlocked meal cards in **Plan → Week** so editing or swapping a planned meal is immediately discoverable.

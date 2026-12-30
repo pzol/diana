@@ -204,19 +204,19 @@
     android:orientation="vertical">
 
     <FrameLayout
-      android:id="@+id/widget_action_food_log"
+      android:id="@+id/widget_action_ai_snap"
       android:layout_width="match_parent"
       android:layout_height="0dp"
       android:layout_weight="1"
       android:background="@drawable/diana_widget_tile_bg"
-      android:contentDescription="@string/diana_widget_action_food_log">
+      android:contentDescription="@string/diana_widget_action_ai_snap">
 
       <ImageView
         android:layout_width="18dp"
         android:layout_height="18dp"
         android:layout_gravity="center"
-        android:contentDescription="@string/diana_widget_action_food_log"
-        android:src="@drawable/ic_widget_food_home" />
+        android:contentDescription="@string/diana_widget_action_ai_snap"
+        android:src="@drawable/ic_widget_ai_snap" />
     </FrameLayout>
 
     <FrameLayout

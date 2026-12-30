@@ -7,6 +7,7 @@ export type AddFoodModalState = {
   date: DateKey;
   hour: Hour;
   initialOpenScanner: boolean;
+  initialOpenAiPhoto: boolean;
   requestId: number;
 };
 
@@ -15,6 +16,7 @@ let modalState: AddFoodModalState = {
   date: toDateKey(new Date()),
   hour: clampHour(new Date().getHours()),
   initialOpenScanner: false,
+  initialOpenAiPhoto: false,
   requestId: 0,
 };
 
@@ -24,7 +26,11 @@ function emit() {
   for (const listener of listeners) listener();
 }
 
-export function openAddFoodModal(date?: DateKey, hour?: Hour, options?: { initialOpenScanner?: boolean }): void {
+export function openAddFoodModal(
+  date?: DateKey,
+  hour?: Hour,
+  options?: { initialOpenScanner?: boolean; initialOpenAiPhoto?: boolean },
+): void {
   const today = toDateKey(new Date());
   const resolvedDate = date ?? getSelectedDateSnapshot();
   const defaultHour = resolvedDate === today ? clampHour(new Date().getHours()) : 12;
@@ -33,6 +39,7 @@ export function openAddFoodModal(date?: DateKey, hour?: Hour, options?: { initia
     date: resolvedDate,
     hour: hour ?? defaultHour,
     initialOpenScanner: Boolean(options?.initialOpenScanner),
+    initialOpenAiPhoto: Boolean(options?.initialOpenAiPhoto),
     requestId: modalState.requestId + 1,
   };
   emit();
@@ -40,7 +47,7 @@ export function openAddFoodModal(date?: DateKey, hour?: Hour, options?: { initia
 
 export function closeAddFoodModal(): void {
   if (!modalState.visible) return;
-  modalState = { ...modalState, visible: false, initialOpenScanner: false };
+  modalState = { ...modalState, visible: false, initialOpenScanner: false, initialOpenAiPhoto: false };
   emit();
 }
 

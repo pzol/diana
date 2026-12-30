@@ -430,6 +430,7 @@ private struct DianaWidgetView: View {
   private let mutedColor = Color(hex: 0x64748B)
 
   private let foodLogUrl = URL(string: "diana://food-log")!
+  private let aiSnapUrl = URL(string: "diana://add-food?aiSnap=1")!
   private let scanUrl = URL(string: "diana://add-food?scan=1")!
   private let searchUrl = URL(string: "diana://add-food")!
 
@@ -512,7 +513,7 @@ private struct DianaWidgetView: View {
       }
 
       VStack(spacing: 6) {
-        secondaryActionTile(destination: foodLogUrl, systemName: "fork.knife")
+        secondaryActionTile(destination: aiSnapUrl, systemName: "sparkles")
 
         Link(destination: scanUrl) {
           Image(systemName: "barcode.viewfinder")
