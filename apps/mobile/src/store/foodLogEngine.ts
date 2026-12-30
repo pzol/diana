@@ -690,22 +690,31 @@ function upsertFoodPhotos(existing: FoodPhoto[], incoming: readonly FoodPhoto[])
   return next;
 }
 
-function pruneOrphanFoodPhotos(
-  foodPhotos: FoodPhoto[],
+export function findOrphanFoodPhotoIds(
   remainingEntries: readonly FoodEntry[],
   candidatePhotoIds: ReadonlySet<string>,
-): FoodPhoto[] {
-  if (candidatePhotoIds.size === 0 || foodPhotos.length === 0) return foodPhotos;
+): Set<string> {
+  const orphans = new Set<string>();
+  if (candidatePhotoIds.size === 0) return orphans;
   const stillReferenced = new Set<string>();
   for (const entry of remainingEntries) {
     if (entry.photoId && candidatePhotoIds.has(entry.photoId)) {
       stillReferenced.add(entry.photoId);
     }
   }
-  const orphans = new Set<string>();
   for (const id of candidatePhotoIds) {
     if (!stillReferenced.has(id)) orphans.add(id);
   }
+  return orphans;
+}
+
+function pruneOrphanFoodPhotos(
+  foodPhotos: FoodPhoto[],
+  remainingEntries: readonly FoodEntry[],
+  candidatePhotoIds: ReadonlySet<string>,
+): FoodPhoto[] {
+  if (candidatePhotoIds.size === 0 || foodPhotos.length === 0) return foodPhotos;
+  const orphans = findOrphanFoodPhotoIds(remainingEntries, candidatePhotoIds);
   if (orphans.size === 0) return foodPhotos;
   if (!foodPhotos.some((p) => orphans.has(p.id))) return foodPhotos;
   return foodPhotos.filter((p) => !orphans.has(p.id));

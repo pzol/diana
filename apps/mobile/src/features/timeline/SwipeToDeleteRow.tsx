@@ -66,15 +66,27 @@ const useSt = themedStyles((c) => ({
   },
 }));
 
-const rowCallbacks = new WeakMap<Animated.Value, { onDelete: () => void; isDeleting: boolean }>();
+const rowCallbacks = new WeakMap<
+  Animated.Value,
+  { onDelete: () => void; isDeleting: boolean; dismissOnDelete: boolean }
+>();
 
-function getRowState(key: Animated.Value, fallbackOnDelete: () => void) {
+function getRowState(key: Animated.Value, fallbackOnDelete: () => void, dismissOnDelete: boolean) {
   let state = rowCallbacks.get(key);
   if (!state) {
-    state = { onDelete: fallbackOnDelete, isDeleting: false };
+    state = { onDelete: fallbackOnDelete, isDeleting: false, dismissOnDelete };
     rowCallbacks.set(key, state);
   }
   return state;
+}
+
+function springTo(translateX: Animated.Value, toValue: number) {
+  Animated.spring(translateX, {
+    toValue,
+    useNativeDriver: true,
+    bounciness: 0,
+    speed: 22,
+  }).start();
 }
 
 export function SwipeToDeleteRow({
@@ -85,6 +97,7 @@ export function SwipeToDeleteRow({
   tone = "danger",
   cornerRadius = radius.md,
   disabled = false,
+  dismissOnDelete = true,
   onDelete,
 }: {
   children: ReactNode;
@@ -94,6 +107,7 @@ export function SwipeToDeleteRow({
   tone?: "danger" | "warning";
   cornerRadius?: number;
   disabled?: boolean;
+  dismissOnDelete?: boolean;
   onDelete: () => void;
 }) {
   const st = useSt();
@@ -109,24 +123,27 @@ export function SwipeToDeleteRow({
   }
 
   useEffect(() => {
-    const state = getRowState(translateX, onDelete);
+    const state = getRowState(translateX, onDelete, dismissOnDelete);
     state.onDelete = onDelete;
-  }, [translateX, onDelete]);
+    state.dismissOnDelete = dismissOnDelete;
+  }, [translateX, onDelete, dismissOnDelete]);
 
   useEffect(() => {
     if (!disabled) return;
     if (rowCallbacks.get(translateX)?.isDeleting) return;
-    Animated.spring(translateX, {
-      toValue: 0,
-      useNativeDriver: true,
-      bounciness: 0,
-      speed: 22,
-    }).start();
+    springTo(translateX, 0);
   }, [disabled, translateX]);
 
   const triggerDelete = useCallback(() => {
     const state = rowCallbacks.get(translateX);
     if (!state || state.isDeleting) return;
+    if (!state.dismissOnDelete) {
+      fireHaptic("delete");
+      setIsOpen(false);
+      springTo(translateX, 0);
+      state.onDelete();
+      return;
+    }
     state.isDeleting = true;
     fireHaptic("delete");
     Animated.timing(translateX, {
@@ -145,15 +162,6 @@ export function SwipeToDeleteRow({
 
   const panResponder = useMemo(() => {
     const hapticTracker = createSwipeHapticTracker();
-
-    const animateTo = (toValue: number) => {
-      Animated.spring(translateX, {
-        toValue,
-        useNativeDriver: true,
-        bounciness: 0,
-        speed: 22,
-      }).start();
-    };
 
     return PanResponder.create({
       onMoveShouldSetPanResponder: (_evt, gesture) => {
@@ -182,23 +190,25 @@ export function SwipeToDeleteRow({
         if (finalX <= SNAP_OPEN_THRESHOLD) {
           if (!isOpen) fireHaptic("snap");
           setIsOpen(true);
-          animateTo(-ACTION_WIDTH);
+          springTo(translateX, -ACTION_WIDTH);
         } else {
           setIsOpen(false);
-          animateTo(0);
+          springTo(translateX, 0);
         }
       },
       onPanResponderTerminate: () => {
         hapticTracker.reset();
         setIsOpen(false);
-        animateTo(0);
+        springTo(translateX, 0);
       },
     });
   }, [translateX, disabled, isOpen, triggerDelete]);
 
   const handleDeletePress = () => {
     if (disabled) return;
-    getRowState(translateX, onDelete).onDelete = onDelete;
+    const state = getRowState(translateX, onDelete, dismissOnDelete);
+    state.onDelete = onDelete;
+    state.dismissOnDelete = dismissOnDelete;
     triggerDelete();
   };
 
