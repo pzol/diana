@@ -31,6 +31,7 @@ import { toJpegDataUri } from "@/features/entry/aiPhotoPrepCore";
 import { BowelLogSheet, type BowelLogSheetSaveInput } from "@/features/bowel/BowelLogSheet";
 import { bristolBucketColors, bristolCategoryLabel } from "@/features/bowel/bowelColors";
 import { EditMealSheet, type EditMealDraft } from "@/features/plan/EditMealSheet";
+import { confirmDestructiveAction } from "@/features/shared/confirmDestructiveAction";
 import { FoodPhotoLightbox } from "@/features/shared/FoodPhotoLightbox";
 import { toGlycemicMealItems } from "@/features/shared/glycemicHelpers";
 import { GlycemicPill } from "@/features/shared/GlycemicPill";
@@ -85,12 +86,13 @@ import { EntryEditSheet } from "./EntryEditSheet";
 import { FrequentMealsCard } from "./FrequentMealsCard";
 import { MacroGapSheet } from "./MacroGapSheet";
 import { MacroSummaryCard } from "./MacroSummaryCard";
+import { buildDeleteMealConfirmation, formatDeleteUndoLabel, prepareDeleteSnapshot } from "./mealDeleteHelpers";
 import { RepeatDayCard } from "./RepeatDayCard";
 import { areAllDayEntriesSelected, getSelectedDayIds, toggleSelectAllDayEntries } from "./selectionHelpers";
 import { SwipeToDeleteRow } from "./SwipeToDeleteRow";
 
 type UndoBanner =
-  | { kind: "delete"; entries: FoodEntry[]; photos: FoodPhoto[] }
+  | { kind: "delete"; entries: FoodEntry[]; photos: FoodPhoto[]; hour?: Hour }
   | { kind: "copy-day"; label: string; createdIds: string[] };
 
 type BowelSheetState = { mode: "create"; hour: Hour; minute: number } | { mode: "edit"; entry: BowelEntry };
@@ -261,9 +263,12 @@ const useSt = themedStyles((c) => ({
   },
   hourPopulatedHeader: {
     flexDirection: "row",
+    flexWrap: "wrap",
     alignItems: "center",
     justifyContent: "space-between",
+    backgroundColor: c.page,
     paddingTop: 6,
+    paddingBottom: 2,
     gap: space.xs,
   },
   hourTools: {
@@ -474,14 +479,30 @@ export function TimelineScreen() {
     foodLogActions.setSelectedDate(date);
   };
 
-  const deleteWithUndo = (entry: FoodEntry) => {
-    const deletedPhoto = entry.photoId
-      ? getFoodLogStateSnapshot().foodPhotos.find((p) => p.id === entry.photoId)
-      : undefined;
-    const photos = deletedPhoto ? [deletedPhoto] : [];
-    foodLogActions.deleteEntries([entry.id]);
-    track("food_entry_delete", { count: 1 });
-    showUndoBanner({ kind: "delete", entries: [entry], photos });
+  const deleteEntriesWithUndo = (entriesToDelete: readonly FoodEntry[], hour?: Hour) => {
+    if (entriesToDelete.length === 0) return;
+    const snap = getFoodLogStateSnapshot();
+    const { entries: liveEntries, photos } = prepareDeleteSnapshot(
+      snap.entries,
+      snap.foodPhotos,
+      entriesToDelete.map((e) => e.id),
+    );
+    if (liveEntries.length === 0) return;
+    foodLogActions.deleteEntries(liveEntries.map((e) => e.id));
+    track("food_entry_delete", { count: Math.min(100, liveEntries.length) });
+    showUndoBanner({ kind: "delete", entries: liveEntries, photos, hour });
+  };
+
+  const handleDeleteHour = (hour: Hour, items: readonly FoodEntry[], totalKcal: number, mealLabel?: string) => {
+    if (items.length === 0) return;
+    if (items.length === 1) {
+      deleteEntriesWithUndo(items, hour);
+      return;
+    }
+    confirmDestructiveAction({
+      ...buildDeleteMealConfirmation({ hour, items, totalKcal, mealLabel }),
+      onConfirm: () => deleteEntriesWithUndo(items, hour),
+    });
   };
 
   const handleRepeatDay = (option: RepeatDayOption) => {
@@ -969,128 +990,145 @@ export function TimelineScreen() {
                     </View>
                   ) : (
                     <>
-                      <View style={st.hourPopulatedHeader}>
-                        <View
-                          style={{
-                            flexDirection: "row",
-                            alignItems: "center",
-                            gap: space.xs,
-                            flexWrap: "wrap",
-                            flex: 1,
-                          }}
-                        >
-                          <Badge
-                            label={`${formatKcal(hourTotals?.kcal ?? 0)} kcal`}
-                            tone={plannedInHour.length === items.length ? "warning" : "primary"}
-                          />
-                          {hourNutriScore ? (
-                            <NutriScoreBadge
-                              grade={hourNutriScore.grade}
-                              isEstimated={hourNutriScore.isEstimated}
-                              size="sm"
-                              onPress={selectionMode ? undefined : openHourInsights}
+                      <SwipeToDeleteRow
+                        key={`${selectedDate}-${hour}`}
+                        itemLabel={hourScoreTitle}
+                        cornerRadius={radius.sm}
+                        disabled={selectionMode}
+                        dismissOnDelete={items.length <= 1}
+                        onDelete={() => handleDeleteHour(hour, items, hourTotals?.kcal ?? 0, hourMealLabel)}
+                      >
+                        <View style={st.hourPopulatedHeader}>
+                          <View
+                            style={{
+                              flexDirection: "row",
+                              alignItems: "center",
+                              gap: space.xs,
+                              flexWrap: "wrap",
+                              flexGrow: 1,
+                              flexShrink: 1,
+                            }}
+                          >
+                            <Badge
+                              label={`${formatKcal(hourTotals?.kcal ?? 0)} kcal`}
+                              tone={plannedInHour.length === items.length ? "warning" : "primary"}
                             />
-                          ) : null}
-                          {hourGlycemic ? (
-                            <GlycemicPill
-                              kind="gl"
-                              value={hourGlycemic.mealGL}
-                              band={hourGlycemic.glBand}
-                              isEstimated={hourGlycemic.isEstimated}
-                              size="sm"
-                              onPress={selectionMode ? undefined : openHourInsights}
-                            />
-                          ) : null}
-                          {hourHealthSummary ? (
-                            <MealHealthPill
-                              badge={hourHealthSummary.badge}
-                              onPress={selectionMode ? undefined : openHourInsights}
-                            />
-                          ) : null}
-                          <Text variant="caption" color="textMuted" tabular>
-                            P {formatGrams(hourTotals?.protein ?? 0)} · F {formatGrams(hourTotals?.fat ?? 0)} · C{" "}
-                            {formatGrams(hourTotals?.carbs ?? 0)}
-                            {(hourTotals?.fiber ?? 0) > 0 ? ` · Fi ${formatGrams(hourTotals?.fiber ?? 0)}g` : ""}
-                            {state.showAlcohol && (hourTotals?.alcohol ?? 0) > 0
-                              ? ` · Alc ${roundMacro(hourTotals?.alcohol ?? 0)}g`
-                              : ""}
-                          </Text>
-                        </View>
-
-                        {!selectionMode ? (
-                          <View style={st.hourTools}>
-                            {plannedInHour.length > 0 ? (
-                              <Tappable
-                                label={`Confirm ${plannedInHour.length} planned items eaten at ${formatHour(hour)}`}
-                                onPress={() => foodLogActions.confirmHourEaten(selectedDate, hour)}
-                                style={st.confirmHourBtn}
-                              >
-                                <Icon name="check" size={15} color="success" />
-                                <Text variant="caption" color="success">
-                                  Eaten
-                                </Text>
-                              </Tappable>
+                            {hourNutriScore ? (
+                              <NutriScoreBadge
+                                grade={hourNutriScore.grade}
+                                isEstimated={hourNutriScore.isEstimated}
+                                size="sm"
+                                onPress={selectionMode ? undefined : openHourInsights}
+                              />
                             ) : null}
-                            {(() => {
-                              const hourBundle = buildMealBundleFromEntries(
-                                items,
-                                selectedDate,
-                                hour,
-                                state.savedMeals,
-                              );
-                              return (
-                                <>
-                                  <Tappable
-                                    label={`Share ${hourBundle.title} from ${formatHour(hour)}`}
-                                    disabled={sharingHour !== null}
-                                    onPress={() => void handleShareHourBundle(hourBundle, hour)}
-                                    style={st.miniIconBtn}
-                                  >
-                                    <Icon name="share" size={16} color="textMuted" />
-                                  </Tappable>
-                                  <Tappable
-                                    label={
-                                      hourBundle.saved
-                                        ? `Edit saved meal for ${formatHour(hour)}`
-                                        : `Save ${formatHour(hour)} as meal`
-                                    }
-                                    onPress={() => setMealDraft({ kind: "bundle", bundle: hourBundle })}
-                                    style={st.miniIconBtn}
-                                  >
-                                    <Icon
-                                      name={hourBundle.saved ? "bookmarkCheck" : "bookmark"}
-                                      size={16}
-                                      color={hourBundle.saved ? "primary" : "textMuted"}
-                                    />
-                                  </Tappable>
-                                </>
-                              );
-                            })()}
-                            <Tappable
-                              label={`Copy or move all items from ${formatHour(hour)}`}
-                              onPress={() =>
-                                setCopyMoveReq({
-                                  kind: "hour",
-                                  mode: "copy",
-                                  sourceDate: selectedDate,
-                                  sourceHour: hour,
-                                  label: `${formatHour(hour)} (${items.length} items)`,
-                                })
-                              }
-                              style={st.miniIconBtn}
-                            >
-                              <Icon name="copy" size={15} color="textMuted" />
-                            </Tappable>
-                            <Tappable
-                              label={`Add food to ${formatHour(hour)}`}
-                              onPress={() => openAddFoodModal(selectedDate, hour)}
-                              style={st.miniIconBtn}
-                            >
-                              <Icon name="plus" size={16} color="primary" />
-                            </Tappable>
+                            {hourGlycemic ? (
+                              <GlycemicPill
+                                kind="gl"
+                                value={hourGlycemic.mealGL}
+                                band={hourGlycemic.glBand}
+                                isEstimated={hourGlycemic.isEstimated}
+                                size="sm"
+                                onPress={selectionMode ? undefined : openHourInsights}
+                              />
+                            ) : null}
+                            {hourHealthSummary ? (
+                              <MealHealthPill
+                                badge={hourHealthSummary.badge}
+                                onPress={selectionMode ? undefined : openHourInsights}
+                              />
+                            ) : null}
+                            <Text variant="caption" color="textMuted" tabular>
+                              P {formatGrams(hourTotals?.protein ?? 0)} · F {formatGrams(hourTotals?.fat ?? 0)} · C{" "}
+                              {formatGrams(hourTotals?.carbs ?? 0)}
+                              {(hourTotals?.fiber ?? 0) > 0 ? ` · Fi ${formatGrams(hourTotals?.fiber ?? 0)}g` : ""}
+                              {state.showAlcohol && (hourTotals?.alcohol ?? 0) > 0
+                                ? ` · Alc ${roundMacro(hourTotals?.alcohol ?? 0)}g`
+                                : ""}
+                            </Text>
                           </View>
-                        ) : null}
-                      </View>
+
+                          {!selectionMode ? (
+                            <View style={st.hourTools}>
+                              {plannedInHour.length > 0 ? (
+                                <Tappable
+                                  label={`Confirm ${plannedInHour.length} planned items eaten at ${formatHour(hour)}`}
+                                  onPress={() => foodLogActions.confirmHourEaten(selectedDate, hour)}
+                                  style={st.confirmHourBtn}
+                                >
+                                  <Icon name="check" size={15} color="success" />
+                                  <Text variant="caption" color="success">
+                                    Eaten
+                                  </Text>
+                                </Tappable>
+                              ) : null}
+                              {(() => {
+                                const hourBundle = buildMealBundleFromEntries(
+                                  items,
+                                  selectedDate,
+                                  hour,
+                                  state.savedMeals,
+                                );
+                                return (
+                                  <>
+                                    <Tappable
+                                      label={`Share ${hourBundle.title} from ${formatHour(hour)}`}
+                                      disabled={sharingHour !== null}
+                                      onPress={() => void handleShareHourBundle(hourBundle, hour)}
+                                      style={st.miniIconBtn}
+                                    >
+                                      <Icon name="share" size={16} color="textMuted" />
+                                    </Tappable>
+                                    <Tappable
+                                      label={
+                                        hourBundle.saved
+                                          ? `Edit saved meal for ${formatHour(hour)}`
+                                          : `Save ${formatHour(hour)} as meal`
+                                      }
+                                      onPress={() => setMealDraft({ kind: "bundle", bundle: hourBundle })}
+                                      style={st.miniIconBtn}
+                                    >
+                                      <Icon
+                                        name={hourBundle.saved ? "bookmarkCheck" : "bookmark"}
+                                        size={16}
+                                        color={hourBundle.saved ? "primary" : "textMuted"}
+                                      />
+                                    </Tappable>
+                                  </>
+                                );
+                              })()}
+                              <Tappable
+                                label={`Copy or move all items from ${formatHour(hour)}`}
+                                onPress={() =>
+                                  setCopyMoveReq({
+                                    kind: "hour",
+                                    mode: "copy",
+                                    sourceDate: selectedDate,
+                                    sourceHour: hour,
+                                    label: `${formatHour(hour)} (${items.length} items)`,
+                                  })
+                                }
+                                style={st.miniIconBtn}
+                              >
+                                <Icon name="copy" size={15} color="textMuted" />
+                              </Tappable>
+                              <Tappable
+                                label={`Delete all items from ${formatHour(hour)}`}
+                                onPress={() => handleDeleteHour(hour, items, hourTotals?.kcal ?? 0, hourMealLabel)}
+                                style={st.miniIconBtn}
+                              >
+                                <Icon name="trash" size={16} color="danger" />
+                              </Tappable>
+                              <Tappable
+                                label={`Add food to ${formatHour(hour)}`}
+                                onPress={() => openAddFoodModal(selectedDate, hour)}
+                                style={st.miniIconBtn}
+                              >
+                                <Icon name="plus" size={16} color="primary" />
+                              </Tappable>
+                            </View>
+                          ) : null}
+                        </View>
+                      </SwipeToDeleteRow>
 
                       {hourPhotos.length > 0 ? (
                         <View style={st.hourPhotoRow}>
@@ -1119,7 +1157,7 @@ export function TimelineScreen() {
                             key={entry.id}
                             itemLabel={entry.name}
                             disabled={selectionMode}
-                            onDelete={() => deleteWithUndo(entry)}
+                            onDelete={() => deleteEntriesWithUndo([entry])}
                           >
                             <View
                               style={[
@@ -1385,9 +1423,7 @@ export function TimelineScreen() {
         <View style={st.undoBar}>
           <Text variant="smallStrong" numberOfLines={1} style={{ flex: 1 }}>
             {undoBanner.kind === "delete"
-              ? undoBanner.entries.length === 1
-                ? `Deleted ${undoBanner.entries[0]!.name}`
-                : `Deleted ${undoBanner.entries.length} items`
+              ? formatDeleteUndoLabel(undoBanner.entries, undoBanner.hour)
               : undoBanner.label}
           </Text>
           <Button
