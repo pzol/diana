@@ -306,7 +306,7 @@ export type ShoppingListView = {
 };
 
 export type BuildWeeklyShoppingListInput = {
-  entries: readonly FoodEntry[];
+  entries?: readonly FoodEntry[];
   todayDateKey: DateKey;
   record?: ShoppingListRecord | null;
   aisleOverrides?: Readonly<Record<string, ShoppingAisle>>;
@@ -574,7 +574,6 @@ type RawIngredientOccurrence = {
   mealGroupSourceId: string;
   mealGroupTitle: string;
   date: DateKey;
-  isEaten: boolean;
   isAddedMeal?: boolean;
   addedMealId?: string;
   isAddedItem?: boolean;
@@ -1013,7 +1012,8 @@ export function buildShoppingMealGroups(input: BuildShoppingMealGroupsInput): Sh
 
 /**
  * Builds the live, aisle-grouped and meal-grouped, deduplicated weekly shopping list view from
- * planned `FoodEntry` items, added meals, manual items, and the persisted `ShoppingListRecord`.
+ * explicitly added meals (`record.addedMeals`), manual items (`record.manualItems`), and the
+ * persisted `ShoppingListRecord`. Food Log `entries` are ignored so the list stays strictly opt-in.
  */
 export function buildWeeklyShoppingList(input: BuildWeeklyShoppingListInput): ShoppingListView {
   const weekKey = input.weekKey ?? input.record?.weekKey ?? getWeekStartDateKey(input.todayDateKey);
@@ -1024,17 +1024,11 @@ export function buildWeeklyShoppingList(input: BuildWeeklyShoppingListInput): Sh
   const rangeStart = rawStart <= rawEnd ? rawStart : rawEnd;
   const rangeEnd = rawStart <= rawEnd ? rawEnd : rawStart;
   const rangeKey = makeShoppingRangeKey(rangeStart, rangeEnd);
-  const datesInRange = enumerateShoppingDateRange(rangeStart, rangeEnd);
 
   const tripsByRange = input.record?.tripsByRange;
   const activeTrip =
     tripsByRange !== undefined && Object.hasOwn(tripsByRange, rangeKey) ? tripsByRange[rangeKey] : undefined;
 
-  const listStartedAt = tripsByRange !== undefined ? activeTrip?.listStartedAt : input.record?.listStartedAt;
-  const eatenBeforeStartKeys =
-    tripsByRange !== undefined ? activeTrip?.eatenBeforeStartKeys : input.record?.eatenBeforeStartKeys;
-  const countedManualEntryIds =
-    tripsByRange !== undefined ? activeTrip?.countedManualEntryIds : input.record?.countedManualEntryIds;
   const acquiredByKey: Readonly<Record<string, ShoppingAcquiredRecord>> =
     tripsByRange !== undefined ? (activeTrip?.acquiredByKey ?? {}) : (input.record?.acquiredByKey ?? {});
   const dismissedByKey: Readonly<Record<string, ShoppingDismissedRecord>> =
@@ -1042,24 +1036,6 @@ export function buildWeeklyShoppingList(input: BuildWeeklyShoppingListInput): Sh
       ? (activeTrip?.dismissedByKey ?? input.record?.dismissedByKey ?? {})
       : (input.record?.dismissedByKey ?? {});
 
-  const isTripStarted = listStartedAt !== undefined;
-  const eatenBeforeStartSet = new Set<string>(eatenBeforeStartKeys ?? []);
-  const countedManualEntryIdSet = new Set<string>(countedManualEntryIds ?? []);
-  const isCountedEatenEntry = (entry: FoodEntry): boolean => {
-    if (countedManualEntryIdSet.has(entry.id)) return true;
-    // Backwards-compat for legacy in-progress trips created before Week Plan removal:
-    // older builds excluded plan-owned entries from countedManualEntryIds and tracked
-    // pre-start eaten slots via eatenBeforeStartKeys ("YYYY-MM-DD:slotId").
-    if (
-      isTripStarted &&
-      entry.planWeekKey !== undefined &&
-      entry.planSlotId !== undefined &&
-      !eatenBeforeStartSet.has(`${entry.date}:${entry.planSlotId}`)
-    ) {
-      return true;
-    }
-    return false;
-  };
   const manualItems = input.record?.manualItems ?? [];
   const addedMeals = input.record?.addedMeals ?? [];
 
@@ -1074,42 +1050,7 @@ export function buildWeeklyShoppingList(input: BuildWeeklyShoppingListInput): Sh
     return created;
   };
 
-  // 1. Collect planned FoodEntry items in [rangeStart, rangeEnd].
-  const dateSet = new Set<DateKey>(datesInRange);
-  for (const entry of input.entries) {
-    if (entry.source === "quick-add") continue;
-    if (!dateSet.has(entry.date)) continue;
-
-    if (entry.status !== "planned" && !isCountedEatenEntry(entry)) continue;
-
-    const mealOccurrenceId = entry.mealId ? `manual:${entry.date}:${entry.mealId}` : `manual:${entry.id}`;
-    const manualGroupId = "week-plan:manual-planned";
-    const groupMeta = ensureMealGroupMeta({
-      id: manualGroupId,
-      sourceKind: "week-plan",
-      sourceId: "manual-planned",
-      title: "Planned entries",
-    });
-    groupMeta.occurrenceIds.add(mealOccurrenceId);
-
-    occurrences.push({
-      foodId: entry.foodId,
-      name: entry.name,
-      servingLabel: entry.servingLabel,
-      servingGrams: entry.servingGrams,
-      amount: entry.amount,
-      totalGrams: entry.totalGrams,
-      mealOccurrenceId,
-      mealGroupId: manualGroupId,
-      mealGroupSourceKind: "week-plan",
-      mealGroupSourceId: "manual-planned",
-      mealGroupTitle: "Planned entries",
-      date: entry.date,
-      isEaten: entry.status !== "planned",
-    });
-  }
-
-  // 2. Collect ingredients from record.addedMeals.
+  // 1. Collect ingredients from record.addedMeals.
   for (const addedMeal of addedMeals) {
     const addedGroupId = `added-meal:${addedMeal.id}`;
     const addedOccurrenceId = `added-meal:${addedMeal.id}`;
@@ -1148,7 +1089,6 @@ export function buildWeeklyShoppingList(input: BuildWeeklyShoppingListInput): Sh
         mealGroupSourceId: addedMeal.id,
         mealGroupTitle: addedMeal.title,
         date: rangeStart,
-        isEaten: false,
         isAddedMeal: true,
         addedMealId: addedMeal.id,
         ...(ingredient.aisle !== undefined ? { fallbackAisle: ingredient.aisle } : {}),
@@ -1157,7 +1097,7 @@ export function buildWeeklyShoppingList(input: BuildWeeklyShoppingListInput): Sh
     }
   }
 
-  // 3. Fold food-search manual items (foodId + grams > 0) into ingredient buckets;
+  // 2. Fold food-search manual items (foodId + grams > 0) into ingredient buckets;
   // free-text / non-numeric manual items remain standalone manual items.
   const standaloneManualItems: ShoppingManualItem[] = [];
   for (const manual of manualItems) {
@@ -1191,31 +1131,18 @@ export function buildWeeklyShoppingList(input: BuildWeeklyShoppingListInput): Sh
       mealGroupSourceId: manual.id,
       mealGroupTitle: addedItemTitle,
       date: rangeStart,
-      isEaten: false,
       isAddedItem: true,
       fallbackAisle: manual.aisle,
     });
   }
 
-  // 4. Aggregate occurrences into deduplicated buckets.
+  // 3. Aggregate occurrences into deduplicated buckets.
   const recipeBatches: ShoppingRecipeBatchCandidate[] = [];
   const buckets = new Map<string, ItemBucket>();
-  const uncoveredEatenGramsByKey = new Map<string, number>();
-  const uncoveredEatenCountByKey = new Map<string, number>();
 
   for (const occ of occurrences) {
     const key = buildShoppingItemKey({ foodId: occ.foodId, name: occ.name });
     const itemIsCountable = isCountableMealItem({ countable: occ.countable, servingLabel: occ.servingLabel });
-
-    const acquired = Object.hasOwn(acquiredByKey, key) ? acquiredByKey[key] : undefined;
-    if (occ.isEaten && acquired?.coveredDates !== undefined && !acquired.coveredDates.includes(occ.date)) {
-      uncoveredEatenGramsByKey.set(key, (uncoveredEatenGramsByKey.get(key) ?? 0) + occ.totalGrams);
-      if (itemIsCountable) {
-        uncoveredEatenCountByKey.set(key, (uncoveredEatenCountByKey.get(key) ?? 0) + occ.amount);
-      }
-      continue;
-    }
-
     const itemIsCooked = occ.isCookedExplicit ?? isCookedFoodLabel(occ.name);
     const hasKnownPieceWeight = itemIsCountable && occ.servingGrams > 1;
 
@@ -1253,13 +1180,14 @@ export function buildWeeklyShoppingList(input: BuildWeeklyShoppingListInput): Sh
       if (occ.addedMealId) {
         bucket.addedMealIds.add(occ.addedMealId);
       }
+      bucket.mealOccurrenceIds.add(occ.mealOccurrenceId);
     } else if (occ.isAddedItem) {
       bucket.addedMealGrams += occ.totalGrams;
       bucket.manualAddedGrams += occ.totalGrams;
     } else {
       bucket.plannedGrams += occ.totalGrams;
+      bucket.mealOccurrenceIds.add(occ.mealOccurrenceId);
     }
-    bucket.mealOccurrenceIds.add(occ.mealOccurrenceId);
 
     let contribution = bucket.contributionsByGroupId.get(occ.mealGroupId);
     if (!contribution) {
@@ -1299,78 +1227,7 @@ export function buildWeeklyShoppingList(input: BuildWeeklyShoppingListInput): Sh
     }
   }
 
-  // 4b. Dynamically compute ingredients already eaten on dropped covered dates outside [rangeStart, rangeEnd],
-  // scoped to each acquired item's own `coveredDates`.
-  const tripFullCoveredDates = activeTrip
-    ? getTripCoveredDates(activeTrip)
-    : enumerateShoppingDateRange(rangeStart, rangeEnd);
-
-  const itemDroppedDatesByKey = new Map<string, DateKey[]>();
-  const allDroppedDatesSet = new Set<DateKey>();
-
-  for (const [itemKey, acquired] of Object.entries(acquiredByKey)) {
-    if (!Object.hasOwn(acquiredByKey, itemKey)) continue;
-    const itemCoveredDates = acquired.coveredDates ?? tripFullCoveredDates;
-    const itemDroppedDates = itemCoveredDates.filter((d) => !dateSet.has(d));
-    if (itemDroppedDates.length > 0) {
-      itemDroppedDatesByKey.set(itemKey, itemDroppedDates);
-      for (const date of itemDroppedDates) {
-        allDroppedDatesSet.add(date);
-      }
-    }
-  }
-
-  const droppedEatenGramsByKey = new Map<string, number>();
-  const droppedEatenCountByKey = new Map<string, number>();
-
-  if (allDroppedDatesSet.size > 0) {
-    const droppedEatenByDateKey = new Map<DateKey, Map<string, { grams: number; count: number }>>();
-
-    const addDroppedEaten = (date: DateKey, itemKey: string, grams: number, count: number) => {
-      let byKey = droppedEatenByDateKey.get(date);
-      if (!byKey) {
-        byKey = new Map();
-        droppedEatenByDateKey.set(date, byKey);
-      }
-      const existing = byKey.get(itemKey);
-      if (existing) {
-        existing.grams += grams;
-        existing.count += count;
-      } else {
-        byKey.set(itemKey, { grams, count });
-      }
-    };
-
-    for (const entry of input.entries) {
-      if (entry.source === "quick-add") continue;
-      if (!allDroppedDatesSet.has(entry.date)) continue;
-      if (entry.status === "planned" || !isCountedEatenEntry(entry)) continue;
-
-      const itemKey = buildShoppingItemKey({ foodId: entry.foodId, name: entry.name });
-      const count = isCountableMealItem({ servingLabel: entry.servingLabel }) ? entry.amount : 0;
-      addDroppedEaten(entry.date, itemKey, entry.totalGrams, count);
-    }
-
-    for (const [itemKey, itemDroppedDates] of itemDroppedDatesByKey) {
-      let totalGrams = 0;
-      let totalCount = 0;
-      for (const date of itemDroppedDates) {
-        const stats = droppedEatenByDateKey.get(date)?.get(itemKey);
-        if (stats) {
-          totalGrams += stats.grams;
-          totalCount += stats.count;
-        }
-      }
-      if (totalGrams > 0) {
-        droppedEatenGramsByKey.set(itemKey, totalGrams);
-      }
-      if (totalCount > 0) {
-        droppedEatenCountByKey.set(itemKey, totalCount);
-      }
-    }
-  }
-
-  // 5. Evaluate delta state machine against `acquiredByKey` & `dismissedByKey` and assign aisles.
+  // 4. Evaluate delta state machine against `acquiredByKey` & `dismissedByKey` and assign aisles.
   const activeItemsByAisle = new Map<ShoppingAisle, ShoppingListViewItem[]>();
   const manualItemsByAisle = new Map<ShoppingAisle, ShoppingManualItem[]>();
   const activeItemsByKey = new Map<string, { viewItem: ShoppingListViewItem; bucket: ItemBucket }>();
@@ -1447,12 +1304,8 @@ export function buildWeeklyShoppingList(input: BuildWeeklyShoppingListInput): Sh
 
     activeBucketCount += 1;
 
-    const rawAcquiredGrams = acquired ? roundTwo(acquired.grams) : 0;
-    const droppedEatenGrams = roundTwo(droppedEatenGramsByKey.get(bucket.key) ?? 0);
-    const effectiveAcquiredGrams = acquired ? Math.max(0, roundTwo(rawAcquiredGrams - droppedEatenGrams)) : 0;
-    const droppedEatenCount = roundTwo(droppedEatenCountByKey.get(bucket.key) ?? 0);
-    const effectiveAcquiredCount =
-      acquired?.count !== undefined ? Math.max(0, roundTwo(acquired.count - droppedEatenCount)) : undefined;
+    const effectiveAcquiredGrams = acquired ? Math.max(0, roundTwo(acquired.grams)) : 0;
+    const effectiveAcquiredCount = acquired?.count !== undefined ? Math.max(0, roundTwo(acquired.count)) : undefined;
     const hasAcquired = acquired !== undefined && (effectiveAcquiredGrams > 0 || (effectiveAcquiredCount ?? 0) > 0);
 
     let status: ShoppingItemStatus;
@@ -1504,9 +1357,6 @@ export function buildWeeklyShoppingList(input: BuildWeeklyShoppingListInput): Sh
       }
     }
 
-    const uncoveredEatenGrams = roundTwo(uncoveredEatenGramsByKey.get(bucket.key) ?? 0);
-    const uncoveredEatenCount = roundTwo(uncoveredEatenCountByKey.get(bucket.key) ?? 0);
-
     const viewItem: ShoppingListViewItem = {
       key: bucket.key,
       ...(bucket.foodId !== undefined ? { foodId: bucket.foodId } : {}),
@@ -1525,10 +1375,6 @@ export function buildWeeklyShoppingList(input: BuildWeeklyShoppingListInput): Sh
       mealContributions,
       acquiredGrams: effectiveAcquiredGrams,
       ...(effectiveAcquiredCount !== undefined ? { acquiredCount: effectiveAcquiredCount } : {}),
-      ...(droppedEatenGrams > 0 ? { droppedEatenGrams } : {}),
-      ...(droppedEatenCount > 0 ? { droppedEatenCount } : {}),
-      ...(uncoveredEatenGrams > 0 ? { uncoveredEatenGrams } : {}),
-      ...(uncoveredEatenCount > 0 ? { uncoveredEatenCount } : {}),
       status,
       ...(deltaGrams !== undefined ? { deltaGrams } : {}),
       ...(spareGrams !== undefined ? { spareGrams } : {}),
@@ -1544,58 +1390,9 @@ export function buildWeeklyShoppingList(input: BuildWeeklyShoppingListInput): Sh
   }
   hiddenItems.sort((a, b) => a.name.localeCompare(b.name, "pl"));
 
-  // 6. Surface acquired items whose required total dropped to 0 under `noLongerNeeded`.
+  // 5. No-longer-needed items are suppressed now that shopping lists are strictly manual
+  // (prevents old Food Log check-offs or deleted items from resurfacing after upgrade/delete).
   const noLongerNeeded: ShoppingListViewItem[] = [];
-  for (const [key, acquired] of Object.entries(acquiredByKey)) {
-    if (buckets.has(key)) continue;
-
-    const droppedEatenGrams = Math.round((droppedEatenGramsByKey.get(key) ?? 0) * 100) / 100;
-    const effectiveAcquiredGrams = Math.max(0, Math.round((acquired.grams - droppedEatenGrams) * 100) / 100);
-    const droppedEatenCount = Math.round((droppedEatenCountByKey.get(key) ?? 0) * 100) / 100;
-    const effectiveAcquiredCount =
-      acquired.count !== undefined
-        ? Math.max(0, Math.round((acquired.count - droppedEatenCount) * 100) / 100)
-        : undefined;
-    if (effectiveAcquiredGrams <= 0 && (effectiveAcquiredCount === undefined || effectiveAcquiredCount <= 0)) continue;
-
-    const aisle = resolveItemAisle(
-      key,
-      undefined,
-      acquired.name,
-      input.aisleOverrides,
-      input.foodCategoriesById,
-      acquired.aisle,
-    );
-
-    const boughtLabel =
-      effectiveAcquiredGrams > 0
-        ? formatGramsWithUnit(effectiveAcquiredGrams)
-        : `${formatPieceCount(effectiveAcquiredCount ?? 0)} pcs`;
-
-    noLongerNeeded.push({
-      key,
-      name: acquired.name,
-      aisle,
-      requiredGrams: 0,
-      requiredLabel: "0 g",
-      hasMixedUnknownUnits: false,
-      isCooked: isCookedFoodLabel(acquired.name),
-      mealCount: 0,
-      plannedGrams: 0,
-      addedMealGrams: 0,
-      addedMealCount: 0,
-      mealContributions: [],
-      acquiredGrams: effectiveAcquiredGrams,
-      ...(effectiveAcquiredCount !== undefined ? { acquiredCount: effectiveAcquiredCount } : {}),
-      ...(droppedEatenGrams > 0 ? { droppedEatenGrams } : {}),
-      ...(droppedEatenCount > 0 ? { droppedEatenCount } : {}),
-      status: "no-longer-needed",
-      statusNote: `No longer needed (${boughtLabel} bought)`,
-      ...(acquired.checkedByOwnerId !== undefined ? { checkedByOwnerId: acquired.checkedByOwnerId } : {}),
-      ...(acquired.checkedByName !== undefined ? { checkedByName: acquired.checkedByName } : {}),
-    });
-  }
-  noLongerNeeded.sort((a, b) => a.name.localeCompare(b.name, "pl"));
 
   // 7. Place standalone manual items into their aisles (untouched by plan edits).
   for (const manual of standaloneManualItems) {

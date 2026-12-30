@@ -71,7 +71,7 @@ import { ShoppingAddMealSheet } from "./ShoppingAddMealSheet";
 import { ShoppingItemActionSheet, type ShoppingItemActionTarget } from "./ShoppingItemActionSheet";
 import { ShoppingShareSheet } from "./ShoppingShareSheet";
 import { ShoppingSwipeRow } from "./ShoppingSwipeRow";
-import { isShoppingItemMealLinked } from "./shoppingSwipeHelpers";
+import { captureDeletedListItemUndoSnapshot, getStandaloneAddedListItems } from "./shoppingSwipeHelpers";
 import {
   buildShoppingListViewFromSnapshot,
   buildSnapshotFromShoppingListView,
@@ -737,6 +737,17 @@ export function ShoppingListView({
   }, [allActiveItems]);
 
   const allManualItems = useMemo(() => activeView.aisleGroups.flatMap((g) => g.manualItems), [activeView.aisleGroups]);
+  const standaloneAddedListItems = useMemo(
+    () => sortAisleItemsWithAntiJump(getStandaloneAddedListItems(allActiveItems), remotelyCheckedSet),
+    [allActiveItems, remotelyCheckedSet],
+  );
+  const extrasTotalCount = standaloneAddedListItems.length + allManualItems.length;
+  const extrasBoughtCount = useMemo(
+    () =>
+      standaloneAddedListItems.filter((item) => item.status === "acquired").length +
+      allManualItems.filter((manual) => manual.checked).length,
+    [standaloneAddedListItems, allManualItems],
+  );
 
   // Owner snapshot publishing & remote reconciliation
   const ownerSnapshot = useMemo(
@@ -868,6 +879,7 @@ export function ShoppingListView({
   const [actionTarget, setActionTarget] = useState<ShoppingItemActionTarget | null>(null);
   const [actionInitialMode, setActionInitialMode] = useState<"menu" | "confirm-remove">("menu");
   const [openSwipeRowKey, setOpenSwipeRowKey] = useState<string | null>(null);
+  const [hiddenExpanded, setHiddenExpanded] = useState(false);
   const allRawManualItems = useMemo(
     () => (isCollaboratorView ? (activeEnvelope?.snapshot?.manualItems ?? []) : (record?.manualItems ?? [])),
     [isCollaboratorView, activeEnvelope?.snapshot?.manualItems, record?.manualItems],
@@ -1400,13 +1412,113 @@ export function ShoppingListView({
     setActionTarget(target);
   };
 
+  const handleDeleteListItem = (item: ShoppingListViewItem) => {
+    if (item.plannedGrams > 0) {
+      handleDismissItem(item, "removed");
+      return;
+    }
+
+    const rawAddedMeals = isCollaboratorView
+      ? (activeEnvelope?.snapshot?.addedMeals ?? [])
+      : (record?.addedMeals ?? []);
+    const undoSnap = captureDeletedListItemUndoSnapshot({
+      item,
+      manualItems: allRawManualItems,
+      addedMeals: rawAddedMeals,
+    });
+
+    handleRemoveOnlyAddedPortion(item);
+    scheduleUndo({
+      label: `Removed ${item.name}`,
+      onUndo: async () => {
+        const undoIso = new Date().toISOString();
+
+        for (const { meal, hadOtherIngredients } of undoSnap.affectedMeals) {
+          if (hadOtherIngredients) {
+            if (!isCollaboratorView) {
+              await shoppingListActions.removeAddedMeal(weekKey, meal.id);
+            }
+            dispatchSharedMutation({
+              type: "remove-meal",
+              mealId: meal.id,
+              updatedAt: undoIso,
+            });
+          }
+          if (!isCollaboratorView) {
+            const restored = await shoppingListActions.addMealToShoppingList(weekKey, {
+              sourceKind: meal.sourceKind,
+              sourceId: meal.sourceId,
+              title: meal.title,
+              multiplierLabel: meal.multiplierLabel,
+              ...(meal.servings !== undefined ? { servings: meal.servings } : {}),
+              ...(meal.batches !== undefined ? { batches: meal.batches } : {}),
+              ingredients: meal.ingredients,
+              ...(meal.addedByOwnerId ? { addedByOwnerId: meal.addedByOwnerId } : {}),
+              ...(meal.addedByName ? { addedByName: meal.addedByName } : {}),
+            });
+            if (restored) {
+              dispatchSharedMutation({ type: "add-meal", meal: restored, updatedAt: undoIso });
+            }
+          } else {
+            dispatchSharedMutation({
+              type: "add-meal",
+              meal: { ...meal, id: `added-meal:${Date.now()}:${Math.random().toString(36).slice(2, 6)}:undo` },
+              updatedAt: undoIso,
+            });
+          }
+        }
+
+        for (const manual of undoSnap.removedManualItems) {
+          await handleAddFoodItem({
+            ...(manual.foodId ? { foodId: manual.foodId } : {}),
+            name: manual.name,
+            ...(manual.grams !== undefined ? { grams: manual.grams } : {}),
+            ...(manual.count !== undefined ? { count: manual.count } : {}),
+            ...(manual.unitLabel ? { unitLabel: manual.unitLabel } : {}),
+            ...(manual.quantityLabel ? { quantityLabel: manual.quantityLabel } : {}),
+            aisle: manual.aisle,
+          });
+        }
+
+        if (undoSnap.acquired) {
+          const coveredDates = enumerateShoppingDateRange(activeView.rangeStart, activeView.rangeEnd);
+          if (!isCollaboratorView) {
+            await shoppingListActions.setItemAcquired(
+              weekKey,
+              item.key,
+              {
+                grams: undoSnap.acquired.grams,
+                ...(undoSnap.acquired.count !== undefined ? { count: undoSnap.acquired.count } : {}),
+                name: item.name,
+                aisle: item.aisle,
+                ...(currentOwnerId ? { checkedByOwnerId: currentOwnerId } : {}),
+                ...(currentUserName ? { checkedByName: currentUserName } : {}),
+              },
+              buildTripStartContext(),
+            );
+          }
+          dispatchSharedMutation({
+            type: "set-acquired",
+            itemKey: item.key,
+            grams: undoSnap.acquired.grams,
+            ...(undoSnap.acquired.count !== undefined ? { count: undoSnap.acquired.count } : {}),
+            name: item.name,
+            aisle: item.aisle,
+            coveredDates,
+            updatedAt: undoIso,
+          });
+        }
+      },
+    });
+  };
+
   const handleSwipeDeletePlanItem = (item: ShoppingListViewItem) => {
-    if (isShoppingItemMealLinked(item)) {
+    if (item.plannedGrams > 0) {
       openActionSheet({ kind: "list-item", item }, "confirm-remove");
       return;
     }
     setOpenSwipeRowKey(null);
-    handleDismissItem(item, "removed");
+    handleDeleteListItem(item);
   };
 
   const handleRemoveManualItem = (item: ShoppingManualItem) => {
@@ -1554,12 +1666,11 @@ export function ShoppingListView({
     }
   };
 
-  const renderPlanItemRow = (item: ShoppingListViewItem, index: number) => {
+  const renderPlanItemRow = (item: ShoppingListViewItem, index: number, scopePrefix: "aisle" | "meal" = "aisle") => {
     const isAcquired = item.status === "acquired";
     const isNeedMore = item.status === "need-more";
     const isRemotelyDimmed = remotelyCheckedSet.has(item.key);
-    const isMealLinked = isShoppingItemMealLinked(item);
-    const rowKey = `${activeOwnerId ?? "local"}:${activeView.weekKey}:aisle:plan:${item.key}`;
+    const rowKey = `${activeOwnerId ?? "local"}:${activeView.weekKey}:${scopePrefix}:plan:${item.key}`;
 
     const boughtBySuffix = item.checkedByName ? ` by ${item.checkedByName}` : "";
 
@@ -1569,7 +1680,7 @@ export function ShoppingListView({
           itemLabel={item.name}
           isDone={isAcquired}
           disabled={isAccessRemoved}
-          dismissOnDelete={!isMealLinked}
+          dismissOnDelete={item.plannedGrams <= 0}
           forceClosed={openSwipeRowKey !== rowKey}
           onOpen={() => setOpenSwipeRowKey(rowKey)}
           onToggleDone={() => handleTogglePlanItem(item)}
@@ -1766,7 +1877,7 @@ export function ShoppingListView({
                 itemLabel={ing.name}
                 isDone={ing.checked}
                 disabled={isAccessRemoved || !fullItem}
-                dismissOnDelete={fullItem ? !isShoppingItemMealLinked(fullItem) : false}
+                dismissOnDelete={fullItem ? fullItem.plannedGrams <= 0 : false}
                 forceClosed={openSwipeRowKey !== rowKey}
                 onOpen={() => setOpenSwipeRowKey(rowKey)}
                 onToggleDone={() => handleToggleMealGroupItem(group, ing)}
@@ -2247,7 +2358,7 @@ export function ShoppingListView({
           /* BY MEAL VIEW */
           <>
             {activeView.mealGroups.map((group) => renderMealGroupCard(group))}
-            {allManualItems.length > 0 ? (
+            {extrasTotalCount > 0 ? (
               <Card style={st.aisleCard}>
                 <View style={st.mealCardHeader}>
                   <View style={st.mealCardHeaderLeft}>
@@ -2257,11 +2368,14 @@ export function ShoppingListView({
                     </Text>
                   </View>
                   <Badge
-                    label={`${allManualItems.filter((m) => m.checked).length}/${allManualItems.length}`}
-                    tone={allManualItems.some((m) => !m.checked) ? "primary" : "success"}
+                    label={`${extrasBoughtCount}/${extrasTotalCount}`}
+                    tone={extrasBoughtCount < extrasTotalCount ? "primary" : "success"}
                   />
                 </View>
-                {allManualItems.map((manual, idx) => renderManualItemRow(manual, idx > 0, "meal"))}
+                {standaloneAddedListItems.map((item, idx) => renderPlanItemRow(item, idx, "meal"))}
+                {allManualItems.map((manual, idx) =>
+                  renderManualItemRow(manual, standaloneAddedListItems.length > 0 || idx > 0, "meal"),
+                )}
               </Card>
             ) : null}
           </>
@@ -2316,35 +2430,42 @@ export function ShoppingListView({
           </View>
         ) : null}
 
-        {/* Hidden Items Section (distinct from No Longer Needed) */}
+        {/* Hidden Items Section (distinct from No Longer Needed, collapsed by default) */}
         {activeView.hiddenItems.length > 0 ? (
           <View style={st.aisleSection}>
-            <View style={st.aisleHeader}>
+            <Tappable
+              label={`${hiddenExpanded ? "Collapse" : "Expand"} hidden shopping items`}
+              onPress={() => setHiddenExpanded((prev) => !prev)}
+              style={st.aisleHeader}
+            >
               <Text variant="smallStrong" color="textMuted">
                 {formatHiddenSectionHeader(activeView.hiddenItems, currentOwnerId)}
               </Text>
-            </View>
-            <Card style={st.aisleCard}>
-              {activeView.hiddenItems.map((hidden, idx) => (
-                <View key={hidden.key} style={[st.noLongerRow, idx > 0 ? st.itemRowBorder : null]}>
-                  <View style={st.itemTextCol}>
-                    <Text variant="bodyStrong" color="textMuted">
-                      {hidden.name}
-                    </Text>
-                    <Text variant="caption" color="textMuted">
-                      {hidden.reason === "already-have" ? "Already have it" : "Removed"}
-                      {hidden.dismissedByName ? ` · ${hidden.dismissedByName}` : ""} · {hidden.requiredLabel}
-                    </Text>
+              <Icon name={hiddenExpanded ? "chevronUp" : "chevronDown"} size={18} color="textMuted" />
+            </Tappable>
+            {hiddenExpanded ? (
+              <Card style={st.aisleCard}>
+                {activeView.hiddenItems.map((hidden, idx) => (
+                  <View key={hidden.key} style={[st.noLongerRow, idx > 0 ? st.itemRowBorder : null]}>
+                    <View style={st.itemTextCol}>
+                      <Text variant="bodyStrong" color="textMuted">
+                        {hidden.name}
+                      </Text>
+                      <Text variant="caption" color="textMuted">
+                        {hidden.reason === "already-have" ? "Already have it" : "Removed"}
+                        {hidden.dismissedByName ? ` · ${hidden.dismissedByName}` : ""} · {hidden.requiredLabel}
+                      </Text>
+                    </View>
+                    <Button
+                      title="Restore"
+                      variant="outline"
+                      size="sm"
+                      onPress={() => handleRestoreHiddenItem(hidden.key)}
+                    />
                   </View>
-                  <Button
-                    title="Restore"
-                    variant="outline"
-                    size="sm"
-                    onPress={() => handleRestoreHiddenItem(hidden.key)}
-                  />
-                </View>
-              ))}
-            </Card>
+                ))}
+              </Card>
+            ) : null}
           </View>
         ) : null}
       </ScrollView>
@@ -2680,7 +2801,7 @@ export function ShoppingListView({
         onMoveToAisle={handleMoveToAisle}
         onRemoveManualItem={handleRemoveManualItem}
         onRemoveOnlyAddedPortion={handleRemoveOnlyAddedPortion}
-        onRemoveAllOfItem={(item) => handleDismissItem(item, "removed")}
+        onRemoveAllOfItem={handleDeleteListItem}
       />
 
       <ShoppingShareSheet

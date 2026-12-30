@@ -1109,4 +1109,132 @@ describe("applySharedShoppingMutationToSnapshot", () => {
     assert.equal(manualRes.snapshot.manualItems[0]?.createdAt, nowIso);
     assert.equal(manualRes.snapshot.manualItems[0]?.updatedAt, nowIso);
   });
+
+  it("remove-added-portion completely deletes checked-off added items and added-meal ingredients with no noLongerNeeded or hiddenItems residue", () => {
+    const emptyBase = makeBaseSnapshot({
+      items: [],
+      mealGroups: [],
+      addedMeals: [],
+      manualItems: [],
+      acquiredByKey: {},
+      dismissedByKey: {},
+      hiddenItems: [],
+      noLongerNeeded: [],
+    });
+
+    // 1. Add a food-search manual item and an added-meal, then check off both items
+    const withSearchItem = applySharedShoppingMutationToSnapshot(
+      emptyBase,
+      {
+        type: "add-manual-item",
+        item: {
+          id: "manual-skyr",
+          name: "Skyr naturalny",
+          foodId: "food-skyr",
+          grams: 300,
+          quantityLabel: "300 g",
+          aisle: "dairy-eggs",
+          checked: false,
+          createdAt: "2026-01-05T09:00:00.000Z",
+        },
+        updatedAt: "2026-01-05T09:00:00.000Z",
+      },
+      ANNA,
+    ).snapshot;
+
+    const withMeal = applySharedShoppingMutationToSnapshot(
+      withSearchItem,
+      {
+        type: "add-meal",
+        meal: {
+          id: "am-oats",
+          sourceKind: "saved-meal",
+          sourceId: "saved-oats",
+          title: "Owsianka",
+          multiplierLabel: "1x",
+          ingredients: [
+            { foodId: "food-oats", name: "Płatki owsiane", grams: 80, aisle: "pantry-dry" },
+            { foodId: "food-banana", name: "Banan", grams: 120, aisle: "produce" },
+          ],
+          createdAt: "2026-01-05T09:05:00.000Z",
+        },
+        updatedAt: "2026-01-05T09:05:00.000Z",
+      },
+      ANNA,
+    ).snapshot;
+
+    const checkedSkyr = applySharedShoppingMutationToSnapshot(
+      withMeal,
+      {
+        type: "set-acquired",
+        itemKey: "food-skyr:raw",
+        grams: 300,
+        name: "Skyr naturalny",
+        aisle: "dairy-eggs",
+        updatedAt: "2026-01-05T09:10:00.000Z",
+      },
+      PIOTR,
+    ).snapshot;
+
+    const checkedBoth = applySharedShoppingMutationToSnapshot(
+      checkedSkyr,
+      {
+        type: "set-acquired",
+        itemKey: "food-oats:raw",
+        grams: 80,
+        name: "Płatki owsiane",
+        aisle: "pantry-dry",
+        updatedAt: "2026-01-05T09:11:00.000Z",
+      },
+      PIOTR,
+    ).snapshot;
+
+    assert.equal(checkedBoth.items.find((i) => i.key === "food-skyr:raw")?.status, "acquired");
+    assert.equal(checkedBoth.items.find((i) => i.key === "food-oats:raw")?.status, "acquired");
+
+    // 2. Delete checked-off food-search manual item via remove-added-portion
+    const deletedSkyr = applySharedShoppingMutationToSnapshot(
+      checkedBoth,
+      {
+        type: "remove-added-portion",
+        itemKey: "food-skyr:raw",
+        updatedAt: "2026-01-05T09:15:00.000Z",
+      },
+      PIOTR,
+    );
+    assert.equal(deletedSkyr.applied, true);
+    assert.equal(
+      deletedSkyr.snapshot.items.some((i) => i.key === "food-skyr:raw"),
+      false,
+    );
+    assert.equal(deletedSkyr.snapshot.noLongerNeeded.length, 0);
+    assert.equal(deletedSkyr.snapshot.hiddenItems?.length, 0);
+    assert.equal(deletedSkyr.snapshot.acquiredByKey["food-skyr:raw"], undefined);
+    assert.equal(deletedSkyr.snapshot.dismissedByKey["food-skyr:raw"], undefined);
+    assert.equal(deletedSkyr.snapshot.manualItems.length, 0);
+    assert.equal(deletedSkyr.snapshot.tombstones?.unacquiredAtByKey?.["food-skyr:raw"], "2026-01-05T09:15:00.000Z");
+
+    // 3. Delete checked-off added-meal ingredient via remove-added-portion (banana stays intact)
+    const deletedOats = applySharedShoppingMutationToSnapshot(
+      deletedSkyr.snapshot,
+      {
+        type: "remove-added-portion",
+        itemKey: "food-oats:raw",
+        updatedAt: "2026-01-05T09:16:00.000Z",
+      },
+      PIOTR,
+    );
+    assert.equal(deletedOats.applied, true);
+    assert.equal(
+      deletedOats.snapshot.items.some((i) => i.key === "food-oats:raw"),
+      false,
+    );
+    assert.equal(deletedOats.snapshot.noLongerNeeded.length, 0);
+    assert.equal(deletedOats.snapshot.hiddenItems?.length, 0);
+    assert.equal(deletedOats.snapshot.acquiredByKey["food-oats:raw"], undefined);
+    assert.equal(deletedOats.snapshot.addedMeals.length, 1);
+    assert.equal(deletedOats.snapshot.addedMeals[0]?.ingredients.length, 1);
+    assert.equal(deletedOats.snapshot.addedMeals[0]?.ingredients[0]?.foodId, "food-banana");
+    assert.equal(deletedOats.snapshot.tombstones?.unacquiredAtByKey?.["food-oats:raw"], "2026-01-05T09:16:00.000Z");
+  });
 });

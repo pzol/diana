@@ -1,7 +1,7 @@
 ---
 id: 0152-mobile-shopping-list-manual-only
 title: Stop auto-importing planned Food Log meals into Shopping List
-status: spec
+status: built
 created: 2026-12-30
 updated: 2026-12-30
 owner: pzol
@@ -54,16 +54,27 @@ After:
 ### What it costs
 
 - **No auto-sync from Food Log:** Users who plan future meals in Food Log and want to shop for them must add those meals explicitly via **`+ Add meal`** on the Shopping screen (which already supports Recipes, Saved Meals, and Frequent Meals).
-- **Mobile + `@diana/contracts` only:** No API, database, or sync protocol changes.
+- **API redeploy for shared-list cleanup parity:** `@diana/contracts` (`sharedShoppingList.ts`) is also executed by `apps/api`, so redeploying `apps/api` picks up the clean `remove-added-portion` check-off cleanup on shared lists. No API routes, database tables, or sync schemas change; backwards compatibility is preserved.
+- **Date-range check-off scoping deferred:** Keeping check-offs scoped per date range vs. week-wide is left unchanged in this spec and can be simplified in a follow-up if needed.
 
 ## Requirements
 
-_To be written in Stage 2 (`build`)._
+- **R1 — Strictly manual shopping list:** `buildWeeklyShoppingList` only includes items explicitly added via `+ Add item` (`record.manualItems`) and `+ Add meal` (`record.addedMeals`). Food Log entries (`status: "planned"` or eaten) are never auto-imported into the shopping list. `BuildWeeklyShoppingListInput.entries` remains optional for backwards compatibility.
+- **R2 — Deleting any item truly deletes it:** Swiping left (**Delete**) or tapping `••• → Remove from shopping list` on any item (free-text manual, food-search added, or `+ Add meal` ingredient) permanently deletes it via `removeManualItem` or `removeAddedPortionOfItem` + `remove-added-portion` with a timed **Undo** toast — clearing any `acquiredByKey` / `dismissedByKey` entries for that item so it never ends up in `HIDDEN BY YOU` or `NO LONGER NEEDED`. (Legacy collaborator snapshots from older clients with `plannedGrams > 0` keep their existing fallback.)
+- **R3 — Food-search added items visible in `By meal` view:** In **By meal** view, standalone food-search items (folded from `manualItems` with no meal group) render inside the **Extras & added items** card alongside free-text `manualItems`, with accurate `bought/total` counts and full tap/swipe/`•••` interactions.
+- **R4 — Clean UI & backwards compatibility:** `Already have it` is hidden for non-legacy items (`plannedGrams === 0`), any legacy `HIDDEN` section starts collapsed behind a compact toggle row, and no API routes, database tables, or sync/shared-shopping schemas break backwards compatibility with older mobile clients.
 
 ## Implementation plan
 
-_To be written in Stage 2 (`build`)._
+- [x] **Slice 1 — Clean up `@diana/contracts` shopping list builder and `remove-added-portion` cleanup + unit tests.**
+  - *Files:* `packages/contracts/src/shoppingList.ts`, `packages/contracts/src/shoppingList.test.ts`, `packages/contracts/src/sharedShoppingList.ts`, `packages/contracts/src/sharedShoppingList.test.ts`.
+  - *Interfaces:* make `BuildWeeklyShoppingListInput.entries` optional and stop collecting Food Log `entries` in `buildWeeklyShoppingList`; clear `acquiredByKey[itemKey]` and `dismissedByKey[itemKey]` on `remove-added-portion` in `applySharedShoppingMutationToSnapshot` when no remaining planned/added occurrences exist; update unit tests.
+- [x] **Slice 2 — Simplify mobile store delete, fix `By meal` visibility for food-search items, and simplify `ShoppingListView` / `ShoppingItemActionSheet`.**
+  - *Files:* `apps/mobile/src/store/shoppingListStoreCore.ts`, `apps/mobile/src/store/shoppingListStoreCore.test.ts`, `apps/mobile/src/features/plan/shoppingSwipeHelpers.ts`, `apps/mobile/src/features/plan/shoppingSwipeHelpers.test.ts`, `apps/mobile/src/features/plan/ShoppingItemActionSheet.tsx`, `apps/mobile/src/features/plan/ShoppingListView.tsx`.
+  - *Interfaces:* clear `acquiredByKey`/`dismissedByKey` in `removeAddedPortionOfItem`; add `getStandaloneAddedListItems` helper + unit tests; render standalone food-search items in **By meal** *Extras & added items*; make swipe-left Delete and `••• → Remove from shopping list` immediately delete all non-legacy items with timed Undo; hide `Already have it` for non-legacy items and collapse any legacy `HIDDEN` section by default.
 
 ## Shipped
 
-_To be written in Stage 4 (`built`)._
+- Removed Food Log `entries` auto-import from `buildWeeklyShoppingList` (`packages/contracts/src/shoppingList.ts`) and stopped passing `entries` from `PlanScreen.tsx`, so shopping lists contain only items added via `+ Add item` and `+ Add meal`; suppressed orphaned `noLongerNeeded` entries and counted only real meal contributions in `mealCount`.
+- Updated `removeAddedPortionOfItem` (`shoppingListStoreCore.ts`) and `applySharedShoppingMutationToSnapshot` (`sharedShoppingList.ts`) to clear `acquiredByKey` and `dismissedByKey` on deletion, and wired both swipe-left **Delete** and `••• → Remove from shopping list` (`ShoppingListView.tsx`, `ShoppingItemActionSheet.tsx`) to permanently delete all non-legacy items with a faithful timed **Undo** (`captureDeletedListItemUndoSnapshot` restoring meals, manual items, and check-offs).
+- Fixed `By meal` visibility for food-search added items and mixed items' extra search-added portions (`getStandaloneAddedListItems` in `shoppingSwipeHelpers.ts`), sorted Extras unchecked-first, removed redundant **Already have it** for non-legacy items, and collapsed any legacy `HIDDEN` section behind a toggle.
