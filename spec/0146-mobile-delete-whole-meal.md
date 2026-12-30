@@ -22,43 +22,49 @@ ADRs: [ADR-0001](./ADR-0001-monorepo-and-local-first-data.md)
 
 ### What
 
-Add a **Delete meal** action to every populated hour header on the Food Log timeline so users can remove all items in an hour in one flow, with confirmation for multi-item meals and timed Undo recovery.
+Add two entry points to delete an entire meal from a populated hour on the Food Log timeline — a **trash button** in the hour's action bar and a **swipe-to-delete gesture** on the meal summary bar — both backed by multi-item confirmation and timed Undo recovery.
 
 ```text
-  13:00  [ 1 035 kcal ] [ D~ ] [ ~GL 46 ] [ ? Check ]  P 35 · F 63 · C 89 · Fi 8g
-         [ ✓ Eaten ]  [ share ] [ bookmark ] [ copy ] [ trash ] [ + ]
-                                                          │
-                       ┌──────────────────────────────────┴───────────────────────────┐
+  13:00  ┌─────────────────────────────────────────────────────────────────────┐
+         │ [ 1 035 kcal ] [ D~ ] [ ~GL 46 ] [ ? Check ]  P 35 · F 63 · C 89   │ ◀── swipe left → [ Delete ]
+         │ [ ✓ Eaten ]  [ share ] [ bookmark ] [ copy ] [ trash ] [ + ]        │
+         └──────────────────────────────────────────────────┬──────────────────┘
+                                                            │ (tap trash OR swipe summary bar)
+                       ┌────────────────────────────────────┴─────────────────────────┐
                        ▼                                                              ▼
               (1 item in hour)                                              (2+ items in hour)
          Delete immediately with                                    Confirm dialog ("Delete 13:00 meal?"
            timed Undo banner                                        "Remove all 8 items (1 035 kcal)?")
-                                                                                      │
-                                                                           [ Delete meal ]
-                                                                                      ▼
-                                                                     Deletes all items in hour +
-                                                                     shows timed Undo banner:
-                                                                "Deleted 8 items from 13:00  [ Undo ]"
+                                                                            │                │
+                                                                      [ Cancel ]      [ Delete meal ]
+                                                                          │                  ▼
+                                                                 (snap bar back)   Deletes all items in hour +
+                                                                                   shows timed Undo banner:
+                                                                              "Deleted 8 items from 13:00  [ Undo ]"
 ```
 
 1. **Hour-header trash button:**
    - Render a `trash` mini-icon button in the populated hour's `hourTools` bar (placed next to Copy and before `+`, hidden when `selectionMode` is active, matching the existing hour tools).
    - Use `danger` or muted-to-danger icon styling consistent with the existing `miniIconBtn` height/size, and allow `hourPopulatedHeader` to wrap cleanly on narrow phone widths so the extra icon never crushes the calorie/macro badges.
    - Works for all populated hours regardless of entry status (all planned, all eaten, or mixed).
-2. **Confirmation for multi-item meals:**
-   - When the hour has **2 or more items**, tapping the trash button opens the cross-platform `confirmDestructiveAction` dialog (`Alert.alert` on iOS/Android, `window.confirm` on web):
+2. **Swipe-to-delete on the meal summary bar:**
+   - Wrap the populated hour's summary bar (`hourPopulatedHeader`) in `SwipeToDeleteRow` (disabled when `selectionMode` is active), matching individual food rows: swiping left reveals the red `Delete` action button and a full swipe triggers deletion.
+   - Give the summary bar foreground an opaque background (`c.bg`) so the red swipe backdrop stays hidden until dragged.
+   - Support a non-dismissing / confirmable swipe mode on `SwipeToDeleteRow` (e.g., when confirmation is required, snap the bar back to rest on Cancel instead of sliding permanently off-screen).
+3. **Confirmation for multi-item meals:**
+   - When the hour has **2 or more items**, tapping the trash button or completing the summary-bar swipe opens the cross-platform `confirmDestructiveAction` dialog (`Alert.alert` on iOS/Android, `window.confirm` on web):
      - Title: `Delete <mealLabel> (<HH:00>)?` when the hour has a `mealLabel`, otherwise `Delete <HH:00> meal?`.
      - Message: `Remove all <N> items (<kcal> kcal)?`
      - Confirm button: `Delete meal` (destructive style).
-   - When the hour has **1 item**, tapping the trash button deletes immediately without a modal dialog (matching swipe-to-delete).
-3. **Atomic delete & full Undo recovery:**
+   - When the hour has **1 item**, deleting via either the trash button or the summary-bar swipe deletes immediately without a modal dialog (matching item swipe-to-delete).
+4. **Atomic delete & full Undo recovery:**
    - Deleting removes all entries in that hour in a single `foodLogActions.deleteEntries(entryIds)` call (which also prunes orphaned meal photos and syncs any linked weekly-plan slots) and records `food_entry_delete` analytics with the item count.
    - Snapshots all deleted entries and any `foodPhotos` that become orphaned by the deletion, then displays the timed **Undo** banner (`Deleted <N> items from <HH:00>` for multi-item meals, or `Deleted <name>` for a single item).
    - Tapping **Undo** calls `foodLogActions.restoreEntries(entries, photos)`, restoring every deleted item, its meal photo(s), and any linked weekly-plan slots.
 
 ### What it costs
 
-No material cost. Reuses existing `foodLogActions.deleteEntries`, `foodLogActions.restoreEntries`, `confirmDestructiveAction`, and the Food Log timed Undo banner; no contract, storage schema, or API changes.
+No material cost. Reuses existing `SwipeToDeleteRow` (with a small confirm/snap-back option), `foodLogActions.deleteEntries`, `foodLogActions.restoreEntries`, `confirmDestructiveAction`, and the Food Log timed Undo banner; no contract, storage schema, or API changes.
 
 ## Requirements
 
