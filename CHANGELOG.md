@@ -1,5 +1,9 @@
 # Changelog
 
+## Build 70 — unpushed
+
+- Renamed the **Plan** bottom tab and screen header to **Prep** (keeping **Shopping**, **Library**, and **Recipes** inside).
+
 ## Build 69 — 2026-12-30
 
 - Simplified **Plan → Shopping** to be strictly manual: stopped auto-importing planned Food Log meals into the shopping list, made deleting any shopping item (free-text, food-search, or added-meal ingredient — via swipe-left or `•••`) permanently delete it with faithful **Undo** instead of hiding it under `HIDDEN BY YOU` or `NO LONGER NEEDED`, and fixed **By meal** view so food-search added items appear inside **Extras & added items**.

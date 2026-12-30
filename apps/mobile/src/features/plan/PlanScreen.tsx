@@ -668,7 +668,7 @@ export function PlanScreen() {
     <Screen>
       <View style={st.header}>
         <View style={{ flex: 1 }}>
-          <Heading level={1}>Plan</Heading>
+          <Heading level={1}>Prep</Heading>
           <Text variant="small" color="textMuted">
             {activeTab === "shopping"
               ? "Weekly grocery list from added meals & foods"

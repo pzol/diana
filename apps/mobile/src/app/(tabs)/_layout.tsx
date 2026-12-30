@@ -143,7 +143,7 @@ function DianaTabBar({ state }: BottomTabBarProps) {
           </Tappable>
         </View>
 
-        {renderTab("plan", "/plan", "Plan", "plan", planCount)}
+        {renderTab("plan", "/plan", "Prep", "plan", planCount)}
         {renderTab("more", "/more", "More", "dots", moreCount)}
       </View>
     </View>
@@ -157,7 +157,7 @@ export default function TabsLayout() {
     <Tabs tabBar={renderTabBar} screenOptions={{ headerShown: false }}>
       <Tabs.Screen name="index" options={{ title: "Dashboard" }} />
       <Tabs.Screen name="food-log" options={{ title: "Food Log" }} />
-      <Tabs.Screen name="plan" options={{ title: "Plan" }} />
+      <Tabs.Screen name="plan" options={{ title: "Prep" }} />
       <Tabs.Screen name="more" options={{ title: "More" }} />
     </Tabs>
   );

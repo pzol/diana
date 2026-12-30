@@ -409,7 +409,7 @@ export function SharedMealImportScreen({ shareId }: { shareId: string }) {
                   size={20}
                   color={alsoSave ? "primary" : "textSubtle"}
                 />
-                <Text variant="smallStrong">Also save to My Meals (Plan tab)</Text>
+                <Text variant="smallStrong">Also save to My Meals (Prep tab)</Text>
               </Tappable>
 
               <View style={st.actions}>
