@@ -1,22 +1,20 @@
 import { useCallback, useEffect, useMemo, useState, type ReactNode } from "react";
-import { Animated, PanResponder, Platform, View } from "react-native";
-import * as Haptics from "expo-haptics";
+import { Animated, PanResponder, View } from "react-native";
+import {
+  SWIPE_ACTION_WIDTH,
+  SWIPE_FLING_MIN_OFFSET,
+  SWIPE_FLING_VELOCITY,
+  SWIPE_FULL_COMMIT_THRESHOLD,
+  SWIPE_MAX_DRAG,
+  SWIPE_SNAP_THRESHOLD,
+  shouldCaptureHorizontalSwipe,
+} from "@/features/shared/swipeGestureHelpers";
+import { animateSwipeDismiss, fireSwipeHaptic, springSwipeTo } from "@/features/shared/swipeRowRuntime";
 import { Icon, Tappable, Text, themedStyles, useColors, radius, space, type IconName } from "@/ui";
 
-const ACTION_WIDTH = 86;
-const SNAP_OPEN_THRESHOLD = -48;
-const FULL_DELETE_THRESHOLD = -150;
-
-function fireHaptic(kind: "snap" | "threshold" | "delete"): void {
-  if (Platform.OS === "web") return;
-  if (kind === "snap") {
-    void Haptics.selectionAsync().catch(() => {});
-  } else if (kind === "threshold") {
-    void Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Medium).catch(() => {});
-  } else {
-    void Haptics.notificationAsync(Haptics.NotificationFeedbackType.Warning).catch(() => {});
-  }
-}
+const ACTION_WIDTH = SWIPE_ACTION_WIDTH;
+const SNAP_OPEN_THRESHOLD = -SWIPE_SNAP_THRESHOLD;
+const FULL_DELETE_THRESHOLD = -SWIPE_FULL_COMMIT_THRESHOLD;
 
 function createSwipeHapticTracker() {
   let crossed = false;
@@ -27,7 +25,7 @@ function createSwipeHapticTracker() {
     onDragX(nextX: number) {
       if (nextX <= FULL_DELETE_THRESHOLD && !crossed) {
         crossed = true;
-        fireHaptic("threshold");
+        fireSwipeHaptic("threshold");
       } else if (nextX > FULL_DELETE_THRESHOLD + 12 && crossed) {
         crossed = false;
       }
@@ -80,15 +78,6 @@ function getRowState(key: Animated.Value, fallbackOnDelete: () => void, dismissO
   return state;
 }
 
-function springTo(translateX: Animated.Value, toValue: number) {
-  Animated.spring(translateX, {
-    toValue,
-    useNativeDriver: true,
-    bounciness: 0,
-    speed: 22,
-  }).start();
-}
-
 export function SwipeToDeleteRow({
   children,
   itemLabel,
@@ -131,26 +120,22 @@ export function SwipeToDeleteRow({
   useEffect(() => {
     if (!disabled) return;
     if (rowCallbacks.get(translateX)?.isDeleting) return;
-    springTo(translateX, 0);
+    springSwipeTo(translateX, 0);
   }, [disabled, translateX]);
 
   const triggerDelete = useCallback(() => {
     const state = rowCallbacks.get(translateX);
     if (!state || state.isDeleting) return;
     if (!state.dismissOnDelete) {
-      fireHaptic("delete");
+      fireSwipeHaptic("delete");
       setIsOpen(false);
-      springTo(translateX, 0);
+      springSwipeTo(translateX, 0);
       state.onDelete();
       return;
     }
     state.isDeleting = true;
-    fireHaptic("delete");
-    Animated.timing(translateX, {
-      toValue: -360,
-      duration: 150,
-      useNativeDriver: true,
-    }).start(({ finished }) => {
+    fireSwipeHaptic("delete");
+    animateSwipeDismiss(translateX, (finished) => {
       if (!finished) {
         state.isDeleting = false;
         return;
@@ -166,8 +151,7 @@ export function SwipeToDeleteRow({
     return PanResponder.create({
       onMoveShouldSetPanResponder: (_evt, gesture) => {
         if (disabled || rowCallbacks.get(translateX)?.isDeleting) return false;
-        const isHorizontal = Math.abs(gesture.dx) > 10 && Math.abs(gesture.dx) > Math.abs(gesture.dy) * 1.4;
-        if (!isHorizontal) return false;
+        if (!shouldCaptureHorizontalSwipe(gesture.dx, gesture.dy)) return false;
         return gesture.dx < 0 || isOpen;
       },
       onPanResponderGrant: () => {
@@ -175,7 +159,7 @@ export function SwipeToDeleteRow({
       },
       onPanResponderMove: (_evt, gesture) => {
         const base = isOpen ? -ACTION_WIDTH : 0;
-        const next = Math.min(0, Math.max(-240, base + gesture.dx));
+        const next = Math.min(0, Math.max(-SWIPE_MAX_DRAG, base + gesture.dx));
         hapticTracker.onDragX(next);
         translateX.setValue(next);
       },
@@ -183,23 +167,26 @@ export function SwipeToDeleteRow({
         hapticTracker.reset();
         const base = isOpen ? -ACTION_WIDTH : 0;
         const finalX = base + gesture.dx;
-        if (finalX <= FULL_DELETE_THRESHOLD || (gesture.vx < -1.1 && finalX < -80)) {
+        if (
+          finalX <= FULL_DELETE_THRESHOLD ||
+          (gesture.vx < -SWIPE_FLING_VELOCITY && finalX < -SWIPE_FLING_MIN_OFFSET)
+        ) {
           triggerDelete();
           return;
         }
         if (finalX <= SNAP_OPEN_THRESHOLD) {
-          if (!isOpen) fireHaptic("snap");
+          if (!isOpen) fireSwipeHaptic("snap");
           setIsOpen(true);
-          springTo(translateX, -ACTION_WIDTH);
+          springSwipeTo(translateX, -ACTION_WIDTH);
         } else {
           setIsOpen(false);
-          springTo(translateX, 0);
+          springSwipeTo(translateX, 0);
         }
       },
       onPanResponderTerminate: () => {
         hapticTracker.reset();
         setIsOpen(false);
-        springTo(translateX, 0);
+        springSwipeTo(translateX, 0);
       },
     });
   }, [translateX, disabled, isOpen, triggerDelete]);

@@ -1,7 +1,7 @@
 ---
 id: 0151-mobile-shopping-list-item-swipe-actions
 title: Add swipe-to-done and swipe-to-delete actions to shopping list items
-status: spec
+status: built
 created: 2026-12-30
 updated: 2026-12-30
 owner: pzol
@@ -68,12 +68,30 @@ Swipe left → Delete:
 
 ## Requirements
 
-_To be written in Stage 2 (`build`)._
+- **R1 — Bidirectional swipe row component:** Active shopping list rows support swiping right to reveal **Done** (green `success` backdrop, `checkCircle` icon) when unchecked/`need-more` or **Undo** (`primary` backdrop, `refresh` icon) when already checked, and swiping left to reveal **Delete** (red `danger` backdrop, `trash` icon). Partial swipes snap open to a tappable action button; full swipes past the commit threshold or fast flings commit immediately with haptic feedback.
+- **R2 — Toggle and delete semantics across item kinds:**
+  - Swiping right invokes the existing toggle handler (`handleTogglePlanItem`, `handleToggleManualItem`, or `handleToggleMealGroupItem`) and springs the row back closed.
+  - Swiping left on a manual item removes it via `handleRemoveManualItem` (with the existing timed Undo toast).
+  - Swiping left on a non-meal-linked list item removes/hides it via `handleDismissItem(item, "removed")` (with the existing timed Undo toast).
+  - Swiping left on a meal-linked list item opens `ShoppingItemActionSheet` directly on the meal-aware `confirm-remove` breakdown and springs the row back closed.
+- **R3 — Coverage, scroll hygiene, and coexistence:**
+  - Applies to all active item rows in both **By aisle** and **By meal** views (including *Extras & added items*), for both owner and shared collaborator lists.
+  - Does not wrap `NO LONGER NEEDED` or `HIDDEN` rows.
+  - Horizontal swipe activation preserves vertical `ScrollView` scrolling, at most one row stays snapped open at a time, row foregrounds use opaque theme surfaces so backdrops never bleed through, and existing tap-to-toggle and `•••` actions remain unchanged.
+- **R4 — Pure helper tests & zero regressions:** Swipe gesture capture, offset clamping, release decision thresholds, and done/undo metadata are implemented in a pure Node-testable helper with unit tests, and no API, sync, or `@diana/contracts` files change.
 
 ## Implementation plan
 
-_To be written in Stage 2 (`build`)._
+- [x] **Slice 1 — Add `shoppingSwipeHelpers` + unit tests, shared swipe gesture/runtime helpers, and `ShoppingSwipeRow` bidirectional swipe component.**
+  - *Files:* `apps/mobile/src/features/shared/swipeGestureHelpers.ts`, `apps/mobile/src/features/shared/swipeRowRuntime.ts`, `apps/mobile/src/features/timeline/SwipeToDeleteRow.tsx`, `apps/mobile/src/features/plan/shoppingSwipeHelpers.ts`, `apps/mobile/src/features/plan/shoppingSwipeHelpers.test.ts`, `apps/mobile/src/features/plan/ShoppingSwipeRow.tsx`.
+  - *Interfaces:* pure helpers `shouldCaptureHorizontalSwipe`, `clampSwipeOffset`, `resolveSwipeRelease`, `resolveSwipeDoneMeta`, `isShoppingItemMealLinked`, `SwipeSide`, `SwipeReleaseDecision`; shared RN runtime `fireSwipeHaptic`, `springSwipeTo`, `animateSwipeDismiss`; component `ShoppingSwipeRow` accepting `itemLabel`, `isDone`, `dismissOnDelete`, `disabled`, `forceClosed`, `onOpen`, `onToggleDone`, `onDelete`, and `children`.
+- [x] **Slice 2 — Wire `ShoppingSwipeRow` into `ShoppingListView` (By aisle + By meal) and support direct `confirm-remove` entry in `ShoppingItemActionSheet`.**
+  - *Files:* `apps/mobile/src/features/plan/ShoppingItemActionSheet.tsx`, `apps/mobile/src/features/plan/ShoppingListView.tsx`.
+  - *Interfaces:* add optional `initialMode?: "menu" | "confirm-remove"` to `ShoppingItemActionSheetProps`; add `handleSwipeDeletePlanItem` and `openSwipeRowKey` coordination in `ShoppingListView`; wrap active plan, manual, and meal-group item rows in `ShoppingSwipeRow` with opaque foreground backgrounds.
 
 ## Shipped
 
-_To be written in Stage 4 (`built`)._
+- Extracted shared horizontal swipe gesture constants/capture helpers (`swipeGestureHelpers.ts`) and React Native haptics/animation runtime (`swipeRowRuntime.ts`) used by both `SwipeToDeleteRow` and the new bidirectional `ShoppingSwipeRow`.
+- Added pure shopping swipe helpers (`shoppingSwipeHelpers.ts` + 15 unit tests in `shoppingSwipeHelpers.test.ts`) covering gesture capture, zero-clamped drag offsets when closing an open row, bidirectional snap/commit/fling release decisions, Done/Undo metadata, and `isShoppingItemMealLinked`.
+- Built `ShoppingSwipeRow` with swipe-right (**Done** / **Undo**) and swipe-left (**Delete**) actions, haptic feedback, opaque foreground surfaces, post-delete recovery for no-op deletes, single-open-row coordination, and disabled/hidden closed action buttons.
+- Wired `ShoppingSwipeRow` across all active rows in `ShoppingListView` (**By aisle** and **By meal** views, for personal and shared collaborator lists) and added direct `confirm-remove` entry to `ShoppingItemActionSheet` so standalone/manual items delete immediately with timed Undo while meal-linked items open the meal-aware removal breakdown.
