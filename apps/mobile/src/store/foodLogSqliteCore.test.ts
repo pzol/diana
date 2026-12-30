@@ -1445,4 +1445,119 @@ describe("foodLogSqliteCore", () => {
     assert.equal(reloaded.state.entries.find((e) => e.id === "new-entry-1")?.photoId, photo.id);
     db.close();
   });
+
+  it("round-trips planWeekKey and planSlotId across SQLite save/reload and migrates pre-existing entries table", async () => {
+    const db = new DatabaseSync(":memory:");
+    db.exec(`
+      CREATE TABLE entries (
+        id TEXT PRIMARY KEY,
+        date TEXT NOT NULL,
+        hour INTEGER NOT NULL,
+        status TEXT,
+        meal_id TEXT,
+        meal_label TEXT,
+        food_id TEXT NOT NULL,
+        name TEXT NOT NULL,
+        brand TEXT,
+        source TEXT NOT NULL,
+        serving_id TEXT NOT NULL,
+        serving_label TEXT NOT NULL,
+        serving_grams REAL NOT NULL,
+        amount REAL NOT NULL,
+        total_grams REAL NOT NULL,
+        kcal REAL NOT NULL,
+        protein REAL NOT NULL,
+        fat REAL NOT NULL,
+        carbs REAL NOT NULL,
+        logged_at TEXT NOT NULL
+      );
+      CREATE TABLE kv_meta (
+        key TEXT PRIMARY KEY,
+        value TEXT NOT NULL
+      );
+    `);
+    db.prepare(
+      `INSERT INTO entries (
+        id, date, hour, status, meal_id, meal_label, food_id, name, brand, source,
+        serving_id, serving_label, serving_grams, amount, total_grams,
+        kcal, protein, fat, carbs, logged_at
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+    ).run(
+      "e-pre-plan",
+      "2026-05-04",
+      8,
+      "eaten",
+      null,
+      null,
+      "pl-skyr",
+      "Skyr",
+      null,
+      "polish-staples",
+      "g",
+      "g",
+      1,
+      150,
+      150,
+      96,
+      18,
+      0,
+      6,
+      "2026-05-04T08:00:00.000Z",
+    );
+    const { entries: _e, foodPhotos: _p, ...meta } = createInitialFoodLogState();
+    void _e;
+    void _p;
+    db.prepare("INSERT INTO kv_meta (key, value) VALUES (?, ?)").run("meta_v1", JSON.stringify(meta));
+    db.prepare("INSERT INTO kv_meta (key, value) VALUES (?, ?)").run("migrated_from_async_v1", "1");
+
+    const { adapter } = createNodeSqliteAdapter(db);
+    const legacy = makeLegacyBridge(null).bridge;
+    const store = createSqliteFoodLogPersistence(adapter, legacy);
+
+    const loaded = await store.loadState();
+    assert.equal(loaded.status, "ok");
+    assert.equal(loaded.state.entries.length, 1);
+    assert.equal(loaded.state.entries[0]?.planWeekKey, undefined);
+    assert.equal(loaded.state.entries[0]?.planSlotId, undefined);
+
+    const plannedEntry: FoodEntry = {
+      id: "e-plan-linked",
+      date: "2026-05-06",
+      hour: 8,
+      status: "planned",
+      mealId: "plan:2026-05-04:breakfast:2026-05-06",
+      mealLabel: "Protein Oats",
+      planWeekKey: "2026-05-04",
+      planSlotId: "breakfast",
+      foodId: "pl-oats",
+      name: "Płatki owsiane",
+      source: "polish-staples",
+      servingId: "g",
+      servingLabel: "g",
+      servingGrams: 1,
+      amount: 80,
+      totalGrams: 80,
+      kcal: 300,
+      protein: 10,
+      fat: 6,
+      carbs: 50,
+      loggedAt: "2026-05-06T07:00:00.000Z",
+    };
+
+    await store.persistState({
+      ...loaded.state,
+      entries: [...loaded.state.entries, plannedEntry],
+    });
+
+    const reloaded = await createSqliteFoodLogPersistence(adapter, legacy).loadState();
+    assert.equal(reloaded.status, "ok");
+    const restoredLinked = reloaded.state.entries.find((e) => e.id === "e-plan-linked");
+    assert.ok(restoredLinked);
+    assert.equal(restoredLinked.planWeekKey, "2026-05-04");
+    assert.equal(restoredLinked.planSlotId, "breakfast");
+    const restoredUnlinked = reloaded.state.entries.find((e) => e.id === "e-pre-plan");
+    assert.equal(restoredUnlinked?.planWeekKey, undefined);
+    assert.equal(restoredUnlinked?.planSlotId, undefined);
+    db.close();
+  });
 });

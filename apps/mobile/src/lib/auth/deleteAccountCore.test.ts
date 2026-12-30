@@ -51,6 +51,9 @@ function makeDeps(overrides: Partial<DeleteAccountDeps> = {}): {
     resetFoodLog: async () => {
       events.push("resetFoodLog");
     },
+    resetWeekPlans: async () => {
+      events.push("resetWeekPlans");
+    },
     resetActivity: async () => {
       events.push("resetActivity");
     },
@@ -109,6 +112,7 @@ describe("executeDeleteAccount", () => {
       "clearAuthSession",
       "resetSync",
       "resetFoodLog",
+      "resetWeekPlans",
       "resetActivity",
       "resetWeeklyCheckIn",
       "resetReminders",
@@ -271,6 +275,7 @@ describe("executeDeleteAccount", () => {
       "clearAuthSession",
       "resetSync",
       "resetFoodLog",
+      "resetWeekPlans",
       "resetActivity",
       "resetWeeklyCheckIn",
       "resetReminders",
@@ -297,7 +302,29 @@ describe("executeDeleteAccount", () => {
       "clearAuthSession",
       "resetSync",
       "resetFoodLog",
+      "resetWeekPlans",
       "resetActivity",
+    ]);
+  });
+
+  it("propagates resetWeekPlans errors before clearPendingWipe so week plan wipe is retried", async () => {
+    const { deps, events, state } = makeDeps({
+      fetchFn: async () => Response.json(makeValidDeleteResponse("owner-weekplan-err"), { status: 200 }),
+      resetWeekPlans: async () => {
+        events.push("resetWeekPlans");
+        throw new Error("AsyncStorage removeItem failed for week plans");
+      },
+    });
+
+    await assert.rejects(() => executeDeleteAccount(deps), AccountLocalWipeError);
+    assert.equal(state.pendingWipe, true);
+    assert.deepEqual(events, [
+      "markDeleteAttempted",
+      "markPendingWipe",
+      "clearAuthSession",
+      "resetSync",
+      "resetFoodLog",
+      "resetWeekPlans",
     ]);
   });
 });

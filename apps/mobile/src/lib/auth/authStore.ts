@@ -26,6 +26,7 @@ import { activityStoreActions } from "@/store/activityStore";
 import { applyPulledSyncRecords, foodLogActions, resetLocalFoodLogForAccountDeletion } from "@/store/foodLogStore";
 import { remindersStoreActions } from "@/store/remindersStore";
 import { weeklyCheckInStoreActions } from "@/store/weeklyCheckInStore";
+import { weekPlanActions } from "@/store/weekPlanStore";
 import {
   buildAppleExchangeRequest,
   buildAuthExchangeHeaders,
@@ -109,6 +110,7 @@ function makeAccountDeletionWipeDeps(): AccountDeletionWipeDeps {
     },
     resetSync: () => resetSyncForAccountDeletion(),
     resetFoodLog: () => resetLocalFoodLogForAccountDeletion(),
+    resetWeekPlans: () => weekPlanActions.clear({ throwOnError: true }),
     resetActivity: () => activityStoreActions.clear({ throwOnError: true }),
     resetWeeklyCheckIn: () => weeklyCheckInStoreActions.clear({ throwOnError: true }),
     resetReminders: async () => {

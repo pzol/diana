@@ -66,6 +66,8 @@ type EntryRow = {
   status: string | null;
   meal_id: string | null;
   meal_label: string | null;
+  plan_week_key?: string | null;
+  plan_slot_id?: string | null;
   food_id: string;
   name: string;
   brand: string | null;
@@ -130,6 +132,8 @@ const MIGRATED_ENTRY_COLUMNS = [
   { name: "traces", type: "TEXT" },
   { name: "dietary_tags", type: "TEXT" },
   { name: "ingredient_metadata_source", type: "TEXT" },
+  { name: "plan_week_key", type: "TEXT" },
+  { name: "plan_slot_id", type: "TEXT" },
 ] as const;
 
 const SCHEMA_SQL = `
@@ -142,6 +146,8 @@ CREATE TABLE IF NOT EXISTS entries (
   status TEXT,
   meal_id TEXT,
   meal_label TEXT,
+  plan_week_key TEXT,
+  plan_slot_id TEXT,
   food_id TEXT NOT NULL,
   name TEXT NOT NULL,
   brand TEXT,
@@ -190,17 +196,20 @@ CREATE TABLE IF NOT EXISTS kv_meta (
 
 const UPSERT_ENTRY_SQL = `
 INSERT INTO entries (
-  id, date, hour, status, meal_id, meal_label, food_id, name, brand, source, ai_recognized, photo_id,
+  id, date, hour, status, meal_id, meal_label, plan_week_key, plan_slot_id,
+  food_id, name, brand, source, ai_recognized, photo_id,
   serving_id, serving_label, serving_grams, amount, total_grams,
   kcal, protein, fat, carbs, fiber, sugars, saturated_fat, salt, glycemic_index, alcohol,
   nova_group, allergens, traces, dietary_tags, ingredient_metadata_source, logged_at
-) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
 ON CONFLICT(id) DO UPDATE SET
   date = excluded.date,
   hour = excluded.hour,
   status = excluded.status,
   meal_id = excluded.meal_id,
   meal_label = excluded.meal_label,
+  plan_week_key = excluded.plan_week_key,
+  plan_slot_id = excluded.plan_slot_id,
   food_id = excluded.food_id,
   name = excluded.name,
   brand = excluded.brand,
@@ -271,6 +280,8 @@ function entryToParams(e: FoodEntry): SqlBindValue[] {
     e.status ?? null,
     e.mealId ?? null,
     e.mealLabel ?? null,
+    e.planWeekKey ?? null,
+    e.planSlotId ?? null,
     e.foodId,
     e.name,
     e.brand ?? null,
@@ -331,6 +342,7 @@ function rowToEntry(row: EntryRow): FoodEntry | null {
   const sourceParsed = FoodSourceSchema.safeParse(row.source);
   if (!sourceParsed.success) return null;
   const statusParsed = row.status !== null ? EntryStatusSchema.safeParse(row.status) : null;
+  const planWeekKeyParsed = row.plan_week_key ? DateKeySchema.safeParse(row.plan_week_key) : null;
   const hour = Math.max(0, Math.min(23, Math.floor(row.hour))) as Hour;
 
   const fiber = optionalNonNegNumber(row.fiber);
@@ -355,6 +367,8 @@ function rowToEntry(row: EntryRow): FoodEntry | null {
     ...(statusParsed?.success ? { status: statusParsed.data } : {}),
     ...(row.meal_id ? { mealId: row.meal_id } : {}),
     ...(row.meal_label ? { mealLabel: row.meal_label } : {}),
+    ...(planWeekKeyParsed?.success ? { planWeekKey: planWeekKeyParsed.data } : {}),
+    ...(row.plan_slot_id ? { planSlotId: row.plan_slot_id } : {}),
     foodId: row.food_id,
     name: row.name,
     ...(row.brand ? { brand: row.brand } : {}),
