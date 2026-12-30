@@ -1,6 +1,6 @@
 ---
 id: 0219-api-and-mobile-shopping-list-food-search-and-live-sharing
-title: Shopping list food-search add, meal-aware item removal, and permanent live sharing
+title: Shopping list food/meal search add, meal-aware removal, and permanent live sharing
 status: spec
 created: 2026-12-30
 updated: 2026-12-30
@@ -8,7 +8,7 @@ owner: pzol
 tags: [api, mobile, contracts, plan, shopping-list, food-database, search, sharing, sync, sqlite, turso, ux]
 ---
 
-# Shopping list food-search add, meal-aware item removal, and permanent live sharing
+# Shopping list food/meal search add, meal-aware removal, and permanent live sharing
 
 ADRs: [ADR-0001](./ADR-0001-monorepo-and-local-first-data.md), [ADR-0002](./ADR-0002-polish-food-database.md)
 Related specs: [0144-mobile-weekly-shopping-list.md](./0144-mobile-weekly-shopping-list.md), [0201-api-and-mobile-record-sync.md](./0201-api-and-mobile-record-sync.md), [0202-google-auth-and-owner-binding.md](./0202-google-auth-and-owner-binding.md), [0203-apple-auth-and-owner-binding.md](./0203-apple-auth-and-owner-binding.md), [0204-api-and-mobile-account-deletion.md](./0204-api-and-mobile-account-deletion.md)
@@ -17,13 +17,13 @@ Related specs: [0144-mobile-weekly-shopping-list.md](./0144-mobile-weekly-shoppi
 
 ### Why
 
-- **Adding items to the shopping list ignores Diana's food catalog.** Today `+ Add item` only accepts free-text strings and forces users to manually pick an aisle and type quantities, even when the food already exists in their recents, custom foods, or food databases.
+- **Adding items to the shopping list ignores Diana's food and meal catalog.** Today `+ Add item` only accepts free-text strings and forces users to manually pick an aisle and type quantities, with no way to search normal foods or add a saved meal / recipe to break down into its ingredients.
 - **Planned items cannot be removed from the shopping list.** If a user already has an ingredient at home or wants to skip buying it, the `...` menu only allows moving aisles — there is no way to remove a meal-derived item (with a clear warning that it belongs to planned meals).
 - **Sharing a shopping list is a dead plain-text snapshot.** Exporting text to WhatsApp or Notes breaks the moment two people shop together or split errands: checking off an item on one phone never crosses it off for the other person, and users have to re-share a fresh snapshot every week.
 
 ### What
 
-Upgrade **Plan → Shopping** with three cohesive capabilities: (1) **food-search item addition** reusing Diana's normal food search pipeline, (2) **meal-aware item removal** for any list item, and (3) **permanent live sharing with registered Diana users** where any member's check-off crosses the item off globally.
+Upgrade **Plan → Shopping** with four cohesive capabilities: (1) **food-search item addition** reusing Diana's normal food search pipeline, (2) **separate meal/recipe addition** that breaks down into all ingredients, (3) **meal-aware item removal** for any list item, and (4) **permanent live sharing with registered Diana users** where any member's check-off crosses the item off globally.
 
 ```text
   [ Plan Tab: Week | Shopping (6) | Library ]
@@ -33,7 +33,9 @@ Upgrade **Plan → Shopping** with three cohesive capabilities: (1) **food-searc
   │  <  📅 Wed 30 – Sun 3 (Today–Sun) ▾  >                           │
   ├──────────────────────────────────────────────────────────────────┤
   │ 1 / 6 in cart · 17%                                   5 to buy   │
-  │ [ + Add item ]   [ ↗ Share (1) ]                                 │
+  │ [ + Add item ]  [ + Add meal ]  [ ↗ Share (1) ]                  │
+  ├──────────────────────────────────────────────────────────────────┤
+  │ ADDED MEALS:  Makaron z indykiem (2×) ✕                          │
   ├──────────────────────────────────────────────────────────────────┤
   │ PRODUCE                                               2 to buy   │
   │ [✓] ~~Pomidory krojone~~                               500 g  ⋯  │
@@ -55,17 +57,26 @@ Upgrade **Plan → Shopping** with three cohesive capabilities: (1) **food-searc
   - Saves `foodId`, `name`, `grams`, optional `quantityLabel`, and `aisle` on the added item so it stays cleanly separated from meal-plan arithmetic while still inheriting aisle overrides and clean formatting.
 - **Free-text household fallback:** Typing any non-food item (e.g., `"paper towels"`, `"dish soap"`) always keeps a persistent **`+ Add "<query>" as custom item`** action with optional quantity label and aisle selector.
 
-#### 2. Remove Any Item (with Meal Warning for Planned Items)
+#### 2. Separately Add Meals & Recipes (Automatic Ingredient Breakdown)
 
-- **Planned items (`...` menu):** Expanding the `...` button on a planned item opens an action sheet offering:
+- A separate **`+ Add meal`** button in the Shopping action bar opens a **Meal & Recipe Picker** sheet searching the user's **Saved Meals**, **Recipes** (standard and baker's), and **Frequent Meals** (without adding anything to the `WeekPlan` or Food Log).
+- **Servings / multiplier & preview:** Selecting a meal or recipe lets the user adjust the multiplier / servings count (default `1×` for saved/frequent meals, or `1 full batch` / custom servings for recipes) and shows the **live ingredient breakdown** (every raw ingredient, scaled quantity in grams/pieces, and inferred aisle) before tapping **Add ingredients to list**.
+- **Breakdown & aggregation:**
+  - Snapshots the meal's ingredients onto the shopping list (`addedMeals`) and breaks them down into individual ingredient rows grouped by supermarket aisle (respecting saved aisle overrides).
+  - Deduplicates and sums matching ingredients by `foodId` (or normalized Polish name fallback) right alongside `WeekPlan` ingredients — updating the meal count/subtitle (e.g., `5 meals + 1 added meal` or `1 added meal`).
+  - Displays a compact **`Added meals`** chip bar so the user can see which extra meals were added and remove an entire added meal in one tap (automatically subtracting its ingredients from the list totals).
+
+#### 3. Remove Any Item (with Meal Warning for Planned Items)
+
+- **Meal-linked items (`...` menu):** Expanding the `...` button on any item derived from planned or added meals opens an action sheet offering:
   1. **Move to aisle** (existing remembered aisle override).
   2. **Remove from shopping list** (destructive).
-- **Meal-linked warning:** Before removing a planned item, Diana displays a confirmation warning explicitly naming how many meals depend on it:
+- **Meal-linked warning:** Before removing a meal-linked item, Diana displays a confirmation warning explicitly naming how many meals depend on it:
   - e.g., *"Pomidory krojone is needed for 5 planned meals (Wed 30 – Sun 3). Removing it hides it from this shopping list without changing your Week plan."*
-  - Confirming records the item as dismissed for the active shopping range (storing its dismissed required quantity so a later increase in planned meals can resurface the delta if needed) and exposes a compact **`Removed (N)`** section/chip with 1-tap **Restore** in case it was removed by mistake.
-- **User-added items:** Can be removed directly without the meal warning (preserving quick cleanup for manual/search-added extras).
+  - Confirming records the item as dismissed for the active shopping range (storing its dismissed required quantity so a later increase in planned/added meals can resurface the delta if needed) and exposes a compact **`Removed (N)`** section/chip with 1-tap **Restore** in case it was removed by mistake.
+- **User-added single items:** Can be removed directly without the meal warning (preserving quick cleanup for manual/search-added extras).
 
-#### 3. Permanent Sharing with Registered Contacts & Global Check-Off
+#### 4. Permanent Sharing with Registered Contacts & Global Check-Off
 
 - **Permanent contact sharing (`Share` sheet):**
   - The **`Share`** sheet gains a **Live shared list** section above the existing plain-text export buttons (`Share remaining as text` / `Share full list as text`).
