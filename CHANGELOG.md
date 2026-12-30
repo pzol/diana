@@ -2,6 +2,7 @@
 
 ## Build 65 — unpushed
 
+- Redesigned the **Meal Insights** detail sheet (`MealInsightsSheet`) with a pinned compact Nutri-Score / GI / GL hero card, tappable allergen and health signal chips, a two-tab split (**Nutrition & GI** and **Health & Allergies** with an attention counter), context-aware initial tab selection when tapping a meal's Health, Nutri-Score, or GI/GL pill on **Food Log** or **Plan**, and a single contextual settings footer button.
 - Added whole-meal deletion on the **Food Log** timeline via a **Delete meal** (`trash`) button in each populated hour header and a left-swipe gesture on the meal summary bar, with confirmation for multi-item meals, immediate deletion for single-item hours, and timed **Undo** recovery restoring all items, orphaned meal photos, and linked weekly-plan slots.
 
 - Added the **Shopping** tab under **Plan** (`Week` | `Shopping` | `Library`) with an automatic aisle-grouped grocery list built from the active weekly plan and manually planned meals, editable date ranges (`Mon → Sun` for future weeks, `Today → Sun` for the current week, and twice-weekly ranges with carry-over), `quantityAcquired` delta tracking (`Need +X g more`, `X g spare`, `No longer needed`, and 0 false spare when eating meals after shopping), raw vs. cooked separation, per-recipe batch rounding (`Round up to N batches`), remembered aisle moves, manual household items, and 1-tap plain-text **Share**.

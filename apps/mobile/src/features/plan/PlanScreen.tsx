@@ -34,6 +34,7 @@ import {
   formatRecipeSummaryLine,
   type RecipeKindFilter,
 } from "@/features/recipes/recipeHelpers";
+import { type HealthTabKey } from "@/features/shared/CompactHealthTabs";
 import { toGlycemicMealItems } from "@/features/shared/glycemicHelpers";
 import { GlycemicPill } from "@/features/shared/GlycemicPill";
 import { evaluateMealHealthForItems, hasActiveHealthPreferences } from "@/features/shared/healthHelpers";
@@ -1310,7 +1311,7 @@ export function PlanScreen() {
                           customFoods: state.customFoods,
                         })
                       : null;
-                    const openMealInsights = () =>
+                    const openMealInsights = (initialTab: HealthTabKey) =>
                       setMealInsightsSheet({
                         mode: "meal",
                         title: bundle.title,
@@ -1324,6 +1325,7 @@ export function PlanScreen() {
                         nutriScore,
                         glycemic: mealGlycemic,
                         healthSummary: mealHealthSummary,
+                        initialTab,
                       });
 
                     const cardContent = (
@@ -1344,7 +1346,7 @@ export function PlanScreen() {
                                   grade={nutriScore.grade}
                                   isEstimated={nutriScore.isEstimated}
                                   size="sm"
-                                  onPress={selectionMode ? undefined : openMealInsights}
+                                  onPress={selectionMode ? undefined : () => openMealInsights("primary")}
                                 />
                               ) : null}
                               {mealGlycemic ? (
@@ -1354,13 +1356,13 @@ export function PlanScreen() {
                                   band={mealGlycemic.glBand}
                                   isEstimated={mealGlycemic.isEstimated}
                                   size="sm"
-                                  onPress={selectionMode ? undefined : openMealInsights}
+                                  onPress={selectionMode ? undefined : () => openMealInsights("primary")}
                                 />
                               ) : null}
                               {mealHealthSummary ? (
                                 <MealHealthPill
                                   badge={mealHealthSummary.badge}
-                                  onPress={selectionMode ? undefined : openMealInsights}
+                                  onPress={selectionMode ? undefined : () => openMealInsights("health")}
                                 />
                               ) : null}
                               <Heading level={3}>

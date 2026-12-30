@@ -80,7 +80,7 @@ const useSt = themedStyles((c) => ({
 
 type CompactHealthStripProps = {
   chips: readonly CompactHealthChip[];
-  onPressHealth: () => void;
+  onPressHealth?: () => void;
 };
 
 export function CompactHealthStrip({ chips, onPressHealth }: CompactHealthStripProps) {
@@ -100,19 +100,27 @@ export function CompactHealthStrip({ chips, onPressHealth }: CompactHealthStripP
 
   return (
     <View style={st.healthStrip}>
-      {chips.map((chip) => (
-        <Tappable
-          key={chip.key}
-          label={`${chip.label}. Open Health & Allergies`}
-          hitSlop={6}
-          onPress={onPressHealth}
-          style={[st.healthChip, chipToneStyle(chip.tone)]}
-        >
-          <Text variant="caption" color={chip.tone}>
-            {chip.label}
-          </Text>
-        </Tappable>
-      ))}
+      {chips.map((chip) =>
+        onPressHealth ? (
+          <Tappable
+            key={chip.key}
+            label={`${chip.label}. Open Health & Allergies`}
+            hitSlop={6}
+            onPress={onPressHealth}
+            style={[st.healthChip, chipToneStyle(chip.tone)]}
+          >
+            <Text variant="caption" color={chip.tone}>
+              {chip.label}
+            </Text>
+          </Tappable>
+        ) : (
+          <View key={chip.key} style={[st.healthChip, chipToneStyle(chip.tone)]}>
+            <Text variant="caption" color={chip.tone}>
+              {chip.label}
+            </Text>
+          </View>
+        ),
+      )}
     </View>
   );
 }
