@@ -13,14 +13,11 @@ import {
   formatHour,
   formatKcal,
   getWeekStartDateKey,
-  parseDateKey,
   POLISH_FOOD_STAPLES,
   roundKcal,
   roundMacro,
   shiftDateKey,
   sumMacros,
-  WEEKDAY_SHORT_LABELS,
-  weekdayIndexFromDateKey,
   type DateKey,
   type Hour,
   type Recipe,
@@ -73,6 +70,8 @@ import {
   space,
 } from "@/ui";
 import { EditMealSheet, type EditMealDraft } from "./EditMealSheet";
+import { MealDayCalendarSheet } from "./MealDayCalendarSheet";
+import { formatMealCalendarDayLabel } from "./mealDayCalendarHelpers";
 import { ShoppingListView } from "./ShoppingListView";
 import { computeSnapshotToBuyCount } from "./shoppingSheetHelpers";
 import {
@@ -320,27 +319,7 @@ const useSt = themedStyles((c) => ({
     gap: space.sm,
     marginTop: space.xs,
   },
-  dayPickerContent: {
-    padding: space.lg,
-    gap: space.sm,
-    paddingBottom: space.xxxl,
-  },
-  dayPickerRow: {
-    flexDirection: "row",
-    alignItems: "center",
-    justifyContent: "space-between",
-    gap: space.sm,
-    minHeight: layout.touch + 14,
-    paddingHorizontal: space.md,
-    paddingVertical: space.sm,
-    borderRadius: radius.lg,
-    borderWidth: 1,
-    borderColor: c.border,
-    backgroundColor: c.surface,
-  },
 }));
-
-const SHORT_MONTHS = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"] as const;
 
 type UndoMealAction = {
   savedMeals: SavedMeal[];
@@ -436,16 +415,6 @@ function recipeToLibraryBundle(recipe: Recipe, todayKey: DateKey): FrequentMealB
   };
 }
 
-function formatUpcomingDayLabel(dateKey: DateKey, todayKey: DateKey): string {
-  const d = parseDateKey(dateKey);
-  const wd = WEEKDAY_SHORT_LABELS[weekdayIndexFromDateKey(dateKey)];
-  const month = SHORT_MONTHS[d.getMonth()] ?? "";
-  const datePart = `${wd} ${d.getDate()} ${month}`;
-  if (dateKey === todayKey) return `Today · ${datePart}`;
-  if (dateKey === shiftDateKey(todayKey, 1)) return `Tomorrow · ${datePart}`;
-  return datePart;
-}
-
 export function PlanScreen() {
   const st = useSt();
   const isFocused = useIsFocused();
@@ -539,11 +508,6 @@ export function PlanScreen() {
   ]);
 
   const [libraryAddTarget, setLibraryAddTarget] = useState<LibraryAddTarget | null>(null);
-
-  const upcomingFourteenDays = useMemo<DateKey[]>(
-    () => Array.from({ length: 14 }, (_, i) => shiftDateKey(todayKey, i)),
-    [todayKey],
-  );
   const [recipeQuery, setRecipeQuery] = useState("");
   const [recipeKindFilter, setRecipeKindFilter] = useState<RecipeKindFilter>("all");
   const [newRecipePickerOpen, setNewRecipePickerOpen] = useState(false);
@@ -670,7 +634,7 @@ export function PlanScreen() {
   };
 
   const handleSelectDayInLibraryPicker = (target: LibraryAddTarget, dateKey: DateKey) => {
-    const dayLabel = formatUpcomingDayLabel(dateKey, todayKey);
+    const dayLabel = formatMealCalendarDayLabel(dateKey, todayKey);
     setLibraryAddTarget(null);
     foodLogActions.planMealBundle({
       date: dateKey,
@@ -1495,42 +1459,19 @@ export function PlanScreen() {
         }}
       />
 
-      <Sheet
+      <MealDayCalendarSheet
         visible={libraryAddTarget !== null}
-        variant="full"
+        mealTitle={libraryAddTarget?.bundle.title ?? ""}
+        mealKcal={libraryAddTarget?.bundle.totals.kcal ?? 0}
+        typicalHour={libraryAddTarget?.bundle.typicalHour ?? (12 as Hour)}
+        todayKey={todayKey}
+        entries={entries}
         onClose={() => setLibraryAddTarget(null)}
-        title={libraryAddTarget ? `Add "${libraryAddTarget.bundle.title}"` : "Add meal"}
-        subtitle="Pick any upcoming day"
-      >
-        <ScrollView contentContainerStyle={st.dayPickerContent} keyboardShouldPersistTaps="handled">
-          {libraryAddTarget
-            ? upcomingFourteenDays.map((dayKey) => {
-                const dayLabel = formatUpcomingDayLabel(dayKey, todayKey);
-                const dayShort = WEEKDAY_SHORT_LABELS[weekdayIndexFromDateKey(dayKey)];
-                const outcomeSubtitle = `Adds to ${dayShort}'s Food Log`;
-
-                return (
-                  <Tappable
-                    key={dayKey}
-                    label={`${dayLabel}, ${outcomeSubtitle}`}
-                    onPress={() => handleSelectDayInLibraryPicker(libraryAddTarget, dayKey)}
-                    style={st.dayPickerRow}
-                  >
-                    <View style={{ flex: 1, minWidth: 0, gap: 2 }}>
-                      <Text variant="bodyStrong" numberOfLines={1}>
-                        {dayLabel}
-                      </Text>
-                      <Text variant="small" color="textMuted" numberOfLines={1}>
-                        {outcomeSubtitle}
-                      </Text>
-                    </View>
-                    <Icon name="chevronRight" size={18} color="textMuted" />
-                  </Tappable>
-                );
-              })
-            : null}
-        </ScrollView>
-      </Sheet>
+        onConfirm={(dateKey) => {
+          if (!libraryAddTarget) return;
+          handleSelectDayInLibraryPicker(libraryAddTarget, dateKey);
+        }}
+      />
     </Screen>
   );
 }
