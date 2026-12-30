@@ -1,6 +1,6 @@
 # Changelog
 
-## Build 67 — unpushed
+## Build 67 — 2026-12-30
 
 - Added **Friends** management under **More & Settings → Account & Sync → Friends** (registered-user email invites with confirmation, unregistered OS-share fallback, incoming/outgoing invite actions, per-friend **Can see my food log** switches, and full account-deletion cleanup) plus a read-only **Food Log** friend switcher (`My log` | `<Friend>'s log`) with consumed-only macro totals, planned-item badges, and 1-tap copying of single items (with live gram scaling), whole meals, or full days into your own log with **View** and **Undo**.
 - Replaced the top shortcut icon on the **Diana Calories** home-screen widget (Android & iOS) with an **AI Snap** sparkle button that deep-links (`diana://add-food?aiSnap=1`) straight into the AI food photo camera, while keeping the calorie ring and macro summary area linked to **Food Log**.

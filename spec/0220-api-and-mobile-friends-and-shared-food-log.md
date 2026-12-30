@@ -1,7 +1,8 @@
 ---
 id: 0220-api-and-mobile-friends-and-shared-food-log
 title: Friends management in Settings, read-only friend food log viewing, and copying meals/items from friends
-status: built
+status: release
+build: 67
 created: 2026-12-30
 updated: 2026-12-30
 owner: pzol
