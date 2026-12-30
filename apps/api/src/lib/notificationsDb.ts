@@ -335,13 +335,23 @@ async function resolveSenderProfile(
   };
 }
 
-export async function sendMealShareToFriend(
+export interface SendMealShareResultWithMeta {
+  response: SendMealToFriendResponse;
+  meta: {
+    senderName?: string;
+    senderEmailMasked: string;
+    mealTitle: string;
+    mealKcal: number;
+  };
+}
+
+export async function sendMealShareToFriendWithMeta(
   client: Client,
   sender: { ownerId: string; email?: string; name?: string },
   friendOwnerId: string,
   rawMeal: SharedMealPayload,
   opts?: { nowIso?: string },
-): Promise<SendMealToFriendResponse> {
+): Promise<SendMealShareResultWithMeta> {
   const targetFriendOwnerId = friendOwnerId.trim();
   if (sender.ownerId === targetFriendOwnerId) {
     throw new SelfMealShareError();
@@ -449,10 +459,31 @@ export async function sendMealShareToFriend(
     tx.close();
   }
 
-  return SendMealToFriendResponseSchema.parse({
+  const response = SendMealToFriendResponseSchema.parse({
     ok: true,
     notificationId: validatedNotification.id,
     shareId: validatedNotification.shareId,
     createdAt: validatedNotification.createdAt,
   });
+
+  return {
+    response,
+    meta: {
+      ...(validatedNotification.senderName !== undefined ? { senderName: validatedNotification.senderName } : {}),
+      senderEmailMasked: validatedNotification.senderEmailMasked,
+      mealTitle: validatedNotification.mealTitle,
+      mealKcal: validatedNotification.mealKcal,
+    },
+  };
+}
+
+export async function sendMealShareToFriend(
+  client: Client,
+  sender: { ownerId: string; email?: string; name?: string },
+  friendOwnerId: string,
+  rawMeal: SharedMealPayload,
+  opts?: { nowIso?: string },
+): Promise<SendMealToFriendResponse> {
+  const { response } = await sendMealShareToFriendWithMeta(client, sender, friendOwnerId, rawMeal, opts);
+  return response;
 }

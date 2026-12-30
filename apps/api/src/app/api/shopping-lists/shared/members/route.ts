@@ -1,8 +1,14 @@
 import { InviteShoppingMemberRequestSchema, InviteShoppingMemberResponseSchema } from "@diana/contracts";
 import { jsonNoStore, optionsCors } from "@/lib/cors";
+import { maskOptionalEmail } from "@/lib/friendsDb";
 import { withOtelRoute } from "@/lib/otel";
+import {
+  buildShoppingListInvitePushMessage,
+  runPushNotificationBestEffort,
+  schedulePushDispatch,
+} from "@/lib/pushDelivery";
 import { checkRateLimitByKey, rateLimitedResponse } from "@/lib/rateLimit";
-import { inviteShoppingListMember } from "@/lib/sharedShoppingDb";
+import { getShoppingShareMemberOwnerId, inviteShoppingListMember } from "@/lib/sharedShoppingDb";
 import { mapSharedShoppingError, readBoundedJsonBody, requireSharedShoppingSession } from "@/lib/sharedShoppingRoute";
 
 const INVITE_MAX_BODY_BYTES = 8 * 1024;
@@ -48,6 +54,28 @@ export async function POST(request: Request) {
 
       const validated = InviteShoppingMemberResponseSchema.parse(result);
       addAttrs({ "shared_shopping.invite_status": validated.status });
+      if (validated.status === "invited" && validated.member) {
+        const shareId = validated.member.shareId;
+        const knownMemberOwnerId = validated.member.memberOwnerId;
+        schedulePushDispatch(
+          async () => {
+            const recipientOwnerId = knownMemberOwnerId ?? (await getShoppingShareMemberOwnerId(auth.client, shareId));
+            if (recipientOwnerId) {
+              await runPushNotificationBestEffort(
+                auth.client,
+                recipientOwnerId,
+                buildShoppingListInvitePushMessage({
+                  ...(auth.session.name !== undefined ? { senderName: auth.session.name } : {}),
+                  senderEmailMasked: maskOptionalEmail(auth.session.email),
+                  shareId,
+                  ownerId: auth.session.ownerId,
+                }),
+              );
+            }
+          },
+          { kind: "shopping_list_invite" },
+        );
+      }
       return jsonNoStore(validated, 200, request);
     } catch (error) {
       return mapSharedShoppingError(error, request);

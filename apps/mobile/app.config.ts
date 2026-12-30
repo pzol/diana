@@ -1,4 +1,4 @@
-import { readFileSync } from "node:fs";
+import { existsSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import type { ConfigContext, ExpoConfig } from "expo/config";
 
@@ -72,6 +72,7 @@ export default ({ config }: ConfigContext): ExpoConfig => {
     (config.extra?.googleIosClientId as string | undefined) ||
     "701219312723-i1j3id2l91fpaq1q667ooogs35prka9v.apps.googleusercontent.com";
   const baseUrl = process.env.EXPO_PUBLIC_BASE_URL?.trim();
+  const hasGoogleServices = existsSync(join(__dirname, "google-services.json"));
 
   return {
     ...config,
@@ -84,6 +85,7 @@ export default ({ config }: ConfigContext): ExpoConfig => {
     android: {
       ...config.android,
       versionCode: build,
+      ...(hasGoogleServices ? { googleServicesFile: "./google-services.json" } : {}),
     },
     experiments: {
       ...config.experiments,

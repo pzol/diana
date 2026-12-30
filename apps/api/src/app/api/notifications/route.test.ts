@@ -1,4 +1,4 @@
-import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import {
   DismissNotificationResponseSchema,
   GetShareResponseSchema,
@@ -9,6 +9,7 @@ import {
 } from "@diana/contracts";
 import { bindGoogleAccountAndCreateSession, deleteAccountByOwnerId } from "@/lib/authDb";
 import { inviteFriendByEmail, respondToFriendInvite } from "@/lib/friendsDb";
+import { setPushDispatcherForTests, type PushNotificationMessage } from "@/lib/pushDelivery";
 import { RATE_LIMIT_RULES, resetRateLimiterForTests } from "@/lib/rateLimit";
 import { inviteShoppingListMember } from "@/lib/sharedShoppingDb";
 import { closeSyncDbForTests, getDefaultSyncDb, hashOwnerId } from "@/lib/syncDb";
@@ -48,6 +49,7 @@ describe("/api/notifications and /api/shares/send-to-friend routes", () => {
   });
 
   afterEach(() => {
+    setPushDispatcherForTests(null);
     closeSyncDbForTests();
     resetRateLimiterForTests();
     if (originalDbUrl === undefined) {
@@ -311,5 +313,52 @@ describe("/api/notifications and /api/shares/send-to-friend routes", () => {
     );
     expect(limited.status).toBe(429);
     expect(limited.headers.get("Retry-After")).toBeTruthy();
+  });
+
+  it("dispatches a best-effort meal_share push notification without raw email and survives dispatch errors", async () => {
+    const { client } = getDefaultSyncDb();
+    const anna = await bindGoogleAccountAndCreateSession(
+      client,
+      { sub: "sub-anna-push", email: "anna.secret@example.com" },
+      { currentOwnerId: "owner-anna-push" },
+    );
+    const piotr = await bindGoogleAccountAndCreateSession(
+      client,
+      { sub: "sub-piotr-push", email: "piotr@example.com", name: "Piotr" },
+      { currentOwnerId: "owner-piotr-push" },
+    );
+
+    const inv = await inviteFriendByEmail(client, anna.user, "piotr@example.com", true);
+    if (inv.status !== "invited" || !inv.invite) throw new Error("Expected invited");
+    await respondToFriendInvite(client, piotr.user.ownerId, inv.invite.friendshipId, "accept", true);
+
+    const dispatched: Array<{ ownerId: string; message: PushNotificationMessage }> = [];
+    setPushDispatcherForTests(
+      vi.fn(async (_client, ownerId: string, message: PushNotificationMessage) => {
+        dispatched.push({ ownerId, message });
+        throw new Error("simulated async push error");
+      }),
+    );
+
+    const sendRes = await sendMealPost(
+      new Request("http://localhost:8000/api/shares/send-to-friend", {
+        method: "POST",
+        headers: { Authorization: `Bearer ${anna.sessionToken}`, "Content-Type": "application/json" },
+        body: JSON.stringify({ friendOwnerId: piotr.user.ownerId, meal: SAMPLE_MEAL }),
+      }),
+    );
+    expect(sendRes.status).toBe(201);
+    const sendBody = SendMealToFriendResponseSchema.parse(await sendRes.json());
+
+    expect(dispatched).toHaveLength(1);
+    expect(dispatched[0]?.ownerId).toBe(piotr.user.ownerId);
+    expect(dispatched[0]?.message.title).toBe("Shared meal");
+    expect(dispatched[0]?.message.body).toContain("shared Kurczak z ryżem (220 kcal)");
+    expect(dispatched[0]?.message.body).not.toContain("anna.secret@example.com");
+    expect(dispatched[0]?.message.data).toEqual({
+      kind: "meal_share",
+      shareId: sendBody.shareId,
+      notificationId: sendBody.notificationId,
+    });
   });
 });

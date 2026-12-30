@@ -157,6 +157,7 @@ describe("scripts/release-ios.mjs helpers", () => {
         {
           name: "Diana.app",
           entitlements: {
+            "aps-environment": "production",
             "com.apple.developer.healthkit": true,
             "com.apple.developer.applesignin": ["Default"],
             "com.apple.security.application-groups": ["group.app.diana.calories"],

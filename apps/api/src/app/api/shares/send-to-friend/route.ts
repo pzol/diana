@@ -5,9 +5,10 @@ import {
   FriendAccountUnavailableError,
   NotFriendsError,
   SelfMealShareError,
-  sendMealShareToFriend,
+  sendMealShareToFriendWithMeta,
 } from "@/lib/notificationsDb";
 import { withOtelRoute } from "@/lib/otel";
+import { buildMealSharePushMessage, dispatchPushNotificationBestEffort } from "@/lib/pushDelivery";
 
 const SEND_MEAL_TO_FRIEND_MAX_BODY_BYTES = SHARE_MAX_BODY_BYTES + 4096;
 
@@ -33,7 +34,7 @@ export async function POST(request: Request) {
     }
 
     try {
-      const result = await sendMealShareToFriend(
+      const result = await sendMealShareToFriendWithMeta(
         auth.client,
         {
           ownerId: auth.session.ownerId,
@@ -43,8 +44,20 @@ export async function POST(request: Request) {
         bodyResult.data.friendOwnerId,
         bodyResult.data.meal,
       );
-      const validated = SendMealToFriendResponseSchema.parse(result);
+      const validated = SendMealToFriendResponseSchema.parse(result.response);
       addAttrs({ "share.items": bodyResult.data.meal.items.length });
+      dispatchPushNotificationBestEffort(
+        auth.client,
+        bodyResult.data.friendOwnerId,
+        buildMealSharePushMessage({
+          ...(result.meta.senderName !== undefined ? { senderName: result.meta.senderName } : {}),
+          senderEmailMasked: result.meta.senderEmailMasked,
+          shareId: validated.shareId,
+          notificationId: validated.notificationId,
+          mealTitle: result.meta.mealTitle,
+          mealKcal: result.meta.mealKcal,
+        }),
+      );
       return jsonNoStore(validated, 201, request);
     } catch (error) {
       if (error instanceof SelfMealShareError) {

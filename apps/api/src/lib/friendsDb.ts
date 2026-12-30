@@ -1318,3 +1318,13 @@ export async function acceptFriendInviteLink(
     throw err;
   }
 }
+
+export async function getFriendshipRecipientOwnerId(client: Client, friendshipId: string): Promise<string | null> {
+  await ensureFriendsSchema(client);
+  const res = await client.execute({
+    sql: `SELECT recipient_owner_id FROM friendships WHERE friendship_id = ? LIMIT 1`,
+    args: [friendshipId],
+  });
+  const ownerId = optionalNonEmptyString(res.rows[0]?.recipient_owner_id);
+  return ownerId ?? null;
+}

@@ -1,5 +1,6 @@
 export const DIANA_MIN_API_VERSION = 1;
-export const DIANA_API_VERSION = 1;
+export const DIANA_API_VERSION = 2;
+export const PUSH_TOKENS_REQUIRED_API_VERSION = 2;
 
 export const DIANA_API_VERSION_HEADER = "X-Diana-Api-Version";
 export const DIANA_REQUIRED_API_VERSION_HEADER = "X-Diana-Required-Api-Version";
