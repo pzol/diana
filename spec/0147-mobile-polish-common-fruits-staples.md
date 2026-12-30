@@ -1,7 +1,8 @@
 ---
 id: 0147-mobile-polish-common-fruits-staples
 title: Expand Polish food staples with common fresh fruits
-status: built
+status: release
+build: 65
 created: 2026-12-30
 updated: 2026-12-30
 owner: pzol

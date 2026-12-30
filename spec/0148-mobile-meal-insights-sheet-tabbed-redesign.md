@@ -1,7 +1,8 @@
 ---
 id: 0148-mobile-meal-insights-sheet-tabbed-redesign
 title: Tabbed MealInsightsSheet redesign with pinned hero and Health & Allergies tab
-status: built
+status: release
+build: 65
 created: 2026-12-30
 updated: 2026-12-30
 owner: pzol

@@ -1,6 +1,6 @@
 # Changelog
 
-## Build 65 — unpushed
+## Build 65 — 2026-12-30
 
 - Expanded the bundled Polish staples catalog with **20 common fresh fruits** (`ananas`, `mango`, `kiwi`, `grejpfrut`, `cytryna`, `limonka`, `granat`, `arbuz`, `melon`, `gruszka`, `brzoskwinia`, `nektarynka`, `śliwka`, `morela`, `czereśnie`, `wiśnie`, `jeżyny`, `porzeczki`, `agrest`, and `jagody`, alongside existing `pomelo`) with full macros, fiber, sugars, GI, Polish household servings, and **13 specialised studio food tiles** wired into food search, timeline thumbnails, and Nutri-Score pairing suggestions.
 - Simplified the **Plan** tab around **My plans** and **Week** (alongside **Shopping** and **Library**): brand-new users now land on a 1-tap complete starter week sized to their calorie goal, tapping the week pill opens **My plans** (`This week`, `Upcoming`, `Recently used`, 7-day **Recently deleted** with safe **Restore**, clean **Use again** that never copies one-off restaurant skips, and **+ New plan**), tapping any meal or empty slot opens one **Unified Meal Sheet** with explicit **Save** / **Discard** / **Skip** / portion / search / meal-time controls, first-time commits open a guided **Your week is planned** screen jumping straight to the first meal in **Food Log**, **Remove or delete…** cleanly separates keeping a plan vs. deleting it with its uneaten Food Log entries, **Food Log** marks plan entries with a single `From plan` tag and hides `Mark eaten` on future days, and **Library** uses a single **+ Add** upcoming-day picker without creating surprise plans.

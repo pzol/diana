@@ -1,7 +1,8 @@
 ---
 id: 0144-mobile-weekly-shopping-list
 title: Weekly shopping list from planned meals and recipes with acquired-quantity tracking
-status: built
+status: release
+build: 65
 created: 2026-12-29
 updated: 2026-12-30
 owner: pzol

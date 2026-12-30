@@ -1,7 +1,8 @@
 ---
 id: 0143-mobile-weekly-meal-planner-and-fit-to-goal
 title: Weekly meal planner with repeating templates, exceptions, and Fit to Goal scaling
-status: built
+status: release
+build: 65
 created: 2026-12-29
 updated: 2026-12-30
 owner: pzol

@@ -1,9 +1,10 @@
 ---
 id: 0216-api-and-mobile-ai-food-photo-storage-and-sync
 title: Downscaled AI food photo storage, sync, and privacy opt-out
-status: built
+status: release
+build: 65
 created: 2026-12-29
-updated: 2026-12-29
+updated: 2026-12-30
 owner: pzol
 tags: [api, mobile, contracts, ai, camera, photos, privacy, sync, food-log]
 ---

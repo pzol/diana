@@ -1,9 +1,10 @@
 ---
 id: 0142-mobile-ai-multi-photo-capture-and-notes
 title: Multi-photo AI food capture, gallery multi-select, and per-photo context notes
-status: built
+status: release
+build: 65
 created: 2026-12-29
-updated: 2026-12-29
+updated: 2026-12-30
 owner: pzol
 tags: [mobile, ai, camera, gallery, photos, food-log, ux]
 ---

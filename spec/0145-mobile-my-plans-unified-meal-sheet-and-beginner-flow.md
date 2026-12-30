@@ -1,7 +1,8 @@
 ---
 id: 0145-mobile-my-plans-unified-meal-sheet-and-beginner-flow
 title: My Plans list, 1-tap beginner starter week, unified meal sheet, post-commit onboarding, and safe plan deletion
-status: built
+status: release
+build: 65
 created: 2026-12-30
 updated: 2026-12-30
 owner: pzol

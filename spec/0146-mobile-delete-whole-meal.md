@@ -1,7 +1,8 @@
 ---
 id: 0146-mobile-delete-whole-meal
 title: Delete whole meal from Food Log hour header
-status: built
+status: release
+build: 65
 created: 2026-12-30
 updated: 2026-12-30
 owner: pzol

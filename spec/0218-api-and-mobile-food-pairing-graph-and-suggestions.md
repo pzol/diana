@@ -1,7 +1,8 @@
 ---
 id: 0218-api-and-mobile-food-pairing-graph-and-suggestions
 title: Food ontology graph, personal co-logging pairings, and Nutri-Score booster cards
-status: built
+status: release
+build: 65
 created: 2026-12-29
 updated: 2026-12-30
 owner: pzol
