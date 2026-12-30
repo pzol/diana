@@ -1,7 +1,8 @@
 ---
 id: 0152-mobile-shopping-list-manual-only
 title: Stop auto-importing planned Food Log meals into Shopping List
-status: built
+status: release
+build: 69
 created: 2026-12-30
 updated: 2026-12-30
 owner: pzol

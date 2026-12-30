@@ -1,7 +1,8 @@
 ---
 id: 0223-api-and-mobile-in-app-notifications-and-meal-share-to-friend
 title: In-app notifications for friend invites, shopping list shares, and direct in-app meal sharing to friends
-status: built
+status: release
+build: 69
 created: 2026-12-30
 updated: 2026-12-30
 owner: pzol

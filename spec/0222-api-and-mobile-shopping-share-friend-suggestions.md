@@ -1,7 +1,8 @@
 ---
 id: 0222-api-and-mobile-shopping-share-friend-suggestions
 title: Suggest Diana friends first when sharing the live shopping list
-status: built
+status: release
+build: 69
 created: 2026-12-30
 updated: 2026-12-30
 owner: pzol

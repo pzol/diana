@@ -1,7 +1,8 @@
 ---
 id: 0151-mobile-shopping-list-item-swipe-actions
 title: Add swipe-to-done and swipe-to-delete actions to shopping list items
-status: built
+status: release
+build: 69
 created: 2026-12-30
 updated: 2026-12-30
 owner: pzol

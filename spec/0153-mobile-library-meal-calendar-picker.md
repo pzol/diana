@@ -1,7 +1,8 @@
 ---
 id: 0153-mobile-library-meal-calendar-picker
 title: Calendar day picker when adding a meal from Plan Library or Recipes
-status: built
+status: release
+build: 69
 created: 2026-12-30
 updated: 2026-12-30
 owner: pzol

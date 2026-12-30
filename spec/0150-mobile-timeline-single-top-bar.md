@@ -1,7 +1,8 @@
 ---
 id: 0150-mobile-timeline-single-top-bar
 title: Consolidate Food Log top bars into a single header and overflow menu
-status: built
+status: release
+build: 69
 created: 2026-12-30
 updated: 2026-12-30
 owner: pzol
