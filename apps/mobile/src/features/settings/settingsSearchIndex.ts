@@ -3,6 +3,7 @@ import type { IconName } from "@/ui";
 
 export type SettingsRoute =
   | "/settings/sync"
+  | "/settings/friends"
   | "/settings/ai-credits"
   | "/settings/weight"
   | "/settings/appearance"
@@ -62,7 +63,38 @@ export const SETTINGS_SEARCH_ITEMS: readonly SettingsSearchItem[] = [
     keywords: ["delete", "account", "remove", "erase", "close account", "gdpr", "permanently"],
   },
 
-  // 2. AI Credits
+  // 2. Friends
+  {
+    id: "friends-manage",
+    title: "Friends",
+    section: "Friends",
+    description: "Invite friends, accept requests & manage who can see your food log",
+    route: "/settings/friends",
+    icon: "users",
+    keywords: ["friends", "friend", "invite", "invites", "share", "food log", "copy meals", "partner", "couple"],
+  },
+  {
+    id: "friends-share-food-log",
+    title: "Share Food Log with Friends",
+    section: "Friends",
+    description: "Control per-friend read-only access to your daily food log",
+    route: "/settings/friends",
+    icon: "users",
+    keywords: [
+      "friends",
+      "friend",
+      "invite",
+      "share",
+      "food log",
+      "copy meals",
+      "partner",
+      "couple",
+      "read-only",
+      "permission",
+    ],
+  },
+
+  // 3. AI Credits
   {
     id: "ai-food-credits",
     title: "AI Food Credits",

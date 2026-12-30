@@ -75,6 +75,7 @@ import { createNativeFoodLogPersistence } from "./foodLogSqlite";
 import { setWeeklyCheckInLocalChangeHandler, weeklyCheckInStoreActions } from "./weeklyCheckInStore";
 import { weekPlanActions } from "./weekPlanStore";
 import {
+  addCopiedEntries as engineAddCopiedEntries,
   addFoodPhoto as engineAddFoodPhoto,
   applyGoalPlan as engineApplyGoalPlan,
   applyPreparedMacroFactorImport as engineApplyPreparedMacroFactorImport,
@@ -765,6 +766,11 @@ export const foodLogActions = {
     );
     commit((prev) => engineMoveEntries(prev, entryIds, targetDate, targetHour));
     syncPlanSlotsAfterMutation(affectedSlots, snapshot.state.entries);
+  },
+  addCopiedEntries(entries: readonly FoodEntry[]): string[] {
+    if (entries.length === 0) return [];
+    commit((prev) => engineAddCopiedEntries(prev, entries));
+    return entries.map((e) => e.id);
   },
   copyEntries(entryIds: readonly string[], targetDate: DateKey, targetHour: Hour | "keep"): string[] {
     return commitCopyWithIds((prev) => engineCopyEntriesWithIds(prev, entryIds, targetDate, targetHour));

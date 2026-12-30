@@ -24,6 +24,7 @@ import { resetAiCreditsCache } from "@/lib/aiFoodClient";
 import { cancelAllManagedReminders } from "@/lib/localReminders";
 import { activityStoreActions } from "@/store/activityStore";
 import { applyPulledSyncRecords, foodLogActions, resetLocalFoodLogForAccountDeletion } from "@/store/foodLogStore";
+import { resetFriendsState } from "@/store/friendsStore";
 import { remindersStoreActions } from "@/store/remindersStore";
 import { sharedShoppingActions } from "@/store/sharedShoppingStore";
 import { shoppingListActions } from "@/store/shoppingListStore";
@@ -115,6 +116,7 @@ function makeAccountDeletionWipeDeps(): AccountDeletionWipeDeps {
     resetWeekPlans: () => weekPlanActions.clear({ throwOnError: true }),
     resetShoppingLists: () => shoppingListActions.clear({ throwOnError: true }),
     resetSharedShopping: () => sharedShoppingActions.clear({ throwOnError: true }),
+    resetFriends: () => resetFriendsState(),
     resetActivity: () => activityStoreActions.clear({ throwOnError: true }),
     resetWeeklyCheckIn: () => weeklyCheckInStoreActions.clear({ throwOnError: true }),
     resetReminders: async () => {
@@ -267,6 +269,7 @@ export async function signOutAccount(): Promise<void> {
   });
   clearAuthSessionFromSync();
   void sharedShoppingActions.clear();
+  void resetFriendsState();
   foodLogActions.setLeaderboardSettings({ optIn: false, alias: "" });
 
   if (token) {

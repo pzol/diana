@@ -114,6 +114,7 @@ function normalizePathnameToScreenId(pathname: string | null | undefined): strin
   if (raw === "/add-food" || raw.startsWith("/add-food/")) return "add_food";
   if (raw.startsWith("/share/")) return "shared_meal";
   if (raw === "/settings/sync" || raw.startsWith("/settings/sync/")) return "settings_sync";
+  if (raw === "/settings/friends" || raw.startsWith("/settings/friends/")) return "settings_friends";
   if (raw === "/settings/ai-credits" || raw.startsWith("/settings/ai-credits/")) return "settings_ai_credits";
   if (raw === "/settings/weight" || raw.startsWith("/settings/weight/")) return "settings_weight";
   if (raw === "/settings/appearance" || raw.startsWith("/settings/appearance/")) return "settings_appearance";
@@ -206,6 +207,7 @@ function AppStack({ onWhatsNewSettled }: { onWhatsNewSettled: () => void }) {
               <Stack.Screen name="add-food" options={{ animation: "none" }} />
               <Stack.Screen name="share/[shareId]" />
               <Stack.Screen name="settings/sync" />
+              <Stack.Screen name="settings/friends" />
               <Stack.Screen name="settings/ai-credits" />
               <Stack.Screen name="settings/weight" />
               <Stack.Screen name="settings/appearance" />

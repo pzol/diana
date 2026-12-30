@@ -14,8 +14,7 @@ import {
   type SharedShoppingMutation,
   type SharedShoppingSnapshotPayload,
 } from "@diana/contracts";
-
-const DEFAULT_TIMEOUT_MS = 15_000;
+import { requestAuthedJson, type AuthedJsonClientBaseOptions } from "./authedJsonClient";
 
 const RevokeShoppingMemberResponseSchema = z.object({
   ok: z.boolean(),
@@ -34,12 +33,7 @@ export class SharedShoppingApiError extends Error {
   }
 }
 
-export type SharedShoppingClientBaseOptions = {
-  apiUrl: string;
-  bearerToken: string;
-  fetchImpl?: typeof fetch;
-  timeoutMs?: number;
-};
+export type SharedShoppingClientBaseOptions = AuthedJsonClientBaseOptions;
 
 export type ListSharedShoppingListsOptions = SharedShoppingClientBaseOptions & {
   cursor?: string | null;
@@ -75,21 +69,19 @@ export type MutateSharedShoppingListOptions = SharedShoppingClientBaseOptions & 
   mutation: SharedShoppingMutation;
 };
 
-function parseErrorDetail(bodyText: string): string | undefined {
-  const trimmed = bodyText.trim();
-  if (!trimmed) return undefined;
-  try {
-    const parsed: unknown = JSON.parse(trimmed);
-    if (parsed && typeof parsed === "object" && !Array.isArray(parsed)) {
-      const record = parsed as Record<string, unknown>;
-      if (typeof record.error === "string" && record.error.trim()) return record.error.trim();
-      if (typeof record.message === "string" && record.message.trim()) return record.message.trim();
-    }
-  } catch {
-    // Plain text error body.
-  }
-  return trimmed.slice(0, 200);
-}
+const SHARED_SHOPPING_ERROR_FACTORY = {
+  unauthenticated: () => new SharedShoppingApiError(401, "Sign in is required to use shared shopping lists."),
+  httpError: ({ status, detail }: { status: number; detail: string | undefined }) => {
+    const message = detail
+      ? `Shared shopping request failed (${status}): ${detail}`
+      : `Shared shopping request failed (HTTP ${status})`;
+    return new SharedShoppingApiError(status, message, detail);
+  },
+  invalidJson: (status: number) =>
+    new SharedShoppingApiError(status, "Invalid JSON response from shared shopping API."),
+  invalidSchema: (status: number) =>
+    new SharedShoppingApiError(status, "Unexpected response format from shared shopping API."),
+};
 
 async function requestJson<T>(
   options: SharedShoppingClientBaseOptions,
@@ -97,60 +89,7 @@ async function requestJson<T>(
   init: { method: "GET" | "POST" | "PUT" | "PATCH" | "DELETE"; body?: unknown },
   schema: z.ZodType<T>,
 ): Promise<T> {
-  const token = options.bearerToken.trim();
-  if (!token) {
-    throw new SharedShoppingApiError(401, "Sign in is required to use shared shopping lists.");
-  }
-
-  const baseUrl = options.apiUrl.replace(/\/+$/, "");
-  const fetchFn = options.fetchImpl ?? fetch;
-  const timeoutMs = options.timeoutMs ?? DEFAULT_TIMEOUT_MS;
-
-  const controller = new AbortController();
-  const timer = setTimeout(() => controller.abort(), timeoutMs);
-
-  let res: Response;
-  let bodyText = "";
-  try {
-    const headers: Record<string, string> = {
-      Authorization: `Bearer ${token}`,
-      Accept: "application/json",
-    };
-    if (init.body !== undefined) {
-      headers["Content-Type"] = "application/json";
-    }
-    res = await fetchFn(`${baseUrl}${path}`, {
-      method: init.method,
-      headers,
-      ...(init.body !== undefined ? { body: JSON.stringify(init.body) } : {}),
-      signal: controller.signal,
-    });
-    bodyText = await res.text();
-  } finally {
-    clearTimeout(timer);
-  }
-
-  if (!res.ok) {
-    const detail = parseErrorDetail(bodyText);
-    const message = detail
-      ? `Shared shopping request failed (${res.status}): ${detail}`
-      : `Shared shopping request failed (HTTP ${res.status})`;
-    throw new SharedShoppingApiError(res.status, message, detail);
-  }
-
-  let json: unknown;
-  try {
-    json = bodyText ? JSON.parse(bodyText) : {};
-  } catch {
-    throw new SharedShoppingApiError(res.status, "Invalid JSON response from shared shopping API.");
-  }
-
-  const parsed = schema.safeParse(json);
-  if (!parsed.success) {
-    throw new SharedShoppingApiError(res.status, "Unexpected response format from shared shopping API.");
-  }
-
-  return parsed.data;
+  return requestAuthedJson(options, path, init, schema, SHARED_SHOPPING_ERROR_FACTORY);
 }
 
 export async function listSharedShoppingLists(

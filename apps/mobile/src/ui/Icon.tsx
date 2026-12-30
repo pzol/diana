@@ -50,6 +50,7 @@ const ICONS = {
   scale: "scale-bathroom",
   swapVertical: "swap-vertical",
   bell: "bell-outline",
+  users: "account-multiple-outline",
   microphone: "microphone-outline",
   stop: "stop",
   wifiOff: "wifi-off",
