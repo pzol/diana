@@ -31,6 +31,7 @@ import { toJpegDataUri } from "@/features/entry/aiPhotoPrepCore";
 import { BowelLogSheet, type BowelLogSheetSaveInput } from "@/features/bowel/BowelLogSheet";
 import { bristolBucketColors, bristolCategoryLabel } from "@/features/bowel/bowelColors";
 import { EditMealSheet, type EditMealDraft } from "@/features/plan/EditMealSheet";
+import { type HealthTabKey } from "@/features/shared/CompactHealthTabs";
 import { FoodPhotoLightbox } from "@/features/shared/FoodPhotoLightbox";
 import { toGlycemicMealItems } from "@/features/shared/glycemicHelpers";
 import { GlycemicPill } from "@/features/shared/GlycemicPill";
@@ -895,7 +896,7 @@ export function TimelineScreen() {
             const hourScoreTitle = hourMealLabel
               ? `${hourMealLabel} · ${formatHour(hour)}`
               : `${formatHour(hour)} meal`;
-            const openHourInsights = () =>
+            const openHourInsights = (initialTab: HealthTabKey) =>
               setMealInsightsSheet({
                 mode: "meal",
                 title: hourScoreTitle,
@@ -913,6 +914,7 @@ export function TimelineScreen() {
                 nutriScore: hourNutriScore,
                 glycemic: hourGlycemic,
                 healthSummary: hourHealthSummary,
+                initialTab,
               });
             const plannedInHour = items.filter((e) => e.status === "planned");
             const hourPhotos: FoodPhoto[] = [];
@@ -988,7 +990,7 @@ export function TimelineScreen() {
                               grade={hourNutriScore.grade}
                               isEstimated={hourNutriScore.isEstimated}
                               size="sm"
-                              onPress={selectionMode ? undefined : openHourInsights}
+                              onPress={selectionMode ? undefined : () => openHourInsights("primary")}
                             />
                           ) : null}
                           {hourGlycemic ? (
@@ -998,13 +1000,13 @@ export function TimelineScreen() {
                               band={hourGlycemic.glBand}
                               isEstimated={hourGlycemic.isEstimated}
                               size="sm"
-                              onPress={selectionMode ? undefined : openHourInsights}
+                              onPress={selectionMode ? undefined : () => openHourInsights("primary")}
                             />
                           ) : null}
                           {hourHealthSummary ? (
                             <MealHealthPill
                               badge={hourHealthSummary.badge}
-                              onPress={selectionMode ? undefined : openHourInsights}
+                              onPress={selectionMode ? undefined : () => openHourInsights("health")}
                             />
                           ) : null}
                           <Text variant="caption" color="textMuted" tabular>

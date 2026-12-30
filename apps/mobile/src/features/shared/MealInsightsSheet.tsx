@@ -1,3 +1,4 @@
+import { useState } from "react";
 import { ScrollView, View } from "react-native";
 import { router } from "expo-router";
 import {
@@ -15,9 +16,13 @@ import {
   type OptionalNutriScoreNutrient,
 } from "@diana/contracts";
 import { Badge, Button, Card, Sheet, Text, radius, space, themedStyles, useColors } from "@/ui";
+import { CompactHealthStrip, HealthSegmentedTabs, type HealthTabKey } from "./CompactHealthTabs";
 import { formatGlycemicLoad } from "./glycemicHelpers";
 import { GlycemicPill } from "./GlycemicPill";
+import { buildCompactHealthSignals } from "./healthHelpers";
 import { HealthInsightsSection } from "./HealthInsightsSection";
+import { MealHealthPill } from "./MealHealthPill";
+import { resolveMealInsightsViewState } from "./mealInsightsHelpers";
 import { NutriScoreBadge } from "./NutriScoreBadge";
 
 export type DailyGlycemicMealRow = {
@@ -44,6 +49,7 @@ export type MealInsightsData =
       nutriScore?: MealNutriScoreResult | null;
       glycemic?: MealGlycemicSummary | null;
       healthSummary?: MealHealthSummary | null;
+      initialTab?: HealthTabKey;
     }
   | {
       mode: "daily";
@@ -81,7 +87,7 @@ function formatScoreSummary(result: MealNutriScoreResult): string {
     case "satiety":
       return `${result.score} / ${result.maxScore}`;
     case "nutriscore-2023":
-      return `Score ${result.score} (lower is better)`;
+      return `Score ${result.score}`;
   }
 }
 
@@ -135,45 +141,59 @@ function buildSubtitle(data: MealInsightsData, showGlycemic: boolean): string | 
 }
 
 const useSt = themedStyles((c) => ({
+  pinnedTop: {
+    paddingHorizontal: space.lg,
+    paddingTop: space.md,
+    paddingBottom: space.sm,
+    gap: space.sm,
+    flexShrink: 0,
+  },
+  scroll: {
+    flexShrink: 1,
+    minHeight: 0,
+  },
   scrollContent: {
-    padding: space.lg,
+    paddingHorizontal: space.lg,
+    paddingTop: space.xs,
+    paddingBottom: space.lg,
     gap: space.md,
   },
   heroCard: {
+    gap: space.xs,
+  },
+  heroTopRow: {
+    flexDirection: "row",
+    alignItems: "center",
+    justifyContent: "space-between",
     gap: space.sm,
   },
   heroNutriRow: {
     flexDirection: "row",
     alignItems: "center",
-    gap: space.md,
+    gap: space.sm,
+    flex: 1,
+    minWidth: 0,
   },
   heroNutriText: {
     flex: 1,
+    minWidth: 0,
     gap: 2,
   },
-  heroDivider: {
-    borderTopWidth: 1,
-    borderTopColor: c.border,
-    paddingTop: space.sm,
-  },
-  heroGlycemicRow: {
-    flexDirection: "row",
-    gap: space.sm,
-  },
-  heroGlycemicTile: {
-    flex: 1,
+  heroGlycemicPills: {
+    alignItems: "flex-end",
     gap: 4,
-    paddingHorizontal: space.sm,
-    paddingVertical: space.sm,
-    borderRadius: radius.md,
-    backgroundColor: c.surface,
-    borderWidth: 1,
-    borderColor: c.border,
+    flexShrink: 0,
   },
-  heroGlycemicValueRow: {
+  heroGlycemicInlineRow: {
     flexDirection: "row",
     alignItems: "center",
     justifyContent: "space-between",
+    flexWrap: "wrap",
+    gap: space.xs,
+  },
+  heroGlycemicInlinePills: {
+    flexDirection: "row",
+    alignItems: "center",
     flexWrap: "wrap",
     gap: space.xs,
   },
@@ -185,6 +205,12 @@ const useSt = themedStyles((c) => ({
   },
   heroDailyLeft: {
     gap: 2,
+  },
+  heroHealthOnlyRow: {
+    flexDirection: "row",
+    alignItems: "center",
+    justifyContent: "space-between",
+    gap: space.sm,
   },
   section: {
     gap: space.sm,
@@ -287,20 +313,16 @@ const useSt = themedStyles((c) => ({
     borderWidth: 1,
     borderColor: c.border,
   },
-  footerRow: {
-    flexDirection: "row",
-    gap: space.sm,
-  },
-  footerBtn: {
-    flex: 1,
-  },
 }));
 
 export function MealInsightsSheet({ visible, data, onClose }: MealInsightsSheetProps) {
+  if (!visible || !data) return null;
+  return <MealInsightsSheetContent data={data} onClose={onClose} />;
+}
+
+function MealInsightsSheetContent({ data, onClose }: { data: MealInsightsData; onClose: () => void }) {
   const st = useSt();
   const c = useColors();
-
-  if (!visible || !data) return null;
 
   const nutriScore = data.nutriScore ?? null;
   const rawGlycemic = data.glycemic ?? null;
@@ -311,6 +333,41 @@ export function MealInsightsSheet({ visible, data, onClose }: MealInsightsSheetP
   const mealGlycemic = data.mode === "meal" && !hideZeroCarbGlycemic ? (data.glycemic ?? null) : null;
   const dailyGlycemic = data.mode === "daily" && !hideZeroCarbGlycemic ? (data.glycemic ?? null) : null;
   const hasNutritionOrGlycemic = nutriScore !== null || activeGlycemic !== null;
+  const requestedTab = data.mode === "meal" ? data.initialTab : undefined;
+
+  const [tabOverride, setTabOverride] = useState<{ data: MealInsightsData; tab: HealthTabKey } | null>(null);
+  const activeTab = tabOverride !== null && tabOverride.data === data ? tabOverride.tab : (requestedTab ?? "primary");
+  const handleSelectTab = (tab: HealthTabKey) => {
+    setTabOverride({ data, tab });
+  };
+
+  const viewState = resolveMealInsightsViewState({
+    hasNutritionOrGlycemic,
+    hasHealthSummary: healthSummary !== null,
+    activeTab,
+  });
+  const compactHealth = healthSummary !== null ? buildCompactHealthSignals(healthSummary) : null;
+
+  const mealGlycemicPills = mealGlycemic ? (
+    <>
+      <GlycemicPill
+        kind="gi"
+        value={mealGlycemic.mealGI}
+        band={mealGlycemic.giBand}
+        isEstimated={mealGlycemic.isEstimated}
+        showBandLabel
+        size="sm"
+      />
+      <GlycemicPill
+        kind="gl"
+        value={mealGlycemic.mealGL}
+        band={mealGlycemic.glBand}
+        isEstimated={mealGlycemic.isEstimated}
+        showBandLabel
+        size="sm"
+      />
+    </>
+  ) : null;
 
   const explanation = hasNutritionOrGlycemic
     ? explainMealInsights({
@@ -353,30 +410,13 @@ export function MealInsightsSheet({ visible, data, onClose }: MealInsightsSheetP
 
   return (
     <Sheet
-      visible={visible}
+      visible
       variant="bottom"
       onClose={onClose}
       title={data.title}
       subtitle={buildSubtitle(data, activeGlycemic !== null)}
       footer={
-        healthSummary && hasNutritionOrGlycemic ? (
-          <View style={st.footerRow}>
-            <Button
-              title="Health & Allergies"
-              icon="checkCircle"
-              variant="secondary"
-              style={st.footerBtn}
-              onPress={handleOpenHealthSettings}
-            />
-            <Button
-              title="Nutrition & GI"
-              icon="settings"
-              variant="secondary"
-              style={st.footerBtn}
-              onPress={handleOpenSettings}
-            />
-          </View>
-        ) : healthSummary ? (
+        viewState.effectiveTab === "health" ? (
           <Button
             title="Health & Allergies settings"
             icon="checkCircle"
@@ -395,317 +435,337 @@ export function MealInsightsSheet({ visible, data, onClose }: MealInsightsSheetP
         )
       }
     >
-      <ScrollView contentContainerStyle={st.scrollContent}>
-        {nutriScore || activeGlycemic ? (
-          <Card tone="muted" style={st.heroCard}>
-            {nutriScore ? (
+      <View style={st.pinnedTop}>
+        <Card tone="muted" style={st.heroCard}>
+          {nutriScore ? (
+            <View style={st.heroTopRow}>
               <View style={st.heroNutriRow}>
                 <NutriScoreBadge grade={nutriScore.grade} isEstimated={nutriScore.isEstimated} size="md" />
                 <View style={st.heroNutriText}>
-                  <Text variant="smallStrong" color="textMuted">
+                  <Text variant="caption" color="textMuted" numberOfLines={1}>
                     {systemDisplayLabel(nutriScore.system)}
                   </Text>
-                  <Text variant="h2" tabular>
+                  <Text variant="h3" tabular numberOfLines={1}>
                     {formatScoreSummary(nutriScore)}
                   </Text>
+                  {nutriScore.system === "nutriscore-2023" ? (
+                    <Text variant="caption" color="textMuted" numberOfLines={1}>
+                      Lower is better
+                    </Text>
+                  ) : null}
                 </View>
               </View>
-            ) : null}
 
-            {mealGlycemic ? (
-              <View style={[st.heroGlycemicRow, nutriScore ? st.heroDivider : null]}>
-                <View style={st.heroGlycemicTile}>
-                  <Text variant="caption" color="textMuted">
-                    MEAL GI
-                  </Text>
-                  <View style={st.heroGlycemicValueRow}>
-                    <Text variant="h2" tabular>
-                      {mealGlycemic.isEstimated ? `~${mealGlycemic.mealGI}` : `${mealGlycemic.mealGI}`}
-                    </Text>
-                    <GlycemicPill
-                      kind="gi"
-                      value={mealGlycemic.mealGI}
-                      band={mealGlycemic.giBand}
-                      isEstimated={mealGlycemic.isEstimated}
-                      showBandLabel
-                      size="sm"
-                    />
-                  </View>
-                </View>
-
-                <View style={st.heroGlycemicTile}>
-                  <Text variant="caption" color="textMuted">
-                    MEAL GL
-                  </Text>
-                  <View style={st.heroGlycemicValueRow}>
-                    <Text variant="h2" tabular>
-                      {formatGlycemicLoad(mealGlycemic.mealGL)}
-                    </Text>
-                    <GlycemicPill
-                      kind="gl"
-                      value={mealGlycemic.mealGL}
-                      band={mealGlycemic.glBand}
-                      isEstimated={mealGlycemic.isEstimated}
-                      showBandLabel
-                      size="sm"
-                    />
-                  </View>
-                </View>
-              </View>
-            ) : dailyGlycemic ? (
-              <View style={[st.heroDailyRow, nutriScore ? st.heroDivider : null]}>
-                <View style={st.heroDailyLeft}>
+              {mealGlycemicPills ? (
+                <View style={st.heroGlycemicPills}>{mealGlycemicPills}</View>
+              ) : dailyGlycemic ? (
+                <View style={st.heroGlycemicPills}>
                   <Text variant="caption" color="textMuted">
                     DAILY GL
                   </Text>
-                  <Text variant="h2" tabular>
-                    {dailyGlycemic.isEstimated ? "~" : ""}
-                    {formatGlycemicLoad(dailyGlycemic.dailyGL)}
-                  </Text>
-                </View>
-                <GlycemicPill
-                  kind="gl"
-                  value={dailyGlycemic.dailyGL}
-                  band={dailyGlycemic.glBand}
-                  isEstimated={dailyGlycemic.isEstimated}
-                  showBandLabel
-                  size="md"
-                />
-              </View>
-            ) : null}
-          </Card>
-        ) : null}
-
-        {explanation ? (
-          <View style={st.section}>
-            <Text variant="smallStrong" color="textMuted">
-              WHY THIS SCORE
-            </Text>
-            <Card style={st.whyCard}>
-              <Text variant="body">{explanation.headline}</Text>
-
-              {explanation.positives.length > 0 ? (
-                <View style={st.driverGroup}>
-                  <Text variant="caption" color="success">
-                    ↑ WHAT HELPS
-                  </Text>
-                  {explanation.positives.map((driver) => (
-                    <View key={driver.key} style={st.driverRow}>
-                      <Text variant="smallStrong" color="success">
-                        •
-                      </Text>
-                      <Text variant="small" color="textMuted" style={st.driverText}>
-                        <Text variant="smallStrong" color="text">
-                          {driver.title}
-                        </Text>
-                        {" — "}
-                        {driver.detail}
-                      </Text>
-                    </View>
-                  ))}
+                  <GlycemicPill
+                    kind="gl"
+                    value={dailyGlycemic.dailyGL}
+                    band={dailyGlycemic.glBand}
+                    isEstimated={dailyGlycemic.isEstimated}
+                    showBandLabel
+                    size="sm"
+                  />
                 </View>
               ) : null}
-
-              {explanation.negatives.length > 0 ? (
-                <View style={st.driverGroup}>
-                  <Text variant="caption" color={isHighGradeWatchOuts ? "warning" : "danger"}>
-                    {negativesHeading}
-                  </Text>
-                  {explanation.negatives.map((driver) => (
-                    <View key={driver.key} style={st.driverRow}>
-                      <Text variant="smallStrong" color={isHighGradeWatchOuts ? "warning" : "danger"}>
-                        •
-                      </Text>
-                      <Text variant="small" color="textMuted" style={st.driverText}>
-                        <Text variant="smallStrong" color="text">
-                          {driver.title}
-                        </Text>
-                        {" — "}
-                        {driver.detail}
-                      </Text>
-                    </View>
-                  ))}
-                </View>
-              ) : null}
-            </Card>
-          </View>
-        ) : null}
-
-        {nutriScore ? (
-          <View style={st.section}>
-            <Text variant="smallStrong" color="textMuted">
-              NUTRITION SCORE BREAKDOWN
-            </Text>
-            <View style={st.pillarsList}>
-              {nutriScore.pillars.map((pillar) => {
-                const ratio =
-                  pillar.maxPoints > 0 ? Math.max(0, Math.min(1, Math.max(0, pillar.points) / pillar.maxPoints)) : 0;
-                const isNegative = pillar.polarity === "negative" || pillar.points < 0;
-                const fillColor = isNegative ? (pillar.points !== 0 ? c.danger : c.borderStrong) : c.primary;
-                const pillBg =
-                  pillar.points === 0
-                    ? c.surface
-                    : isNegative
-                      ? c.dangerBg
-                      : pillar.polarity === "positive"
-                        ? c.successBg
-                        : c.primarySoft;
-                const pillTextColor =
-                  pillar.points === 0
-                    ? "textMuted"
-                    : isNegative
-                      ? "danger"
-                      : pillar.polarity === "positive"
-                        ? "success"
-                        : "primary";
-
-                return (
-                  <View key={pillar.key} style={st.pillarCard}>
-                    <View style={st.pillarTop}>
-                      <View style={st.pillarInfo}>
-                        <Text variant="bodyStrong">{pillar.label}</Text>
-                        <Text variant="caption" color="textMuted" tabular>
-                          {pillar.valueLabel} · {getNutriScorePillarHint(pillar, nutriScore.system)}
-                        </Text>
-                      </View>
-                      <View style={[st.pointsPill, { backgroundColor: pillBg }]}>
-                        <Text variant="caption" color={pillTextColor} tabular>
-                          {formatPillarPoints(pillar, nutriScore.system)}
-                        </Text>
-                      </View>
-                    </View>
-                    <View style={st.barTrack}>
-                      <View
-                        style={[st.barFill, { width: `${Math.round(ratio * 100)}%`, backgroundColor: fillColor }]}
-                      />
-                    </View>
-                  </View>
-                );
-              })}
             </View>
-          </View>
+          ) : mealGlycemicPills ? (
+            <View style={st.heroGlycemicInlineRow}>
+              <Text variant="caption" color="textMuted">
+                MEAL GI &amp; GL
+              </Text>
+              <View style={st.heroGlycemicInlinePills}>{mealGlycemicPills}</View>
+            </View>
+          ) : dailyGlycemic ? (
+            <View style={st.heroDailyRow}>
+              <View style={st.heroDailyLeft}>
+                <Text variant="caption" color="textMuted">
+                  DAILY GL
+                </Text>
+                <Text variant="h3" tabular>
+                  {dailyGlycemic.isEstimated ? "~" : ""}
+                  {formatGlycemicLoad(dailyGlycemic.dailyGL)}
+                </Text>
+              </View>
+              <GlycemicPill
+                kind="gl"
+                value={dailyGlycemic.dailyGL}
+                band={dailyGlycemic.glBand}
+                isEstimated={dailyGlycemic.isEstimated}
+                showBandLabel
+                size="md"
+              />
+            </View>
+          ) : healthSummary ? (
+            <View style={st.heroHealthOnlyRow}>
+              <Text variant="smallStrong" color="textMuted">
+                Health &amp; Allergies
+              </Text>
+              <MealHealthPill badge={healthSummary.badge} />
+            </View>
+          ) : null}
+
+          {compactHealth !== null ? (
+            <CompactHealthStrip
+              chips={compactHealth.chips}
+              onPressHealth={viewState.showTabs ? () => handleSelectTab("health") : undefined}
+            />
+          ) : null}
+        </Card>
+
+        {viewState.showTabs ? (
+          <HealthSegmentedTabs
+            primaryLabel="Nutrition & GI"
+            activeTab={viewState.effectiveTab}
+            onSelectTab={handleSelectTab}
+            attentionCount={compactHealth?.attentionCount ?? 0}
+            hasDanger={compactHealth?.hasDanger ?? false}
+          />
         ) : null}
+      </View>
 
-        {activeGlycemic ? (
-          <View style={st.section}>
-            <Text variant="smallStrong" color="textMuted">
-              GLYCEMIC IMPACT
-            </Text>
+      <ScrollView key={viewState.effectiveTab} style={st.scroll} contentContainerStyle={st.scrollContent}>
+        {viewState.effectiveTab === "health" && healthSummary ? (
+          <HealthInsightsSection summary={healthSummary} hideHeader />
+        ) : (
+          <>
+            {explanation ? (
+              <View style={st.section}>
+                <Text variant="smallStrong" color="textMuted">
+                  WHY THIS SCORE
+                </Text>
+                <Card style={st.whyCard}>
+                  <Text variant="body">{explanation.headline}</Text>
 
-            {explanation?.glImpactNote ? (
-              <Card tone="muted" style={st.glInfoCard}>
-                <Text variant="small">{explanation.glImpactNote}</Text>
-                {explanation.giGlPrimer ? (
-                  <Text variant="caption" color="textMuted">
-                    {explanation.giGlPrimer}
-                  </Text>
-                ) : null}
-                {explanation.glScaleLabel ? (
-                  <Text variant="caption" color="textMuted" tabular>
-                    {explanation.glScaleLabel}
-                  </Text>
-                ) : null}
-              </Card>
+                  {explanation.positives.length > 0 ? (
+                    <View style={st.driverGroup}>
+                      <Text variant="caption" color="success">
+                        ↑ WHAT HELPS
+                      </Text>
+                      {explanation.positives.map((driver) => (
+                        <View key={driver.key} style={st.driverRow}>
+                          <Text variant="smallStrong" color="success">
+                            •
+                          </Text>
+                          <Text variant="small" color="textMuted" style={st.driverText}>
+                            <Text variant="smallStrong" color="text">
+                              {driver.title}
+                            </Text>
+                            {" — "}
+                            {driver.detail}
+                          </Text>
+                        </View>
+                      ))}
+                    </View>
+                  ) : null}
+
+                  {explanation.negatives.length > 0 ? (
+                    <View style={st.driverGroup}>
+                      <Text variant="caption" color={isHighGradeWatchOuts ? "warning" : "danger"}>
+                        {negativesHeading}
+                      </Text>
+                      {explanation.negatives.map((driver) => (
+                        <View key={driver.key} style={st.driverRow}>
+                          <Text variant="smallStrong" color={isHighGradeWatchOuts ? "warning" : "danger"}>
+                            •
+                          </Text>
+                          <Text variant="small" color="textMuted" style={st.driverText}>
+                            <Text variant="smallStrong" color="text">
+                              {driver.title}
+                            </Text>
+                            {" — "}
+                            {driver.detail}
+                          </Text>
+                        </View>
+                      ))}
+                    </View>
+                  ) : null}
+                </Card>
+              </View>
             ) : null}
 
-            {mealGlycemic ? (
-              <View style={st.subListSection}>
-                <Text variant="caption" color="textMuted">
-                  ITEM CONTRIBUTIONS
+            {nutriScore ? (
+              <View style={st.section}>
+                <Text variant="smallStrong" color="textMuted">
+                  NUTRITION SCORE BREAKDOWN
                 </Text>
-                {[...mealGlycemic.items]
-                  .sort((a, b) => b.carbSharePct - a.carbSharePct || b.availableCarbs - a.availableCarbs)
-                  .map((item, index) => (
-                    <View key={`${item.name}-${index}`} style={st.itemCard}>
-                      <View style={st.itemInfo}>
-                        <Text variant="bodyStrong" numberOfLines={1}>
-                          {item.name}
-                        </Text>
-                        <Text variant="caption" color="textMuted" tabular>
-                          {formatGrams(item.totalGrams)}g · {formatGrams(item.availableCarbs)}g avail. carbs ·{" "}
-                          {item.carbSharePct}% share
-                        </Text>
-                      </View>
-                      <View style={st.itemPills}>
-                        {item.gi !== null && item.giBand !== null ? (
-                          <GlycemicPill
-                            kind="gi"
-                            value={item.gi}
-                            band={item.giBand}
-                            isEstimated={item.isEstimated}
-                            size="sm"
+                <View style={st.pillarsList}>
+                  {nutriScore.pillars.map((pillar) => {
+                    const ratio =
+                      pillar.maxPoints > 0
+                        ? Math.max(0, Math.min(1, Math.max(0, pillar.points) / pillar.maxPoints))
+                        : 0;
+                    const isNegative = pillar.polarity === "negative" || pillar.points < 0;
+                    const fillColor = isNegative ? (pillar.points !== 0 ? c.danger : c.borderStrong) : c.primary;
+                    const pillBg =
+                      pillar.points === 0
+                        ? c.surface
+                        : isNegative
+                          ? c.dangerBg
+                          : pillar.polarity === "positive"
+                            ? c.successBg
+                            : c.primarySoft;
+                    const pillTextColor =
+                      pillar.points === 0
+                        ? "textMuted"
+                        : isNegative
+                          ? "danger"
+                          : pillar.polarity === "positive"
+                            ? "success"
+                            : "primary";
+
+                    return (
+                      <View key={pillar.key} style={st.pillarCard}>
+                        <View style={st.pillarTop}>
+                          <View style={st.pillarInfo}>
+                            <Text variant="bodyStrong">{pillar.label}</Text>
+                            <Text variant="caption" color="textMuted" tabular>
+                              {pillar.valueLabel} · {getNutriScorePillarHint(pillar, nutriScore.system)}
+                            </Text>
+                          </View>
+                          <View style={[st.pointsPill, { backgroundColor: pillBg }]}>
+                            <Text variant="caption" color={pillTextColor} tabular>
+                              {formatPillarPoints(pillar, nutriScore.system)}
+                            </Text>
+                          </View>
+                        </View>
+                        <View style={st.barTrack}>
+                          <View
+                            style={[st.barFill, { width: `${Math.round(ratio * 100)}%`, backgroundColor: fillColor }]}
                           />
-                        ) : (
-                          <Badge label="GI unknown" tone="neutral" />
-                        )}
-                        {item.gl !== null ? (
-                          <Text variant="caption" color="textMuted" tabular>
-                            GL {formatGlycemicLoad(item.gl)}
-                          </Text>
-                        ) : null}
+                        </View>
                       </View>
-                    </View>
-                  ))}
+                    );
+                  })}
+                </View>
               </View>
-            ) : data.mode === "daily" && data.meals && data.meals.length > 0 ? (
-              <View style={st.subListSection}>
-                <Text variant="caption" color="textMuted">
-                  MEAL BREAKDOWN
+            ) : null}
+
+            {activeGlycemic ? (
+              <View style={st.section}>
+                <Text variant="smallStrong" color="textMuted">
+                  GLYCEMIC IMPACT
                 </Text>
-                {data.meals.map((meal) => (
-                  <View key={meal.key} style={st.itemCard}>
-                    <View style={st.itemInfo}>
-                      <Text variant="bodyStrong" numberOfLines={1}>
-                        {meal.title}
+
+                {explanation?.glImpactNote ? (
+                  <Card tone="muted" style={st.glInfoCard}>
+                    <Text variant="small">{explanation.glImpactNote}</Text>
+                    {explanation.giGlPrimer ? (
+                      <Text variant="caption" color="textMuted">
+                        {explanation.giGlPrimer}
                       </Text>
+                    ) : null}
+                    {explanation.glScaleLabel ? (
                       <Text variant="caption" color="textMuted" tabular>
-                        {formatHour(meal.hour)} ·{" "}
-                        {formatGrams(meal.summary ? meal.summary.totalAvailableCarbs : meal.availableCarbs)}g avail.
-                        carbs
+                        {explanation.glScaleLabel}
                       </Text>
-                    </View>
-                    <View style={st.itemPills}>
-                      {meal.summary ? (
-                        <>
-                          <GlycemicPill
-                            kind="gl"
-                            value={meal.summary.mealGL}
-                            band={meal.summary.glBand}
-                            isEstimated={meal.summary.isEstimated}
-                            showBandLabel
-                            size="sm"
-                          />
-                          <Text variant="caption" color="textMuted" tabular>
-                            {meal.summary.isEstimated ? "~" : ""}GI {meal.summary.mealGI}
-                          </Text>
-                        </>
-                      ) : (
-                        <Badge label="GI unknown" tone="neutral" />
-                      )}
-                    </View>
+                    ) : null}
+                  </Card>
+                ) : null}
+
+                {mealGlycemic ? (
+                  <View style={st.subListSection}>
+                    <Text variant="caption" color="textMuted">
+                      ITEM CONTRIBUTIONS
+                    </Text>
+                    {[...mealGlycemic.items]
+                      .sort((a, b) => b.carbSharePct - a.carbSharePct || b.availableCarbs - a.availableCarbs)
+                      .map((item, index) => (
+                        <View key={`${item.name}-${index}`} style={st.itemCard}>
+                          <View style={st.itemInfo}>
+                            <Text variant="bodyStrong" numberOfLines={1}>
+                              {item.name}
+                            </Text>
+                            <Text variant="caption" color="textMuted" tabular>
+                              {formatGrams(item.totalGrams)}g · {formatGrams(item.availableCarbs)}g avail. carbs ·{" "}
+                              {item.carbSharePct}% share
+                            </Text>
+                          </View>
+                          <View style={st.itemPills}>
+                            {item.gi !== null && item.giBand !== null ? (
+                              <GlycemicPill
+                                kind="gi"
+                                value={item.gi}
+                                band={item.giBand}
+                                isEstimated={item.isEstimated}
+                                size="sm"
+                              />
+                            ) : (
+                              <Badge label="GI unknown" tone="neutral" />
+                            )}
+                            {item.gl !== null ? (
+                              <Text variant="caption" color="textMuted" tabular>
+                                GL {formatGlycemicLoad(item.gl)}
+                              </Text>
+                            ) : null}
+                          </View>
+                        </View>
+                      ))}
                   </View>
-                ))}
+                ) : data.mode === "daily" && data.meals && data.meals.length > 0 ? (
+                  <View style={st.subListSection}>
+                    <Text variant="caption" color="textMuted">
+                      MEAL BREAKDOWN
+                    </Text>
+                    {data.meals.map((meal) => (
+                      <View key={meal.key} style={st.itemCard}>
+                        <View style={st.itemInfo}>
+                          <Text variant="bodyStrong" numberOfLines={1}>
+                            {meal.title}
+                          </Text>
+                          <Text variant="caption" color="textMuted" tabular>
+                            {formatHour(meal.hour)} ·{" "}
+                            {formatGrams(meal.summary ? meal.summary.totalAvailableCarbs : meal.availableCarbs)}g avail.
+                            carbs
+                          </Text>
+                        </View>
+                        <View style={st.itemPills}>
+                          {meal.summary ? (
+                            <>
+                              <GlycemicPill
+                                kind="gl"
+                                value={meal.summary.mealGL}
+                                band={meal.summary.glBand}
+                                isEstimated={meal.summary.isEstimated}
+                                showBandLabel
+                                size="sm"
+                              />
+                              <Text variant="caption" color="textMuted" tabular>
+                                {meal.summary.isEstimated ? "~" : ""}GI {meal.summary.mealGI}
+                              </Text>
+                            </>
+                          ) : (
+                            <Badge label="GI unknown" tone="neutral" />
+                          )}
+                        </View>
+                      </View>
+                    ))}
+                  </View>
+                ) : null}
               </View>
             ) : null}
-          </View>
-        ) : null}
 
-        {dataNotes.length > 0 ? (
-          <View style={st.section}>
-            <Text variant="smallStrong" color="textMuted">
-              DATA NOTES
-            </Text>
-            <View style={hasWarningNote ? st.noteBoxWarning : st.noteBoxMuted}>
-              {dataNotes.map((note, idx) => (
-                <Text key={idx} variant="small" color={hasWarningNote ? "warning" : "textMuted"}>
-                  • {note}
+            {dataNotes.length > 0 ? (
+              <View style={st.section}>
+                <Text variant="smallStrong" color="textMuted">
+                  DATA NOTES
                 </Text>
-              ))}
-            </View>
-          </View>
-        ) : null}
-
-        {healthSummary ? <HealthInsightsSection summary={healthSummary} /> : null}
+                <View style={hasWarningNote ? st.noteBoxWarning : st.noteBoxMuted}>
+                  {dataNotes.map((note, idx) => (
+                    <Text key={idx} variant="small" color={hasWarningNote ? "warning" : "textMuted"}>
+                      • {note}
+                    </Text>
+                  ))}
+                </View>
+              </View>
+            ) : null}
+          </>
+        )}
       </ScrollView>
     </Sheet>
   );

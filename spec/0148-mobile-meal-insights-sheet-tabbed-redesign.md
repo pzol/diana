@@ -1,7 +1,7 @@
 ---
 id: 0148-mobile-meal-insights-sheet-tabbed-redesign
 title: Tabbed MealInsightsSheet redesign with pinned hero and Health & Allergies tab
-status: spec
+status: built
 created: 2026-12-30
 updated: 2026-12-30
 owner: pzol
@@ -81,7 +81,7 @@ Rework `MealInsightsSheet` (`apps/mobile/src/features/shared/MealInsightsSheet.t
 #### 4. Tab Contents & Contextual Footer
 
 - **`Nutrition & GI` tab** scrolls: `WHY THIS SCORE`, `NUTRITION SCORE BREAKDOWN`, `GLYCEMIC IMPACT` (`ITEM CONTRIBUTIONS` in meal mode / `MEAL BREAKDOWN` in daily mode), and `DATA NOTES`.
-- **`Health & Allergies` tab** scrolls: `HealthInsightsSection` with `hideHeader` and `showSettingsLink={false}` (avoiding duplicate headers under the active tab and duplicate settings buttons above the footer).
+- **`Health & Allergies` tab** scrolls: `HealthInsightsSection` with `hideHeader` and `onOpenSettings` omitted (avoiding duplicate headers under the active tab and duplicate settings buttons above the footer).
 - **Single contextual footer button**: Replace the cramped two-button footer row with one full-width secondary button matching the currently visible view:
   - `Nutrition & GI settings` (`/settings/food-database`) on the `Nutrition & GI` tab
   - `Health & Allergies settings` (`/settings/health-profiles`) on the `Health & Allergies` tab
@@ -92,12 +92,37 @@ No material cost. This is a mobile-only UI refactor that reuses existing `Compac
 
 ## Requirements
 
-_To be written in Stage 2 (`build`)._
+- **Pinned compact summary hero + warning strip**:
+  - `MealInsightsSheet` renders a pinned `Card tone="muted"` above the `ScrollView` whenever any of `nutriScore`, `activeGlycemic`, or `healthSummary` is present.
+  - The pinned hero displays Nutri-Score (badge + system label + score summary) and compact GI/GL pills (Meal GI + Meal GL in meal mode; Daily GL in daily mode) without pushing tab content off screen.
+  - In meal mode with `healthSummary`, the pinned hero renders `CompactHealthStrip` driven by `buildCompactHealthSignals(healthSummary)`; tapping any chip switches directly to the `Health & Allergies` (`"health"`) tab.
+- **Two-tab segmented control & single-view fallbacks**:
+  - When both `hasNutritionOrGlycemic` and `healthSummary` are present, `MealInsightsSheet` pins `HealthSegmentedTabs` directly below the hero card with `primaryLabel="Nutrition & GI"`, `attentionCount`, and `hasDanger` matching `buildCompactHealthSignals(healthSummary)`.
+  - When `healthSummary` is absent (daily mode or no active Health Profiles / Allergies), `CompactHealthStrip` and `HealthSegmentedTabs` are hidden and only the `Nutrition & GI` view renders.
+  - When `healthSummary` is present and `hasNutritionOrGlycemic` is false, `HealthSegmentedTabs` is hidden, the pinned hero displays the `Health & Allergies` title + `MealHealthPill` with non-interactive `CompactHealthStrip` chips, and `HealthInsightsSection` renders with `hideHeader` so the heading and badge are not duplicated.
+- **Context-aware initial tab & state reset**:
+  - `MealInsightsData` (`mode: "meal"`) accepts optional `initialTab?: HealthTabKey`.
+  - Pure helper `resolveMealInsightsViewState` computes whether tabs are shown (`showTabs`) and the effective active tab (`effectiveTab`: `"primary"` vs `"health"`).
+  - Reopening `MealInsightsSheet` or switching `data` resets the active tab to `initialTab ?? "primary"` (clamped to `"health"` when only health data exists, or `"primary"` when only nutrition/GI data exists).
+  - On `TimelineScreen` and `PlanScreen`, tapping `MealHealthPill` opens `MealInsightsSheet` with `initialTab: "health"`; tapping `NutriScoreBadge` or `GlycemicPill` opens with `initialTab: "primary"`.
+- **Tab contents & single contextual footer**:
+  - The `Nutrition & GI` tab scrolls `WHY THIS SCORE`, `NUTRITION SCORE BREAKDOWN`, `GLYCEMIC IMPACT` (`ITEM CONTRIBUTIONS` / `MEAL BREAKDOWN`), and `DATA NOTES`.
+  - The `Health & Allergies` tab scrolls `HealthInsightsSection` (`hideHeader`, `singleItem={false}`, `onOpenSettings` omitted).
+  - Switching tabs resets scroll position to top (`ScrollView key={effectiveTab}`).
+  - The sheet footer renders a single full-width secondary button matching the active view: `Nutrition & GI settings` (`/settings/food-database`) or `Health & Allergies settings` (`/settings/health-profiles`).
 
 ## Implementation plan
 
-_To be written in Stage 2 (`build`)._
+- [x] **Slice 1 — Tabbed `MealInsightsSheet` layout, pure tab-state helper, and unit tests (`@diana/mobile`)**
+  - **Files**: `apps/mobile/src/features/shared/MealInsightsSheet.tsx`, `apps/mobile/src/features/shared/CompactHealthTabs.tsx`, `apps/mobile/src/features/shared/mealInsightsHelpers.ts`, `apps/mobile/src/features/shared/mealInsightsHelpers.test.ts`
+  - **Interfaces**: `MealInsightsData` (adding optional `initialTab?: HealthTabKey` on `mode: "meal"`), `resolveMealInsightsViewState`, `CompactHealthStrip` (optional `onPressHealth`), `MealInsightsSheet` (pinned hero + `CompactHealthStrip` + `HealthSegmentedTabs` + contextual single footer).
+- [x] **Slice 2 — Wire pill-specific `initialTab` on `TimelineScreen` and `PlanScreen` (`@diana/mobile`)**
+  - **Files**: `apps/mobile/src/features/timeline/TimelineScreen.tsx`, `apps/mobile/src/features/plan/PlanScreen.tsx`
+  - **Interfaces**: `openHourInsights(initialTab: HealthTabKey)` in `TimelineScreen`, `openMealInsights(initialTab: HealthTabKey)` in `PlanScreen` wired so `MealHealthPill` passes `"health"` and `NutriScoreBadge` / `GlycemicPill` pass `"primary"`.
 
 ## Shipped
 
-_To be written in Stage 4 (`built`)._
+- Reworked `MealInsightsSheet` (`apps/mobile/src/features/shared/MealInsightsSheet.tsx`) around a pinned compact summary hero card (`NutriScoreBadge` + score summary with `Lower is better` caption for Nutri-Score 2023, Meal GI/GL or Daily GL, and `CompactHealthStrip`) and a two-tab segmented control (`Nutrition & GI` | `Health & Allergies` via `HealthSegmentedTabs`) when both views apply, falling back cleanly to a single view without dead chips or duplicate headers when only one applies.
+- Made `onPressHealth` optional on `CompactHealthStrip` (`apps/mobile/src/features/shared/CompactHealthTabs.tsx`) so health-only views render non-interactive summary chips.
+- Added `resolveMealInsightsViewState` (`apps/mobile/src/features/shared/mealInsightsHelpers.ts`) with unit tests (`apps/mobile/src/features/shared/mealInsightsHelpers.test.ts`), tab-scoped `ScrollView` scroll-to-top resets, and a single contextual settings footer button (`Nutrition & GI settings` or `Health & Allergies settings`).
+- Wired `TimelineScreen` (`apps/mobile/src/features/timeline/TimelineScreen.tsx`) and `PlanScreen` (`apps/mobile/src/features/plan/PlanScreen.tsx`) so tapping `MealHealthPill` opens `MealInsightsSheet` directly on the `Health & Allergies` tab while tapping `NutriScoreBadge` or `GlycemicPill` opens on `Nutrition & GI`.
