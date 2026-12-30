@@ -13,6 +13,7 @@ import { FriendsApiError } from "@/lib/friendsClient";
 import { getSyncApiUrl } from "@/lib/runtimeInfo";
 import { deliverShareText } from "@/lib/shareText";
 import { friendsActions, useFriendsStore } from "@/store/friendsStore";
+import { notificationsActions } from "@/store/notificationsStore";
 import { Badge, Button, Card, Heading, Text, TextField, layout, radius, space, themedStyles, useColors } from "@/ui";
 
 const SIMPLE_EMAIL_PATTERN = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
@@ -344,6 +345,7 @@ export function FriendsSettingsScreen() {
     setRespondingId(invite.friendshipId);
     try {
       await friendsActions.respondToInvite(invite.friendshipId, action, shareMyLog);
+      void notificationsActions.refresh({ force: true });
     } catch (err) {
       setActionError(
         err instanceof FriendsApiError

@@ -40,6 +40,7 @@ import { deliverShareText } from "@/lib/shareText";
 import { SharedShoppingApiError } from "@/lib/sharedShoppingClient";
 import type { FrequentMealBundle } from "@/store/foodLogEngine";
 import { friendsActions, useFriendsStore } from "@/store/friendsStore";
+import { notificationsActions } from "@/store/notificationsStore";
 import {
   deriveSharedSyncStatus,
   sharedShoppingActions,
@@ -1520,6 +1521,7 @@ export function ShoppingListView({
     setRespondingInviteId(shareId);
     try {
       await sharedShoppingActions.respondInvite(authContext, shareId, action);
+      void notificationsActions.refresh({ force: true });
       setNotice(action === "accept" ? `Joined ${ownerLabel}'s shopping list.` : `Declined invite from ${ownerLabel}.`);
     } catch {
       setNotice("Could not update invite right now. Try again.");

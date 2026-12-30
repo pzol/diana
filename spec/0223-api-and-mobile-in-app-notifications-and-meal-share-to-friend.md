@@ -1,7 +1,7 @@
 ---
 id: 0223-api-and-mobile-in-app-notifications-and-meal-share-to-friend
 title: In-app notifications for friend invites, shopping list shares, and direct in-app meal sharing to friends
-status: spec
+status: built
 created: 2026-12-30
 updated: 2026-12-30
 owner: pzol
@@ -69,7 +69,7 @@ Add a lightweight **in-app notification system** (global top banner + tab-bar ba
 - **Three notification kinds in one lightweight authenticated endpoint:**
   1. `friend_invite` — derived directly from pending incoming rows in `friendships`. Every friend invite sent via `POST /api/friends/invite` anywhere in the app automatically appears here and disappears automatically once accepted, declined, or revoked.
   2. `shopping_list_invite` — derived directly from pending incoming rows in `shopping_list_shares`. Every shopping list share sent via `POST /api/shopping-lists/shared/members` (by email or `friendOwnerId` from `0222`) automatically appears here and disappears automatically once accepted, declined, or revoked.
-  3. `meal_share` — stored in a new idempotent `in_app_notifications` table (`id`, `recipient_owner_id`, `sender_owner_id`, `sender_name`, `sender_email_masked`, `kind`, `ref_id` = `shareId`, `title`, `subtitle`, `created_at`, `dismissed_at`), returning undismissed items from the last 30 days.
+  3. `meal_share` — stored in a new idempotent `in_app_notifications` table (`id`, `recipient_owner_id`, `sender_owner_id`, `sender_name`, `sender_email_masked`, `kind`, `ref_id` = `shareId`, `title`, `meal_kcal`, `item_count`, `created_at`, `dismissed_at`), returning undismissed items from the last 30 days.
 - **Dismiss endpoint (`POST /api/notifications/[notificationId]/dismiss`):** Owner-scoped authenticated endpoint that marks a `meal_share` notification as dismissed (`dismissed_at`) so it does not reappear across restarts or devices once opened or dismissed.
 - **Account deletion cleanup:** `DELETE /api/auth/account` purges all `in_app_notifications` rows where the deleted user is the recipient or sender.
 
@@ -104,12 +104,33 @@ Add a lightweight **in-app notification system** (global top banner + tab-bar ba
 
 ## Requirements
 
-_To be written in Stage 2 (`build`)._
+- **R1 (Unified notifications contract & API):** `GET /api/notifications` (authenticated, rate-limited) returns a newest-first list of pending `InAppNotification` items for the signed-in owner across three kinds: `friend_invite` (derived from pending incoming `friendships`), `shopping_list_invite` (derived from pending incoming `shopping_list_shares`), and `meal_share` (undismissed rows from `in_app_notifications` created within the last 30 days). `POST /api/notifications/[notificationId]/dismiss` (authenticated, owner-scoped) marks a `meal_share` notification as dismissed (`dismissed_at`) idempotently and rejects access to another user's notification (`404`). `DELETE /api/auth/account` purges all `in_app_notifications` rows referencing the deleted user as recipient or sender.
+- **R2 (Direct in-app meal share API):** `POST /api/shares/send-to-friend` (authenticated, rate-limited under `share`) validates `{ friendOwnerId, meal }`, verifies an active mutual friendship in `friendships` and that the friend is not in `deleted_owners` (`403` if not friends, `404` if deleted/unavailable, `400` on self-send), creates a standard `shared_meals` record, and inserts a `meal_share` row in `in_app_notifications` referencing that `shareId` with meal title, item count, and total kcal. Existing `/api/shares`, `/api/friends`, `/api/shopping-lists/shared`, and sync push/pull endpoints remain 100% backwards-compatible.
+- **R3 (Global in-app notification banner, foreground polling & tab badges):** Signed-in mobile clients poll `GET /api/notifications` on startup (after auth hydration), foreground resume, network reconnect, and every ~30s while active and online (pausing in background/offline), clearing state on sign-out/account wipe. A global `InAppNotificationBanner` mounted in `AppStack` below `ConnectivityBanner` displays the newest undismissed notification with a `1 of N` counter when multiple exist:
+  - `friend_invite`: shows sender + log-sharing note; tapping the banner or **Review** navigates to `/settings/friends` (refreshing friends); `✕` dismisses locally; suppressed while on `/settings/friends`.
+  - `shopping_list_invite`: shows sender + inline **Accept** and **Decline** buttons (calling `sharedShoppingActions.respondInvite` and refreshing notifications); tapping the banner navigates to `/plan`; `✕` dismisses locally; suppressed while on `/plan` (Shopping tab).
+  - `meal_share`: shows sender + meal title and kcal; tapping the banner or **Open** dismisses the notification on the server and navigates to `/share/[shareId]` (`SharedMealImportScreen`, the usual confirm/import dialog); `✕` dismisses on the server.
+  - `DianaTabBar` displays numeric badges on **More** when pending `friend_invite` notifications exist and on **Plan** when pending `shopping_list_invite` notifications exist (persisting even when the top banner is dismissed).
+- **R4 (Direct meal share to friend in Food Log & Plan → Library):** Tapping Share on a meal in Food Log (`TimelineScreen`) or Plan → Library (`PlanScreen`) opens `ShareMealSheet` whenever the user is signed in and has at least one active Diana friend (refreshing `friendsStore` in the background). `ShareMealSheet` lists active friends with 1-tap **Send** (showing **✓ Sent** per friend on success) and a **Share link via...** button below for the existing OS share sheet. Signed-out users or users with zero active friends keep the existing 1-tap OS share sheet flow unchanged.
 
 ## Implementation plan
 
-_To be written in Stage 2 (`build`)._
+- [x] **Slice 1 — Contracts: Notification & send-meal-to-friend schemas**
+  - *Files:* `packages/contracts/src/notifications.ts`, `packages/contracts/src/notifications.test.ts`, `packages/contracts/src/index.ts`
+  - *Interfaces:* `InAppNotificationKindSchema`, `FriendInviteNotificationSchema`, `ShoppingListInviteNotificationSchema`, `MealShareNotificationSchema`, `InAppNotificationSchema`, `ListNotificationsResponseSchema`, `DismissNotificationResponseSchema`, `SendMealToFriendRequestSchema`, `SendMealToFriendResponseSchema`.
+- [x] **Slice 2 — API: `in_app_notifications` DB, `/api/notifications/*`, `/api/shares/send-to-friend`, and account-deletion cleanup**
+  - *Files:* `apps/api/src/lib/notificationsDb.ts`, `apps/api/src/lib/notificationsDb.test.ts`, `apps/api/src/lib/rateLimit.ts`, `apps/api/src/lib/authDb.ts`, `apps/api/src/app/api/notifications/route.ts`, `apps/api/src/app/api/notifications/[notificationId]/dismiss/route.ts`, `apps/api/src/app/api/shares/send-to-friend/route.ts`, `apps/api/src/app/api/notifications/route.test.ts`
+  - *Interfaces:* `ensureNotificationsSchema`, `listInAppNotifications`, `dismissInAppNotification`, `sendMealShareToFriend`, `deleteAccountByOwnerId` cleanup, `notifications` rate-limit bucket, REST route handlers.
+- [x] **Slice 3 — Mobile: Notifications client/store, foreground polling, global `InAppNotificationBanner`, and tab-bar badges**
+  - *Files:* `apps/mobile/src/lib/notificationsClient.ts`, `apps/mobile/src/lib/notificationsClient.test.ts`, `apps/mobile/src/store/notificationsStoreCore.ts`, `apps/mobile/src/store/notificationsStoreCore.test.ts`, `apps/mobile/src/store/notificationsStore.ts`, `apps/mobile/src/features/notifications/InAppNotificationBanner.tsx`, `apps/mobile/src/app/_layout.tsx`, `apps/mobile/src/app/(tabs)/_layout.tsx`, `apps/mobile/src/lib/auth/authStore.ts`, `apps/mobile/src/features/settings/FriendsSettingsScreen.tsx`, `apps/mobile/src/features/plan/ShoppingListView.tsx`
+  - *Interfaces:* `fetchInAppNotifications`, `dismissInAppNotification`, `createNotificationsStore`, `useNotificationsStore`, `notificationsActions`, `InAppNotificationBanner`, `DianaTabBar` badges.
+- [x] **Slice 4 — Mobile: Direct meal share to friend (`ShareMealSheet`) in Food Log & Plan → Library**
+  - *Files:* `apps/mobile/src/lib/mealShare.ts`, `apps/mobile/src/features/share/shareMealSheetHelpers.ts`, `apps/mobile/src/features/share/shareMealSheetHelpers.test.ts`, `apps/mobile/src/features/share/ShareMealSheet.tsx`, `apps/mobile/src/features/timeline/TimelineScreen.tsx`, `apps/mobile/src/features/plan/PlanScreen.tsx`
+  - *Interfaces:* `sendMealToFriend`, `shouldOpenShareMealSheet`, `formatShareMealSummary`, `ShareMealSheet`, `TimelineScreen` & `PlanScreen` share handlers.
 
 ## Shipped
 
-_To be filled in Stage 4 (`built`)._
+- Added `@diana/contracts` notification and direct meal-share schemas (`packages/contracts/src/notifications.ts`, `notifications.test.ts`, `index.ts`) covering `friend_invite`, `shopping_list_invite`, and `meal_share` discriminated notifications, list/dismiss responses, and `SendMealToFriendRequest`/`Response` schemas with aligned kcal (`2,500,000`) and masked-email (`320`) bounds.
+- Added `@diana/api` in-app notification persistence and routes (`apps/api/src/lib/notificationsDb.ts`, `notificationsDb.test.ts`, `rateLimit.ts`, `authDb.ts`, `friendsDb.ts`, `shareDb.ts`, `GET /api/notifications`, `POST /api/notifications/[notificationId]/dismiss`, `POST /api/shares/send-to-friend`, `route.test.ts`) with idempotent `in_app_notifications` schema, per-row resilient `safeParse` listing, active-friendship filtering and unfriending cleanup, transactional friendship-first validation (`403`/`404`/`400`), 10-share per-pair undismissed cap, and account-deletion cleanup.
+- Added `@diana/mobile` in-app notifications (`notificationsClient.ts`, `notificationsClient.test.ts`, `notificationsStoreCore.ts`, `notificationsStoreCore.test.ts`, `notificationsStore.ts`, `InAppNotificationBanner.tsx`, `_layout.tsx`, `(tabs)/_layout.tsx`, `authStore.ts`, `FriendsSettingsScreen.tsx`, `ShoppingListView.tsx`) with forward-compatible per-item parsing, 30-second foreground/reconnect polling, retryable server dismissal, safe-area top-inset coordination via `SafeAreaInsetsContext.Provider`, Shopping-tab deep navigation/suppression, and persistent numeric badges on the **More** and **Plan** tabs.
+- Added `@diana/mobile` direct in-app meal sharing (`mealShareClient.ts`, `mealShare.ts`, `mealShare.test.ts`, `shareMealSheetHelpers.ts`, `shareMealSheetHelpers.test.ts`, `ShareMealSheet.tsx`, `TimelineScreen.tsx`, `PlanScreen.tsx`) offering 1-tap **Send** to active Diana friends plus **Share link via...** from both Food Log and Plan → Library while keeping the 1-tap OS share flow for signed-out or solo users.

@@ -1,6 +1,6 @@
-import { useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useState } from "react";
 import { Alert, ScrollView, View } from "react-native";
-import { router, useIsFocused } from "expo-router";
+import { router, useFocusEffect, useIsFocused, useLocalSearchParams } from "expo-router";
 import {
   aggregateMealNutriScoreInput,
   BAKERS_RECIPE_TEMPLATES,
@@ -43,12 +43,16 @@ import { evaluateMealHealthForItems, hasActiveHealthPreferences } from "@/featur
 import { MealHealthPill } from "@/features/shared/MealHealthPill";
 import { MealInsightsSheet, type MealInsightsData } from "@/features/shared/MealInsightsSheet";
 import { NutriScoreBadge } from "@/features/shared/NutriScoreBadge";
+import { ShareMealSheet } from "@/features/share/ShareMealSheet";
+import { shouldOpenShareMealSheet } from "@/features/share/shareMealSheetHelpers";
 import { useTimedUndo } from "@/features/shared/useTimedUndo";
 import { SwipeToDeleteRow } from "@/features/timeline/SwipeToDeleteRow";
 import { shareMealBundle } from "@/lib/mealShare";
 import { useAuthSession } from "@/lib/auth/authStore";
 import { extractFrequentMeals, type FrequentMealBundle, type FrequentMealItemSnapshot } from "@/store/foodLogEngine";
 import { foodLogActions, useFoodLog } from "@/store/foodLogStore";
+import { friendsActions, useFriendsStore } from "@/store/friendsStore";
+import { notificationsActions } from "@/store/notificationsStore";
 import { useSharedShoppingStore } from "@/store/sharedShoppingStore";
 import { useShoppingListStore } from "@/store/shoppingListStore";
 import {
@@ -451,13 +455,41 @@ export function PlanScreen() {
   const yesterdayKey = shiftDateKey(todayKey, -1);
 
   const [activeTab, setActiveTab] = useState<PlanTab>("shopping");
+  const { tab: tabParam, ts: tsParam } = useLocalSearchParams<{ tab?: string | string[]; ts?: string | string[] }>();
+  const requestedTab = Array.isArray(tabParam) ? tabParam[0] : tabParam;
+  const requestedTs = Array.isArray(tsParam) ? tsParam[0] : tsParam;
+  const requestedTabKey = requestedTab === "shopping" ? `${requestedTab}:${requestedTs ?? ""}` : null;
+  const [handledTabKey, setHandledTabKey] = useState<string | null>(null);
+  if (requestedTabKey !== null && requestedTabKey !== handledTabKey) {
+    setHandledTabKey(requestedTabKey);
+    if (activeTab !== "shopping") {
+      setActiveTab("shopping");
+    }
+  }
+
+  useEffect(() => {
+    notificationsActions.setShoppingTabActive(activeTab === "shopping" && isFocused);
+    return () => {
+      notificationsActions.setShoppingTabActive(false);
+    };
+  }, [activeTab, isFocused]);
 
   const currentWeekKey = useMemo(() => getWeekStartDateKey(todayKey), [todayKey]);
   const [activeWeekKey, setActiveWeekKey] = useState<DateKey>(currentWeekKey);
 
   const authSession = useAuthSession();
+  const isSignedIn = Boolean(authSession.sessionToken?.trim());
+  const friendsState = useFriendsStore();
   const shoppingSnap = useShoppingListStore();
   const sharedShoppingSnap = useSharedShoppingStore();
+
+  useFocusEffect(
+    useCallback(() => {
+      if (isSignedIn) {
+        void friendsActions.refreshFriends();
+      }
+    }, [isSignedIn]),
+  );
   const shoppingRecord = shoppingSnap.listsByWeek[activeWeekKey] ?? null;
   const recentFoods = useMemo(() => state.recents.map((r) => r.food), [state.recents]);
   const onlineSourcesEnabled =
@@ -566,6 +598,7 @@ export function PlanScreen() {
   const [selectionMode, setSelectionMode] = useState(false);
   const [selectedIds, setSelectedIds] = useState<Set<string>>(() => new Set());
   const [sharingBundleId, setSharingBundleId] = useState<string | null>(null);
+  const [shareMealBundleDraft, setShareMealBundleDraft] = useState<FrequentMealBundle | null>(null);
   const [notice, setNotice] = useState<{ text: string; openDate: DateKey } | null>(null);
   const [editDraft, setEditDraft] = useState<EditMealDraft | null>(null);
   const [mealInsightsSheet, setMealInsightsSheet] = useState<MealInsightsData | null>(null);
@@ -652,6 +685,11 @@ export function PlanScreen() {
   };
 
   const handleShareBundle = async (bundle: FrequentMealBundle) => {
+    if (shouldOpenShareMealSheet({ isSignedIn, friendsCount: friendsState.friends.length })) {
+      void friendsActions.refreshFriends();
+      setShareMealBundleDraft(bundle);
+      return;
+    }
     if (sharingBundleId) return;
     setSharingBundleId(bundle.id);
     try {
@@ -1344,6 +1382,13 @@ export function PlanScreen() {
         visible={mealInsightsSheet !== null}
         data={mealInsightsSheet}
         onClose={() => setMealInsightsSheet(null)}
+      />
+
+      <ShareMealSheet
+        visible={shareMealBundleDraft !== null}
+        bundle={shareMealBundleDraft}
+        friends={friendsState.friends}
+        onClose={() => setShareMealBundleDraft(null)}
       />
 
       <Sheet

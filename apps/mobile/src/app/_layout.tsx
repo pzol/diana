@@ -14,6 +14,7 @@ import * as SplashScreen from "expo-splash-screen";
 import { StatusBar } from "expo-status-bar";
 import * as SystemUI from "expo-system-ui";
 import { GestureHandlerRootView } from "react-native-gesture-handler";
+import { SafeAreaInsetsContext, useSafeAreaInsets } from "react-native-safe-area-context";
 import {
   handleAnalyticsAppStateChange,
   handleAnalyticsWebVisibilityChange,
@@ -23,6 +24,7 @@ import {
   track,
 } from "@/features/analytics";
 import { AddFoodSheet } from "@/features/entry/AddFoodSheet";
+import { InAppNotificationBanner } from "@/features/notifications/InAppNotificationBanner";
 import {
   AppErrorBoundary,
   handleTelemetryAppStateChange,
@@ -48,7 +50,7 @@ import {
 } from "@/lib/healthConnectSync";
 import { subscribeReminderTap } from "@/lib/localReminders";
 import { preloadLocalSqliteFoods } from "@/lib/localSqliteFoods";
-import { initNetworkMonitor, subscribeReconnect, useNetworkState } from "@/lib/networkState";
+import { getIsOnline, initNetworkMonitor, subscribeReconnect, useNetworkState } from "@/lib/networkState";
 import { hydratePrivacyPrefs } from "@/lib/privacyClient";
 import { reconcileRemindersNow, scheduleReminderReconciliation } from "@/lib/reminderReconciler";
 import {
@@ -68,6 +70,12 @@ import {
   resetDatesToToday,
   syncFoodLogWidget,
 } from "@/store/foodLogStore";
+import {
+  getVisibleBannerNotifications,
+  notificationsActions,
+  useNotificationsStore,
+  useShoppingTabActive,
+} from "@/store/notificationsStore";
 import { remindersStoreActions } from "@/store/remindersStore";
 import {
   ConnectivityBanner,
@@ -184,8 +192,19 @@ function RouteTelemetryTracker() {
 function AppStack({ onWhatsNewSettled }: { onWhatsNewSettled: () => void }) {
   const palette = useColors();
   const scheme = useScheme();
+  const insets = useSafeAreaInsets();
+  const pathname = usePathname();
+  const auth = useAuthSession();
   const { bannerPhase } = useNetworkState();
+  const notificationsState = useNotificationsStore();
+  const shoppingTabActive = useShoppingTabActive();
   const navTheme = useMemo(() => navigationTheme(scheme, palette), [scheme, palette]);
+
+  const hasNotificationBanner =
+    Boolean(auth.sessionToken?.trim()) &&
+    getVisibleBannerNotifications(notificationsState, pathname, shoppingTabActive).length > 0;
+  const topBannerVisible = bannerPhase !== "hidden" || hasNotificationBanner;
+  const childInsets = useMemo(() => (topBannerVisible ? { ...insets, top: 0 } : insets), [topBannerVisible, insets]);
 
   useEffect(() => {
     SystemUI.setBackgroundColorAsync(palette.page).catch(() => {});
@@ -200,28 +219,31 @@ function AppStack({ onWhatsNewSettled }: { onWhatsNewSettled: () => void }) {
         <RouteTelemetryTracker />
         <View style={{ flex: 1, backgroundColor: palette.page }}>
           <ConnectivityBanner />
-          <View style={{ flex: 1 }}>
-            <Stack screenOptions={{ headerShown: false }}>
-              <Stack.Screen name="(tabs)" />
-              <Stack.Screen name="calendar" />
-              <Stack.Screen name="goal-plan" />
-              <Stack.Screen name="add-food" options={{ animation: "none" }} />
-              <Stack.Screen name="share/[shareId]" />
-              <Stack.Screen name="friends/invite/[token]" />
-              <Stack.Screen name="settings/sync" />
-              <Stack.Screen name="settings/friends" />
-              <Stack.Screen name="settings/ai-credits" />
-              <Stack.Screen name="settings/weight" />
-              <Stack.Screen name="settings/appearance" />
-              <Stack.Screen name="settings/dashboard" />
-              <Stack.Screen name="settings/preferences" />
-              <Stack.Screen name="settings/health-profiles" />
-              <Stack.Screen name="settings/food-database" />
-              <Stack.Screen name="settings/data" />
-              <Stack.Screen name="settings/privacy" />
-              <Stack.Screen name="settings/reminders" />
-            </Stack>
-          </View>
+          <InAppNotificationBanner />
+          <SafeAreaInsetsContext.Provider value={childInsets}>
+            <View style={{ flex: 1 }}>
+              <Stack screenOptions={{ headerShown: false }}>
+                <Stack.Screen name="(tabs)" />
+                <Stack.Screen name="calendar" />
+                <Stack.Screen name="goal-plan" />
+                <Stack.Screen name="add-food" options={{ animation: "none" }} />
+                <Stack.Screen name="share/[shareId]" />
+                <Stack.Screen name="friends/invite/[token]" />
+                <Stack.Screen name="settings/sync" />
+                <Stack.Screen name="settings/friends" />
+                <Stack.Screen name="settings/ai-credits" />
+                <Stack.Screen name="settings/weight" />
+                <Stack.Screen name="settings/appearance" />
+                <Stack.Screen name="settings/dashboard" />
+                <Stack.Screen name="settings/preferences" />
+                <Stack.Screen name="settings/health-profiles" />
+                <Stack.Screen name="settings/food-database" />
+                <Stack.Screen name="settings/data" />
+                <Stack.Screen name="settings/privacy" />
+                <Stack.Screen name="settings/reminders" />
+              </Stack>
+            </View>
+          </SafeAreaInsetsContext.Provider>
         </View>
       </NavigationTheme>
       <AddFoodSheet />
@@ -234,6 +256,7 @@ export default function RootLayout() {
   const fontsReady = useAppFonts();
   const { loading: appearanceLoading } = useAppearance();
   const authSession = useAuthSession();
+  const { isOnline } = useNetworkState();
   const healthPermPromptCheckedRef = useRef(false);
   const [startupSyncDone, setStartupSyncDone] = useState(false);
   const [whatsNewSettled, setWhatsNewSettled] = useState(false);
@@ -244,6 +267,25 @@ export default function RootLayout() {
   useEffect(() => {
     setAnalyticsLoggedIn(Boolean(authSession.user));
   }, [authSession.user]);
+
+  useEffect(() => {
+    const token = authSession.sessionToken?.trim() ?? "";
+    if (!token || !isOnline) return;
+
+    if (AppState.currentState === "active") {
+      void notificationsActions.refresh();
+    }
+
+    const intervalId = setInterval(() => {
+      if (AppState.currentState === "active" && getIsOnline()) {
+        void notificationsActions.refresh();
+      }
+    }, 30_000);
+
+    return () => {
+      clearInterval(intervalId);
+    };
+  }, [authSession.sessionToken, isOnline]);
 
   useEffect(() => {
     const uninstallGlobalErrors = installGlobalErrorHandlers();
@@ -303,6 +345,7 @@ export default function RootLayout() {
         void pullSyncIfNewer(applyPulledSyncRecords);
         void refreshCuratedFoodsCache({ onlineEnabled: getFoodLogStateSnapshot().onlineFoodDbEnabled });
         void maybeAutoSyncHealthConnectWeights();
+        void notificationsActions.refresh();
       }
     });
     let removeWebVisibility: (() => void) | undefined;
@@ -314,6 +357,7 @@ export default function RootLayout() {
         handleTelemetryWebVisibilityChange(hidden);
         if (!hidden) {
           void refreshCuratedFoodsCache({ onlineEnabled: getFoodLogStateSnapshot().onlineFoodDbEnabled });
+          void notificationsActions.refresh();
         }
       };
       document.addEventListener("visibilitychange", onVisibilityChange);
