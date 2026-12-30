@@ -219,6 +219,29 @@ export function shiftDateKey(key: DateKey, deltaDays: number): DateKey {
   return toDateKey(d);
 }
 
+export type WeekDateKeys = readonly [DateKey, DateKey, DateKey, DateKey, DateKey, DateKey, DateKey];
+
+/** Returns the Monday DateKey of the ISO week containing `dateKey`. */
+export function getWeekStartDateKey(dateKey: DateKey): DateKey {
+  const jsDay = parseDateKey(dateKey).getDay();
+  const offset = jsDay === 0 ? 6 : jsDay - 1;
+  return offset === 0 ? dateKey : shiftDateKey(dateKey, -offset);
+}
+
+/** Returns all 7 DateKeys (Mon..Sun) for the week containing `weekKey`. */
+export function getWeekDateKeys(weekKey: DateKey): WeekDateKeys {
+  const monday = getWeekStartDateKey(weekKey);
+  return [
+    monday,
+    shiftDateKey(monday, 1),
+    shiftDateKey(monday, 2),
+    shiftDateKey(monday, 3),
+    shiftDateKey(monday, 4),
+    shiftDateKey(monday, 5),
+    shiftDateKey(monday, 6),
+  ] as const;
+}
+
 export type CalendarDayCell = {
   dateKey: DateKey;
   dayOfMonth: number;

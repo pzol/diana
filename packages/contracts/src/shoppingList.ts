@@ -1,11 +1,18 @@
 import { z } from "zod";
-import { shiftDateKey } from "./nutrition";
+import { getWeekDateKeys, getWeekStartDateKey, shiftDateKey } from "./nutrition";
 import { normalizePolish } from "./polishText";
 import { DateKeySchema } from "./schemas";
 import type { DateKey, FoodEntry } from "./schemas";
-import { getWeekDateKeys, getWeekStartDateKey, resolveWeekDayMeals } from "./weekPlan";
-import type { WeekPlan, WeekPlanMealItemSnapshot } from "./weekPlan";
-import { isCountableMealItem } from "./weekPlanScaling";
+
+/** Matches countable serving labels in English and Polish (eggs, scoops, slices, packs, etc.). */
+const COUNTABLE_SERVING_PATTERN =
+  /(^|[^a-ząćęłńóśźż0-9])(egg|eggs|scoop|scoops|slice|slices|pack|packs|piece|pieces|unit|units|szt|sztuk[ai]?|miark[aię]|kromk[aię]|jajk[oa]|jajek|opak|opakowani[ae])($|[^a-ząćęłńóśźż0-9])/i;
+
+export function isCountableMealItem(item: { countable?: boolean; servingLabel: string }): boolean {
+  if (item.countable === true) return true;
+  if (item.countable === false) return false;
+  return COUNTABLE_SERVING_PATTERN.test(item.servingLabel);
+}
 
 // ---------------------------------------------------------------------------
 // Schemas & Constants
@@ -299,7 +306,6 @@ export type ShoppingListView = {
 };
 
 export type BuildWeeklyShoppingListInput = {
-  plan: WeekPlan | null;
   entries: readonly FoodEntry[];
   todayDateKey: DateKey;
   record?: ShoppingListRecord | null;
@@ -317,7 +323,6 @@ export type BuildWeeklyShoppingListInput = {
 const MAX_SHOPPING_RANGE_DAYS = 31;
 const QUANTITY_DELTA_TOLERANCE_GRAMS = 1;
 const QUANTITY_DELTA_TOLERANCE_PIECES = 0.05;
-const RECIPE_BATCH_TOLERANCE = 0.05;
 
 export function makeShoppingRangeKey(rangeStart: DateKey, rangeEnd: DateKey): string {
   return `${rangeStart}:${rangeEnd}`;
@@ -570,7 +575,6 @@ type RawIngredientOccurrence = {
   mealGroupTitle: string;
   date: DateKey;
   isEaten: boolean;
-  recipeKey?: string;
   isAddedMeal?: boolean;
   addedMealId?: string;
   isAddedItem?: boolean;
@@ -584,17 +588,9 @@ type MealGroupMeta = {
   sourceId: string;
   title: string;
   occurrenceIds: Set<string>;
-  recipeKey?: string;
   multiplierLabel?: string;
   addedByName?: string;
   createdAt?: string;
-};
-
-type RecipeAccumulator = {
-  recipeKey: string;
-  title: string;
-  recipeServingsTotal: number;
-  plannedServings: number;
 };
 
 type BucketContributionAccumulator = {
@@ -637,27 +633,10 @@ const ITEM_STATUS_SORT_ORDER: Readonly<Record<ShoppingItemStatus, number>> = {
   "no-longer-needed": 3,
 };
 
-function indexPlanEntriesByDateSlot(entries: readonly FoodEntry[], weekKey: DateKey): Map<string, FoodEntry[]> {
-  const map = new Map<string, FoodEntry[]>();
-  for (const entry of entries) {
-    if (entry.planWeekKey !== weekKey || entry.planSlotId === undefined) continue;
-    const key = `${entry.date}:${entry.planSlotId}`;
-    const list = map.get(key);
-    if (list) {
-      list.push(entry);
-    } else {
-      map.set(key, [entry]);
-    }
-  }
-  return map;
-}
-
 /**
- * Captures the snapshot of already-eaten planned slots and manually planned entries
- * at the moment a shopping trip starts for `[rangeStart, rangeEnd]`.
+ * Captures the snapshot of planned entries at the moment a shopping trip starts for `[rangeStart, rangeEnd]`.
  */
 export function captureShoppingStartSnapshot(input: {
-  plan: WeekPlan | null;
   entries: readonly FoodEntry[];
   rangeStart: DateKey;
   rangeEnd: DateKey;
@@ -667,67 +646,16 @@ export function captureShoppingStartSnapshot(input: {
   const datesInRange = enumerateShoppingDateRange(rangeStart, rangeEnd);
   const dateSet = new Set<DateKey>(datesInRange);
 
-  const eatenBeforeStartKeys: string[] = [];
-  const activeSlotIds = new Set<string>(input.plan?.slots.map((slot) => slot.id) ?? []);
-
-  if (input.plan) {
-    const planEntriesByDateSlot = indexPlanEntriesByDateSlot(input.entries, input.plan.weekKey);
-    for (const date of datesInRange) {
-      const resolvedSlots = resolveWeekDayMeals(input.plan, date);
-      for (const resolved of resolvedSlots) {
-        if (resolved.status !== "planned" || !resolved.meal || !resolved.items) continue;
-        const dateSlotKey = `${date}:${resolved.slotId}`;
-        const linked = planEntriesByDateSlot.get(dateSlotKey);
-        if (linked && linked.length > 0 && linked.every((entry) => entry.status !== "planned")) {
-          eatenBeforeStartKeys.push(dateSlotKey);
-        }
-      }
-    }
-  }
-
   const countedManualEntryIds: string[] = [];
   for (const entry of input.entries) {
     if (entry.status !== "planned") continue;
     if (entry.source === "quick-add") continue;
     if (!dateSet.has(entry.date)) continue;
 
-    const ownedByPlan =
-      input.plan !== null &&
-      entry.planWeekKey === input.plan.weekKey &&
-      entry.planSlotId !== undefined &&
-      activeSlotIds.has(entry.planSlotId);
-    if (ownedByPlan) continue;
-
     countedManualEntryIds.push(entry.id);
   }
 
-  return { eatenBeforeStartKeys, countedManualEntryIds };
-}
-
-function isSlotExcludedAsEatenBeforeStart(
-  linked: readonly FoodEntry[] | undefined,
-  dateSlotKey: string,
-  tripStartedAt: string | undefined,
-  eatenBeforeStartSet: ReadonlySet<string> | undefined,
-): boolean {
-  if (!tripStartedAt) {
-    if (!linked || linked.length === 0) return false;
-    // Shopping hasn't started yet and the meal is already eaten -> exclude.
-    return linked.every((entry) => entry.status !== "planned");
-  }
-
-  if (eatenBeforeStartSet !== undefined) {
-    // Exclude only slots already eaten when the shopping trip snapshot was captured.
-    // Meals eaten after shopping stay counted so eating a shopped meal creates 0 false spare.
-    return eatenBeforeStartSet.has(dateSlotKey);
-  }
-
-  if (!linked || linked.length === 0) return false;
-  const allEaten = linked.every((entry) => entry.status !== "planned");
-  if (!allEaten) return false;
-
-  // Fallback when `eatenBeforeStartKeys` is absent: exclude only if every eaten entry was logged before `tripStartedAt`.
-  return linked.every((entry) => isTimestampBefore(entry.loggedAt, tripStartedAt));
+  return { eatenBeforeStartKeys: [], countedManualEntryIds };
 }
 
 function resolveItemAisle(
@@ -791,33 +719,6 @@ function formatRequiredLabel(bucket: ItemBucket): {
   return {
     requiredLabel: `${formatGramsWithUnit(bucket.totalGrams)}${cookedSuffix}`,
     hasMixedUnknownUnits: false,
-  };
-}
-
-function buildItemFromSnapshot(
-  item: WeekPlanMealItemSnapshot,
-  mealOccurrenceId: string,
-  mealGroup: { id: string; sourceKind: "week-plan" | "added-meal"; sourceId: string; title: string },
-  date: DateKey,
-  isEaten: boolean,
-  recipeKey?: string,
-): RawIngredientOccurrence {
-  return {
-    foodId: item.foodId,
-    name: item.name,
-    servingLabel: item.servingLabel,
-    servingGrams: item.servingGrams,
-    amount: item.amount,
-    totalGrams: item.totalGrams,
-    countable: item.countable,
-    mealOccurrenceId,
-    mealGroupId: mealGroup.id,
-    mealGroupSourceKind: mealGroup.sourceKind,
-    mealGroupSourceId: mealGroup.sourceId,
-    mealGroupTitle: mealGroup.title,
-    date,
-    isEaten,
-    ...(recipeKey !== undefined ? { recipeKey } : {}),
   };
 }
 
@@ -1112,11 +1013,10 @@ export function buildShoppingMealGroups(input: BuildShoppingMealGroupsInput): Sh
 
 /**
  * Builds the live, aisle-grouped and meal-grouped, deduplicated weekly shopping list view from
- * `WeekPlan`, manually planned `FoodEntry` items, added meals, and the persisted `ShoppingListRecord`.
+ * planned `FoodEntry` items, added meals, manual items, and the persisted `ShoppingListRecord`.
  */
 export function buildWeeklyShoppingList(input: BuildWeeklyShoppingListInput): ShoppingListView {
-  const weekKey =
-    input.weekKey ?? input.plan?.weekKey ?? input.record?.weekKey ?? getWeekStartDateKey(input.todayDateKey);
+  const weekKey = input.weekKey ?? input.record?.weekKey ?? getWeekStartDateKey(input.todayDateKey);
   const defaultRange = getDefaultShoppingRange(weekKey, input.todayDateKey);
 
   const rawStart = input.rangeStart ?? input.record?.rangeStart ?? defaultRange.start;
@@ -1130,7 +1030,7 @@ export function buildWeeklyShoppingList(input: BuildWeeklyShoppingListInput): Sh
   const activeTrip =
     tripsByRange !== undefined && Object.hasOwn(tripsByRange, rangeKey) ? tripsByRange[rangeKey] : undefined;
 
-  const tripStartedAt = tripsByRange !== undefined ? activeTrip?.listStartedAt : input.record?.listStartedAt;
+  const listStartedAt = tripsByRange !== undefined ? activeTrip?.listStartedAt : input.record?.listStartedAt;
   const eatenBeforeStartKeys =
     tripsByRange !== undefined ? activeTrip?.eatenBeforeStartKeys : input.record?.eatenBeforeStartKeys;
   const countedManualEntryIds =
@@ -1142,14 +1042,28 @@ export function buildWeeklyShoppingList(input: BuildWeeklyShoppingListInput): Sh
       ? (activeTrip?.dismissedByKey ?? input.record?.dismissedByKey ?? {})
       : (input.record?.dismissedByKey ?? {});
 
-  const eatenBeforeStartSet = eatenBeforeStartKeys !== undefined ? new Set<string>(eatenBeforeStartKeys) : undefined;
+  const isTripStarted = listStartedAt !== undefined;
+  const eatenBeforeStartSet = new Set<string>(eatenBeforeStartKeys ?? []);
   const countedManualEntryIdSet = new Set<string>(countedManualEntryIds ?? []);
-  const roundUpSet = new Set<string>(input.record?.roundUpRecipeIds ?? []);
+  const isCountedEatenEntry = (entry: FoodEntry): boolean => {
+    if (countedManualEntryIdSet.has(entry.id)) return true;
+    // Backwards-compat for legacy in-progress trips created before Week Plan removal:
+    // older builds excluded plan-owned entries from countedManualEntryIds and tracked
+    // pre-start eaten slots via eatenBeforeStartKeys ("YYYY-MM-DD:slotId").
+    if (
+      isTripStarted &&
+      entry.planWeekKey !== undefined &&
+      entry.planSlotId !== undefined &&
+      !eatenBeforeStartSet.has(`${entry.date}:${entry.planSlotId}`)
+    ) {
+      return true;
+    }
+    return false;
+  };
   const manualItems = input.record?.manualItems ?? [];
   const addedMeals = input.record?.addedMeals ?? [];
 
   const occurrences: RawIngredientOccurrence[] = [];
-  const recipeAccumulators = new Map<string, RecipeAccumulator>();
   const mealGroupMetas = new Map<string, MealGroupMeta>();
 
   const ensureMealGroupMeta = (meta: Omit<MealGroupMeta, "occurrenceIds">): MealGroupMeta => {
@@ -1160,89 +1074,13 @@ export function buildWeeklyShoppingList(input: BuildWeeklyShoppingListInput): Sh
     return created;
   };
 
-  // 1. Collect ingredients from active WeekPlan slots in [rangeStart, rangeEnd].
-  const activeSlotIds = new Set<string>(input.plan?.slots.map((slot) => slot.id) ?? []);
-  const planEntriesByDateSlot = input.plan ? indexPlanEntriesByDateSlot(input.entries, input.plan.weekKey) : undefined;
-
-  if (input.plan) {
-    for (const date of datesInRange) {
-      const resolvedSlots = resolveWeekDayMeals(input.plan, date);
-      for (const resolved of resolvedSlots) {
-        if (resolved.status !== "planned" || !resolved.meal || !resolved.items) continue;
-
-        const dateSlotKey = `${date}:${resolved.slotId}`;
-        const linked = planEntriesByDateSlot?.get(dateSlotKey);
-        if (isSlotExcludedAsEatenBeforeStart(linked, dateSlotKey, tripStartedAt, eatenBeforeStartSet)) {
-          continue;
-        }
-        const isEaten = Boolean(linked && linked.length > 0 && linked.every((entry) => entry.status !== "planned"));
-
-        const mealOccurrenceId = `plan:${date}:${resolved.slotId}`;
-        const isMultiServingRecipe =
-          resolved.meal.sourceKind === "recipe" &&
-          resolved.meal.recipeServingsTotal !== undefined &&
-          resolved.meal.recipeServingsTotal > 1;
-
-        let recipeKey: string | undefined;
-        if (isMultiServingRecipe && resolved.meal.recipeServingsTotal !== undefined) {
-          recipeKey = resolved.meal.sourceId ?? resolved.meal.id;
-          const slotServings = (resolved.meal.recipePlannedServings ?? 1) * resolved.scaleFactor;
-          const existing = recipeAccumulators.get(recipeKey);
-          if (existing) {
-            existing.plannedServings += slotServings;
-          } else {
-            recipeAccumulators.set(recipeKey, {
-              recipeKey,
-              title: resolved.meal.title,
-              recipeServingsTotal: resolved.meal.recipeServingsTotal,
-              plannedServings: slotServings,
-            });
-          }
-        }
-
-        const mealGroupSourceId = recipeKey ?? resolved.meal.sourceId ?? resolved.meal.id;
-        const mealGroupId = recipeKey
-          ? `week-plan:recipe:${recipeKey}`
-          : resolved.meal.sourceId
-            ? `week-plan:${resolved.meal.sourceKind}:${resolved.meal.sourceId}`
-            : `week-plan:${resolved.meal.id}`;
-        const groupMeta = ensureMealGroupMeta({
-          id: mealGroupId,
-          sourceKind: "week-plan",
-          sourceId: mealGroupSourceId,
-          title: resolved.meal.title,
-          ...(recipeKey !== undefined ? { recipeKey } : {}),
-        });
-        groupMeta.occurrenceIds.add(mealOccurrenceId);
-
-        const mealGroupRef = {
-          id: mealGroupId,
-          sourceKind: "week-plan" as const,
-          sourceId: mealGroupSourceId,
-          title: resolved.meal.title,
-        };
-
-        for (const item of resolved.items) {
-          occurrences.push(buildItemFromSnapshot(item, mealOccurrenceId, mealGroupRef, date, isEaten, recipeKey));
-        }
-      }
-    }
-  }
-
-  // 2. Collect manually planned FoodEntry items in [rangeStart, rangeEnd] not owned by active plan slots.
+  // 1. Collect planned FoodEntry items in [rangeStart, rangeEnd].
   const dateSet = new Set<DateKey>(datesInRange);
   for (const entry of input.entries) {
     if (entry.source === "quick-add") continue;
     if (!dateSet.has(entry.date)) continue;
 
-    const ownedByPlan =
-      input.plan !== null &&
-      entry.planWeekKey === input.plan.weekKey &&
-      entry.planSlotId !== undefined &&
-      activeSlotIds.has(entry.planSlotId);
-    if (ownedByPlan) continue;
-
-    if (entry.status !== "planned" && !countedManualEntryIdSet.has(entry.id)) continue;
+    if (entry.status !== "planned" && !isCountedEatenEntry(entry)) continue;
 
     const mealOccurrenceId = entry.mealId ? `manual:${entry.date}:${entry.mealId}` : `manual:${entry.id}`;
     const manualGroupId = "week-plan:manual-planned";
@@ -1271,7 +1109,7 @@ export function buildWeeklyShoppingList(input: BuildWeeklyShoppingListInput): Sh
     });
   }
 
-  // 2b. Collect ingredients from record.addedMeals (without modifying WeekPlan).
+  // 2. Collect ingredients from record.addedMeals.
   for (const addedMeal of addedMeals) {
     const addedGroupId = `added-meal:${addedMeal.id}`;
     const addedOccurrenceId = `added-meal:${addedMeal.id}`;
@@ -1319,7 +1157,7 @@ export function buildWeeklyShoppingList(input: BuildWeeklyShoppingListInput): Sh
     }
   }
 
-  // 2c. Fold food-search manual items (foodId + grams > 0) into ingredient buckets;
+  // 3. Fold food-search manual items (foodId + grams > 0) into ingredient buckets;
   // free-text / non-numeric manual items remain standalone manual items.
   const standaloneManualItems: ShoppingManualItem[] = [];
   for (const manual of manualItems) {
@@ -1359,57 +1197,21 @@ export function buildWeeklyShoppingList(input: BuildWeeklyShoppingListInput): Sh
     });
   }
 
-  // 3. Compute multi-serving recipe batch rounding candidates & scale factors.
-  const recipeBatches: ShoppingRecipeBatchCandidate[] = [];
-  const recipeScaleByKey = new Map<string, number>();
-
-  for (const acc of recipeAccumulators.values()) {
-    const plannedServings = Math.round(acc.plannedServings * 100) / 100;
-    const total = acc.recipeServingsTotal;
-    const nearestMultiple = Math.round(plannedServings / total);
-    const isExactMultiple =
-      nearestMultiple >= 1 && Math.abs(plannedServings - nearestMultiple * total) <= RECIPE_BATCH_TOLERANCE;
-
-    if (!isExactMultiple && plannedServings > 0) {
-      const fullBatchesCount = Math.max(1, Math.ceil((plannedServings - RECIPE_BATCH_TOLERANCE) / total));
-      const fullBatchServings = Math.round(fullBatchesCount * total * 100) / 100;
-      const isRoundedUp = roundUpSet.has(acc.recipeKey);
-
-      recipeBatches.push({
-        recipeKey: acc.recipeKey,
-        title: acc.title,
-        plannedServings,
-        recipeServingsTotal: total,
-        fullBatchesCount,
-        fullBatchServings,
-        isRoundedUp,
-      });
-
-      if (isRoundedUp) {
-        recipeScaleByKey.set(acc.recipeKey, fullBatchServings / acc.plannedServings);
-      }
-    }
-  }
-
-  recipeBatches.sort((a, b) => a.title.localeCompare(b.title, "pl"));
-
   // 4. Aggregate occurrences into deduplicated buckets.
+  const recipeBatches: ShoppingRecipeBatchCandidate[] = [];
   const buckets = new Map<string, ItemBucket>();
   const uncoveredEatenGramsByKey = new Map<string, number>();
   const uncoveredEatenCountByKey = new Map<string, number>();
 
   for (const occ of occurrences) {
     const key = buildShoppingItemKey({ foodId: occ.foodId, name: occ.name });
-    const scale = occ.recipeKey ? (recipeScaleByKey.get(occ.recipeKey) ?? 1) : 1;
-    const scaledGrams = occ.totalGrams * scale;
-    const scaledAmount = occ.amount * scale;
     const itemIsCountable = isCountableMealItem({ countable: occ.countable, servingLabel: occ.servingLabel });
 
     const acquired = Object.hasOwn(acquiredByKey, key) ? acquiredByKey[key] : undefined;
     if (occ.isEaten && acquired?.coveredDates !== undefined && !acquired.coveredDates.includes(occ.date)) {
-      uncoveredEatenGramsByKey.set(key, (uncoveredEatenGramsByKey.get(key) ?? 0) + scaledGrams);
+      uncoveredEatenGramsByKey.set(key, (uncoveredEatenGramsByKey.get(key) ?? 0) + occ.totalGrams);
       if (itemIsCountable) {
-        uncoveredEatenCountByKey.set(key, (uncoveredEatenCountByKey.get(key) ?? 0) + scaledAmount);
+        uncoveredEatenCountByKey.set(key, (uncoveredEatenCountByKey.get(key) ?? 0) + occ.amount);
       }
       continue;
     }
@@ -1445,17 +1247,17 @@ export function buildWeeklyShoppingList(input: BuildWeeklyShoppingListInput): Sh
       bucket.fallbackAisle = occ.fallbackAisle;
     }
 
-    bucket.totalGrams += scaledGrams;
+    bucket.totalGrams += occ.totalGrams;
     if (occ.isAddedMeal) {
-      bucket.addedMealGrams += scaledGrams;
+      bucket.addedMealGrams += occ.totalGrams;
       if (occ.addedMealId) {
         bucket.addedMealIds.add(occ.addedMealId);
       }
     } else if (occ.isAddedItem) {
-      bucket.addedMealGrams += scaledGrams;
-      bucket.manualAddedGrams += scaledGrams;
+      bucket.addedMealGrams += occ.totalGrams;
+      bucket.manualAddedGrams += occ.totalGrams;
     } else {
-      bucket.plannedGrams += scaledGrams;
+      bucket.plannedGrams += occ.totalGrams;
     }
     bucket.mealOccurrenceIds.add(occ.mealOccurrenceId);
 
@@ -1474,15 +1276,15 @@ export function buildWeeklyShoppingList(input: BuildWeeklyShoppingListInput): Sh
       bucket.contributionsByGroupId.set(occ.mealGroupId, contribution);
     }
     contribution.occurrenceIds.add(occ.mealOccurrenceId);
-    contribution.grams += scaledGrams;
+    contribution.grams += occ.totalGrams;
     if (itemIsCountable) {
-      contribution.count += scaledAmount;
+      contribution.count += occ.amount;
       contribution.hasCount = true;
     }
 
     if (itemIsCountable) {
       bucket.hasCountableEntries = true;
-      bucket.countablePieces += scaledAmount;
+      bucket.countablePieces += occ.amount;
       if (!hasKnownPieceWeight) {
         bucket.countableKnownWeight = false;
       } else if (bucket.countableServingGramsRef === undefined) {
@@ -1493,7 +1295,7 @@ export function buildWeeklyShoppingList(input: BuildWeeklyShoppingListInput): Sh
       }
     } else {
       bucket.hasGramEntries = true;
-      bucket.gramOnlyGrams += scaledGrams;
+      bucket.gramOnlyGrams += occ.totalGrams;
     }
   }
 
@@ -1539,33 +1341,10 @@ export function buildWeeklyShoppingList(input: BuildWeeklyShoppingListInput): Sh
       }
     };
 
-    if (input.plan) {
-      for (const date of allDroppedDatesSet) {
-        const resolvedSlots = resolveWeekDayMeals(input.plan, date);
-        for (const resolved of resolvedSlots) {
-          if (resolved.status !== "planned" || !resolved.meal || !resolved.items) continue;
-          const dateSlotKey = `${date}:${resolved.slotId}`;
-          if (eatenBeforeStartSet?.has(dateSlotKey)) continue;
-
-          const linked = planEntriesByDateSlot?.get(dateSlotKey);
-          if (!linked || linked.length === 0 || !linked.every((entry) => entry.status !== "planned")) continue;
-
-          for (const item of resolved.items) {
-            const itemKey = buildShoppingItemKey({ foodId: item.foodId, name: item.name });
-            const count = isCountableMealItem({ countable: item.countable, servingLabel: item.servingLabel })
-              ? item.amount
-              : 0;
-            addDroppedEaten(date, itemKey, item.totalGrams, count);
-          }
-        }
-      }
-    }
-
     for (const entry of input.entries) {
       if (entry.source === "quick-add") continue;
       if (!allDroppedDatesSet.has(entry.date)) continue;
-      if (!countedManualEntryIdSet.has(entry.id)) continue;
-      if (entry.status === "planned") continue;
+      if (entry.status === "planned" || !isCountedEatenEntry(entry)) continue;
 
       const itemKey = buildShoppingItemKey({ foodId: entry.foodId, name: entry.name });
       const count = isCountableMealItem({ servingLabel: entry.servingLabel }) ? entry.amount : 0;
@@ -1855,29 +1634,12 @@ export function buildWeeklyShoppingList(input: BuildWeeklyShoppingListInput): Sh
   }
 
   // 8b. Build meal groups (`By meal` view) via the shared pure builder.
-  const recipeBatchByKey = new Map<string, ShoppingRecipeBatchCandidate>();
-  for (const batch of recipeBatches) {
-    recipeBatchByKey.set(batch.recipeKey, batch);
-  }
-
   const mealGroupMetaMap = new Map<string, ShoppingMealGroupMetaInput>();
   for (const meta of mealGroupMetas.values()) {
     let subtitle: string;
     if (meta.sourceKind === "added-meal") {
       const label = meta.multiplierLabel ?? "Added";
       subtitle = meta.addedByName ? `${label} · Added by ${meta.addedByName}` : `${label} · Added`;
-    } else if (meta.recipeKey !== undefined) {
-      const batch = recipeBatchByKey.get(meta.recipeKey);
-      const acc = recipeAccumulators.get(meta.recipeKey);
-      if (batch?.isRoundedUp) {
-        subtitle = `${batch.fullBatchesCount} ${batch.fullBatchesCount === 1 ? "batch" : "batches"} (${batch.fullBatchServings} servings)`;
-      } else if (acc) {
-        const servings = roundTwo(acc.plannedServings);
-        subtitle = `${servings} ${servings === 1 ? "serving" : "servings"}`;
-      } else {
-        const count = meta.occurrenceIds.size;
-        subtitle = `${count} ${count === 1 ? "meal" : "meals"}`;
-      }
     } else {
       const count = meta.occurrenceIds.size;
       subtitle = `${count} ${count === 1 ? "meal" : "meals"}`;
@@ -1928,7 +1690,6 @@ export function buildWeeklyShoppingList(input: BuildWeeklyShoppingListInput): Sh
 }
 
 export type ComputeRangeCarryOverInput = {
-  plan: WeekPlan | null;
   entries: readonly FoodEntry[];
   tripsByRange: Readonly<Record<string, ShoppingTripRecord>>;
   targetRangeStart: DateKey;
@@ -1961,7 +1722,6 @@ export function computeRangeCarryOver(input: ComputeRangeCarryOverInput): Comput
   const targetStart = input.targetRangeStart <= input.targetRangeEnd ? input.targetRangeStart : input.targetRangeEnd;
   const targetEnd = input.targetRangeStart <= input.targetRangeEnd ? input.targetRangeEnd : input.targetRangeStart;
   const targetRangeKey = makeShoppingRangeKey(targetStart, targetEnd);
-  const targetDates = enumerateShoppingDateRange(targetStart, targetEnd);
 
   const overlapping: Array<[string, ShoppingTripRecord, DateKey[]]> = [];
   for (const [key, trip] of Object.entries(input.tripsByRange)) {
@@ -2074,22 +1834,11 @@ export function computeRangeCarryOver(input: ComputeRangeCarryOverInput): Comput
     .filter((d) => d < targetStart || d > targetEnd)
     .sort();
 
-  const newlyCoveredDateSet = new Set<DateKey>(targetDates.filter((d) => !allCoveredDates.has(d)));
   const targetSnapshot = captureShoppingStartSnapshot({
-    plan: input.plan,
     entries: input.entries,
     rangeStart: targetStart,
     rangeEnd: targetEnd,
   });
-
-  if (newlyCoveredDateSet.size > 0) {
-    for (const dateSlotKey of targetSnapshot.eatenBeforeStartKeys) {
-      const datePart = dateSlotKey.slice(0, 10) as DateKey;
-      if (newlyCoveredDateSet.has(datePart)) {
-        mergedEatenBeforeStartKeys.add(dateSlotKey);
-      }
-    }
-  }
 
   for (const entryId of targetSnapshot.countedManualEntryIds) {
     mergedCountedManualEntryIds.add(entryId);

@@ -2,6 +2,7 @@
 
 ## Build 68 — unpushed
 
+- Dropped the weekly meal planner (**Week**, **My plans**, **Fit to goal**, and plan drafts) and streamlined the **Plan** tab into three direct top-level tabs — **Shopping**, **Library**, and **Recipes** — with standalone shopping list copy, direct Library-to-Food-Log day adding, and full backwards compatibility for existing planned entries and shared shopping lists.
 - Added 1-tap **Share friend invite link** in **More & Settings → Friends** (minting a single-use, 7-day invite link via the native OS share sheet with a web redirect page to `diana://friends/invite/<token>` and deep-link acceptance screen for **Accept & share my food log** or **Accept (view only)**), plus clean plain-language error messages when an API endpoint returns an HTML error page.
 
 ## Build 67 — 2026-12-30

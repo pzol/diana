@@ -19,8 +19,6 @@ import {
   roundMacro,
   shiftDateKey,
   sumMacros,
-  WEEKDAY_SHORT_LABELS,
-  weekdayIndexFromDateKey,
   type BowelEntry,
   type DateKey,
   type DayLogFlag,
@@ -102,7 +100,7 @@ import { areAllDayEntriesSelected, getSelectedDayIds, toggleSelectAllDayEntries 
 import { SwipeToDeleteRow } from "./SwipeToDeleteRow";
 
 type UndoBanner =
-  | { kind: "delete"; entries: FoodEntry[]; photos: FoodPhoto[]; hour?: Hour; message?: string }
+  | { kind: "delete"; entries: FoodEntry[]; photos: FoodPhoto[]; hour?: Hour }
   | { kind: "copy-day"; label: string; createdIds: string[] }
   | { kind: "copy-friend"; label: string; createdIds: string[]; targetDate: DateKey };
 
@@ -614,29 +612,11 @@ export function TimelineScreen() {
       entriesToDelete.map((e) => e.id),
     );
     if (liveEntries.length === 0) return;
-    let message: string | undefined;
-    if (liveEntries.length === 1) {
-      const single = liveEntries[0]!;
-      const isPlanSlotIngredient =
-        single.status === "planned" &&
-        Boolean(single.planWeekKey && single.planSlotId) &&
-        snap.entries.some(
-          (other) =>
-            other.id !== single.id &&
-            other.date === single.date &&
-            other.planWeekKey === single.planWeekKey &&
-            other.planSlotId === single.planSlotId,
-        );
-      if (isPlanSlotIngredient) {
-        const shortWeekday = WEEKDAY_SHORT_LABELS[weekdayIndexFromDateKey(single.date)];
-        message = `${single.name} removed for ${shortWeekday}`;
-      }
-    }
     foodLogActions.deleteEntries(liveEntries.map((e) => e.id));
     if (!options?.skipTrack) {
       track("food_entry_delete", { count: Math.min(100, liveEntries.length) });
     }
-    showUndoBanner({ kind: "delete", entries: liveEntries, photos, hour, message });
+    showUndoBanner({ kind: "delete", entries: liveEntries, photos, hour });
   };
 
   const handleDeleteHour = (hour: Hour, items: readonly FoodEntry[], totalKcal: number, mealLabel?: string) => {
@@ -1387,7 +1367,6 @@ export function TimelineScreen() {
                           {items.map((entry) => {
                             const isChecked = selectedIds.has(entry.id);
                             const isPlanned = entry.status === "planned";
-                            const isPlanOwned = isPlanned && Boolean(entry.planWeekKey && entry.planSlotId);
                             return (
                               <SwipeToDeleteRow
                                 key={entry.id}
@@ -1403,7 +1382,7 @@ export function TimelineScreen() {
                                   ]}
                                 >
                                   <Tappable
-                                    label={`${entry.name}, ${entry.kcal} calories${isPlanOwned ? ", from plan" : isPlanned ? ", planned" : ""}`}
+                                    label={`${entry.name}, ${entry.kcal} calories${isPlanned ? ", planned" : ""}`}
                                     selected={isChecked}
                                     onPress={() => {
                                       if (selectionMode) toggleSelectId(entry.id);
@@ -1450,11 +1429,7 @@ export function TimelineScreen() {
                                         >
                                           {entry.name}
                                         </Text>
-                                        {isPlanOwned ? (
-                                          <Badge label="From plan" tone="primary" />
-                                        ) : isPlanned ? (
-                                          <Badge label="Planned" tone="warning" />
-                                        ) : null}
+                                        {isPlanned ? <Badge label="Planned" tone="warning" /> : null}
                                         {!isPlanned && entry.mealLabel ? (
                                           <Badge label={entry.mealLabel} tone="neutral" />
                                         ) : null}
@@ -1670,7 +1645,7 @@ export function TimelineScreen() {
         <View style={st.undoBar}>
           <Text variant="smallStrong" numberOfLines={2} style={{ flex: 1 }}>
             {undoBanner.kind === "delete"
-              ? (undoBanner.message ?? formatDeleteUndoLabel(undoBanner.entries, undoBanner.hour))
+              ? formatDeleteUndoLabel(undoBanner.entries, undoBanner.hour)
               : undoBanner.label}
           </Text>
           <View style={st.undoActions}>

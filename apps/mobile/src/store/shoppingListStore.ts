@@ -29,7 +29,6 @@ export const shoppingListActions = {
   setViewMode: store.setViewMode,
   setItemAcquired: store.setItemAcquired,
   unacquireItem: store.unacquireItem,
-  toggleRecipeBatchRoundUp: store.toggleRecipeBatchRoundUp,
   addManualItem: store.addManualItem,
   updateManualItemQuantity: store.updateManualItemQuantity,
   toggleManualItem: store.toggleManualItem,

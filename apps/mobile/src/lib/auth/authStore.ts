@@ -29,7 +29,6 @@ import { remindersStoreActions } from "@/store/remindersStore";
 import { sharedShoppingActions } from "@/store/sharedShoppingStore";
 import { shoppingListActions } from "@/store/shoppingListStore";
 import { weeklyCheckInStoreActions } from "@/store/weeklyCheckInStore";
-import { weekPlanActions } from "@/store/weekPlanStore";
 import {
   buildAppleExchangeRequest,
   buildAuthExchangeHeaders,
@@ -47,6 +46,7 @@ export { formatAppleFullName, getAuthDisplayLabel };
 export const AUTH_SESSION_STORAGE_KEY = "diana.auth.session.v1";
 export const PENDING_ACCOUNT_WIPE_KEY = "diana.auth.pendingWipe.v1";
 export const DELETE_ATTEMPTED_KEY = "diana.auth.deleteAttempted.v1";
+const LEGACY_WEEK_PLAN_STORAGE_KEY = "diana.weekPlans.v1";
 
 export type AuthSessionState = {
   loading: boolean;
@@ -113,7 +113,7 @@ function makeAccountDeletionWipeDeps(): AccountDeletionWipeDeps {
     },
     resetSync: () => resetSyncForAccountDeletion(),
     resetFoodLog: () => resetLocalFoodLogForAccountDeletion(),
-    resetWeekPlans: () => weekPlanActions.clear({ throwOnError: true }),
+    resetLegacyWeekPlans: () => AsyncStorage.removeItem(LEGACY_WEEK_PLAN_STORAGE_KEY),
     resetShoppingLists: () => shoppingListActions.clear({ throwOnError: true }),
     resetSharedShopping: () => sharedShoppingActions.clear({ throwOnError: true }),
     resetFriends: () => resetFriendsState(),
