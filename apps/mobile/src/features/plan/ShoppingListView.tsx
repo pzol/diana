@@ -2701,7 +2701,7 @@ export function ShoppingListView({
         onExportText={handleShareText}
         onRequestSignIn={() => {
           setShareSheetOpen(false);
-          router.navigate("/settings");
+          router.push("/settings/sync");
         }}
       />
     </View>
