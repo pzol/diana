@@ -2,6 +2,7 @@
 
 ## Build 69 — unpushed
 
+- Consolidated the **Food Log** top bars into one compact header bar (date heading + inline **Today** jump chip on non-today dates, **Calendar**, and a **`•••` Day actions** sheet housing **What should I eat?**, **Select entries**, **Copy entire day**, **Log bowel movement**, and **Switch food log**) and simplified the read-only friend log view into a single tinted header bar with `< Date >` stepping, **Copy day**, and 1-tap **My log**.
 - Surfaced existing Diana friends first in **Plan → Shopping → Share** (`SUGGESTED FRIENDS`) so signed-in users can invite friends to permanent live shopping-list sharing with 1 tap (backed by backwards-compatible friend-ID invites and active-friend deduplication) before falling back to inviting by email.
 
 ## Build 68 — 2026-12-30
