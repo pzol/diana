@@ -51,6 +51,7 @@
 0149-mobile-drop-week-plan-keep-shopping-library-recipes	Drop weekly meal planner and keep Shopping, Library, and Recipes in Plan	[mobile, contracts, plan, shopping-list, library, recipes, cleanup, ux]	0149-mobile-drop-week-plan-keep-shopping-library-recipes.md
 0150-mobile-timeline-single-top-bar	Consolidate Food Log top bars into a single header and overflow menu	[mobile, timeline, friends, ux, navigation]	0150-mobile-timeline-single-top-bar.md
 0151-mobile-shopping-list-item-swipe-actions	Add swipe-to-done and swipe-to-delete actions to shopping list items	[mobile, plan, shopping-list, gestures, ux]	0151-mobile-shopping-list-item-swipe-actions.md
+0152-mobile-shopping-list-manual-only	Stop auto-importing planned Food Log meals into Shopping List	[mobile, contracts, plan, shopping-list, ux]	0152-mobile-shopping-list-manual-only.md
 0201-api-and-mobile-record-sync	Idempotent record-level sync backend (Turso / SQLite) and Xenia-style mobile sync queue	[api, mobile, contracts, sync, turso, sqlite, tailscale]	0201-api-and-mobile-record-sync.md
 0202-google-auth-and-owner-binding	Google Sign-In authentication and binding ownerId to Google accounts	[api, mobile, contracts, auth, google, sync]	0202-google-auth-and-owner-binding.md
 0203-apple-auth-and-owner-binding	Sign in with Apple authentication and ownerId binding alongside Google Sign-In	[api, mobile, contracts, auth, apple, ios, sync]	0203-apple-auth-and-owner-binding.md
