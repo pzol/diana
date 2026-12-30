@@ -51,6 +51,7 @@ type CachedNorm = {
   nameTokens: ReadonlyArray<string>;
   brand: string;
   aliases: ReadonlyArray<string>;
+  aliasTokens: ReadonlyArray<string>;
   haystack: string;
 };
 
@@ -89,6 +90,7 @@ function getNormalizedFields(item: FoodItem): CachedNorm {
     nameTokens: name.split(" "),
     brand,
     aliases,
+    aliasTokens: aliases.flatMap((alias) => alias.split(" ")).filter(Boolean),
     haystack: [name, brand, category, ...aliases].filter(Boolean).join(" "),
   };
   normCache.set(item, entry);
@@ -108,7 +110,7 @@ function scorePrepared(item: FoodItem, { raw, normalized, tokens }: PreparedQuer
   const barcode = item.barcode?.trim() ?? "";
   if (barcode && barcode === raw) return 200;
 
-  const { name, nameTokens, brand, aliases, haystack } = getNormalizedFields(item);
+  const { name, nameTokens, brand, aliases, aliasTokens, haystack } = getNormalizedFields(item);
   if (name === normalized) return 150;
   if (name.startsWith(normalized)) return 120;
 
@@ -119,8 +121,10 @@ function scorePrepared(item: FoodItem, { raw, normalized, tokens }: PreparedQuer
   for (const token of tokens) {
     if (nameTokens.some((nt) => nt.startsWith(token))) score += 20;
     else if (name.includes(token)) score += 10;
+    else if (aliases.some((alias) => alias === token)) score += 16;
+    else if (aliasTokens.some((at) => at.startsWith(token))) score += 10;
     else if (brand.includes(token)) score += 6;
-    else if (aliases.some((alias) => alias.includes(token))) score += 8;
+    else if (aliases.some((alias) => alias.includes(token))) score += 4;
   }
   return score;
 }

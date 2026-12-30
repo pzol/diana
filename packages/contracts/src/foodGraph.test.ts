@@ -57,7 +57,7 @@ describe("foodGraph ontology & bundled data", () => {
     assert.ok(parsed.edges.length >= 120);
 
     const imageKeySet = new Set<string>(FOOD_CONCEPT_IMAGE_KEYS);
-    assert.equal(imageKeySet.size, 59);
+    assert.equal(imageKeySet.size, 72);
 
     const conceptIds = new Set<string>();
     const stapleIds = new Set(POLISH_FOOD_STAPLES.map((s) => s.id));
@@ -119,6 +119,57 @@ describe("foodGraph ontology & bundled data", () => {
     // L10: Prototype-safe lookup
     assert.equal(resolveFoodConceptId({ id: "constructor", name: "XYZ Unknown" }), null);
     assert.equal(resolveFoodConceptId({ id: "__proto__", name: "XYZ Unknown" }), null);
+  });
+
+  test("resolveFoodConceptId resolves all 20 new fruit staples, pl-pomelo, and Polish/English fruit names", () => {
+    const expectedStapleConcepts: ReadonlyArray<readonly [string, string]> = [
+      ["pl-pomelo", "fruit.pomelo"],
+      ["pl-ananas", "fruit.pineapple"],
+      ["pl-mango", "fruit.mango"],
+      ["pl-kiwi", "fruit.kiwi"],
+      ["pl-grejpfrut", "fruit.grapefruit"],
+      ["pl-cytryna", "fruit.lemon_lime"],
+      ["pl-limonka", "fruit.lemon_lime"],
+      ["pl-granat", "fruit.pomegranate"],
+      ["pl-arbuz", "fruit.watermelon"],
+      ["pl-melon", "fruit.melon"],
+      ["pl-gruszka", "fruit.pear"],
+      ["pl-brzoskwinia", "fruit.peach"],
+      ["pl-nektarynka", "fruit.peach"],
+      ["pl-sliwka", "fruit.plum"],
+      ["pl-morela", "fruit.peach"],
+      ["pl-czeresnie", "fruit.cherries"],
+      ["pl-wisnie", "fruit.cherries"],
+      ["pl-jezyny", "fruit.berries"],
+      ["pl-porzeczki", "fruit.berries"],
+      ["pl-agrest", "fruit.berries"],
+      ["pl-jagody", "fruit.berries"],
+    ];
+
+    for (const [stapleId, expectedConcept] of expectedStapleConcepts) {
+      assert.equal(resolveFoodConceptId(getStaple(stapleId)), expectedConcept, `Staple ${stapleId}`);
+    }
+
+    // Disambiguation: compound fruit names must not collide with shorter substrings
+    assert.equal(resolveFoodConceptId({ id: "off-f1", name: "Fresh Pineapple Chunks" }), "fruit.pineapple");
+    assert.equal(resolveFoodConceptId({ id: "off-f2", name: "Pink Grapefruit" }), "fruit.grapefruit");
+    assert.equal(resolveFoodConceptId({ id: "off-f3", name: "Red Grapes Seedless" }), "fruit.grapes");
+    assert.equal(resolveFoodConceptId({ id: "off-f4", name: "Watermelon Slice" }), "fruit.watermelon");
+    assert.equal(resolveFoodConceptId({ id: "off-f5", name: "Cantaloupe Melon" }), "fruit.melon");
+    assert.equal(resolveFoodConceptId({ id: "off-f6", name: "Conference Pear" }), "fruit.pear");
+    assert.equal(resolveFoodConceptId({ id: "off-f7", name: "Świeże jabłko" }), "fruit.apple");
+    assert.equal(resolveFoodConceptId({ id: "off-f8", name: "Pomelo miąższ" }), "fruit.pomelo");
+    assert.equal(resolveFoodConceptId({ id: "off-f9", name: "Sweet Cherries" }), "fruit.cherries");
+    assert.equal(resolveFoodConceptId({ id: "off-f10", name: "Pomegranate Arils" }), "fruit.pomegranate");
+    assert.equal(resolveFoodConceptId({ id: "off-f11", name: "Fresh Lemon" }), "fruit.lemon_lime");
+    assert.equal(resolveFoodConceptId({ id: "off-f12", name: "Lime Wedges" }), "fruit.lemon_lime");
+    assert.equal(resolveFoodConceptId({ id: "off-f13", name: "Agrest zielony" }), "fruit.berries");
+    assert.equal(resolveFoodConceptId({ id: "off-f14", name: "Wild Bilberries" }), "fruit.berries");
+    assert.equal(resolveFoodConceptId({ id: "off-f15", name: "Fresh Gooseberry" }), "fruit.berries");
+    assert.equal(resolveFoodConceptId({ id: "off-f16", name: "Śliwka węgierka" }), "fruit.plum");
+    assert.equal(resolveFoodConceptId({ id: "off-f17", name: "Nectarine Fresh" }), "fruit.peach");
+    assert.equal(resolveFoodConceptId({ id: "off-f18", name: "Apricot Fresh" }), "fruit.peach");
+    assert.equal(resolveFoodConceptId({ id: "off-f19", name: "Mandarynka" }), "fruit.apple_citrus");
   });
 
   test("mergeFoodGraphOverlay merges updates, handles archived removals, and does not mutate inputs", () => {
@@ -607,5 +658,49 @@ describe("suggestFoodPairings", () => {
     assert.ok(mysterySuggestion);
     assert.equal(mysterySuggestion.conceptId, null);
     assert.equal(mysterySuggestion.imageKey, undefined);
+  });
+
+  test("rerouted fruit concepts inherit IS_A pairings and boosters in both directions", () => {
+    for (const fruitId of ["pl-pomelo", "pl-mango", "pl-ananas", "pl-gruszka"]) {
+      const fromFruit = suggestFoodPairings({
+        contextItems: [{ food: getStaple(fruitId), servingId: "g", amount: 150 }],
+        entries: [],
+        catalogFoods: POLISH_FOOD_STAPLES,
+        nutriScoreSystem: "satiety",
+        maxBoosters: 10,
+      });
+      assert.ok(
+        fromFruit.nutriBoosters.length > 0,
+        `Expected Nutri-Score boosters for ${fruitId} via fruit.apple_citrus IS_A inheritance`,
+      );
+    }
+
+    const skyrWithRecentPomelo = suggestFoodPairings({
+      contextItems: [{ food: getStaple("pl-skyr-naturalny"), servingId: "g", amount: 150 }],
+      entries: [],
+      catalogFoods: POLISH_FOOD_STAPLES,
+      recentFoods: [
+        { food: getStaple("pl-pomelo"), lastServingId: "g", lastAmount: 150 },
+        { food: getStaple("pl-mango"), lastServingId: "g", lastAmount: 150 },
+      ],
+      nutriScoreSystem: "satiety",
+      maxBoosters: 10,
+    });
+    assert.ok(
+      skyrWithRecentPomelo.nutriBoosters.some((b) => b.food.id === "pl-pomelo" || b.food.id === "pl-mango"),
+      "Expected recent pomelo or mango to be suggested as a booster for skyr",
+    );
+  });
+
+  test("fruit keyword rules handle plurals, blends, applesauce, and lemonade/limeade cleanly", () => {
+    assert.equal(resolveFoodConceptId({ id: "off-1", name: "Applesauce" }), "fruit.apple");
+    assert.equal(resolveFoodConceptId({ id: "off-2", name: "Mus jabłko-mango" }), "fruit.apple");
+    assert.equal(resolveFoodConceptId({ id: "off-3", name: "Lemonade" }), "drink.soft");
+    assert.equal(resolveFoodConceptId({ id: "off-4", name: "Limeade" }), "drink.soft");
+    assert.equal(resolveFoodConceptId({ id: "off-5", name: "Mangoes" }), "fruit.mango");
+    assert.equal(resolveFoodConceptId({ id: "off-6", name: "Kiwifruit" }), "fruit.kiwi");
+    assert.equal(resolveFoodConceptId({ id: "off-7", name: "Pomelos" }), "fruit.pomelo");
+    assert.equal(resolveFoodConceptId({ id: "off-8", name: "Blackcurrant" }), "fruit.berries");
+    assert.equal(resolveFoodConceptId({ id: "off-9", name: "Redcurrants" }), "fruit.berries");
   });
 });
