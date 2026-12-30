@@ -19,6 +19,7 @@ type ActionSheetMode = "menu" | "edit-quantity" | "aisle" | "confirm-remove";
 export type ShoppingItemActionSheetProps = {
   visible: boolean;
   target: ShoppingItemActionTarget | null;
+  initialMode?: "menu" | "confirm-remove";
   editableManualItem?: ShoppingManualItem;
   ownerDisplayName?: string;
   rangeLabel: string;
@@ -104,14 +105,18 @@ const useSt = themedStyles((c) => ({
 
 export function ShoppingItemActionSheet(props: ShoppingItemActionSheetProps) {
   if (!props.visible || !props.target) return null;
+  const initialMode = props.initialMode ?? "menu";
   const targetKey =
-    props.target.kind === "list-item" ? `list:${props.target.item.key}` : `manual:${props.target.item.id}`;
+    props.target.kind === "list-item"
+      ? `list:${props.target.item.key}:${initialMode}`
+      : `manual:${props.target.item.id}:${initialMode}`;
   return <ShoppingItemActionSheetContent key={targetKey} {...props} target={props.target} />;
 }
 
 function ShoppingItemActionSheetContent({
   visible,
   target,
+  initialMode = "menu",
   editableManualItem,
   ownerDisplayName,
   rangeLabel,
@@ -126,7 +131,17 @@ function ShoppingItemActionSheetContent({
   const st = useSt();
   const effectiveManualItem = target.kind === "manual-item" ? target.item : editableManualItem;
 
-  const [mode, setMode] = useState<ActionSheetMode>("menu");
+  const breakdown = useMemo(() => {
+    if (target.kind !== "list-item") return null;
+    return buildRemovalBreakdown({
+      item: target.item,
+      ...(ownerDisplayName ? { ownerDisplayName } : {}),
+      rangeLabel,
+    });
+  }, [target, ownerDisplayName, rangeLabel]);
+
+  const startedInConfirmRemove = initialMode === "confirm-remove" && Boolean(breakdown?.isMealLinked);
+  const [mode, setMode] = useState<ActionSheetMode>(() => (startedInConfirmRemove ? "confirm-remove" : "menu"));
   const [gramsDraft, setGramsDraft] = useState(() =>
     effectiveManualItem?.grams !== undefined ? String(Math.round(effectiveManualItem.grams)) : "",
   );
@@ -147,15 +162,6 @@ function ShoppingItemActionSheetContent({
       }
     }
   };
-
-  const breakdown = useMemo(() => {
-    if (target.kind !== "list-item") return null;
-    return buildRemovalBreakdown({
-      item: target.item,
-      ...(ownerDisplayName ? { ownerDisplayName } : {}),
-      rangeLabel,
-    });
-  }, [target, ownerDisplayName, rangeLabel]);
 
   const itemName = target.item.name;
   const currentAisle = target.item.aisle;
@@ -209,11 +215,19 @@ function ShoppingItemActionSheetContent({
     onClose();
   };
 
+  const handleBack = () => {
+    if (mode === "confirm-remove" && startedInConfirmRemove) {
+      onClose();
+      return;
+    }
+    setMode("menu");
+  };
+
   return (
     <Sheet
       visible={visible}
       onClose={onClose}
-      onBack={mode !== "menu" ? () => setMode("menu") : undefined}
+      onBack={mode !== "menu" ? handleBack : undefined}
       title={sheetTitle}
       subtitle={sheetSubtitle}
       variant="bottom"
@@ -380,7 +394,7 @@ function ShoppingItemActionSheetContent({
                 onClose();
               }}
             />
-            <Button title="Cancel" variant="outline" fullWidth onPress={() => setMode("menu")} />
+            <Button title="Cancel" variant="outline" fullWidth onPress={handleBack} />
           </View>
         </View>
       ) : null}

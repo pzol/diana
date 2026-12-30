@@ -69,6 +69,8 @@ import { ShoppingAddItemSheet } from "./ShoppingAddItemSheet";
 import { ShoppingAddMealSheet } from "./ShoppingAddMealSheet";
 import { ShoppingItemActionSheet, type ShoppingItemActionTarget } from "./ShoppingItemActionSheet";
 import { ShoppingShareSheet } from "./ShoppingShareSheet";
+import { ShoppingSwipeRow } from "./ShoppingSwipeRow";
+import { isShoppingItemMealLinked } from "./shoppingSwipeHelpers";
 import {
   buildShoppingListViewFromSnapshot,
   buildSnapshotFromShoppingListView,
@@ -103,6 +105,10 @@ type UndoToastState = {
 
 function roundTwo(value: number): number {
   return Math.round(value * 100) / 100;
+}
+
+function createManualItemId(): string {
+  return `manual:${Date.now()}:${Math.random().toString(36).slice(2, 7)}`;
 }
 
 function formatShortDate(dateKey: DateKey): string {
@@ -400,6 +406,7 @@ const useSt = themedStyles((c) => ({
     paddingRight: space.xs,
     paddingVertical: space.sm,
     gap: space.xs,
+    backgroundColor: c.surface,
   },
   itemRowBorder: {
     borderTopWidth: 1,
@@ -858,6 +865,8 @@ export function ShoppingListView({
     void friendsActions.refreshFriends();
   }, [shareSheetOpen, isSignedIn]);
   const [actionTarget, setActionTarget] = useState<ShoppingItemActionTarget | null>(null);
+  const [actionInitialMode, setActionInitialMode] = useState<"menu" | "confirm-remove">("menu");
+  const [openSwipeRowKey, setOpenSwipeRowKey] = useState<string | null>(null);
   const allRawManualItems = useMemo(
     () => (isCollaboratorView ? (activeEnvelope?.snapshot?.manualItems ?? []) : (record?.manualItems ?? [])),
     [isCollaboratorView, activeEnvelope?.snapshot?.manualItems, record?.manualItems],
@@ -1176,7 +1185,7 @@ export function ShoppingListView({
     }
 
     const manualItem: ShoppingManualItem = {
-      id: `manual:${Date.now()}:${Math.random().toString(36).slice(2, 7)}`,
+      id: createManualItemId(),
       name: input.name.trim(),
       ...(input.quantityLabel ? { quantityLabel: input.quantityLabel } : {}),
       ...(input.foodId ? { foodId: input.foodId } : {}),
@@ -1384,6 +1393,21 @@ export function ShoppingListView({
     });
   };
 
+  const openActionSheet = (target: ShoppingItemActionTarget, initialMode: "menu" | "confirm-remove" = "menu") => {
+    setOpenSwipeRowKey(null);
+    setActionInitialMode(initialMode);
+    setActionTarget(target);
+  };
+
+  const handleSwipeDeletePlanItem = (item: ShoppingListViewItem) => {
+    if (isShoppingItemMealLinked(item)) {
+      openActionSheet({ kind: "list-item", item }, "confirm-remove");
+      return;
+    }
+    setOpenSwipeRowKey(null);
+    handleDismissItem(item, "removed");
+  };
+
   const handleRemoveManualItem = (item: ShoppingManualItem) => {
     const nowIso = new Date().toISOString();
     if (!isCollaboratorView) {
@@ -1532,143 +1556,167 @@ export function ShoppingListView({
     const isAcquired = item.status === "acquired";
     const isNeedMore = item.status === "need-more";
     const isRemotelyDimmed = remotelyCheckedSet.has(item.key);
+    const isMealLinked = isShoppingItemMealLinked(item);
+    const rowKey = `${activeOwnerId ?? "local"}:${activeView.weekKey}:aisle:plan:${item.key}`;
 
     const boughtBySuffix = item.checkedByName ? ` by ${item.checkedByName}` : "";
 
     return (
-      <View
-        key={item.key}
-        style={[
-          st.itemRow,
-          index > 0 ? st.itemRowBorder : null,
-          isNeedMore ? st.itemRowNeedMore : null,
-          isRemotelyDimmed ? st.itemRowRemotelyDimmed : null,
-        ]}
-      >
-        <Tappable
-          label={`${isAcquired ? "Uncheck" : "Check off"} ${item.name}`}
-          selected={isAcquired}
-          onPress={() => handleTogglePlanItem(item)}
-          style={st.itemMainTap}
+      <View key={item.key} style={index > 0 ? st.itemRowBorder : undefined}>
+        <ShoppingSwipeRow
+          itemLabel={item.name}
+          isDone={isAcquired}
+          disabled={isAccessRemoved}
+          dismissOnDelete={!isMealLinked}
+          forceClosed={openSwipeRowKey !== rowKey}
+          onOpen={() => setOpenSwipeRowKey(rowKey)}
+          onToggleDone={() => handleTogglePlanItem(item)}
+          onDelete={() => handleSwipeDeletePlanItem(item)}
         >
-          <Icon
-            name={isAcquired ? "checkCircle" : "circleOutline"}
-            size={22}
-            color={isAcquired ? "success" : isNeedMore ? "warning" : "textMuted"}
-          />
-          <View style={st.itemTextCol}>
-            <Text
-              variant="bodyStrong"
-              color={isAcquired ? "textMuted" : "text"}
-              style={isAcquired ? st.strikeText : undefined}
+          <View
+            style={[
+              st.itemRow,
+              isNeedMore ? st.itemRowNeedMore : null,
+              isRemotelyDimmed ? st.itemRowRemotelyDimmed : null,
+            ]}
+          >
+            <Tappable
+              label={`${isAcquired ? "Uncheck" : "Check off"} ${item.name}`}
+              selected={isAcquired}
+              onPress={() => handleTogglePlanItem(item)}
+              style={st.itemMainTap}
             >
-              {item.name}
-            </Text>
-            <View style={st.itemSubtitleRow}>
-              {isNeedMore ? (
-                <Text variant="caption" color="warning">
-                  {`Bought ${formatGramsWithUnit(item.acquiredGrams)}${boughtBySuffix} · Need +${formatGramsWithUnit(item.deltaGrams ?? 0)} more`}
+              <Icon
+                name={isAcquired ? "checkCircle" : "circleOutline"}
+                size={22}
+                color={isAcquired ? "success" : isNeedMore ? "warning" : "textMuted"}
+              />
+              <View style={st.itemTextCol}>
+                <Text
+                  variant="bodyStrong"
+                  color={isAcquired ? "textMuted" : "text"}
+                  style={isAcquired ? st.strikeText : undefined}
+                >
+                  {item.name}
                 </Text>
-              ) : isAcquired ? (
-                <Text variant="caption" color="textMuted">
-                  {item.checkedByName
-                    ? `Checked off by ${item.checkedByName}`
-                    : item.spareGrams !== undefined && item.spareGrams > 0
-                      ? (item.statusNote ?? `${formatGramsWithUnit(item.spareGrams)} spare`)
-                      : (item.statusNote ?? `${formatGramsWithUnit(item.acquiredGrams)} bought`)}
+                <View style={st.itemSubtitleRow}>
+                  {isNeedMore ? (
+                    <Text variant="caption" color="warning">
+                      {`Bought ${formatGramsWithUnit(item.acquiredGrams)}${boughtBySuffix} · Need +${formatGramsWithUnit(item.deltaGrams ?? 0)} more`}
+                    </Text>
+                  ) : isAcquired ? (
+                    <Text variant="caption" color="textMuted">
+                      {item.checkedByName
+                        ? `Checked off by ${item.checkedByName}`
+                        : item.spareGrams !== undefined && item.spareGrams > 0
+                          ? (item.statusNote ?? `${formatGramsWithUnit(item.spareGrams)} spare`)
+                          : (item.statusNote ?? `${formatGramsWithUnit(item.acquiredGrams)} bought`)}
+                    </Text>
+                  ) : (
+                    <Text variant="caption" color="textMuted">
+                      {item.mealCount > 0
+                        ? `${item.mealCount} ${item.mealCount === 1 ? "meal" : "meals"}`
+                        : item.addedMealCount > 0
+                          ? "Added meal"
+                          : "Shopping item"}
+                    </Text>
+                  )}
+                  {item.isCooked ? <Badge label="cooked" tone="neutral" /> : null}
+                </View>
+              </View>
+              <View style={st.itemRightCol}>
+                <Text variant="smallStrong" color={isNeedMore ? "warning" : isAcquired ? "textMuted" : "text"} tabular>
+                  {isNeedMore && item.deltaGrams !== undefined
+                    ? `+${formatGramsWithUnit(item.deltaGrams)}`
+                    : item.requiredLabel}
                 </Text>
-              ) : (
-                <Text variant="caption" color="textMuted">
-                  {item.mealCount > 0
-                    ? `${item.mealCount} ${item.mealCount === 1 ? "meal" : "meals"}`
-                    : item.addedMealCount > 0
-                      ? "Added meal"
-                      : "Shopping item"}
-                </Text>
-              )}
-              {item.isCooked ? <Badge label="cooked" tone="neutral" /> : null}
-            </View>
+              </View>
+            </Tappable>
+            <IconButton
+              icon="dots"
+              label={`Actions for ${item.name}`}
+              size={18}
+              color="textMuted"
+              onPress={() => openActionSheet({ kind: "list-item", item }, "menu")}
+            />
           </View>
-          <View style={st.itemRightCol}>
-            <Text variant="smallStrong" color={isNeedMore ? "warning" : isAcquired ? "textMuted" : "text"} tabular>
-              {isNeedMore && item.deltaGrams !== undefined
-                ? `+${formatGramsWithUnit(item.deltaGrams)}`
-                : item.requiredLabel}
-            </Text>
-          </View>
-        </Tappable>
-        <IconButton
-          icon="dots"
-          label={`Actions for ${item.name}`}
-          size={18}
-          color="textMuted"
-          onPress={() => setActionTarget({ kind: "list-item", item })}
-        />
+        </ShoppingSwipeRow>
       </View>
     );
   };
 
-  const renderManualItemRow = (manual: ShoppingManualItem, hasTopBorder: boolean) => {
+  const renderManualItemRow = (manual: ShoppingManualItem, hasTopBorder: boolean, scopePrefix: "aisle" | "meal") => {
     const isRemotelyDimmed = remotelyCheckedSet.has(`manual:${manual.id}`);
     const rightQty = manual.quantityLabel ?? (manual.grams !== undefined ? formatGramsWithUnit(manual.grams) : null);
+    const rowKey = `${activeOwnerId ?? "local"}:${activeView.weekKey}:${scopePrefix}:manual:${manual.id}`;
 
     return (
-      <View
-        key={manual.id}
-        style={[st.itemRow, hasTopBorder ? st.itemRowBorder : null, isRemotelyDimmed ? st.itemRowRemotelyDimmed : null]}
-      >
-        <Tappable
-          label={`${manual.checked ? "Uncheck" : "Check off"} ${manual.name}`}
-          selected={manual.checked}
-          onPress={() => handleToggleManualItem(manual)}
-          style={st.itemMainTap}
+      <View key={manual.id} style={hasTopBorder ? st.itemRowBorder : undefined}>
+        <ShoppingSwipeRow
+          itemLabel={manual.name}
+          isDone={manual.checked}
+          disabled={isAccessRemoved}
+          dismissOnDelete
+          forceClosed={openSwipeRowKey !== rowKey}
+          onOpen={() => setOpenSwipeRowKey(rowKey)}
+          onToggleDone={() => handleToggleManualItem(manual)}
+          onDelete={() => handleRemoveManualItem(manual)}
         >
-          <Icon
-            name={manual.checked ? "checkCircle" : "circleOutline"}
-            size={22}
-            color={manual.checked ? "success" : "textMuted"}
-          />
-          <View style={st.itemTextCol}>
-            <Text
-              variant="bodyStrong"
-              color={manual.checked ? "textMuted" : "text"}
-              style={manual.checked ? st.strikeText : undefined}
+          <View style={[st.itemRow, isRemotelyDimmed ? st.itemRowRemotelyDimmed : null]}>
+            <Tappable
+              label={`${manual.checked ? "Uncheck" : "Check off"} ${manual.name}`}
+              selected={manual.checked}
+              onPress={() => handleToggleManualItem(manual)}
+              style={st.itemMainTap}
             >
-              {manual.name}
-            </Text>
-            <View style={st.itemSubtitleRow}>
-              {manual.checked && manual.checkedByName ? (
-                <Text variant="caption" color="textMuted">
-                  Checked off by {manual.checkedByName}
+              <Icon
+                name={manual.checked ? "checkCircle" : "circleOutline"}
+                size={22}
+                color={manual.checked ? "success" : "textMuted"}
+              />
+              <View style={st.itemTextCol}>
+                <Text
+                  variant="bodyStrong"
+                  color={manual.checked ? "textMuted" : "text"}
+                  style={manual.checked ? st.strikeText : undefined}
+                >
+                  {manual.name}
                 </Text>
-              ) : manual.addedByName ? (
-                <Text variant="caption" color="textMuted">
-                  Added by {manual.addedByName}
-                </Text>
-              ) : manual.foodId ? (
-                <Text variant="caption" color="textMuted">
-                  Added via search
-                </Text>
-              ) : (
-                <Badge label="Manual" tone="neutral" />
-              )}
-            </View>
+                <View style={st.itemSubtitleRow}>
+                  {manual.checked && manual.checkedByName ? (
+                    <Text variant="caption" color="textMuted">
+                      Checked off by {manual.checkedByName}
+                    </Text>
+                  ) : manual.addedByName ? (
+                    <Text variant="caption" color="textMuted">
+                      Added by {manual.addedByName}
+                    </Text>
+                  ) : manual.foodId ? (
+                    <Text variant="caption" color="textMuted">
+                      Added via search
+                    </Text>
+                  ) : (
+                    <Badge label="Manual" tone="neutral" />
+                  )}
+                </View>
+              </View>
+              {rightQty ? (
+                <View style={st.itemRightCol}>
+                  <Text variant="smallStrong" color={manual.checked ? "textMuted" : "text"} tabular>
+                    {rightQty}
+                  </Text>
+                </View>
+              ) : null}
+            </Tappable>
+            <IconButton
+              icon="dots"
+              label={`Actions for ${manual.name}`}
+              size={18}
+              color="textMuted"
+              onPress={() => openActionSheet({ kind: "manual-item", item: manual }, "menu")}
+            />
           </View>
-          {rightQty ? (
-            <View style={st.itemRightCol}>
-              <Text variant="smallStrong" color={manual.checked ? "textMuted" : "text"} tabular>
-                {rightQty}
-              </Text>
-            </View>
-          ) : null}
-        </Tappable>
-        <IconButton
-          icon="dots"
-          label={`Actions for ${manual.name}`}
-          size={18}
-          color="textMuted"
-          onPress={() => setActionTarget({ kind: "manual-item", item: manual })}
-        />
+        </ShoppingSwipeRow>
       </View>
     );
   };
@@ -1708,72 +1756,89 @@ export function ShoppingListView({
           const fullItem = allActiveItemsByKey.get(ing.key);
           const isRemotelyDimmed = remotelyCheckedSet.has(ing.key);
           const isPartial = !ing.checked && ing.partialAcquiredGrams !== undefined && ing.partialAcquiredGrams > 0;
+          const rowKey = `${activeOwnerId ?? "local"}:${activeView.weekKey}:meal:${group.id}:${ing.key}`;
 
           return (
-            <View
-              key={`${group.id}:${ing.key}`}
-              style={[
-                st.itemRow,
-                idx > 0 ? st.itemRowBorder : null,
-                isPartial ? st.itemRowNeedMore : null,
-                isRemotelyDimmed ? st.itemRowRemotelyDimmed : null,
-              ]}
-            >
-              <Tappable
-                label={`${ing.checked ? "Uncheck" : "Check off"} ${ing.name} for ${group.title}`}
-                selected={ing.checked}
-                onPress={() => handleToggleMealGroupItem(group, ing)}
-                style={st.itemMainTap}
+            <View key={rowKey} style={idx > 0 ? st.itemRowBorder : undefined}>
+              <ShoppingSwipeRow
+                itemLabel={ing.name}
+                isDone={ing.checked}
+                disabled={isAccessRemoved || !fullItem}
+                dismissOnDelete={fullItem ? !isShoppingItemMealLinked(fullItem) : false}
+                forceClosed={openSwipeRowKey !== rowKey}
+                onOpen={() => setOpenSwipeRowKey(rowKey)}
+                onToggleDone={() => handleToggleMealGroupItem(group, ing)}
+                onDelete={() => {
+                  if (fullItem) {
+                    handleSwipeDeletePlanItem(fullItem);
+                  }
+                }}
               >
-                <Icon
-                  name={ing.checked ? "checkCircle" : "circleOutline"}
-                  size={22}
-                  color={ing.checked ? "success" : isPartial ? "warning" : "textMuted"}
-                />
-                <View style={st.itemTextCol}>
-                  <Text
-                    variant="bodyStrong"
-                    color={ing.checked ? "textMuted" : "text"}
-                    style={ing.checked ? st.strikeText : undefined}
+                <View
+                  style={[
+                    st.itemRow,
+                    isPartial ? st.itemRowNeedMore : null,
+                    isRemotelyDimmed ? st.itemRowRemotelyDimmed : null,
+                  ]}
+                >
+                  <Tappable
+                    label={`${ing.checked ? "Uncheck" : "Check off"} ${ing.name} for ${group.title}`}
+                    selected={ing.checked}
+                    onPress={() => handleToggleMealGroupItem(group, ing)}
+                    style={st.itemMainTap}
                   >
-                    {ing.name}
-                  </Text>
-                  <View style={st.itemSubtitleRow}>
-                    {ing.checked && ing.checkedByName ? (
-                      <Text variant="caption" color="textMuted">
-                        Checked off by {ing.checkedByName}
+                    <Icon
+                      name={ing.checked ? "checkCircle" : "circleOutline"}
+                      size={22}
+                      color={ing.checked ? "success" : isPartial ? "warning" : "textMuted"}
+                    />
+                    <View style={st.itemTextCol}>
+                      <Text
+                        variant="bodyStrong"
+                        color={ing.checked ? "textMuted" : "text"}
+                        style={ing.checked ? st.strikeText : undefined}
+                      >
+                        {ing.name}
                       </Text>
-                    ) : isPartial ? (
-                      <Text variant="caption" color="warning">
-                        Bought {formatGramsWithUnit(ing.partialAcquiredGrams ?? 0)} of {formatGramsWithUnit(ing.grams)}
+                      <View style={st.itemSubtitleRow}>
+                        {ing.checked && ing.checkedByName ? (
+                          <Text variant="caption" color="textMuted">
+                            Checked off by {ing.checkedByName}
+                          </Text>
+                        ) : isPartial ? (
+                          <Text variant="caption" color="warning">
+                            Bought {formatGramsWithUnit(ing.partialAcquiredGrams ?? 0)} of{" "}
+                            {formatGramsWithUnit(ing.grams)}
+                          </Text>
+                        ) : (
+                          <Text variant="caption" color="textMuted">
+                            {SHOPPING_AISLE_LABELS[ing.aisle]}
+                          </Text>
+                        )}
+                        {ing.isCooked ? <Badge label="cooked" tone="neutral" /> : null}
+                      </View>
+                    </View>
+                    <View style={st.itemRightCol}>
+                      <Text
+                        variant="smallStrong"
+                        color={ing.checked ? "textMuted" : isPartial ? "warning" : "text"}
+                        tabular
+                      >
+                        {ing.requiredLabel}
                       </Text>
-                    ) : (
-                      <Text variant="caption" color="textMuted">
-                        {SHOPPING_AISLE_LABELS[ing.aisle]}
-                      </Text>
-                    )}
-                    {ing.isCooked ? <Badge label="cooked" tone="neutral" /> : null}
-                  </View>
+                    </View>
+                  </Tappable>
+                  {fullItem ? (
+                    <IconButton
+                      icon="dots"
+                      label={`Actions for ${ing.name}`}
+                      size={18}
+                      color="textMuted"
+                      onPress={() => openActionSheet({ kind: "list-item", item: fullItem }, "menu")}
+                    />
+                  ) : null}
                 </View>
-                <View style={st.itemRightCol}>
-                  <Text
-                    variant="smallStrong"
-                    color={ing.checked ? "textMuted" : isPartial ? "warning" : "text"}
-                    tabular
-                  >
-                    {ing.requiredLabel}
-                  </Text>
-                </View>
-              </Tappable>
-              {fullItem ? (
-                <IconButton
-                  icon="dots"
-                  label={`Actions for ${ing.name}`}
-                  size={18}
-                  color="textMuted"
-                  onPress={() => setActionTarget({ kind: "list-item", item: fullItem })}
-                />
-              ) : null}
+              </ShoppingSwipeRow>
             </View>
           );
         })}
@@ -1788,6 +1853,7 @@ export function ShoppingListView({
       <ScrollView
         contentContainerStyle={st.content}
         keyboardShouldPersistTaps="handled"
+        onScrollBeginDrag={() => setOpenSwipeRowKey(null)}
         refreshControl={
           <RefreshControl
             refreshing={refreshing}
@@ -1966,6 +2032,7 @@ export function ShoppingListView({
               label="View by aisle"
               selected={shoppingSnap.viewMode === "aisle"}
               onPress={() => {
+                setOpenSwipeRowKey(null);
                 void shoppingListActions.setViewMode("aisle");
               }}
               style={[st.segmentBtn, shoppingSnap.viewMode === "aisle" ? st.segmentBtnActive : null]}
@@ -1978,6 +2045,7 @@ export function ShoppingListView({
               label="View by meal"
               selected={shoppingSnap.viewMode === "meal"}
               onPress={() => {
+                setOpenSwipeRowKey(null);
                 void shoppingListActions.setViewMode("meal");
               }}
               style={[st.segmentBtn, shoppingSnap.viewMode === "meal" ? st.segmentBtnActive : null]}
@@ -2167,7 +2235,7 @@ export function ShoppingListView({
                 <Card style={st.aisleCard}>
                   {group.items.map((item, idx) => renderPlanItemRow(item, idx))}
                   {group.manualItems.map((manual, idx) =>
-                    renderManualItemRow(manual, group.items.length > 0 || idx > 0),
+                    renderManualItemRow(manual, group.items.length > 0 || idx > 0, "aisle"),
                   )}
                 </Card>
               </View>
@@ -2191,7 +2259,7 @@ export function ShoppingListView({
                     tone={allManualItems.some((m) => !m.checked) ? "primary" : "success"}
                   />
                 </View>
-                {allManualItems.map((manual, idx) => renderManualItemRow(manual, idx > 0))}
+                {allManualItems.map((manual, idx) => renderManualItemRow(manual, idx > 0, "meal"))}
               </Card>
             ) : null}
           </>
@@ -2597,10 +2665,14 @@ export function ShoppingListView({
       <ShoppingItemActionSheet
         visible={actionTarget !== null}
         target={actionTarget}
+        initialMode={actionInitialMode}
         {...(actionEditableManualItem ? { editableManualItem: actionEditableManualItem } : {})}
         {...(isCollaboratorView && activeOwnerName ? { ownerDisplayName: activeOwnerName } : {})}
         rangeLabel={rangeLabel}
-        onClose={() => setActionTarget(null)}
+        onClose={() => {
+          setActionTarget(null);
+          setActionInitialMode("menu");
+        }}
         onAlreadyHaveIt={(item) => handleDismissItem(item, "already-have")}
         onEditManualQuantity={handleEditManualQuantity}
         onMoveToAisle={handleMoveToAisle}
