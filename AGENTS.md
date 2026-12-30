@@ -24,6 +24,32 @@ npm workspaces. Install from the root: `npm install`. Add mobile dependencies wi
 `react-dom` at the same version in both apps. Expo native modules break on duplicates;
 `npx expo-doctor` checks this.
 
+# Hard Rule: API & Sync Backwards Compatibility
+
+**Every API release MUST remain backwards compatible with older mobile clients.** Older builds stay
+installed on phones after an API deploy and must continue to sync, authenticate, and query endpoints
+without errors or data loss. Breaking older clients is never acceptable.
+
+- **Sync push (`POST /api/sync/push`):**
+  - Never reject previously released `schemaVersion` values.
+  - Never remove or rename existing `SyncEntityType` values, make previously optional fields
+    required, or add `.strict()` rejection to envelopes/payloads that older clients send.
+  - Validation for newly added entity types or fields must be scoped strictly to those new types or
+    present fields so legacy client payloads are always accepted.
+- **Sync pull (`GET /api/sync/pull`):**
+  - Gate every newly added `SyncEntityType` behind `syncCaps` (as done for `recipe`, `bowel_entry`,
+    and `food_photo`) so older clients that do not advertise the capability never receive unknown
+    entity types that fail their local schema parsing.
+  - Keep payload and response changes strictly additive (optional new fields only; never remove,
+    rename, or change the type of existing fields).
+- **HTTP API & DB migrations:**
+  - Keep existing endpoints, query parameters, auth flows, and response contracts additive-only.
+  - All SQLite/Turso schema changes must be idempotent and non-destructive
+    (`CREATE TABLE IF NOT EXISTS`, `CREATE INDEX IF NOT EXISTS`, nullable/defaulted `ALTER TABLE`).
+- **Pre-release gate:** Before deploying `apps/api`, audit all `apps/api` and `packages/contracts`
+  diffs since the currently deployed commit against these rules and ensure sync backwards-compat
+  tests pass.
+
 # Mandatory Five-Stage Factory
 
 Every feature or non-trivial change moves forward through five mandatory stages (`status` in spec
