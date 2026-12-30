@@ -50,6 +50,37 @@ without errors or data loss. Breaking older clients is never acceptable.
   diffs since the currently deployed commit against these rules and ensure sync backwards-compat
   tests pass.
 
+# Hard Rule: Forward-Safe API Version Check (New Mobile Features Requiring API Changes)
+
+**Every new mobile addition that depends on an API change MUST declare and send its required API
+version, and fail with a clean, user-friendly message if the server has not been updated yet.**
+New mobile builds (e.g. Taildrop APKs or TestFlight betas) are frequently installed before `apps/api`
+is deployed — users must never see raw 404/405/500 errors, HTML error pages, Zod/JSON parse crashes,
+or cryptic network failures.
+
+- **Client sends required API version on all API calls via the standard wrapper:**
+  - All mobile calls to `apps/api` MUST go through the standard Diana API wrapper (`dianaApiFetch`
+    in `apps/mobile/src/lib/dianaApiFetch.ts`, used directly or via `requestJson` /
+    `requestAuthedJson` in `apps/mobile/src/lib/authedJsonClient.ts`), which always sends
+    `X-Diana-Required-Api-Version` (defaulting to `1` for baseline endpoints).
+  - Whenever a mobile feature adds or depends on a new endpoint, new request/response field, or new
+    server behavior, bump `DIANA_API_VERSION` in `@diana/contracts` and pass `requiredApiVersion`
+    on that call; the wrapper automatically checks `426` and the server's `X-Diana-Api-Version`
+    response header and surfaces a clean user-friendly error if the server is not updated yet.
+- **Graceful mismatch handling on mobile:**
+  - If the deployed API reports an older API version, omits the version header/capability, or
+    returns `404` / `405` / `501` / non-JSON HTML for a newly added route, the mobile client MUST
+    catch it and surface a clear, plain-language message (e.g. *"This feature requires a newer
+    server version. Please try again after the server is updated."*) instead of random technical
+    errors.
+- **Server advertises its API version:**
+  - `apps/api` exposes its current API version (and checks `X-Diana-Required-Api-Version` when
+    present, returning a structured `426 Upgrade Required` / `api_version_unsupported` JSON error if
+    the server is older than required — while still remaining 100% backwards-compatible with older
+    clients that do not send the header).
+- **Stage 1–3 gate:** Any spec touching both `apps/mobile` and `apps/api` must include the required
+  API version check and tests covering the "new app vs. older un-updated API" fallback path.
+
 # Mandatory Five-Stage Factory
 
 Every feature or non-trivial change moves forward through five mandatory stages (`status` in spec
