@@ -76,4 +76,30 @@ void test("resolveFoodConceptImageKeyForFood resolves staples and English/Polish
   assert.equal(resolveFoodConceptImageKeyForFood({ id: "off-8e", name: "Wrap teriyaki chicken" }), "tortilla");
   assert.equal(resolveFoodConceptImageKeyForFood({ id: "off-9", name: "Homemade apple pie" }), "pastry_dessert");
   assert.equal(resolveFoodConceptImageKeyForFood({ id: "off-10", name: "Homemade Plain Waffles" }), "pancakes_waffles");
+
+  // Specialised fruit concept tiles
+  assert.equal(
+    resolveFoodConceptImageKeyForFood({ id: "pl-ananas", name: "Ananas (świeży, bez skórki)" }),
+    "pineapple",
+  );
+  assert.equal(resolveFoodConceptImageKeyForFood({ id: "off-f1", name: "Pineapple, Fresh" }), "pineapple");
+  assert.equal(resolveFoodConceptImageKeyForFood({ id: "pl-pomelo", name: "Pomelo (miąższ)" }), "pomelo");
+  assert.equal(resolveFoodConceptImageKeyForFood({ id: "pl-arbuz", name: "Arbuz (bez skórki)" }), "watermelon");
+  assert.equal(resolveFoodConceptImageKeyForFood({ id: "off-f2", name: "Watermelon" }), "watermelon");
+  assert.equal(resolveFoodConceptImageKeyForFood({ id: "pl-gruszka", name: "Gruszka" }), "pear");
+  assert.equal(resolveFoodConceptImageKeyForFood({ id: "off-f3", name: "Pear, Fresh" }), "pear");
+  assert.equal(resolveFoodConceptImageKeyForFood({ id: "pl-grejpfrut", name: "Grejpfrut (miąższ)" }), "grapefruit");
+  assert.equal(resolveFoodConceptImageKeyForFood({ id: "off-f4", name: "Pink Grapefruit" }), "grapefruit");
+  assert.equal(resolveFoodConceptImageKeyForFood({ id: "pl-czeresnie", name: "Czereśnie (bez pestek)" }), "cherries");
+  assert.equal(resolveFoodConceptImageKeyForFood({ id: "off-f5", name: "Cherries, Sweet" }), "cherries");
+  assert.equal(resolveFoodConceptImageKeyForFood({ id: "pl-granat", name: "Granat (pestki)" }), "pomegranate");
+  assert.equal(resolveFoodConceptImageKeyForFood({ id: "off-f6", name: "Pomegranate" }), "pomegranate");
+  assert.equal(resolveFoodConceptImageKeyForFood({ id: "pl-cytryna", name: "Cytryna (miąższ / sok)" }), "lemon_lime");
+  assert.equal(resolveFoodConceptImageKeyForFood({ id: "off-f7", name: "Lemon, Fresh" }), "lemon_lime");
+  assert.equal(resolveFoodConceptImageKeyForFood({ id: "pl-mango", name: "Mango (miąższ)" }), "mango");
+  assert.equal(resolveFoodConceptImageKeyForFood({ id: "pl-kiwi", name: "Kiwi (bez skórki)" }), "kiwi");
+  assert.equal(resolveFoodConceptImageKeyForFood({ id: "pl-brzoskwinia", name: "Brzoskwinia" }), "peach");
+  assert.equal(resolveFoodConceptImageKeyForFood({ id: "pl-sliwka", name: "Śliwka" }), "plum");
+  assert.equal(resolveFoodConceptImageKeyForFood({ id: "pl-melon", name: "Melon" }), "melon");
+  assert.equal(resolveFoodConceptImageKeyForFood({ id: "pl-agrest", name: "Agrest" }), "berries");
 });

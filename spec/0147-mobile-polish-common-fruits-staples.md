@@ -1,7 +1,7 @@
 ---
 id: 0147-mobile-polish-common-fruits-staples
 title: Expand Polish food staples with common fresh fruits
-status: spec
+status: built
 created: 2026-12-30
 updated: 2026-12-30
 owner: pzol
@@ -29,13 +29,13 @@ Add **20 common fresh fruits** to `POLISH_FOOD_STAPLES` in `packages/contracts/s
    - `mango` — Mango (miąższ) — *połowa* (100 g), *sztuka* (200 g), default `szt` / 1 → image `mango`
    - `kiwi` — Kiwi (bez skórki) — *sztuka* (75 g), default `szt` / 1 → image `kiwi`
    - `grejpfrut` — Grejpfrut (miąższ) — *połowa* (125 g), *sztuka* (250 g), default `pol` / 1 → image `grapefruit`
-   - `cytryna` — Cytryna (miąższ / sok) — *plaster* (15 g), *łyżka soku* (15 g), *sztuka* (60 g), default `plaster` / 1 → image `lemon_lime`
+   - `cytryna` — Cytryna (miąższ) — *plaster* (15 g), *łyżka soku* (15 g), *sztuka* (60 g), default `plaster` / 1 → image `lemon_lime`
    - `limonka` — Limonka — *połowa* (30 g), *sztuka* (60 g), default `pol` / 1 → image `lemon_lime`
    - `granat` — Granat (pestki) — *połowa* (75 g), *sztuka* (150 g), default `g` / 100 g → image `pomegranate`
    - `pomelo` — *Already present* (`Pomelo (miąższ)`, *połowa* 300 g / *sztuka* 600 g); keep intact, verify search/macros/aliases, and assign dedicated image `pomelo`.
 2. **Melons (2 new):**
    - `arbuz` — Arbuz (bez skórki) — *plaster* (200 g), default `g` / 200 g → image `watermelon`
-   - `melon` — Melon (kantalupa / miodowy, bez skórki) — *plaster* (150 g), default `g` / 150 g → image `melon`
+   - `melon` — Melon (bez skórki) — *plaster* (150 g), default `g` / 150 g → image `melon`
 3. **Pome & stone fruit (7 new):**
    - `gruszka` — Gruszka — *sztuka* (180 g), default `szt` / 1 → image `pear`
    - `brzoskwinia` — Brzoskwinia — *sztuka* (150 g), default `szt` / 1 → image `peach`
@@ -63,12 +63,26 @@ Low asset cost: adds 20 static records (~3 KB uncompressed) to `POLISH_FOOD_STAP
 
 ## Requirements
 
-_To be written in Stage 2 (`build`)._
+- `POLISH_FOOD_STAPLES` in `packages/contracts/src/polishFoods.ts` includes all 20 new common fresh fruits (`ananas`, `mango`, `kiwi`, `grejpfrut`, `cytryna`, `limonka`, `granat`, `arbuz`, `melon`, `gruszka`, `brzoskwinia`, `nektarynka`, `sliwka`, `morela`, `czeresnie`, `wisnie`, `jezyny`, `porzeczki`, `agrest`, `jagody`) under category `Owoce i warzywa`, alongside verified existing `pomelo` (`pl-pomelo`).
+- Every new fruit staple passes `FoodItemSchema`, has unique `pl-<id>`, NOVA 1, realistic USDA/IŻŻ per-100 g `kcal`, `protein`, `fat`, `carbs`, `fiber`, `sugars`, `saturatedFat`, `salt`, integer `glycemicIndex` in `1..100`, practical Polish household servings with valid `defaultServingId`, and Polish/English aliases matching diacritic-insensitive search via `searchFoodsLocally`.
+- 13 new 256×256 `.webp` concept images (`pineapple.webp`, `mango.webp`, `kiwi.webp`, `watermelon.webp`, `melon.webp`, `pear.webp`, `peach.webp`, `plum.webp`, `cherries.webp`, `pomegranate.webp`, `grapefruit.webp`, `lemon_lime.webp`, `pomelo.webp`) exist in `apps/mobile/assets/food-concepts/`, matching the existing minimalist studio cream-bowl style and each > 500 bytes.
+- `FOOD_CONCEPT_IMAGE_KEYS`, `BUNDLED_FOOD_CONCEPTS`, `STAPLE_CONCEPT_BY_FOOD_ID`, and keyword rules in `packages/contracts/src/foodGraph.ts` map all 20 new fruit staples, `pl-pomelo`, and matching Polish/English fruit names to their specialised image keys while keeping existing pairing edges and Nutri-Score booster behavior intact.
+- `apps/mobile/src/lib/foodConceptAssets.ts` and `apps/mobile/src/lib/foodConceptAssetsCore.ts` register all 13 new bundled `.webp` assets and fallback emoji/tone entries so `foodConceptAssets.test.ts` and `@diana/contracts` + `@diana/mobile` typechecks pass.
 
 ## Implementation plan
 
-_To be written in Stage 2 (`build`)._
+- [x] **Slice 1 — Polish fruit staples catalog & tests.** Add the 20 new common fresh fruits (with complete macros, fiber, sugars, GI, servings, and Polish/English aliases) to `POLISH_FOOD_STAPLES` and verify existing `pomelo`.
+  - Files: `packages/contracts/src/polishFoods.ts`, `packages/contracts/src/polishFoods.test.ts`
+  - Interfaces: `POLISH_FOOD_STAPLES`, `searchFoodsLocally`
+- [x] **Slice 2 — Specialised 256×256 `.webp` fruit concept images.** Generate and optimize 13 studio cream-bowl `.webp` images (`pineapple`, `mango`, `kiwi`, `watermelon`, `melon`, `pear`, `peach`, `plum`, `cherries`, `pomegranate`, `grapefruit`, `lemon_lime`, `pomelo`) into `apps/mobile/assets/food-concepts/`.
+  - Files: `apps/mobile/assets/food-concepts/{pineapple,mango,kiwi,watermelon,melon,pear,peach,plum,cherries,pomegranate,grapefruit,lemon_lime,pomelo}.webp`
+  - Interfaces: static bundled WebP assets consumed by `foodConceptAssets.ts`
+- [x] **Slice 3 — Food graph concepts, mobile asset wiring, and tests.** Add the 13 new image keys, fruit concepts, staple mappings, and keyword matchers in `foodGraph.ts`; wire `BUNDLED_CONCEPT_IMAGES` and `FOOD_CONCEPT_FALLBACK_VISUALS` in mobile; add unit tests in contracts and mobile.
+  - Files: `packages/contracts/src/foodGraph.ts`, `packages/contracts/src/foodGraph.test.ts`, `apps/mobile/src/lib/foodConceptAssets.ts`, `apps/mobile/src/lib/foodConceptAssetsCore.ts`, `apps/mobile/src/lib/foodConceptAssets.test.ts`
+  - Interfaces: `FOOD_CONCEPT_IMAGE_KEYS`, `BUNDLED_FOOD_CONCEPTS`, `resolveFoodConceptId`, `resolveFoodConceptImageKeyForFood`, `getFoodConceptImageForFood`
 
 ## Shipped
 
-_To be filled when moving to Stage 4 (`built`)._
+- Added 20 common fresh Polish fruit staples (`ananas`, `mango`, `kiwi`, `grejpfrut`, `cytryna`, `limonka`, `granat`, `arbuz`, `melon`, `gruszka`, `brzoskwinia`, `nektarynka`, `sliwka`, `morela`, `czeresnie`, `wisnie`, `jezyny`, `porzeczki`, `agrest`, `jagody`) alongside verified existing `pomelo` (`pl-pomelo`) in `packages/contracts/src/polishFoods.ts`, complete with NOVA 1 classification, USDA/IŻŻ per-100 g macros, fiber, sugars, GI, Polish household servings, and Polish/English singular & plural aliases.
+- Bundled 13 specialised studio-lit `256×256` WebP concept tiles (`pineapple`, `mango`, `kiwi`, `watermelon`, `melon`, `pear`, `peach`, `plum`, `cherries`, `pomegranate`, `grapefruit`, `lemon_lime`, `pomelo`) in `apps/mobile/assets/food-concepts/` (~52 KB total) and wired them through `packages/contracts/src/foodGraph.ts`, `apps/mobile/src/lib/foodConceptAssets.ts`, and `apps/mobile/src/lib/foodConceptAssetsCore.ts`.
+- Added `IS_A` hierarchy edges from `fruit.apple` and all 13 new fruit concepts to `fruit.apple_citrus` so pairing and Nutri-Score booster suggestions work in both directions, refined alias-token search ranking in `packages/contracts/src/polishText.ts` (`"apple"` ranks `pl-jablko` first), and added missing produce aisle keywords in `packages/contracts/src/shoppingList.ts`.

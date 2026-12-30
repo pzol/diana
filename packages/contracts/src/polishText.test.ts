@@ -25,11 +25,14 @@ function referenceScore(item: FoodItem, rawQuery: string): number {
 
   let score = 50;
   const nameTokens = name.split(" ");
+  const aliasTokens = aliases.flatMap((alias) => alias.split(" ")).filter(Boolean);
   for (const token of tokens) {
     if (nameTokens.some((nt) => nt.startsWith(token))) score += 20;
     else if (name.includes(token)) score += 10;
+    else if (aliases.some((alias) => alias === token)) score += 16;
+    else if (aliasTokens.some((at) => at.startsWith(token))) score += 10;
     else if (brand.includes(token)) score += 6;
-    else if (aliases.some((alias) => alias.includes(token))) score += 8;
+    else if (aliases.some((alias) => alias.includes(token))) score += 4;
   }
   return score;
 }
