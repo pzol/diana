@@ -1,7 +1,15 @@
 import { z } from "zod";
 import { weekdayIndexFromDateKey } from "./dayBudgets";
 import type { WeekdayIndex } from "./dayBudgets";
-import { roundKcal, roundMacro, scaleExtendedNutrients, shiftDateKey, sumMacros } from "./nutrition";
+import {
+  computeEntryNutrition,
+  roundKcal,
+  roundMacro,
+  scaleExtendedNutrients,
+  shiftDateKey,
+  sumMacros,
+} from "./nutrition";
+import { POLISH_FOOD_STAPLES } from "./polishFoods";
 import {
   AllergenIdSchema,
   DateKeySchema,
@@ -12,7 +20,7 @@ import {
   IngredientMetadataSourceSchema,
   NovaGroupSchema,
 } from "./schemas";
-import type { DateKey, FoodEntry, Hour, Macros } from "./schemas";
+import type { DateKey, FoodEntry, FoodItem, Hour, Macros } from "./schemas";
 
 // ---------------------------------------------------------------------------
 // Schemas & Types
@@ -97,9 +105,11 @@ export const WeekPlanDayOverrideSchema = z.discriminatedUnion("kind", [
     locked: z.boolean().optional(),
     handEdited: z.boolean().optional(),
     fromFitToGoal: z.boolean().optional(),
+    preAdd: z.boolean().optional(),
   }),
   z.object({
     kind: z.literal("skip"),
+    preAdd: z.boolean().optional(),
   }),
   z.object({
     kind: z.literal("scale"),
@@ -109,6 +119,7 @@ export const WeekPlanDayOverrideSchema = z.discriminatedUnion("kind", [
     locked: z.boolean().optional(),
     handEdited: z.boolean().optional(),
     fromFitToGoal: z.boolean().optional(),
+    preAdd: z.boolean().optional(),
   }),
 ]);
 export type WeekPlanDayOverride = z.infer<typeof WeekPlanDayOverrideSchema>;
@@ -149,14 +160,43 @@ export const WeekPlanSchema = z.object({
   weekKey: DateKeySchema.refine((key) => weekdayIndexFromDateKey(key) === 0, {
     message: "weekKey must be a Monday date key",
   }),
+  title: z.string().min(1).max(80).optional(),
   updatedAt: z.string().min(1),
   createdAt: z.string().min(1),
   isDraft: z.boolean().optional(),
   fittedTargetKcal: z.number().min(0).optional(),
   pendingManualReplacements: z.array(WeekPlanManualReplacementSchema).optional(),
   slots: z.array(WeekPlanSlotSchema),
+  committedSlots: z.array(WeekPlanSlotSchema).optional(),
 });
 export type WeekPlan = z.infer<typeof WeekPlanSchema>;
+
+export const DeletedWeekPlanReasonSchema = z.enum(["deleted", "replaced"]);
+export type DeletedWeekPlanReason = z.infer<typeof DeletedWeekPlanReasonSchema>;
+
+export const DeletedWeekPlanEntrySchema = z.object({
+  id: z.string().min(1),
+  plan: WeekPlanSchema,
+  deletedAt: z.string().min(1),
+  reason: DeletedWeekPlanReasonSchema,
+});
+export type DeletedWeekPlanEntry = z.infer<typeof DeletedWeekPlanEntrySchema>;
+
+export const DELETED_WEEK_PLAN_TTL_DAYS = 7;
+
+/** Returns true when a recently-deleted week plan has exceeded its retention TTL. */
+export function isDeletedPlanExpired(
+  entry: DeletedWeekPlanEntry,
+  nowIso: string,
+  ttlDays: number = DELETED_WEEK_PLAN_TTL_DAYS,
+): boolean {
+  const deletedMs = Date.parse(entry.deletedAt);
+  const nowMs = Date.parse(nowIso);
+  if (!Number.isFinite(deletedMs)) return true;
+  if (!Number.isFinite(nowMs)) return false;
+  const ttlMs = Math.max(0, ttlDays) * 24 * 60 * 60 * 1000;
+  return nowMs - deletedMs >= ttlMs;
+}
 
 // ---------------------------------------------------------------------------
 // Week Date Helpers
@@ -468,7 +508,7 @@ function cloneMealSnapshot(meal: WeekPlanMealSnapshot): WeekPlanMealSnapshot {
 function cloneDayOverride(override: WeekPlanDayOverride): WeekPlanDayOverride {
   switch (override.kind) {
     case "skip":
-      return { kind: "skip" };
+      return override.preAdd !== undefined ? { kind: "skip", preAdd: override.preAdd } : { kind: "skip" };
     case "replace":
       return {
         ...override,
@@ -481,48 +521,6 @@ function cloneDayOverride(override: WeekPlanDayOverride): WeekPlanDayOverride {
         scaledItems: override.scaledItems.map(cloneMealItemSnapshot),
       };
   }
-}
-
-/**
- * Copies slots and repeat rules from `previousPlan` to `targetWeekKey` as a draft,
- * shifting per-day overrides by their weekday offset onto `targetWeekKey`.
- */
-export function seedWeekPlanFromPreviousPlan(
-  previousPlan: WeekPlan,
-  targetWeekKey: DateKey,
-  nowIso?: string,
-): WeekPlan {
-  const prevMonday = getWeekStartDateKey(previousPlan.weekKey);
-  const targetMonday = getWeekStartDateKey(targetWeekKey);
-  const timestamp = nowIso ?? new Date().toISOString();
-
-  const slots: WeekPlanSlot[] = previousPlan.slots.map((slot) => {
-    const shiftedOverrides: Record<DateKey, WeekPlanDayOverride> = {};
-    for (const [dateKey, override] of Object.entries(slot.overrides)) {
-      if (getWeekStartDateKey(dateKey) !== prevMonday) continue;
-      const weekday = weekdayIndexFromDateKey(dateKey);
-      const targetDateKey = shiftDateKey(targetMonday, weekday);
-      shiftedOverrides[targetDateKey] = cloneDayOverride(override);
-    }
-
-    return {
-      ...slot,
-      rules: slot.rules.map((rule) => ({
-        id: rule.id,
-        meal: cloneMealSnapshot(rule.meal),
-        days: [...rule.days],
-      })),
-      overrides: shiftedOverrides,
-    };
-  });
-
-  return {
-    weekKey: targetMonday,
-    createdAt: timestamp,
-    updatedAt: timestamp,
-    isDraft: true,
-    slots,
-  };
 }
 
 type DefaultSlotId = "breakfast" | "lunch" | "dinner";
@@ -972,5 +970,570 @@ export function computeWeekPlanApplyDiff(
     keepsManualPlanned,
     entriesToRemoveIds,
     entriesToAdd,
+  };
+}
+
+// ---------------------------------------------------------------------------
+// Clean Reuse ("Use again")
+// ---------------------------------------------------------------------------
+
+export type OmittedReusableSwap = {
+  slotId: string;
+  slotLabel: string;
+  targetDate: DateKey;
+  weekday: WeekdayIndex;
+  meal: WeekPlanMealSnapshot;
+};
+
+/**
+ * Clones `sourcePlan` onto `targetWeekKey` as a clean draft:
+ * - For uncommitted drafts (`isDraft === true`): copies all slots, repeat rules, and overrides
+ *   (shifted to `targetWeekKey`), dropping only explicit starter past-day skips (`preAdd === false`)
+ *   and stale `scale` overrides.
+ * - For committed live plans (`isDraft !== true`):
+ *   - Copies `slot.rules` (preserving later "all days" edits).
+ *   - Uses `committedSlots` snapshot (when present) so post-add skips/edits never leave holes in
+ *     reused weeks, copying pre-add overrides (except `kind === "skip" && preAdd === false` and
+ *     stale `scale` overrides) marked with `preAdd: true`.
+ *   - Surfaces post-add `replace` overrides that differ from the committed snapshot in `omittedSwaps`
+ *     so the UI can offer a 1-tap restore pill.
+ *   - For pre-0145 legacy committed plans (`committedSlots === undefined`), preserves `replace`
+ *     overrides on days without a repeat rule so day-by-day plans do not lose meals.
+ */
+export function cloneWeekPlanForCleanReuse(
+  sourcePlan: WeekPlan,
+  targetWeekKey: DateKey,
+  nowIso: string,
+): { plan: WeekPlan; omittedSwaps: OmittedReusableSwap[] } {
+  const sourceMonday = getWeekStartDateKey(sourcePlan.weekKey);
+  const targetMonday = getWeekStartDateKey(targetWeekKey);
+  const targetDates = getWeekDateKeys(targetMonday);
+  const omittedSwaps: OmittedReusableSwap[] = [];
+
+  const isScaleOverrideValid = (
+    override: Extract<WeekPlanDayOverride, { kind: "scale" }>,
+    clonedRules: readonly WeekPlanRepeatRule[],
+    weekday: WeekdayIndex,
+  ): boolean => {
+    const matchedRule = clonedRules.find((rule) => rule.days.includes(weekday));
+    if (!matchedRule) return false;
+    if (override.sourceMealId !== undefined && override.sourceMealId !== matchedRule.meal.id) return false;
+    return true;
+  };
+
+  if (sourcePlan.isDraft === true && sourcePlan.committedSlots === undefined) {
+    const slots: WeekPlanSlot[] = sourcePlan.slots.map((slot) => {
+      const clonedRules: WeekPlanRepeatRule[] = slot.rules.map((rule) => ({
+        id: rule.id,
+        meal: cloneMealSnapshot(rule.meal),
+        days: [...rule.days],
+      }));
+      const nextOverrides: Record<DateKey, WeekPlanDayOverride> = {};
+
+      for (const [sourceDate, override] of Object.entries(slot.overrides)) {
+        if (getWeekStartDateKey(sourceDate) !== sourceMonday) continue;
+        if (override.kind === "skip" && override.preAdd === false) continue;
+        const weekday = weekdayIndexFromDateKey(sourceDate);
+        if (override.kind === "scale" && !isScaleOverrideValid(override, clonedRules, weekday)) continue;
+        const targetDate = targetDates[weekday];
+        nextOverrides[targetDate] = cloneDayOverride(override);
+      }
+
+      return {
+        ...slot,
+        rules: clonedRules,
+        overrides: nextOverrides,
+      };
+    });
+
+    const plan: WeekPlan = {
+      weekKey: targetMonday,
+      ...(sourcePlan.title !== undefined ? { title: sourcePlan.title } : {}),
+      createdAt: nowIso,
+      updatedAt: nowIso,
+      isDraft: true,
+      slots,
+    };
+
+    return { plan, omittedSwaps };
+  }
+
+  const hasCommittedSnapshot = sourcePlan.committedSlots !== undefined;
+  const baseSlots = sourcePlan.committedSlots ?? sourcePlan.slots;
+
+  const slots: WeekPlanSlot[] = sourcePlan.slots.map((slot) => {
+    const baseSlot = baseSlots.find((s) => s.id === slot.id) ?? (hasCommittedSnapshot ? undefined : slot);
+    const clonedRules: WeekPlanRepeatRule[] = slot.rules.map((rule) => ({
+      id: rule.id,
+      meal: cloneMealSnapshot(rule.meal),
+      days: [...rule.days],
+    }));
+
+    const nextOverrides: Record<DateKey, WeekPlanDayOverride> = {};
+
+    if (hasCommittedSnapshot) {
+      // Committed snapshot exists: baseSlot.overrides represents the committed pre-add state.
+      if (baseSlot) {
+        for (const [sourceDate, override] of Object.entries(baseSlot.overrides)) {
+          if (getWeekStartDateKey(sourceDate) !== sourceMonday) continue;
+          if (override.kind === "skip" && override.preAdd === false) continue;
+          const weekday = weekdayIndexFromDateKey(sourceDate);
+          if (override.kind === "scale" && !isScaleOverrideValid(override, clonedRules, weekday)) continue;
+          const targetDate = targetDates[weekday];
+          const cloned = cloneDayOverride(override);
+          nextOverrides[targetDate] =
+            cloned.kind === "replace" || cloned.kind === "skip" ? { ...cloned, preAdd: true } : cloned;
+        }
+      }
+
+      // Inspect live slot overrides for post-add swaps not already in the committed snapshot.
+      for (const [sourceDate, override] of Object.entries(slot.overrides)) {
+        if (getWeekStartDateKey(sourceDate) !== sourceMonday) continue;
+        if (override.kind !== "replace") continue;
+        const baseOv = baseSlot?.overrides[sourceDate];
+        if (baseOv?.kind === "replace" && baseOv.meal.id === override.meal.id) continue;
+        const weekday = weekdayIndexFromDateKey(sourceDate);
+        const targetDate = targetDates[weekday];
+        omittedSwaps.push({
+          slotId: slot.id,
+          slotLabel: slot.label,
+          targetDate,
+          weekday,
+          meal: cloneMealSnapshot(override.meal),
+        });
+      }
+    } else {
+      // Pre-0145 legacy committed plan (no committedSlots snapshot).
+      for (const [sourceDate, override] of Object.entries(slot.overrides)) {
+        if (getWeekStartDateKey(sourceDate) !== sourceMonday) continue;
+        if (override.kind === "skip" && override.preAdd === false) continue;
+        const weekday = weekdayIndexFromDateKey(sourceDate);
+        const targetDate = targetDates[weekday];
+
+        if (override.preAdd === true) {
+          if (override.kind === "scale" && !isScaleOverrideValid(override, clonedRules, weekday)) continue;
+          const cloned = cloneDayOverride(override);
+          nextOverrides[targetDate] =
+            cloned.kind === "replace" || cloned.kind === "skip" ? { ...cloned, preAdd: true } : cloned;
+          continue;
+        }
+
+        if (override.kind === "replace") {
+          const hasRuleForWeekday = clonedRules.some((rule) => rule.days.includes(weekday));
+          if (!hasRuleForWeekday) {
+            // Legacy day-by-day plan with no repeat rule for this weekday: preserve the meal.
+            nextOverrides[targetDate] = { ...cloneDayOverride(override), preAdd: true };
+          } else {
+            omittedSwaps.push({
+              slotId: slot.id,
+              slotLabel: slot.label,
+              targetDate,
+              weekday,
+              meal: cloneMealSnapshot(override.meal),
+            });
+          }
+        }
+        // Post-add `skip` and `scale` overrides are intentionally omitted.
+      }
+    }
+
+    return {
+      ...slot,
+      rules: clonedRules,
+      overrides: nextOverrides,
+    };
+  });
+
+  const plan: WeekPlan = {
+    weekKey: targetMonday,
+    ...(sourcePlan.title !== undefined ? { title: sourcePlan.title } : {}),
+    createdAt: nowIso,
+    updatedAt: nowIso,
+    isDraft: true,
+    slots,
+  };
+
+  return { plan, omittedSwaps };
+}
+
+// ---------------------------------------------------------------------------
+// Display Title & Average Kcal
+// ---------------------------------------------------------------------------
+
+/** Returns the plan's explicit title, or derives one from up to 2 primary meal titles. */
+export function formatWeekPlanDisplayTitle(plan: WeekPlan): string {
+  const explicit = plan.title?.trim();
+  if (explicit) return explicit;
+
+  const titles: string[] = [];
+  const seenLower = new Set<string>();
+
+  const tryAddTitle = (rawTitle: string) => {
+    const trimmed = rawTitle.trim();
+    if (!trimmed) return;
+    const lower = trimmed.toLowerCase();
+    if (seenLower.has(lower)) return;
+    seenLower.add(lower);
+    titles.push(trimmed);
+  };
+
+  for (const slot of plan.slots) {
+    for (const rule of slot.rules) {
+      if (rule.days.length === 0) continue;
+      tryAddTitle(rule.meal.title);
+      if (titles.length >= 2) return titles.join(" · ");
+    }
+  }
+
+  for (const slot of plan.slots) {
+    for (const override of Object.values(slot.overrides)) {
+      if (override.kind !== "replace") continue;
+      tryAddTitle(override.meal.title);
+      if (titles.length >= 2) return titles.join(" · ");
+    }
+  }
+
+  return titles.length > 0 ? titles.join(" · ") : "Weekly meal plan";
+}
+
+/** Computes the rounded average daily kcal across days in `plan.weekKey` that have >= 1 planned meal. */
+export function computeWeekPlanAverageKcal(plan: WeekPlan): number {
+  const weekDates = getWeekDateKeys(plan.weekKey);
+  let totalKcal = 0;
+  let plannedDays = 0;
+
+  for (const date of weekDates) {
+    const resolved = resolveWeekDayMeals(plan, date);
+    let dayKcal = 0;
+    let hasPlannedMeal = false;
+
+    for (const slot of resolved) {
+      if (slot.status === "planned" && slot.totals) {
+        dayKcal += slot.totals.kcal;
+        hasPlannedMeal = true;
+      }
+    }
+
+    if (hasPlannedMeal) {
+      totalKcal += dayKcal;
+      plannedDays += 1;
+    }
+  }
+
+  if (plannedDays === 0) return 0;
+  return roundKcal(totalKcal / plannedDays);
+}
+
+// ---------------------------------------------------------------------------
+// Complete Multi-Tier Starter Week
+// ---------------------------------------------------------------------------
+
+type StarterIngredientSpec = {
+  foodId: string;
+  grams: number;
+  countable?: boolean;
+};
+
+type StarterMealSpec = {
+  id: string;
+  slotId: DefaultSlotId;
+  title: string;
+  ingredients: readonly StarterIngredientSpec[];
+};
+
+const STARTER_TIERS: Record<"low" | "medium" | "high", readonly StarterMealSpec[]> = {
+  // ~1,645 kcal base (targetKcal < 1850)
+  low: [
+    {
+      id: "starter-low-breakfast",
+      slotId: "breakfast",
+      title: "Skyr & Oats",
+      ingredients: [
+        { foodId: "pl-skyr-naturalny", grams: 180 },
+        { foodId: "pl-platki-owsiane", grams: 60 },
+        { foodId: "pl-borowki", grams: 60 },
+        { foodId: "pl-maslo-orzechowe", grams: 10 },
+      ],
+    },
+    {
+      id: "starter-low-lunch",
+      slotId: "lunch",
+      title: "Chicken & Rice Bowl",
+      ingredients: [
+        { foodId: "pl-piers-kurczaka-pieczona", grams: 150 },
+        { foodId: "pl-ryz-ugotowany", grams: 200 },
+        { foodId: "pl-brokuly", grams: 140 },
+        { foodId: "pl-oliwa-z-oliwek", grams: 8 },
+      ],
+    },
+    {
+      id: "starter-low-dinner",
+      slotId: "dinner",
+      title: "Turkey Sandwich & Veggies",
+      ingredients: [
+        { foodId: "pl-chleb-zytni", grams: 130 },
+        { foodId: "pl-szynka-indyk", grams: 120 },
+        { foodId: "pl-awokado", grams: 100 },
+        { foodId: "pl-pomidor", grams: 150 },
+        { foodId: "pl-ogorek-zielony", grams: 100 },
+      ],
+    },
+  ],
+  // ~2,160 kcal base (1850 <= targetKcal <= 2450)
+  medium: [
+    {
+      id: "starter-med-breakfast",
+      slotId: "breakfast",
+      title: "Skyr, Oats & Blueberries",
+      ingredients: [
+        { foodId: "pl-skyr-naturalny", grams: 220 },
+        { foodId: "pl-platki-owsiane", grams: 75 },
+        { foodId: "pl-borowki", grams: 80 },
+        { foodId: "pl-maslo-orzechowe", grams: 15 },
+      ],
+    },
+    {
+      id: "starter-med-lunch",
+      slotId: "lunch",
+      title: "Chicken, Rice & Broccoli",
+      ingredients: [
+        { foodId: "pl-piers-kurczaka-pieczona", grams: 200 },
+        { foodId: "pl-ryz-ugotowany", grams: 270 },
+        { foodId: "pl-brokuly", grams: 160 },
+        { foodId: "pl-oliwa-z-oliwek", grams: 12 },
+      ],
+    },
+    {
+      id: "starter-med-dinner",
+      slotId: "dinner",
+      title: "Salmon, Rye Bread & Salad",
+      ingredients: [
+        { foodId: "pl-losos-swiezy", grams: 170 },
+        { foodId: "pl-chleb-zytni", grams: 150 },
+        { foodId: "pl-awokado", grams: 50 },
+        { foodId: "pl-pomidor", grams: 150 },
+        { foodId: "pl-ogorek-zielony", grams: 100 },
+      ],
+    },
+  ],
+  // ~2,760 kcal base (targetKcal > 2450)
+  high: [
+    {
+      id: "starter-high-breakfast",
+      slotId: "breakfast",
+      title: "Hearty Skyr & Oats Bowl",
+      ingredients: [
+        { foodId: "pl-skyr-naturalny", grams: 250 },
+        { foodId: "pl-platki-owsiane", grams: 95 },
+        { foodId: "pl-banan", grams: 120 },
+        { foodId: "pl-maslo-orzechowe", grams: 15 },
+      ],
+    },
+    {
+      id: "starter-high-lunch",
+      slotId: "lunch",
+      title: "Large Chicken & Rice Bowl",
+      ingredients: [
+        { foodId: "pl-piers-kurczaka-pieczona", grams: 250 },
+        { foodId: "pl-ryz-ugotowany", grams: 360 },
+        { foodId: "pl-brokuly", grams: 180 },
+        { foodId: "pl-oliwa-z-oliwek", grams: 16 },
+      ],
+    },
+    {
+      id: "starter-high-dinner",
+      slotId: "dinner",
+      title: "Salmon, Rye Bread & Avocado",
+      ingredients: [
+        { foodId: "pl-losos-swiezy", grams: 210 },
+        { foodId: "pl-chleb-zytni", grams: 190 },
+        { foodId: "pl-awokado", grams: 75 },
+        { foodId: "pl-pomidor", grams: 150 },
+        { foodId: "pl-ogorek-zielony", grams: 100 },
+      ],
+    },
+  ],
+};
+
+let polishFoodByIdCache: Map<string, FoodItem> | undefined;
+
+function getPolishFoodById(foodId: string): FoodItem {
+  if (!polishFoodByIdCache) {
+    polishFoodByIdCache = new Map(POLISH_FOOD_STAPLES.map((food) => [food.id, food]));
+  }
+  const food = polishFoodByIdCache.get(foodId);
+  if (!food) {
+    throw new Error(`Missing Polish food staple for starter meal: ${foodId}`);
+  }
+  return food;
+}
+
+function buildStarterMealItem(spec: StarterIngredientSpec, scaleFactor: number): WeekPlanMealItemSnapshot {
+  const food = getPolishFoodById(spec.foodId);
+  const finalGrams = spec.countable
+    ? spec.grams
+    : spec.grams <= 20
+      ? Math.max(5, Math.round(spec.grams * scaleFactor))
+      : Math.max(5, Math.round((spec.grams * scaleFactor) / 5) * 5);
+  const nutrition = computeEntryNutrition(food.per100g, finalGrams);
+
+  return {
+    foodId: food.id,
+    name: food.name,
+    ...(food.brand !== undefined ? { brand: food.brand } : {}),
+    source: food.source,
+    servingId: "g",
+    servingLabel: "g",
+    servingGrams: 1,
+    amount: finalGrams,
+    totalGrams: finalGrams,
+    kcal: nutrition.kcal,
+    protein: nutrition.protein,
+    fat: nutrition.fat,
+    carbs: nutrition.carbs,
+    ...(nutrition.fiber !== undefined ? { fiber: nutrition.fiber } : {}),
+    ...(nutrition.sugars !== undefined ? { sugars: nutrition.sugars } : {}),
+    ...(nutrition.saturatedFat !== undefined ? { saturatedFat: nutrition.saturatedFat } : {}),
+    ...(nutrition.salt !== undefined ? { salt: nutrition.salt } : {}),
+    ...(nutrition.alcohol !== undefined ? { alcohol: nutrition.alcohol } : {}),
+    ...(food.glycemicIndex !== undefined ? { glycemicIndex: food.glycemicIndex } : {}),
+    ...(food.novaGroup !== undefined ? { novaGroup: food.novaGroup } : {}),
+    ...(food.allergens !== undefined ? { allergens: [...food.allergens] } : {}),
+    ...(food.traces !== undefined ? { traces: [...food.traces] } : {}),
+    ...(food.dietaryTags !== undefined ? { dietaryTags: [...food.dietaryTags] } : {}),
+    ...(food.ingredientMetadataSource !== undefined ? { ingredientMetadataSource: food.ingredientMetadataSource } : {}),
+    ...(spec.countable ? { countable: true } : {}),
+  };
+}
+
+/**
+ * Returns the default starter week Monday:
+ * - Mon–Thu (`weekdayIndex <= 3`): current week's Monday.
+ * - Fri–Sun (`weekdayIndex >= 4`): next week's Monday.
+ */
+export function getDefaultStarterWeekKey(todayDateKey: DateKey): DateKey {
+  const weekday = weekdayIndexFromDateKey(todayDateKey);
+  const thisMonday = getWeekStartDateKey(todayDateKey);
+  return weekday <= 3 ? thisMonday : shiftDateKey(thisMonday, 7);
+}
+
+export type BuildCompleteStarterWeekPlanInput = {
+  weekKey: DateKey;
+  todayDateKey: DateKey;
+  currentHour?: Hour;
+  targetKcal: number;
+  nowIso: string;
+};
+
+/**
+ * Builds a complete, realistic 3-meal-per-day starter week sized to `targetKcal` using
+ * Polish staples across 3 calorie tiers. Keeps all 7 days on every slot rule and on the
+ * current week marks past days (< `todayDateKey`) and past mealtimes on `todayDateKey` as
+ * `preAdd: false` skips so preview counts match the exact planned meals added while reusing
+ * the plan for a future week yields all 21 meals.
+ */
+export function buildCompleteStarterWeekPlan(input: BuildCompleteStarterWeekPlanInput): WeekPlan {
+  const targetKcal = Number.isFinite(input.targetKcal) && input.targetKcal > 0 ? input.targetKcal : 2000;
+  const tierKey = targetKcal < 1850 ? "low" : targetKcal <= 2450 ? "medium" : "high";
+  const mealSpecs = STARTER_TIERS[tierKey];
+
+  let tierBaseKcal = 0;
+  for (const mealSpec of mealSpecs) {
+    for (const ingredient of mealSpec.ingredients) {
+      const food = getPolishFoodById(ingredient.foodId);
+      tierBaseKcal += computeEntryNutrition(food.per100g, ingredient.grams).kcal;
+    }
+  }
+
+  const rawFactor = tierBaseKcal > 0 ? targetKcal / tierBaseKcal : 1;
+  const scaleFactor = Math.min(1.2, Math.max(0.85, rawFactor));
+
+  const normalizedWeekKey = getWeekStartDateKey(input.weekKey);
+  const todayMonday = getWeekStartDateKey(input.todayDateKey);
+  const isCurrentWeek = normalizedWeekKey === todayMonday;
+  const weekDates = getWeekDateKeys(normalizedWeekKey);
+
+  const plan = createEmptyWeekPlan(normalizedWeekKey, input.nowIso);
+  plan.isDraft = true;
+  plan.title = "Starter week";
+
+  for (const mealSpec of mealSpecs) {
+    const slot = plan.slots.find((s) => s.id === mealSpec.slotId);
+    if (!slot) continue;
+
+    const items = mealSpec.ingredients.map((ingredient) => buildStarterMealItem(ingredient, scaleFactor));
+    const totals = sumMacros(items);
+    const meal: WeekPlanMealSnapshot = {
+      id: mealSpec.id,
+      title: mealSpec.title,
+      sourceKind: "starter",
+      items,
+      baseKcal: totals.kcal,
+      baseProtein: totals.protein,
+      baseFat: totals.fat,
+      baseCarbs: totals.carbs,
+    };
+
+    slot.rules.push({
+      id: `rule:${slot.id}:${mealSpec.id}`,
+      meal,
+      days: [...ALL_WEEKDAYS],
+    });
+
+    if (isCurrentWeek) {
+      for (const date of weekDates) {
+        if (date < input.todayDateKey) {
+          slot.overrides[date] = { kind: "skip", preAdd: false };
+        } else if (date === input.todayDateKey && input.currentHour !== undefined && slot.hour < input.currentHour) {
+          slot.overrides[date] = { kind: "skip", preAdd: false };
+        }
+      }
+    }
+  }
+
+  return plan;
+}
+
+// ---------------------------------------------------------------------------
+// Safe Plan Removal Helper
+// ---------------------------------------------------------------------------
+
+/**
+ * Partitions all Food Log entries owned by `weekKey` into uneaten (`status === "planned"`,
+ * including missed past planned entries) and eaten (`status !== "planned"`), returning both
+ * entry-level counts/IDs and distinct meal (`date:slotId`) counts.
+ */
+export function computeWeekPlanRemovalEntries(
+  entries: readonly FoodEntry[],
+  weekKey: DateKey,
+): {
+  uneatenPlanEntryIds: string[];
+  uneatenMealCount: number;
+  eatenPlanEntryCount: number;
+  eatenMealCount: number;
+} {
+  const normalizedWeekKey = getWeekStartDateKey(weekKey);
+  const uneatenPlanEntryIds: string[] = [];
+  const uneatenMealKeys = new Set<string>();
+  const eatenMealKeys = new Set<string>();
+  let eatenPlanEntryCount = 0;
+
+  for (const entry of entries) {
+    if (entry.planWeekKey !== normalizedWeekKey || !entry.planSlotId) continue;
+    const mealKey = `${entry.date}:${entry.planSlotId}`;
+    if (entry.status === "planned") {
+      uneatenPlanEntryIds.push(entry.id);
+      uneatenMealKeys.add(mealKey);
+    } else {
+      eatenPlanEntryCount += 1;
+      eatenMealKeys.add(mealKey);
+    }
+  }
+
+  return {
+    uneatenPlanEntryIds,
+    uneatenMealCount: uneatenMealKeys.size,
+    eatenPlanEntryCount,
+    eatenMealCount: eatenMealKeys.size,
   };
 }

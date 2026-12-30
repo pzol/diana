@@ -16,6 +16,7 @@ import {
   createInitialFoodLogState,
   moveEntries,
   moveHour,
+  removeWeekPlanEntries,
   undoWeekPlanEntries,
   updateEntry,
 } from "./foodLogEngine";
@@ -186,10 +187,14 @@ describe("weekPlanStoreCore", () => {
 
     assert.equal(store.getSnapshot().drafts["2026-05-04"], undefined);
     assert.equal(store.getSnapshot().plans["2026-05-04"]?.isDraft, undefined);
-    assert.deepEqual(store.getSnapshot().lastApplyUndo, undoToken);
+    const committedUndo = store.getSnapshot().lastApplyUndo;
+    assert.ok(committedUndo);
+    assert.equal(committedUndo.weekKey, undoToken.weekKey);
+    assert.deepEqual(committedUndo.addedEntryIds, undoToken.addedEntryIds);
+    assert.equal(committedUndo.committedDraft?.weekKey, "2026-05-04");
 
     const consumed = store.consumeUndo();
-    assert.deepEqual(consumed, undoToken);
+    assert.deepEqual(consumed, committedUndo);
     assert.equal(store.getSnapshot().lastApplyUndo, null);
     assert.equal(store.consumeUndo(), null);
 
@@ -205,22 +210,13 @@ describe("weekPlanStoreCore", () => {
     assert.equal(store2.getSnapshot().lastApplyUndo, null);
   });
 
-  it("records per-day skip overrides on live plans and finds latest live plan before a week", async () => {
+  it("records per-day skip overrides on live plans", async () => {
     const storage = makeMemoryStorage();
     const store = createWeekPlanStore(storage);
     await store.hydrate();
 
-    const week1 = makePlanWithBreakfast("2026-04-20", makeMeal("m1", "Oats"));
     const week2 = makePlanWithBreakfast("2026-04-27", makeMeal("m2", "Pancakes"));
-    const week3Draft = makePlanWithBreakfast("2026-05-04", makeMeal("m3", "Toast"), true);
-
-    await store.updateLivePlan(week1);
     await store.updateLivePlan(week2);
-    await store.saveDraft(week3Draft);
-
-    assert.equal(store.getLatestLivePlanBefore("2026-05-11")?.weekKey, "2026-04-27");
-    assert.equal(store.getLatestLivePlanBefore("2026-04-27")?.weekKey, "2026-04-20");
-    assert.equal(store.getLatestLivePlanBefore("2026-04-20"), null);
 
     await store.recordPlanSlotSkip("2026-04-27", "breakfast", "2026-04-29");
     const updated = store.getSnapshot().plans["2026-04-27"];
@@ -424,7 +420,8 @@ describe("weekPlanStoreCore", () => {
     // Re-arm undo token and verify recordPlanSlotHandEdit also clears it and bumps mutationVersion
     await store.commitPlan(plan, undoToken);
     const afterReCommitVersion = store.getSnapshot().mutationVersion;
-    assert.deepEqual(store.getSnapshot().lastApplyUndo, undoToken);
+    assert.equal(store.getSnapshot().lastApplyUndo?.weekKey, undoToken.weekKey);
+    assert.ok(store.getSnapshot().lastApplyUndo?.replacedDeletedId);
 
     const editedEntry = makeFoodEntry({
       id: "edited-1",
@@ -702,5 +699,338 @@ describe("applyWeekPlanEntries & undoWeekPlanEntries", () => {
     assert.equal(crossDayEdited.entries[0]?.date, "2026-05-07");
     assert.equal(crossDayEdited.entries[0]?.planWeekKey, undefined);
     assert.equal(crossDayEdited.entries[0]?.planSlotId, undefined);
+  });
+
+  it("removeWeekPlanEntries removes uneaten and missed past planned entries while keeping eaten entries intact", () => {
+    const missedPastPlanned = makeFoodEntry({
+      id: "plan-past-missed",
+      date: "2026-05-04",
+      hour: 8,
+      status: "planned",
+      planWeekKey: "2026-05-04",
+      planSlotId: "breakfast",
+      name: "Missed Monday Oats",
+    });
+    const futurePlanned = makeFoodEntry({
+      id: "plan-future",
+      date: "2026-05-08",
+      hour: 13,
+      status: "planned",
+      planWeekKey: "2026-05-04",
+      planSlotId: "lunch",
+      name: "Planned Friday Chicken",
+    });
+    const eatenPlanEntry = makeFoodEntry({
+      id: "plan-eaten",
+      date: "2026-05-05",
+      hour: 8,
+      status: "eaten",
+      planWeekKey: "2026-05-04",
+      planSlotId: "breakfast",
+      name: "Eaten Tuesday Oats",
+    });
+    const otherWeekPlanned = makeFoodEntry({
+      id: "other-week-plan",
+      date: "2026-05-11",
+      hour: 8,
+      status: "planned",
+      planWeekKey: "2026-05-11",
+      planSlotId: "breakfast",
+      name: "Next Week Oats",
+    });
+    const manualPlanned = makeFoodEntry({
+      id: "manual-planned",
+      date: "2026-05-06",
+      hour: 18,
+      status: "planned",
+      name: "Manual Dinner",
+    });
+
+    const initialState = {
+      ...createInitialFoodLogState(),
+      entries: [missedPastPlanned, futurePlanned, eatenPlanEntry, otherWeekPlanned, manualPlanned],
+    };
+
+    const result = removeWeekPlanEntries(initialState, "2026-05-04");
+    assert.equal(result.keptEatenCount, 1);
+    assert.deepEqual(result.removedEntries.map((e) => e.id).sort(), ["plan-future", "plan-past-missed"]);
+    assert.deepEqual(result.nextState.entries.map((e) => e.id).sort(), [
+      "manual-planned",
+      "other-week-plan",
+      "plan-eaten",
+    ]);
+
+    // Removing a week with no uneaten entries returns same state reference and accurate keptEatenCount
+    const secondPass = removeWeekPlanEntries(result.nextState, "2026-05-04");
+    assert.equal(secondPass.nextState, result.nextState);
+    assert.deepEqual(secondPass.removedEntries, []);
+    assert.equal(secondPass.keptEatenCount, 1);
+  });
+});
+
+describe("weekPlanStoreCore (Spec 0145 management, soft-delete, onboarding)", () => {
+  it("stamps preAdd: true on draft overrides (preserving preAdd: false starter skips), snapshots committedSlots, and archives a replaced live plan", async () => {
+    let nowIso = "2026-05-04T09:00:00.000Z";
+    const storage = makeMemoryStorage();
+    const store = createWeekPlanStore(storage, { now: () => nowIso });
+    await store.hydrate();
+
+    const firstDraft = makePlanWithBreakfast("2026-05-04", makeMeal("m1", "Oats", 500), true);
+    firstDraft.slots[0]!.overrides["2026-05-04"] = { kind: "skip", preAdd: false };
+    firstDraft.slots[0]!.overrides["2026-05-05"] = { kind: "skip" };
+    firstDraft.slots[0]!.overrides["2026-05-06"] = {
+      kind: "replace",
+      meal: makeMeal("m-swap", "Eggs", 480),
+    };
+    await store.commitPlan(firstDraft, null);
+
+    const committed = store.getSnapshot().plans["2026-05-04"]!;
+    assert.equal(committed.slots[0]?.overrides["2026-05-04"]?.preAdd, false);
+    assert.equal(committed.slots[0]?.overrides["2026-05-05"]?.preAdd, true);
+    assert.equal(committed.slots[0]?.overrides["2026-05-06"]?.preAdd, true);
+    assert.ok(committed.committedSlots);
+    assert.equal(committed.committedSlots[0]?.overrides["2026-05-04"]?.preAdd, false);
+    assert.equal(committed.committedSlots[0]?.overrides["2026-05-06"]?.preAdd, true);
+    assert.equal(store.getSnapshot().deletedPlans.length, 0);
+
+    // Replacing an existing live plan archives the previous live plan with reason "replaced"
+    nowIso = "2026-05-04T10:00:00.000Z";
+    const replacementDraft = makePlanWithBreakfast("2026-05-04", makeMeal("m2", "Pancakes", 600), true);
+    await store.commitPlan(replacementDraft, null);
+
+    assert.equal(store.getSnapshot().plans["2026-05-04"]?.slots[0]?.rules[0]?.meal.title, "Pancakes");
+    assert.equal(store.getSnapshot().deletedPlans.length, 1);
+    assert.equal(store.getSnapshot().deletedPlans[0]?.reason, "replaced");
+    assert.equal(store.getSnapshot().deletedPlans[0]?.plan.slots[0]?.rules[0]?.meal.title, "Oats");
+  });
+
+  it("H5: undoLastApply restores committed draft and removes phantom replaced entry; draft overwrites archive existing drafts", async () => {
+    let nowIso = "2026-05-04T09:00:00.000Z";
+    const storage = makeMemoryStorage();
+    const store = createWeekPlanStore(storage, { now: () => nowIso });
+    await store.hydrate();
+
+    // 1. Commit fresh draft -> Undo restores the draft and clears live plan
+    const draft1 = makePlanWithBreakfast("2026-05-04", makeMeal("m1", "Oats", 500), true);
+    await store.saveDraft(draft1);
+    await store.commitPlan(draft1, {
+      weekKey: "2026-05-04",
+      appliedAt: nowIso,
+      addedEntryIds: ["e-1"],
+      removedEntries: [],
+      previousPlan: null,
+    });
+    assert.equal(store.getSnapshot().drafts["2026-05-04"], undefined);
+    assert.ok(store.getSnapshot().plans["2026-05-04"]);
+
+    const undone1 = await store.undoLastApply();
+    assert.ok(undone1);
+    assert.equal(store.getSnapshot().plans["2026-05-04"], undefined);
+    assert.equal(store.getSnapshot().drafts["2026-05-04"]?.slots[0]?.rules[0]?.meal.title, "Oats");
+    assert.equal(store.getSnapshot().lastApplyUndo, null);
+    assert.equal(store.getSnapshot().deletedPlans.length, 0);
+
+    // 2. Commit live plan, then replace it with a new draft -> Undo restores BOTH previous live plan & new draft AND removes phantom "replaced" entry
+    await store.commitPlan(draft1, null);
+    const livePlanBefore = store.getSnapshot().plans["2026-05-04"]!;
+    nowIso = "2026-05-04T10:00:00.000Z";
+    const draft2 = makePlanWithBreakfast("2026-05-04", makeMeal("m2", "Pancakes", 600), true);
+    await store.saveDraft(draft2);
+    await store.commitPlan(draft2, {
+      weekKey: "2026-05-04",
+      appliedAt: nowIso,
+      addedEntryIds: ["e-2"],
+      removedEntries: [],
+      previousPlan: livePlanBefore,
+    });
+    assert.equal(store.getSnapshot().deletedPlans.length, 1);
+    assert.equal(store.getSnapshot().deletedPlans[0]?.reason, "replaced");
+
+    const undone2 = await store.undoLastApply();
+    assert.ok(undone2);
+    assert.equal(store.getSnapshot().plans["2026-05-04"]?.slots[0]?.rules[0]?.meal.title, "Oats");
+    assert.equal(store.getSnapshot().drafts["2026-05-04"]?.slots[0]?.rules[0]?.meal.title, "Pancakes");
+    assert.equal(store.getSnapshot().deletedPlans.length, 0);
+
+    // 3. saveDraft with archiveExistingDraft: true archives the previous draft
+    nowIso = "2026-05-04T11:00:00.000Z";
+    const draft3 = makePlanWithBreakfast("2026-05-04", makeMeal("m3", "Toast", 450), true);
+    await store.saveDraft(draft3, { archiveExistingDraft: true });
+    assert.equal(store.getSnapshot().drafts["2026-05-04"]?.slots[0]?.rules[0]?.meal.title, "Toast");
+    assert.equal(store.getSnapshot().deletedPlans.length, 1);
+    assert.equal(store.getSnapshot().deletedPlans[0]?.plan.slots[0]?.rules[0]?.meal.title, "Pancakes");
+
+    // 4. removePlanFromFoodLog when a draft already exists archives the old draft
+    nowIso = "2026-05-04T12:00:00.000Z";
+    await store.removePlanFromFoodLog("2026-05-04");
+    assert.equal(store.getSnapshot().plans["2026-05-04"], undefined);
+    assert.equal(store.getSnapshot().drafts["2026-05-04"]?.slots[0]?.rules[0]?.meal.title, "Oats");
+    assert.equal(store.getSnapshot().deletedPlans.length, 2);
+    assert.equal(store.getSnapshot().deletedPlans[0]?.reason, "replaced");
+    assert.equal(store.getSnapshot().deletedPlans[0]?.plan.slots[0]?.rules[0]?.meal.title, "Toast");
+
+    // 5. restoreDeletedPlan overwriting an existing draft archives the old draft
+    const pancakesDeletedId = store
+      .getSnapshot()
+      .deletedPlans.find((d) => d.plan.slots[0]?.rules[0]?.meal.title === "Pancakes")!.id;
+    nowIso = "2026-05-04T13:00:00.000Z";
+    const restoreRes = await store.restoreDeletedPlan(pancakesDeletedId, { overwriteTarget: true });
+    assert.equal(restoreRes.status, "restored");
+    assert.equal(store.getSnapshot().drafts["2026-05-04"]?.slots[0]?.rules[0]?.meal.title, "Pancakes");
+    assert.equal(store.getSnapshot().deletedPlans[0]?.reason, "replaced");
+    assert.equal(store.getSnapshot().deletedPlans[0]?.plan.slots[0]?.rules[0]?.meal.title, "Oats");
+  });
+
+  it("renamePlan updates live and draft titles and clears title on empty or whitespace string", async () => {
+    const storage = makeMemoryStorage();
+    const store = createWeekPlanStore(storage);
+    await store.hydrate();
+
+    const livePlan = makePlanWithBreakfast("2026-05-04", makeMeal("m1", "Oats"));
+    const draftPlan = makePlanWithBreakfast("2026-05-11", makeMeal("m2", "Eggs"), true);
+    await store.commitPlan(livePlan, null);
+    await store.saveDraft(draftPlan);
+
+    assert.equal(await store.renamePlan("2026-05-04", "  Cut Week 1  "), true);
+    assert.equal(store.getSnapshot().plans["2026-05-04"]?.title, "Cut Week 1");
+
+    assert.equal(await store.renamePlan("2026-05-11", "Travel Draft"), true);
+    assert.equal(store.getSnapshot().drafts["2026-05-11"]?.title, "Travel Draft");
+
+    assert.equal(await store.renamePlan("2026-05-04", "   "), true);
+    assert.equal(store.getSnapshot().plans["2026-05-04"]?.title, undefined);
+
+    assert.equal(await store.renamePlan("2026-06-01", "Missing"), false);
+  });
+
+  it("removePlanFromFoodLog demotes live plan to draft without adding to deletedPlans", async () => {
+    const storage = makeMemoryStorage();
+    const store = createWeekPlanStore(storage);
+    await store.hydrate();
+
+    const livePlan = makePlanWithBreakfast("2026-05-04", makeMeal("m1", "Oats"));
+    await store.commitPlan(livePlan, null);
+
+    const demoted = await store.removePlanFromFoodLog("2026-05-04");
+    assert.ok(demoted);
+    assert.equal(demoted.isDraft, true);
+    assert.equal(store.getSnapshot().plans["2026-05-04"], undefined);
+    assert.equal(store.getSnapshot().drafts["2026-05-04"]?.isDraft, true);
+    assert.equal(store.getSnapshot().deletedPlans.length, 0);
+
+    // Calling again on non-live week returns null
+    assert.equal(await store.removePlanFromFoodLog("2026-05-04"), null);
+  });
+
+  it("supports deletePlan, undoDeletePlan, restoreDeletedPlan (conflict + overwrite), and 7-day TTL pruning", async () => {
+    let nowIso = "2026-05-04T12:00:00.000Z";
+    const storage = makeMemoryStorage();
+    const store = createWeekPlanStore(storage, { now: () => nowIso });
+    await store.hydrate();
+
+    const livePlan = makePlanWithBreakfast("2026-05-04", makeMeal("m1", "Oats"));
+    await store.commitPlan(livePlan, null);
+
+    const deleted = await store.deletePlan("2026-05-04");
+    assert.ok(deleted);
+    assert.equal(deleted.reason, "deleted");
+    assert.equal(store.getSnapshot().plans["2026-05-04"], undefined);
+    assert.equal(store.getSnapshot().deletedPlans.length, 1);
+
+    // Immediate undoDeletePlan restores back to live plans
+    const undone = await store.undoDeletePlan(deleted.id, true);
+    assert.equal(undone, true);
+    assert.ok(store.getSnapshot().plans["2026-05-04"]);
+    assert.equal(store.getSnapshot().plans["2026-05-04"]?.isDraft, undefined);
+    assert.equal(store.getSnapshot().deletedPlans.length, 0);
+
+    // Delete again and restore safely as draft (Not in Food Log yet)
+    const deletedAgain = await store.deletePlan("2026-05-04");
+    assert.ok(deletedAgain);
+    const restored = await store.restoreDeletedPlan(deletedAgain.id);
+    assert.equal(restored.status, "restored");
+    if (restored.status === "restored") {
+      assert.equal(restored.plan.isDraft, true);
+    }
+    assert.equal(store.getSnapshot().plans["2026-05-04"], undefined);
+    assert.equal(store.getSnapshot().drafts["2026-05-04"]?.isDraft, true);
+    assert.equal(store.getSnapshot().deletedPlans.length, 0);
+
+    // Conflict detection when target week is occupied, and overwriteTarget archiving replaced live plan
+    await store.commitPlan(makePlanWithBreakfast("2026-05-04", makeMeal("m-new", "Eggs")), null);
+    const deletedOld = await store.deletePlan("2026-05-04");
+    assert.ok(deletedOld);
+    await store.commitPlan(makePlanWithBreakfast("2026-05-04", makeMeal("m-occupier", "Toast")), null);
+
+    const conflict = await store.restoreDeletedPlan(deletedOld.id);
+    assert.deepEqual(conflict, { status: "conflict", existingWeekKey: "2026-05-04" });
+
+    const overwritten = await store.restoreDeletedPlan(deletedOld.id, { overwriteTarget: true });
+    assert.equal(overwritten.status, "restored");
+    assert.equal(store.getSnapshot().plans["2026-05-04"], undefined);
+    assert.equal(store.getSnapshot().drafts["2026-05-04"]?.slots[0]?.rules[0]?.meal.title, "Eggs");
+    assert.equal(store.getSnapshot().deletedPlans.length, 1);
+    assert.equal(store.getSnapshot().deletedPlans[0]?.reason, "replaced");
+    assert.equal(store.getSnapshot().deletedPlans[0]?.plan.slots[0]?.rules[0]?.meal.title, "Toast");
+
+    // 7-day TTL pruning on hydrate
+    const futureStore = createWeekPlanStore(storage, { now: () => "2026-05-12T12:00:00.000Z" });
+    await futureStore.hydrate();
+    assert.equal(futureStore.getSnapshot().deletedPlans.length, 0);
+  });
+
+  it("deletePlan on a week with BOTH live plan and draft archives both into deletedPlans", async () => {
+    const storage = makeMemoryStorage();
+    const store = createWeekPlanStore(storage, { now: () => "2026-05-04T12:00:00.000Z" });
+    await store.hydrate();
+
+    const livePlan = makePlanWithBreakfast("2026-05-04", makeMeal("m-live", "Live Oats"));
+    const draftPlan = makePlanWithBreakfast("2026-05-04", makeMeal("m-draft", "Draft Pancakes"), true);
+    await store.commitPlan(livePlan, null);
+    await store.saveDraft(draftPlan);
+
+    const primary = await store.deletePlan("2026-05-04");
+    assert.ok(primary);
+    assert.equal(primary.plan.slots[0]?.rules[0]?.meal.title, "Live Oats");
+    assert.equal(store.getSnapshot().plans["2026-05-04"], undefined);
+    assert.equal(store.getSnapshot().drafts["2026-05-04"], undefined);
+    assert.equal(store.getSnapshot().deletedPlans.length, 2);
+    const archivedTitles = store
+      .getSnapshot()
+      .deletedPlans.map((entry) => entry.plan.slots[0]?.rules[0]?.meal.title)
+      .sort();
+    assert.deepEqual(archivedTitles, ["Draft Pancakes", "Live Oats"]);
+  });
+
+  it("persists hasSeenPostCommitOnboarding, defaults to true for legacy live plans, and resets on clear", async () => {
+    // 1. Fresh empty storage -> false
+    const emptyStorage = makeMemoryStorage();
+    const freshStore = createWeekPlanStore(emptyStorage);
+    await freshStore.hydrate();
+    assert.equal(freshStore.getSnapshot().hasSeenPostCommitOnboarding, false);
+
+    await freshStore.markPostCommitOnboardingSeen();
+    assert.equal(freshStore.getSnapshot().hasSeenPostCommitOnboarding, true);
+
+    const reloaded = createWeekPlanStore(emptyStorage);
+    await reloaded.hydrate();
+    assert.equal(reloaded.getSnapshot().hasSeenPostCommitOnboarding, true);
+
+    // clear() resets deletedPlans and hasSeenPostCommitOnboarding
+    await reloaded.clear();
+    assert.equal(reloaded.getSnapshot().hasSeenPostCommitOnboarding, false);
+    assert.deepEqual(reloaded.getSnapshot().deletedPlans, []);
+
+    // 2. Legacy payload with live plans and no hasSeenPostCommitOnboarding field -> migrates to true
+    const legacyPlan = makePlanWithBreakfast("2026-05-04", makeMeal("m1", "Oats"));
+    const legacyStorage = makeMemoryStorage({
+      [WEEK_PLAN_STORAGE_KEY]: JSON.stringify({
+        plans: { "2026-05-04": legacyPlan },
+        drafts: {},
+      }),
+    });
+    const migratedStore = createWeekPlanStore(legacyStorage);
+    await migratedStore.hydrate();
+    assert.equal(migratedStore.getSnapshot().hasSeenPostCommitOnboarding, true);
   });
 });

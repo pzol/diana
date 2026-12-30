@@ -1,25 +1,35 @@
-import { useCallback, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useState } from "react";
 import { Alert, ScrollView, View } from "react-native";
 import { router } from "expo-router";
 import {
   aggregateMealNutriScoreInput,
   BAKERS_RECIPE_TEMPLATES,
   buildWeeklyShoppingList,
+  cloneWeekPlanForCleanReuse,
   computeMealGlycemicSummary,
   computeMealNutriScore,
   computeRecipeNutrition,
+  computeWeekPlanRemovalEntries,
   createEmptyWeekPlan,
   formatGrams,
   formatHour,
   formatKcal,
+  formatWeekPlanDisplayTitle,
   getTargetsForDate,
   getWeekDateKeys,
   getWeekStartDateKey,
+  parseDateKey,
   POLISH_FOOD_STAPLES,
+  resolveWeekDayMeals,
+  seedWeekPlanFromFrequentMeals,
+  seedWeekPlanFromLoggedWeek,
   shiftDateKey,
+  WEEKDAY_SHORT_LABELS,
+  weekdayIndexFromDateKey,
   type DateKey,
   type FitToGoalScope,
   type Hour,
+  type OmittedReusableSwap,
   type Recipe,
   type SavedMeal,
   type WeekPlan,
@@ -67,14 +77,18 @@ import {
 } from "@/ui";
 import { EditMealSheet, type EditMealDraft } from "./EditMealSheet";
 import { FitToGoalSheet } from "./FitToGoalSheet";
-import { RepeatMealsSheet } from "./RepeatMealsSheet";
+import { MyPlansSheet } from "./MyPlansSheet";
+import { NewPlanSheet, type NewPlanSource } from "./NewPlanSheet";
+import { RemovePlanSheet } from "./RemovePlanSheet";
 import { ShoppingListView } from "./ShoppingListView";
-import { StartWeekSheet } from "./StartWeekSheet";
 import { WeekPlanView, type PendingSwapRequest } from "./WeekPlanView";
 import {
   applyLibraryMealToWeekPlan,
-  hasLibraryPlanConflict,
+  bundleToFrequentMealSeedBundle,
+  getNextFreeWeekKey,
   isExternalPlannedEntry,
+  mergePendingManualReplacements,
+  recipeToWeekPlanMealSnapshot,
   resolveLibraryTargetSlot,
 } from "./weekPlanUiHelpers";
 import {
@@ -248,19 +262,6 @@ const useSt = themedStyles((c) => ({
     borderTopWidth: 1,
     borderTopColor: c.border,
   },
-  pillBtn: {
-    flex: 1,
-    minHeight: 36,
-    paddingHorizontal: space.sm,
-    borderRadius: radius.pill,
-    borderWidth: 1,
-    borderColor: c.primaryTint,
-    backgroundColor: c.primarySoft,
-    flexDirection: "row",
-    alignItems: "center",
-    justifyContent: "center",
-    gap: 4,
-  },
   selectionBar: {
     position: "absolute",
     left: space.lg,
@@ -336,13 +337,122 @@ const useSt = themedStyles((c) => ({
     gap: space.sm,
     marginTop: space.xs,
   },
+  dayPickerContent: {
+    padding: space.lg,
+    gap: space.sm,
+    paddingBottom: space.xxxl,
+  },
+  dayPickerRow: {
+    flexDirection: "row",
+    alignItems: "center",
+    justifyContent: "space-between",
+    gap: space.sm,
+    minHeight: layout.touch + 14,
+    paddingHorizontal: space.md,
+    paddingVertical: space.sm,
+    borderRadius: radius.lg,
+    borderWidth: 1,
+    borderColor: c.border,
+    backgroundColor: c.surface,
+  },
+  occupiedSheetContent: {
+    padding: space.lg,
+    gap: space.md,
+    paddingBottom: space.xl,
+  },
 }));
+
+const SHORT_MONTHS = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"] as const;
 
 type UndoMealAction = {
   savedMeals: SavedMeal[];
   hiddenSignatures: string[];
   label: string;
 };
+
+type LibraryAddTarget = {
+  bundle: FrequentMealBundle;
+};
+
+type OccupiedSlotChoice = {
+  target: LibraryAddTarget;
+  dateKey: DateKey;
+  dayLabel: string;
+  slotLabel: string;
+  existingSummary: string;
+  isEaten: boolean;
+};
+
+type RemovePlanTarget = {
+  weekKey: DateKey;
+  planTitle: string;
+  uneatenCount: number;
+  eatenCount: number;
+};
+
+type PlanUndoSnackbar = {
+  label: string;
+  expectedMutationVersion: number;
+  onUndo: () => void;
+};
+
+function recipeToLibraryBundle(recipe: Recipe, todayKey: DateKey): FrequentMealBundle {
+  const snapshot = recipeToWeekPlanMealSnapshot(recipe, 1);
+  return {
+    id: `recipe:${recipe.id}`,
+    signature: `recipe:${recipe.id}`,
+    title: recipe.name,
+    typicalHour: 13 as Hour,
+    timesLogged: 0,
+    lastLoggedDate: todayKey,
+    saved: true,
+    items: snapshot.items.map((item) => ({
+      foodId: item.foodId,
+      name: item.name,
+      ...(item.brand !== undefined ? { brand: item.brand } : {}),
+      source: item.source,
+      servingId: item.servingId,
+      servingLabel: item.servingLabel,
+      servingGrams: item.servingGrams,
+      amount: item.amount,
+      totalGrams: item.totalGrams,
+      kcal: item.kcal,
+      protein: item.protein,
+      fat: item.fat,
+      carbs: item.carbs,
+      ...(item.fiber !== undefined ? { fiber: item.fiber } : {}),
+      ...(item.sugars !== undefined ? { sugars: item.sugars } : {}),
+      ...(item.saturatedFat !== undefined ? { saturatedFat: item.saturatedFat } : {}),
+      ...(item.salt !== undefined ? { salt: item.salt } : {}),
+      ...(item.alcohol !== undefined ? { alcohol: item.alcohol } : {}),
+      ...(item.glycemicIndex !== undefined ? { glycemicIndex: item.glycemicIndex } : {}),
+      ...(item.novaGroup !== undefined ? { novaGroup: item.novaGroup } : {}),
+      ...(item.allergens !== undefined ? { allergens: [...item.allergens] } : {}),
+      ...(item.traces !== undefined ? { traces: [...item.traces] } : {}),
+      ...(item.dietaryTags !== undefined ? { dietaryTags: [...item.dietaryTags] } : {}),
+      ...(item.ingredientMetadataSource !== undefined
+        ? { ingredientMetadataSource: item.ingredientMetadataSource }
+        : {}),
+      ...(item.aiRecognized !== undefined ? { aiRecognized: item.aiRecognized } : {}),
+    })),
+    totals: {
+      kcal: snapshot.baseKcal,
+      protein: snapshot.baseProtein,
+      fat: snapshot.baseFat,
+      carbs: snapshot.baseCarbs,
+    },
+  };
+}
+
+function formatUpcomingDayLabel(dateKey: DateKey, todayKey: DateKey): string {
+  const d = parseDateKey(dateKey);
+  const wd = WEEKDAY_SHORT_LABELS[weekdayIndexFromDateKey(dateKey)];
+  const month = SHORT_MONTHS[d.getMonth()] ?? "";
+  const datePart = `${wd} ${d.getDate()} ${month}`;
+  if (dateKey === todayKey) return `Today · ${datePart}`;
+  if (dateKey === shiftDateKey(todayKey, 1)) return `Tomorrow · ${datePart}`;
+  return datePart;
+}
 
 export function PlanScreen() {
   const st = useSt();
@@ -355,11 +465,17 @@ export function PlanScreen() {
   const [libraryTab, setLibraryTab] = useState<LibraryTab>("meals");
 
   const currentWeekKey = useMemo(() => getWeekStartDateKey(todayKey), [todayKey]);
-  const nextWeekKey = useMemo(() => shiftDateKey(currentWeekKey, 7), [currentWeekKey]);
   const lastWeekKey = useMemo(() => shiftDateKey(currentWeekKey, -7), [currentWeekKey]);
   const [activeWeekKey, setActiveWeekKey] = useState<DateKey>(currentWeekKey);
 
   const weekPlanSnap = useWeekPlanStore();
+  const hasAnyPlansOrDrafts =
+    Object.keys(weekPlanSnap.plans).length > 0 ||
+    Object.keys(weekPlanSnap.drafts).length > 0 ||
+    weekPlanSnap.deletedPlans.length > 0;
+  const isBrandNewUser = !hasAnyPlansOrDrafts && savedMeals.length === 0 && recipes.length === 0;
+  const effectiveTopTab: TopPlanTab = isBrandNewUser ? "week" : topTab;
+
   const shoppingSnap = useShoppingListStore();
   const activeWeekPlanForShopping = weekPlanSnap.drafts[activeWeekKey] ?? weekPlanSnap.plans[activeWeekKey] ?? null;
   const shoppingRecord = shoppingSnap.listsByWeek[activeWeekKey] ?? null;
@@ -398,24 +514,86 @@ export function PlanScreen() {
     ],
   );
   const shoppingToBuyCount = shoppingView.summary.toBuyCount;
-  const [startSheetOpen, setStartSheetOpen] = useState(false);
-  const [repeatSheetState, setRepeatSheetState] = useState<{
-    plan: WeekPlan;
-    isDraft: boolean;
-    openedFromStart?: boolean;
-  } | null>(null);
+
+  const [myPlansSheetOpen, setMyPlansSheetOpen] = useState(false);
+  const [newPlanSheetOpen, setNewPlanSheetOpen] = useState(false);
+  const [removePlanTarget, setRemovePlanTarget] = useState<RemovePlanTarget | null>(null);
+  const [omittedSwapsByWeek, setOmittedSwapsByWeek] = useState<Record<DateKey, OmittedReusableSwap[]>>({});
+  const [planUndoSnackbar, setPlanUndoSnackbar] = useState<PlanUndoSnackbar | null>(null);
+  const [libraryAddTarget, setLibraryAddTarget] = useState<LibraryAddTarget | null>(null);
+  const [occupiedSlotChoice, setOccupiedSlotChoice] = useState<OccupiedSlotChoice | null>(null);
   const [fitSheetState, setFitSheetState] = useState<{ plan: WeekPlan; scope: FitToGoalScope } | null>(null);
   const [pendingSwapRequest, setPendingSwapRequest] = useState<PendingSwapRequest | null>(null);
+  const [replacementPreview, setReplacementPreview] = useState<{ weekKey: DateKey; createdAt: string } | null>(null);
+
+  useEffect(() => {
+    if (!replacementPreview) return;
+    if (activeWeekKey !== replacementPreview.weekKey || topTab !== "week") {
+      const preview = replacementPreview;
+      const currentDraft = weekPlanActions.getSnapshot().drafts[preview.weekKey];
+      const discardPromise =
+        currentDraft && currentDraft.createdAt === preview.createdAt
+          ? weekPlanActions.discardDraft(preview.weekKey)
+          : Promise.resolve();
+      void discardPromise.then(() => {
+        setReplacementPreview((curr) =>
+          curr?.weekKey === preview.weekKey && curr.createdAt === preview.createdAt ? null : curr,
+        );
+      });
+    }
+  }, [replacementPreview, activeWeekKey, topTab]);
+
+  const clearOmittedSwapsForWeek = useCallback((wk: DateKey) => {
+    setOmittedSwapsByWeek((prev) => {
+      if (!(wk in prev)) return prev;
+      const next = { ...prev };
+      delete next[wk];
+      return next;
+    });
+  }, []);
+
+  const visiblePlanUndoSnackbar =
+    planUndoSnackbar !== null && weekPlanSnap.mutationVersion === planUndoSnackbar.expectedMutationVersion
+      ? planUndoSnackbar
+      : null;
+
+  // Auto-dismiss plan Undo snackbar after 10 seconds.
+  useEffect(() => {
+    if (!visiblePlanUndoSnackbar) return;
+    const timer = setTimeout(() => {
+      setPlanUndoSnackbar(null);
+    }, 10_000);
+    return () => clearTimeout(timer);
+  }, [visiblePlanUndoSnackbar]);
+
+  const upcomingFourteenDays = useMemo<DateKey[]>(
+    () => Array.from({ length: 14 }, (_, i) => shiftDateKey(todayKey, i)),
+    [todayKey],
+  );
 
   const persistWeekPlanChange = useCallback(
     (
       nextPlan: WeekPlan,
       targetIsDraft: boolean,
-      options?: { replaceManualPlannedFor?: readonly { date: DateKey; hour: Hour; slotId?: string }[] },
+      options?: {
+        archiveExistingDraft?: boolean;
+        replaceManualPlannedFor?: readonly { date: DateKey; hour: Hour; slotId?: string }[];
+      },
     ) => {
       weekPlanActions.clearUndo();
       if (targetIsDraft) {
-        void weekPlanActions.saveDraft(nextPlan);
+        const mergedPending = mergePendingManualReplacements(
+          nextPlan.pendingManualReplacements,
+          options?.replaceManualPlannedFor,
+        );
+        const planToSave: WeekPlan =
+          mergedPending !== undefined ? { ...nextPlan, pendingManualReplacements: mergedPending } : nextPlan;
+        void weekPlanActions.saveDraft(
+          planToSave,
+          options?.archiveExistingDraft !== undefined
+            ? { archiveExistingDraft: options.archiveExistingDraft }
+            : undefined,
+        );
       } else {
         foodLogActions.applyWeekPlan(
           nextPlan,
@@ -438,10 +616,6 @@ export function PlanScreen() {
     const lastWeekDateSet = new Set<DateKey>(getWeekDateKeys(lastWeekKey));
     return entries.filter((e) => e.status !== "planned" && lastWeekDateSet.has(e.date));
   }, [entries, lastWeekKey]);
-
-  const previousPlanForStart = useMemo(() => {
-    return weekPlanSnap.plans[currentWeekKey] ?? weekPlanActions.getLatestLivePlanBefore(nextWeekKey);
-  }, [weekPlanSnap.plans, currentWeekKey, nextWeekKey]);
 
   const fitSheetKcalContext = useMemo(() => {
     const eatenKcalByDate: Record<DateKey, number> = {};
@@ -473,11 +647,6 @@ export function PlanScreen() {
   const activeDetailRecipe = useMemo(
     () => (detailRecipeId ? (recipes.find((r) => r.id === detailRecipeId) ?? null) : null),
     [detailRecipeId, recipes],
-  );
-
-  const weekDates = useMemo<DateKey[]>(
-    () => Array.from({ length: 7 }, (_, i) => shiftDateKey(todayKey, i)),
-    [todayKey],
   );
 
   const [sortMode, setSortMode] = useState<FrequentMealSortMode>("hour-frequency");
@@ -582,209 +751,353 @@ export function PlanScreen() {
     });
   };
 
-  const applyBundlesToWeekPlans = (
-    bundles: readonly FrequentMealBundle[],
-    dates: readonly DateKey[],
-    options: { isWholeWeek: boolean; replaceExceptions: boolean },
-  ) => {
-    const snap = weekPlanActions.getSnapshot();
-    const datesByWeek = new Map<DateKey, DateKey[]>();
-    for (const dateKey of dates) {
-      const wk = getWeekStartDateKey(dateKey);
-      const list = datesByWeek.get(wk);
-      if (list) list.push(dateKey);
-      else datesByWeek.set(wk, [dateKey]);
-    }
-
-    for (const [wk, weekDatesInWeek] of datesByWeek.entries()) {
-      const existingDraft = snap.drafts[wk] ?? null;
-      const existingLive = snap.plans[wk] ?? null;
-      const isDraftTarget = existingDraft !== null;
-      let nextPlan = existingDraft ?? existingLive ?? createEmptyWeekPlan(wk);
-      const replaceManualPlannedFor: { date: DateKey; hour: Hour; slotId?: string }[] = [];
-      const pendingByDateSlot = new Map<string, { date: DateKey; slotId: string; hours: Set<Hour> }>();
-      for (const existing of nextPlan.pendingManualReplacements ?? []) {
-        pendingByDateSlot.set(`${existing.date}:${existing.slotId}`, {
-          date: existing.date,
-          slotId: existing.slotId,
-          hours: new Set(existing.hours),
-        });
-      }
-
-      for (const bundle of bundles) {
-        const targetSlot = resolveLibraryTargetSlot(nextPlan, bundle.typicalHour);
-        const targetDates = options.isWholeWeek ? weekDatesInWeek : [weekDatesInWeek[0] ?? todayKey];
-        nextPlan = applyLibraryMealToWeekPlan(
-          nextPlan,
-          bundle,
-          options.isWholeWeek
-            ? { kind: "week", dates: weekDatesInWeek, replaceExceptions: options.replaceExceptions }
-            : { kind: "day", dateKey: weekDatesInWeek[0] ?? todayKey },
-        );
-        if (options.replaceExceptions) {
-          for (const date of targetDates) {
-            const hoursToClear: Hour[] =
-              bundle.typicalHour !== targetSlot.hour ? [targetSlot.hour, bundle.typicalHour] : [targetSlot.hour];
-            for (const hour of hoursToClear) {
-              replaceManualPlannedFor.push({ date, hour, slotId: targetSlot.slotId });
-            }
-            const key = `${date}:${targetSlot.slotId}`;
-            const entry = pendingByDateSlot.get(key);
-            if (entry) {
-              for (const h of hoursToClear) entry.hours.add(h);
-            } else {
-              pendingByDateSlot.set(key, { date, slotId: targetSlot.slotId, hours: new Set(hoursToClear) });
-            }
-          }
-        }
-      }
-
-      if (isDraftTarget && pendingByDateSlot.size > 0) {
-        nextPlan = {
-          ...nextPlan,
-          pendingManualReplacements: Array.from(pendingByDateSlot.values()).map((entry) => ({
-            date: entry.date,
-            slotId: entry.slotId,
-            hours: Array.from(entry.hours),
-          })),
-        };
-      }
-
-      persistWeekPlanChange(
-        nextPlan,
-        isDraftTarget,
-        replaceManualPlannedFor.length > 0 ? { replaceManualPlannedFor } : undefined,
-      );
-    }
-  };
-
-  const handlePlanSelectedWeek = () => {
-    if (selectedBundles.length === 0) return;
-    const bundlesSnapshot = [...selectedBundles];
-    const snap = weekPlanActions.getSnapshot();
-    const getActivePlanForWeek = (wk: DateKey): WeekPlan | null => snap.drafts[wk] ?? snap.plans[wk] ?? null;
-
-    const applyReplaceInWeekPlans = (replaceExceptions: boolean) => {
-      applyBundlesToWeekPlans(bundlesSnapshot, weekDates, {
-        isWholeWeek: true,
-        replaceExceptions,
-      });
-      track("food_entry_add", { source: "plan", item_count: Math.min(100, bundlesSnapshot.length * weekDates.length) });
-      setNotice({
-        text: `Planned ${bundlesSnapshot.length} ${bundlesSnapshot.length === 1 ? "meal" : "meals"} across the week.`,
-        openDate: tomorrowKey,
-      });
-      exitSelection();
-    };
-
-    const applyAddAlongside = () => {
-      const count = foodLogActions.planMealBundlesForDates({
-        dates: weekDates,
-        bundles: bundlesSnapshot,
-        skipOccupiedHour: false,
-      });
-      if (count > 0) {
-        track("food_entry_add", { source: "plan", item_count: Math.min(100, count) });
-        setNotice({
-          text: `Added ${count} ${count === 1 ? "meal" : "meals"} across the week alongside existing meals.`,
-          openDate: tomorrowKey,
-        });
-      }
-      exitSelection();
-    };
-
-    const hasConflict = bundlesSnapshot.some((bundle) =>
-      hasLibraryPlanConflict({
-        typicalHour: bundle.typicalHour,
-        dates: weekDates,
-        getActivePlanForWeek,
-        entries,
-      }),
-    );
-
-    if (hasConflict) {
-      Alert.alert(
-        "Replace existing meals?",
-        "Some target meal slots are already planned or logged across the next 7 days.",
-        [
-          { text: "Replace existing", onPress: () => applyReplaceInWeekPlans(true) },
-          { text: "Add alongside", onPress: applyAddAlongside },
-          { text: "Cancel", style: "cancel" },
-        ],
-      );
-      return;
-    }
-
-    applyReplaceInWeekPlans(false);
-  };
-
-  const handlePlanSingle = (
-    bundle: FrequentMealBundle,
-    label: string,
-    dates: readonly DateKey[],
-    openDate: DateKey,
-  ) => {
-    const isWholeWeek = dates.length > 1;
-    const snap = weekPlanActions.getSnapshot();
-    const getActivePlanForWeek = (wk: DateKey): WeekPlan | null => snap.drafts[wk] ?? snap.plans[wk] ?? null;
-    const primaryWeekKey = getWeekStartDateKey(dates[0] ?? todayKey);
-    const targetSlot = resolveLibraryTargetSlot(getActivePlanForWeek(primaryWeekKey), bundle.typicalHour);
-    const slotLabel = targetSlot.label;
-
-    const applyReplaceInWeekPlan = (replaceExceptions: boolean) => {
-      applyBundlesToWeekPlans([bundle], dates, {
-        isWholeWeek,
-        replaceExceptions,
-      });
-      track("food_entry_add", { source: "plan", item_count: Math.min(100, dates.length) });
-      setNotice({
-        text: isWholeWeek
-          ? `Planned ${bundle.title} as ${slotLabel.toLowerCase()} across the week.`
-          : `Planned ${bundle.title} (${formatKcal(bundle.totals.kcal)} kcal) for ${label} · ${slotLabel}.`,
-        openDate,
-      });
-    };
-
-    const applyAddAlongside = () => {
-      const count = foodLogActions.planMealBundleForDates({
-        dates,
-        bundle,
-        skipOccupiedHour: false,
-      });
-      if (count > 0) {
-        track("food_entry_add", { source: "plan", item_count: Math.min(100, count) });
-        setNotice({
-          text:
-            dates.length === 1
-              ? `Added ${bundle.title} alongside ${label} · ${formatHour(bundle.typicalHour)}.`
-              : `Added ${bundle.title} onto ${count} ${count === 1 ? "day" : "days"} alongside existing meals.`,
-          openDate,
-        });
-      }
-    };
-
-    if (
-      hasLibraryPlanConflict({
-        typicalHour: bundle.typicalHour,
-        dates,
-        getActivePlanForWeek,
-        entries,
-      })
-    ) {
-      Alert.alert(`Replace ${slotLabel.toLowerCase()}?`, `${slotLabel} is already planned or logged for ${label}.`, [
-        { text: `Replace ${slotLabel.toLowerCase()}`, onPress: () => applyReplaceInWeekPlan(true) },
-        { text: "Add alongside", onPress: applyAddAlongside },
-        { text: "Cancel", style: "cancel" },
-      ]);
-      return;
-    }
-
-    applyReplaceInWeekPlan(false);
-  };
-
   const openDayInLog = (date: DateKey) => {
     foodLogActions.setSelectedDate(date);
     router.navigate("/food-log");
+  };
+
+  const handleUseAgainPlan = (sourcePlan: WeekPlan, options?: { startWeekKey?: DateKey }) => {
+    const snap = weekPlanActions.getSnapshot();
+    const targetWeekKey = getNextFreeWeekKey({
+      plans: snap.plans,
+      drafts: snap.drafts,
+      todayDateKey: todayKey,
+      ...(options?.startWeekKey !== undefined ? { startWeekKey: options.startWeekKey } : {}),
+    });
+    const { plan: cloned, omittedSwaps } = cloneWeekPlanForCleanReuse(
+      sourcePlan,
+      targetWeekKey,
+      new Date().toISOString(),
+    );
+    persistWeekPlanChange(cloned, true);
+    setOmittedSwapsByWeek((prev) => ({
+      ...prev,
+      [targetWeekKey]: omittedSwaps,
+    }));
+    setActiveWeekKey(targetWeekKey);
+    setTopTab("week");
+    setMyPlansSheetOpen(false);
+  };
+
+  const handleIncludeOmittedSwap = (swap: OmittedReusableSwap) => {
+    const snap = weekPlanActions.getSnapshot();
+    const targetDraft = snap.drafts[activeWeekKey];
+    if (!targetDraft) return;
+    const nextPlan: WeekPlan = {
+      ...targetDraft,
+      updatedAt: new Date().toISOString(),
+      slots: targetDraft.slots.map((slot) =>
+        slot.id === swap.slotId
+          ? {
+              ...slot,
+              overrides: {
+                ...slot.overrides,
+                [swap.targetDate]: {
+                  kind: "replace",
+                  meal: swap.meal,
+                  handEdited: true,
+                  preAdd: true,
+                },
+              },
+            }
+          : slot,
+      ),
+    };
+    persistWeekPlanChange(nextPlan, true);
+    setOmittedSwapsByWeek((prev) => ({
+      ...prev,
+      [activeWeekKey]: (prev[activeWeekKey] ?? []).filter(
+        (item) =>
+          !(item.slotId === swap.slotId && item.targetDate === swap.targetDate && item.meal.id === swap.meal.id),
+      ),
+    }));
+  };
+
+  const handleDismissOmittedSwap = (swap: OmittedReusableSwap) => {
+    setOmittedSwapsByWeek((prev) => ({
+      ...prev,
+      [activeWeekKey]: (prev[activeWeekKey] ?? []).filter(
+        (item) =>
+          !(item.slotId === swap.slotId && item.targetDate === swap.targetDate && item.meal.id === swap.meal.id),
+      ),
+    }));
+  };
+
+  const handleRenamePlan = (weekKeyToRename: DateKey, nextTitle: string) => {
+    void weekPlanActions.renamePlan(weekKeyToRename, nextTitle);
+  };
+
+  const handleRequestDeletePlan = (weekKeyToDelete: DateKey) => {
+    const snap = weekPlanActions.getSnapshot();
+    const targetPlan = snap.plans[weekKeyToDelete] ?? snap.drafts[weekKeyToDelete] ?? null;
+    if (!targetPlan) return;
+    const planTitle = formatWeekPlanDisplayTitle(targetPlan);
+    const removal = computeWeekPlanRemovalEntries(entries, weekKeyToDelete);
+
+    if (removal.uneatenMealCount > 0 || removal.uneatenPlanEntryIds.length > 0) {
+      setRemovePlanTarget({
+        weekKey: weekKeyToDelete,
+        planTitle,
+        uneatenCount: removal.uneatenMealCount,
+        eatenCount: removal.eatenMealCount,
+      });
+      return;
+    }
+
+    const wasLive = Boolean(snap.plans[weekKeyToDelete]);
+    clearOmittedSwapsForWeek(weekKeyToDelete);
+    void weekPlanActions.deletePlan(weekKeyToDelete).then((deleted) => {
+      if (!deleted) return;
+      const expectedMutationVersion = weekPlanActions.getSnapshot().mutationVersion;
+      setPlanUndoSnackbar({
+        label: `Deleted "${planTitle}"`,
+        expectedMutationVersion,
+        onUndo: () => {
+          if (weekPlanActions.getSnapshot().mutationVersion !== expectedMutationVersion) {
+            setPlanUndoSnackbar(null);
+            return;
+          }
+          void weekPlanActions.undoDeletePlan(deleted.id, wasLive);
+          setPlanUndoSnackbar(null);
+        },
+      });
+    });
+  };
+
+  const handleRemovePlanFromFoodLog = () => {
+    if (!removePlanTarget) return;
+    const { weekKey: wk } = removePlanTarget;
+    const previousLivePlan = weekPlanActions.getSnapshot().plans[wk] ?? null;
+    const { removedEntries } = foodLogActions.removeWeekPlan(wk);
+    setRemovePlanTarget(null);
+    setReplacementPreview((curr) => (curr?.weekKey === wk ? null : curr));
+    clearOmittedSwapsForWeek(wk);
+    void weekPlanActions.removePlanFromFoodLog(wk).then((demoted) => {
+      if (!demoted) return;
+      const expectedMutationVersion = weekPlanActions.getSnapshot().mutationVersion;
+      setPlanUndoSnackbar({
+        label: "Removed from Food Log",
+        expectedMutationVersion,
+        onUndo: () => {
+          if (weekPlanActions.getSnapshot().mutationVersion !== expectedMutationVersion) {
+            setPlanUndoSnackbar(null);
+            return;
+          }
+          if (removedEntries.length > 0) {
+            foodLogActions.restoreEntries(removedEntries, undefined, { skipPlanSync: true });
+          }
+          if (previousLivePlan) {
+            void weekPlanActions.updateLivePlan(previousLivePlan);
+            void weekPlanActions.discardDraft(wk);
+          }
+          setPlanUndoSnackbar(null);
+        },
+      });
+    });
+  };
+
+  const handleDeletePlanToo = () => {
+    if (!removePlanTarget) return;
+    const { weekKey: wk, planTitle } = removePlanTarget;
+    const { removedEntries } = foodLogActions.removeWeekPlan(wk);
+    setRemovePlanTarget(null);
+    setMyPlansSheetOpen(false);
+    setReplacementPreview((curr) => (curr?.weekKey === wk ? null : curr));
+    clearOmittedSwapsForWeek(wk);
+    void weekPlanActions.deletePlan(wk).then((deleted) => {
+      if (!deleted) return;
+      const expectedMutationVersion = weekPlanActions.getSnapshot().mutationVersion;
+      setPlanUndoSnackbar({
+        label: `Deleted "${planTitle}"`,
+        expectedMutationVersion,
+        onUndo: () => {
+          if (weekPlanActions.getSnapshot().mutationVersion !== expectedMutationVersion) {
+            setPlanUndoSnackbar(null);
+            return;
+          }
+          if (removedEntries.length > 0) {
+            foodLogActions.restoreEntries(removedEntries, undefined, { skipPlanSync: true });
+          }
+          void weekPlanActions.undoDeletePlan(deleted.id, true);
+          setPlanUndoSnackbar(null);
+        },
+      });
+    });
+  };
+
+  const handleCreateNewPlanDraft = (params: {
+    targetWeekKey: DateKey;
+    source: NewPlanSource;
+    replaceExisting: boolean;
+  }) => {
+    let draft: WeekPlan;
+    switch (params.source) {
+      case "usual-meals": {
+        const seedBundles = frequentMeals.map(bundleToFrequentMealSeedBundle);
+        draft = seedWeekPlanFromFrequentMeals(seedBundles, params.targetWeekKey);
+        break;
+      }
+      case "last-week-log": {
+        const firstLogged = lastWeekLoggedEntries.find((entry) => entry.status !== "planned");
+        const sourceWeekKey = firstLogged ? getWeekStartDateKey(firstLogged.date) : lastWeekKey;
+        draft = seedWeekPlanFromLoggedWeek(lastWeekLoggedEntries, sourceWeekKey, params.targetWeekKey);
+        break;
+      }
+      case "empty": {
+        draft = { ...createEmptyWeekPlan(params.targetWeekKey), isDraft: true };
+        break;
+      }
+    }
+    clearOmittedSwapsForWeek(params.targetWeekKey);
+    if (replacementPreview && replacementPreview.weekKey !== params.targetWeekKey) {
+      const prevDraft = weekPlanActions.getSnapshot().drafts[replacementPreview.weekKey];
+      if (prevDraft && prevDraft.createdAt === replacementPreview.createdAt) {
+        void weekPlanActions.discardDraft(replacementPreview.weekKey);
+      }
+    }
+    persistWeekPlanChange(draft, true, { archiveExistingDraft: params.replaceExisting });
+    if (params.replaceExisting && Boolean(weekPlanSnap.plans[params.targetWeekKey])) {
+      setReplacementPreview({ weekKey: params.targetWeekKey, createdAt: draft.createdAt });
+    } else if (replacementPreview?.weekKey === params.targetWeekKey) {
+      setReplacementPreview(null);
+    }
+    setActiveWeekKey(params.targetWeekKey);
+    setTopTab("week");
+    setNewPlanSheetOpen(false);
+  };
+
+  const handleRestoreDeletedPlan = (deletedId: string, overwriteTarget?: boolean) => {
+    if (overwriteTarget) {
+      const snap = weekPlanActions.getSnapshot();
+      const deletedEntry = snap.deletedPlans.find((item) => item.id === deletedId);
+      const targetWeekKey = deletedEntry?.plan.weekKey;
+      if (targetWeekKey && snap.plans[targetWeekKey]) {
+        foodLogActions.removeWeekPlan(targetWeekKey);
+      }
+    }
+    void weekPlanActions.restoreDeletedPlan(deletedId, { overwriteTarget }).then((res) => {
+      if (res.status === "restored") {
+        setReplacementPreview((curr) => (curr?.weekKey === res.plan.weekKey ? null : curr));
+        clearOmittedSwapsForWeek(res.plan.weekKey);
+        setActiveWeekKey(res.plan.weekKey);
+        setTopTab("week");
+        setMyPlansSheetOpen(false);
+      }
+    });
+  };
+
+  const applyLibraryBundleToSingleDay = (
+    target: LibraryAddTarget,
+    dateKey: DateKey,
+    dayLabel: string,
+    mode: "replace" | "add-alongside",
+  ) => {
+    const snap = weekPlanActions.getSnapshot();
+    const wk = getWeekStartDateKey(dateKey);
+    const existingDraft = snap.drafts[wk] ?? null;
+    const existingLive = snap.plans[wk] ?? null;
+    const activePlanForDay = existingDraft ?? existingLive;
+    const targetSlot = resolveLibraryTargetSlot(activePlanForDay, target.bundle.typicalHour);
+
+    if (mode === "add-alongside" || !activePlanForDay) {
+      // Never create a surprise WeekPlan when no plan exists for that week!
+      if (mode === "replace" && !activePlanForDay) {
+        const manualPlannedAtSlot = entries.filter(
+          (e) =>
+            e.date === dateKey &&
+            e.status === "planned" &&
+            (e.hour === targetSlot.hour || e.hour === target.bundle.typicalHour),
+        );
+        if (manualPlannedAtSlot.length > 0) {
+          foodLogActions.deleteEntries(manualPlannedAtSlot.map((e) => e.id));
+        }
+      }
+      foodLogActions.planMealBundle({
+        date: dateKey,
+        bundle: target.bundle,
+        hour: mode === "add-alongside" ? target.bundle.typicalHour : targetSlot.hour,
+      });
+      track("food_entry_add", { source: "plan", item_count: 1 });
+      setNotice({
+        text:
+          mode === "add-alongside"
+            ? `Added ${target.bundle.title} alongside ${dayLabel}.`
+            : `Added ${target.bundle.title} to ${dayLabel}'s Food Log.`,
+        openDate: dateKey,
+      });
+      return;
+    }
+
+    const isDraftTarget = existingDraft !== null;
+    const nextPlan = applyLibraryMealToWeekPlan(activePlanForDay, target.bundle, { kind: "day", dateKey });
+    const replaceManualPlannedFor: { date: DateKey; hour: Hour; slotId?: string }[] = [
+      { date: dateKey, hour: targetSlot.hour, slotId: targetSlot.slotId },
+      ...(target.bundle.typicalHour !== targetSlot.hour
+        ? [{ date: dateKey, hour: target.bundle.typicalHour, slotId: targetSlot.slotId }]
+        : []),
+    ];
+    persistWeekPlanChange(nextPlan, isDraftTarget, { replaceManualPlannedFor });
+    track("food_entry_add", { source: "plan", item_count: 1 });
+    setNotice({
+      text: isDraftTarget
+        ? `Added ${target.bundle.title} to your draft for ${dayLabel}.`
+        : `Updated ${targetSlot.label.toLowerCase()} for ${dayLabel} in your plan & Food Log.`,
+      openDate: dateKey,
+    });
+  };
+
+  const handleSelectDayInLibraryPicker = (target: LibraryAddTarget, dateKey: DateKey) => {
+    const snap = weekPlanActions.getSnapshot();
+    const wk = getWeekStartDateKey(dateKey);
+    const activePlanForDay = snap.drafts[wk] ?? snap.plans[wk] ?? null;
+    const targetSlot = resolveLibraryTargetSlot(activePlanForDay, target.bundle.typicalHour);
+    const dayLabel = formatUpcomingDayLabel(dateKey, todayKey);
+
+    const eatenEntriesAtSlot = entries.filter(
+      (e) =>
+        e.date === dateKey &&
+        e.status !== "planned" &&
+        (e.hour === targetSlot.hour ||
+          e.hour === target.bundle.typicalHour ||
+          (e.planWeekKey === wk && e.planSlotId === targetSlot.slotId)),
+    );
+    const isEaten = eatenEntriesAtSlot.length > 0;
+
+    let existingTitle: string | null = null;
+    if (activePlanForDay && !targetSlot.isNewSnackSlot) {
+      const resolved = resolveWeekDayMeals(activePlanForDay, dateKey).find((m) => m.slotId === targetSlot.slotId);
+      if (resolved?.status === "planned" && resolved.meal) {
+        existingTitle = resolved.meal.title;
+      }
+    }
+
+    const manualPlannedAtSlot = entries.filter(
+      (e) =>
+        e.date === dateKey &&
+        e.status === "planned" &&
+        isExternalPlannedEntry(e, activePlanForDay) &&
+        (e.hour === targetSlot.hour || e.hour === target.bundle.typicalHour),
+    );
+
+    const isOccupied = isEaten || existingTitle !== null || manualPlannedAtSlot.length > 0;
+    setLibraryAddTarget(null);
+
+    if (isOccupied) {
+      const summary = isEaten
+        ? `${eatenEntriesAtSlot[0]?.mealLabel ?? eatenEntriesAtSlot[0]?.name ?? targetSlot.label} (already eaten)`
+        : (existingTitle ?? manualPlannedAtSlot[0]?.mealLabel ?? manualPlannedAtSlot[0]?.name ?? targetSlot.label);
+      setOccupiedSlotChoice({
+        target,
+        dateKey,
+        dayLabel,
+        slotLabel: targetSlot.label,
+        existingSummary: summary,
+        isEaten,
+      });
+      return;
+    }
+
+    applyLibraryBundleToSingleDay(target, dateKey, dayLabel, "replace");
   };
 
   const handleShareBundle = async (bundle: FrequentMealBundle) => {
@@ -801,107 +1114,101 @@ export function PlanScreen() {
 
   return (
     <Screen>
-      <View style={st.header}>
-        <View style={{ flex: 1 }}>
-          <Heading level={1}>Plan</Heading>
-          <Text variant="small" color="textMuted">
-            {topTab === "week"
-              ? "Weekly meal plan & Fit to Goal scaling"
-              : topTab === "shopping"
+      {effectiveTopTab !== "week" ? (
+        <View style={st.header}>
+          <View style={{ flex: 1 }}>
+            <Heading level={1}>Plan</Heading>
+            <Text variant="small" color="textMuted">
+              {effectiveTopTab === "shopping"
                 ? "Weekly grocery list from your active plan"
                 : libraryTab === "meals"
                   ? "Plan frequent meals ahead, then 1-tap ✓ to confirm eaten"
                   : "Multi-serving recipes & Baker's Mode dough formulas"}
-          </Text>
+            </Text>
+          </View>
+          <View style={st.headerActions}>
+            {effectiveTopTab === "library" ? (
+              libraryTab === "meals" ? (
+                <>
+                  {visibleMeals.length > 0 || selectionMode ? (
+                    <Button
+                      title={selectionMode ? "Done" : "Select"}
+                      variant={selectionMode ? "primary" : "outline"}
+                      size="sm"
+                      onPress={() => {
+                        if (selectionMode) exitSelection();
+                        else setSelectionMode(true);
+                      }}
+                    />
+                  ) : null}
+                  {!selectionMode ? (
+                    <Button
+                      title="New Meal"
+                      icon="plus"
+                      variant="secondary"
+                      size="sm"
+                      onPress={() => setEditDraft({ kind: "new" })}
+                    />
+                  ) : null}
+                </>
+              ) : (
+                <Button
+                  title="New Recipe"
+                  icon="plus"
+                  variant="secondary"
+                  size="sm"
+                  onPress={() => setNewRecipePickerOpen(true)}
+                />
+              )
+            ) : null}
+          </View>
         </View>
-        <View style={st.headerActions}>
-          {topTab === "week" ? (
-            <Button
-              title="Plan Week"
-              icon="sparkle"
-              variant="primary"
-              size="sm"
-              onPress={() => setStartSheetOpen(true)}
-            />
-          ) : topTab === "library" ? (
-            libraryTab === "meals" ? (
-              <>
-                {visibleMeals.length > 0 || selectionMode ? (
-                  <Button
-                    title={selectionMode ? "Done" : "Select"}
-                    variant={selectionMode ? "primary" : "outline"}
-                    size="sm"
-                    onPress={() => {
-                      if (selectionMode) exitSelection();
-                      else setSelectionMode(true);
-                    }}
-                  />
-                ) : null}
-                {!selectionMode ? (
-                  <Button
-                    title="New Meal"
-                    icon="plus"
-                    variant="secondary"
-                    size="sm"
-                    onPress={() => setEditDraft({ kind: "new" })}
-                  />
-                ) : null}
-              </>
-            ) : (
-              <Button
-                title="New Recipe"
-                icon="plus"
-                variant="secondary"
-                size="sm"
-                onPress={() => setNewRecipePickerOpen(true)}
-              />
-            )
-          ) : null}
-        </View>
-      </View>
+      ) : null}
 
-      <View style={st.tabWrap}>
-        <View style={st.segmented}>
-          <Tappable
-            label="Show Week Plan"
-            selected={topTab === "week"}
-            onPress={() => {
-              if (selectionMode) exitSelection();
-              setTopTab("week");
-            }}
-            style={[st.segmentBtn, topTab === "week" ? st.segmentBtnActive : null]}
-          >
-            <Text variant="smallStrong" color={topTab === "week" ? "primary" : "textMuted"}>
-              Week
-            </Text>
-          </Tappable>
-          <Tappable
-            label="Show Shopping List"
-            selected={topTab === "shopping"}
-            onPress={() => {
-              if (selectionMode) exitSelection();
-              setTopTab("shopping");
-            }}
-            style={[st.segmentBtn, topTab === "shopping" ? st.segmentBtnActive : null]}
-          >
-            <Text variant="smallStrong" color={topTab === "shopping" ? "primary" : "textMuted"}>
-              {shoppingToBuyCount > 0 ? `Shopping (${shoppingToBuyCount})` : "Shopping"}
-            </Text>
-          </Tappable>
-          <Tappable
-            label="Show Library"
-            selected={topTab === "library"}
-            onPress={() => setTopTab("library")}
-            style={[st.segmentBtn, topTab === "library" ? st.segmentBtnActive : null]}
-          >
-            <Text variant="smallStrong" color={topTab === "library" ? "primary" : "textMuted"}>
-              Library
-            </Text>
-          </Tappable>
+      {!isBrandNewUser ? (
+        <View style={[st.tabWrap, effectiveTopTab === "week" ? { paddingTop: space.sm } : null]}>
+          <View style={st.segmented}>
+            <Tappable
+              label="Show Week Plan"
+              selected={effectiveTopTab === "week"}
+              onPress={() => {
+                if (selectionMode) exitSelection();
+                setTopTab("week");
+              }}
+              style={[st.segmentBtn, effectiveTopTab === "week" ? st.segmentBtnActive : null]}
+            >
+              <Text variant="smallStrong" color={effectiveTopTab === "week" ? "primary" : "textMuted"}>
+                Week
+              </Text>
+            </Tappable>
+            <Tappable
+              label="Show Shopping List"
+              selected={effectiveTopTab === "shopping"}
+              onPress={() => {
+                if (selectionMode) exitSelection();
+                setTopTab("shopping");
+              }}
+              style={[st.segmentBtn, effectiveTopTab === "shopping" ? st.segmentBtnActive : null]}
+            >
+              <Text variant="smallStrong" color={effectiveTopTab === "shopping" ? "primary" : "textMuted"}>
+                {shoppingToBuyCount > 0 ? `Shopping (${shoppingToBuyCount})` : "Shopping"}
+              </Text>
+            </Tappable>
+            <Tappable
+              label="Show Library"
+              selected={effectiveTopTab === "library"}
+              onPress={() => setTopTab("library")}
+              style={[st.segmentBtn, effectiveTopTab === "library" ? st.segmentBtnActive : null]}
+            >
+              <Text variant="smallStrong" color={effectiveTopTab === "library" ? "primary" : "textMuted"}>
+                Library
+              </Text>
+            </Tappable>
+          </View>
         </View>
-      </View>
+      ) : null}
 
-      {topTab === "week" ? (
+      {effectiveTopTab === "week" ? (
         <WeekPlanView
           weekKey={activeWeekKey}
           onChangeWeekKey={setActiveWeekKey}
@@ -911,17 +1218,32 @@ export function PlanScreen() {
           customFoods={state.customFoods}
           entries={entries}
           targets={state.targets}
+          goalPlan={state.goalPlan ?? null}
           nutriScoreSystem={state.nutriScoreSystem}
           todayDateKey={todayKey}
+          isBrandNewUser={isBrandNewUser}
+          omittedSwaps={omittedSwapsByWeek[activeWeekKey] ?? []}
+          onDismissOmittedSwap={handleDismissOmittedSwap}
+          onIncludeOmittedSwap={handleIncludeOmittedSwap}
+          onClearOmittedSwaps={(wk) => {
+            setReplacementPreview((curr) => (curr?.weekKey === wk ? null : curr));
+            clearOmittedSwapsForWeek(wk);
+          }}
+          onPlanCommitted={(committedWeekKey) => {
+            setReplacementPreview((curr) => (curr?.weekKey === committedWeekKey ? null : curr));
+          }}
           onPersistPlanChange={persistWeekPlanChange}
           pendingSwapRequest={pendingSwapRequest}
           onClearPendingSwapRequest={clearPendingSwapRequest}
-          onOpenShoppingTab={() => setTopTab("shopping")}
-          onOpenStartSheet={() => setStartSheetOpen(true)}
-          onOpenRepeatSheet={(plan, isDraft) => setRepeatSheetState({ plan, isDraft, openedFromStart: isDraft })}
+          onOpenMyPlans={() => setMyPlansSheetOpen(true)}
+          onOpenNewPlan={() => setNewPlanSheetOpen(true)}
+          onRepeatNextWeek={(plan) => handleUseAgainPlan(plan, { startWeekKey: shiftDateKey(plan.weekKey, 7) })}
+          onRenamePlan={handleRenamePlan}
+          onRequestDeletePlan={handleRequestDeletePlan}
           onOpenFitSheet={(plan, scope) => setFitSheetState({ plan, scope })}
+          onOpenFoodLogForDate={openDayInLog}
         />
-      ) : topTab === "shopping" ? (
+      ) : effectiveTopTab === "shopping" ? (
         <ShoppingListView
           weekKey={activeWeekKey}
           onChangeWeekKey={setActiveWeekKey}
@@ -1099,11 +1421,11 @@ export function PlanScreen() {
                               <Badge label={`C ${formatGrams(nutrition.perServingMacros.carbs)}g`} tone="carbs" />
                             </View>
                             <Button
-                              title="Log"
-                              icon="plus"
+                              title="+ Add"
                               variant="secondary"
                               size="sm"
-                              onPress={() => setLogRecipeTarget(recipe)}
+                              onPress={() => setLibraryAddTarget({ bundle: recipeToLibraryBundle(recipe, todayKey) })}
+                              style={{ minHeight: layout.touch }}
                             />
                           </View>
                         </Card>
@@ -1418,36 +1740,14 @@ export function PlanScreen() {
 
                         {!selectionMode ? (
                           <View style={st.perMealActions}>
-                            <Tappable
-                              label={`Plan ${bundle.title} for today`}
-                              onPress={() => handlePlanSingle(bundle, "Today", [todayKey], todayKey)}
-                              style={st.pillBtn}
-                            >
-                              <Icon name="plus" size={14} color="primary" />
-                              <Text variant="caption" color="primary">
-                                Today
-                              </Text>
-                            </Tappable>
-                            <Tappable
-                              label={`Plan ${bundle.title} for tomorrow`}
-                              onPress={() => handlePlanSingle(bundle, "Tomorrow", [tomorrowKey], tomorrowKey)}
-                              style={st.pillBtn}
-                            >
-                              <Icon name="plus" size={14} color="primary" />
-                              <Text variant="caption" color="primary">
-                                Tomorrow
-                              </Text>
-                            </Tappable>
-                            <Tappable
-                              label={`Plan ${bundle.title} for whole week`}
-                              onPress={() => handlePlanSingle(bundle, "the whole week", weekDates, tomorrowKey)}
-                              style={st.pillBtn}
-                            >
-                              <Icon name="plan" size={14} color="primary" />
-                              <Text variant="caption" color="primary">
-                                Whole Week
-                              </Text>
-                            </Tappable>
+                            <Button
+                              title="+ Add"
+                              variant="secondary"
+                              size="sm"
+                              fullWidth
+                              onPress={() => setLibraryAddTarget({ bundle })}
+                              style={{ minHeight: layout.touch }}
+                            />
                           </View>
                         ) : null}
                       </Card>
@@ -1485,7 +1785,7 @@ export function PlanScreen() {
         </>
       )}
 
-      {topTab === "library" && libraryTab === "meals" && selectionMode ? (
+      {effectiveTopTab === "library" && libraryTab === "meals" && selectionMode ? (
         <View style={st.selectionBar}>
           <View style={st.selectionLeft}>
             <Button
@@ -1503,14 +1803,6 @@ export function PlanScreen() {
           </View>
           <View style={st.selectionActions}>
             <Button
-              title="Whole Week"
-              icon="plan"
-              size="sm"
-              variant="secondary"
-              disabled={selectedBundles.length === 0}
-              onPress={handlePlanSelectedWeek}
-            />
-            <Button
               title={bulkAction.label}
               icon={bulkAction.icon}
               size="sm"
@@ -1523,7 +1815,7 @@ export function PlanScreen() {
             />
           </View>
         </View>
-      ) : topTab === "library" && undoAction ? (
+      ) : effectiveTopTab === "library" && undoAction ? (
         <View style={st.undoBar}>
           <Text variant="smallStrong" numberOfLines={1} style={{ flex: 1 }}>
             {undoAction.label}
@@ -1540,6 +1832,14 @@ export function PlanScreen() {
               clearUndo();
             }}
           />
+        </View>
+      ) : visiblePlanUndoSnackbar ? (
+        <View style={st.undoBar}>
+          <Text variant="smallStrong" numberOfLines={1} style={{ flex: 1 }}>
+            {visiblePlanUndoSnackbar.label}
+          </Text>
+          <Button title="Undo" variant="secondary" size="sm" onPress={visiblePlanUndoSnackbar.onUndo} />
+          <IconButton icon="close" label="Dismiss" size={16} onPress={() => setPlanUndoSnackbar(null)} />
         </View>
       ) : null}
 
@@ -1674,48 +1974,158 @@ export function PlanScreen() {
         }}
       />
 
-      <StartWeekSheet
-        visible={startSheetOpen}
-        onClose={() => setStartSheetOpen(false)}
+      <MyPlansSheet
+        visible={myPlansSheetOpen}
+        onClose={() => setMyPlansSheetOpen(false)}
+        plans={weekPlanSnap.plans}
+        drafts={weekPlanSnap.drafts}
+        deletedPlans={weekPlanSnap.deletedPlans}
         currentWeekKey={currentWeekKey}
-        nextWeekKey={nextWeekKey}
-        previousPlan={previousPlanForStart}
-        lastWeekLoggedEntries={lastWeekLoggedEntries}
-        frequentBundles={frequentMeals}
-        hasDraftForWeek={(wk) => Boolean(weekPlanActions.getSnapshot().drafts[wk])}
-        onSeedDraft={(draft, openRepeatSheet) => {
-          persistWeekPlanChange(draft, true);
-          setActiveWeekKey(draft.weekKey);
+        nowIso={new Date().toISOString()}
+        onOpenWeek={(wk) => {
+          setActiveWeekKey(wk);
           setTopTab("week");
-          if (openRepeatSheet) {
-            setRepeatSheetState({ plan: draft, isDraft: true, openedFromStart: true });
-          }
+          setMyPlansSheetOpen(false);
         }}
+        onUseAgain={handleUseAgainPlan}
+        onOpenNewPlan={() => {
+          setMyPlansSheetOpen(false);
+          setNewPlanSheetOpen(true);
+        }}
+        onRenamePlan={handleRenamePlan}
+        onRequestDeletePlan={(wk) => {
+          setMyPlansSheetOpen(false);
+          handleRequestDeletePlan(wk);
+        }}
+        onRestoreDeleted={handleRestoreDeletedPlan}
       />
 
-      {repeatSheetState ? (
-        <RepeatMealsSheet
-          visible
-          onClose={() => setRepeatSheetState(null)}
-          onBack={() => {
-            const fromStart = Boolean(repeatSheetState.openedFromStart);
-            setRepeatSheetState(null);
-            if (fromStart) {
-              setStartSheetOpen(true);
-            }
-          }}
-          plan={repeatSheetState.plan}
-          isDraft={repeatSheetState.isDraft}
-          nutriScoreSystem={state.nutriScoreSystem}
-          frequentBundles={frequentMeals}
-          recipes={recipes}
-          recents={state.recents}
-          customFoods={state.customFoods}
-          onSavePlan={(nextPlan) => {
-            persistWeekPlanChange(nextPlan, repeatSheetState.isDraft);
-          }}
-        />
-      ) : null}
+      <NewPlanSheet
+        visible={newPlanSheetOpen}
+        onClose={() => setNewPlanSheetOpen(false)}
+        plans={weekPlanSnap.plans}
+        drafts={weekPlanSnap.drafts}
+        todayDateKey={todayKey}
+        hasUsualMeals={frequentMeals.some((b) => b.items.length > 0 && b.timesLogged > 0)}
+        hasLastWeekLog={lastWeekLoggedEntries.length > 0}
+        onOpenExistingWeek={(wk) => {
+          setActiveWeekKey(wk);
+          setTopTab("week");
+          setNewPlanSheetOpen(false);
+        }}
+        onCreateDraft={handleCreateNewPlanDraft}
+      />
+
+      <RemovePlanSheet
+        visible={removePlanTarget !== null}
+        onClose={() => setRemovePlanTarget(null)}
+        planTitle={removePlanTarget?.planTitle ?? ""}
+        uneatenCount={removePlanTarget?.uneatenCount ?? 0}
+        eatenCount={removePlanTarget?.eatenCount ?? 0}
+        onRemoveFromFoodLog={handleRemovePlanFromFoodLog}
+        onDeletePlanToo={handleDeletePlanToo}
+      />
+
+      {/* Library "+ Add" Full-Height Day Picker Sheet (R5) */}
+      <Sheet
+        visible={libraryAddTarget !== null}
+        variant="full"
+        onClose={() => setLibraryAddTarget(null)}
+        title={libraryAddTarget ? `Add "${libraryAddTarget.bundle.title}"` : "Add meal"}
+        subtitle="Pick any upcoming day"
+      >
+        <ScrollView contentContainerStyle={st.dayPickerContent} keyboardShouldPersistTaps="handled">
+          {libraryAddTarget
+            ? upcomingFourteenDays.map((dayKey) => {
+                const wk = getWeekStartDateKey(dayKey);
+                const draft = weekPlanSnap.drafts[wk] ?? null;
+                const live = weekPlanSnap.plans[wk] ?? null;
+                const activePlanForDay = draft ?? live;
+                const targetSlot = resolveLibraryTargetSlot(activePlanForDay, libraryAddTarget.bundle.typicalHour);
+                const dayLabel = formatUpcomingDayLabel(dayKey, todayKey);
+                const dayShort = WEEKDAY_SHORT_LABELS[weekdayIndexFromDateKey(dayKey)];
+
+                let outcomeSubtitle: string;
+                if (draft) {
+                  outcomeSubtitle = "Draft plan · Adds to your draft";
+                } else if (live) {
+                  const resolved = resolveWeekDayMeals(live, dayKey).find((m) => m.slotId === targetSlot.slotId);
+                  const existingMealTitle =
+                    resolved?.status === "planned" && resolved.meal ? resolved.meal.title : "Empty";
+                  outcomeSubtitle = `${targetSlot.label}: ${existingMealTitle} · Updates Food Log`;
+                } else {
+                  outcomeSubtitle = `No plan · Adds to ${dayShort}'s Food Log`;
+                }
+
+                return (
+                  <Tappable
+                    key={dayKey}
+                    label={`${dayLabel}, ${outcomeSubtitle}`}
+                    onPress={() => handleSelectDayInLibraryPicker(libraryAddTarget, dayKey)}
+                    style={st.dayPickerRow}
+                  >
+                    <View style={{ flex: 1, minWidth: 0, gap: 2 }}>
+                      <Text variant="bodyStrong" numberOfLines={1}>
+                        {dayLabel}
+                      </Text>
+                      <Text variant="small" color="textMuted" numberOfLines={1}>
+                        {outcomeSubtitle}
+                      </Text>
+                    </View>
+                    <Icon name="chevronRight" size={18} color="textMuted" />
+                  </Tappable>
+                );
+              })
+            : null}
+        </ScrollView>
+      </Sheet>
+
+      {/* Library Occupied Slot Sheet (R5) */}
+      <Sheet
+        visible={occupiedSlotChoice !== null}
+        variant="bottom"
+        onClose={() => setOccupiedSlotChoice(null)}
+        title={occupiedSlotChoice ? `${occupiedSlotChoice.slotLabel} is occupied` : "Slot occupied"}
+        subtitle={
+          occupiedSlotChoice ? `${occupiedSlotChoice.dayLabel} · ${occupiedSlotChoice.existingSummary}` : undefined
+        }
+      >
+        <View style={st.occupiedSheetContent}>
+          {occupiedSlotChoice && !occupiedSlotChoice.isEaten ? (
+            <Button
+              title={`Replace ${occupiedSlotChoice.slotLabel.toLowerCase()}`}
+              variant="primary"
+              fullWidth
+              onPress={() => {
+                const choice = occupiedSlotChoice;
+                setOccupiedSlotChoice(null);
+                applyLibraryBundleToSingleDay(choice.target, choice.dateKey, choice.dayLabel, "replace");
+              }}
+              style={{ minHeight: layout.touch }}
+            />
+          ) : null}
+          {occupiedSlotChoice ? (
+            <Button
+              title="Add alongside"
+              variant={occupiedSlotChoice.isEaten ? "primary" : "secondary"}
+              fullWidth
+              onPress={() => {
+                const choice = occupiedSlotChoice;
+                setOccupiedSlotChoice(null);
+                applyLibraryBundleToSingleDay(choice.target, choice.dateKey, choice.dayLabel, "add-alongside");
+              }}
+              style={{ minHeight: layout.touch }}
+            />
+          ) : null}
+          <Button
+            title="Cancel"
+            variant="ghost"
+            fullWidth
+            onPress={() => setOccupiedSlotChoice(null)}
+            style={{ minHeight: layout.touch }}
+          />
+        </View>
+      </Sheet>
 
       {fitSheetState ? (
         <FitToGoalSheet
@@ -1731,13 +2141,10 @@ export function PlanScreen() {
             const isDraftPlan = Boolean(weekPlanSnap.drafts[updatedPlan.weekKey]);
             persistWeekPlanChange(updatedPlan, isDraftPlan);
           }}
-          onAddSnackForGap={() => {
-            const targetPlan =
-              weekPlanSnap.drafts[fitSheetState.plan.weekKey] ??
-              weekPlanSnap.plans[fitSheetState.plan.weekKey] ??
-              fitSheetState.plan;
-            const isDraftPlan = Boolean(weekPlanSnap.drafts[fitSheetState.plan.weekKey]);
-            setRepeatSheetState({ plan: targetPlan, isDraft: isDraftPlan });
+          onAddSnackForGap={(dateKey) => {
+            setActiveWeekKey(getWeekStartDateKey(dateKey));
+            setTopTab("week");
+            setPendingSwapRequest({ dateKey, slotId: "snack", id: Date.now() });
           }}
           onSwapDinnerForGap={(dateKey) => {
             setActiveWeekKey(getWeekStartDateKey(dateKey));

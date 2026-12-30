@@ -19,6 +19,8 @@ import {
   roundMacro,
   shiftDateKey,
   sumMacros,
+  WEEKDAY_SHORT_LABELS,
+  weekdayIndexFromDateKey,
   type BowelEntry,
   type DateKey,
   type DayLogFlag,
@@ -93,7 +95,7 @@ import { areAllDayEntriesSelected, getSelectedDayIds, toggleSelectAllDayEntries 
 import { SwipeToDeleteRow } from "./SwipeToDeleteRow";
 
 type UndoBanner =
-  | { kind: "delete"; entries: FoodEntry[]; photos: FoodPhoto[]; hour?: Hour }
+  | { kind: "delete"; entries: FoodEntry[]; photos: FoodPhoto[]; hour?: Hour; message?: string }
   | { kind: "copy-day"; label: string; createdIds: string[] };
 
 type BowelSheetState = { mode: "create"; hour: Hour; minute: number } | { mode: "edit"; entry: BowelEntry };
@@ -328,15 +330,15 @@ const useSt = themedStyles((c) => ({
     alignItems: "center",
     gap: 4,
     paddingHorizontal: space.sm,
-    minHeight: 32,
+    minHeight: layout.touch,
     borderRadius: radius.pill,
     backgroundColor: c.successBg,
     borderWidth: 1,
     borderColor: c.success,
   },
   confirmItemBtn: {
-    minWidth: 36,
-    minHeight: 36,
+    minWidth: layout.touch,
+    minHeight: layout.touch,
     borderRadius: radius.pill,
     backgroundColor: c.successBg,
     borderWidth: 1,
@@ -431,6 +433,7 @@ export function TimelineScreen() {
   const st = useSt();
   const c = useColors();
   const { state, selectedDate, todayDate: todayKey } = useFoodLog();
+  const isFutureDay = selectedDate > todayKey;
   const { entries, savedMeals, hiddenMealSignatures } = state;
   const selectedDayTargets = useMemo(
     () => getTargetsForDate(selectedDate, state.targets),
@@ -480,7 +483,11 @@ export function TimelineScreen() {
     foodLogActions.setSelectedDate(date);
   };
 
-  const deleteEntriesWithUndo = (entriesToDelete: readonly FoodEntry[], hour?: Hour) => {
+  const deleteEntriesWithUndo = (
+    entriesToDelete: readonly FoodEntry[],
+    hour?: Hour,
+    options?: { skipTrack?: boolean },
+  ) => {
     if (entriesToDelete.length === 0) return;
     const snap = getFoodLogStateSnapshot();
     const { entries: liveEntries, photos } = prepareDeleteSnapshot(
@@ -489,9 +496,29 @@ export function TimelineScreen() {
       entriesToDelete.map((e) => e.id),
     );
     if (liveEntries.length === 0) return;
+    let message: string | undefined;
+    if (liveEntries.length === 1) {
+      const single = liveEntries[0]!;
+      const isPlanSlotIngredient =
+        single.status === "planned" &&
+        Boolean(single.planWeekKey && single.planSlotId) &&
+        snap.entries.some(
+          (other) =>
+            other.id !== single.id &&
+            other.date === single.date &&
+            other.planWeekKey === single.planWeekKey &&
+            other.planSlotId === single.planSlotId,
+        );
+      if (isPlanSlotIngredient) {
+        const shortWeekday = WEEKDAY_SHORT_LABELS[weekdayIndexFromDateKey(single.date)];
+        message = `${single.name} removed for ${shortWeekday}`;
+      }
+    }
     foodLogActions.deleteEntries(liveEntries.map((e) => e.id));
-    track("food_entry_delete", { count: Math.min(100, liveEntries.length) });
-    showUndoBanner({ kind: "delete", entries: liveEntries, photos, hour });
+    if (!options?.skipTrack) {
+      track("food_entry_delete", { count: Math.min(100, liveEntries.length) });
+    }
+    showUndoBanner({ kind: "delete", entries: liveEntries, photos, hour, message });
   };
 
   const handleDeleteHour = (hour: Hour, items: readonly FoodEntry[], totalKcal: number, mealLabel?: string) => {
@@ -1051,9 +1078,9 @@ export function TimelineScreen() {
 
                           {!selectionMode ? (
                             <View style={st.hourTools}>
-                              {plannedInHour.length > 0 ? (
+                              {plannedInHour.length > 0 && !isFutureDay ? (
                                 <Tappable
-                                  label={`Confirm ${plannedInHour.length} planned items eaten at ${formatHour(hour)}`}
+                                  label={`Mark ${plannedInHour.length} planned items eaten at ${formatHour(hour)}`}
                                   onPress={() => foodLogActions.confirmHourEaten(selectedDate, hour)}
                                   style={st.confirmHourBtn}
                                 >
@@ -1154,6 +1181,7 @@ export function TimelineScreen() {
                       {items.map((entry) => {
                         const isChecked = selectedIds.has(entry.id);
                         const isPlanned = entry.status === "planned";
+                        const isPlanOwned = isPlanned && Boolean(entry.planWeekKey && entry.planSlotId);
                         return (
                           <SwipeToDeleteRow
                             key={entry.id}
@@ -1169,7 +1197,7 @@ export function TimelineScreen() {
                               ]}
                             >
                               <Tappable
-                                label={`${entry.name}, ${entry.kcal} calories${isPlanned ? ", planned" : ""}`}
+                                label={`${entry.name}, ${entry.kcal} calories${isPlanOwned ? ", from plan" : isPlanned ? ", planned" : ""}`}
                                 selected={isChecked}
                                 onPress={() => {
                                   if (selectionMode) toggleSelectId(entry.id);
@@ -1213,7 +1241,11 @@ export function TimelineScreen() {
                                     >
                                       {entry.name}
                                     </Text>
-                                    {isPlanned ? <Badge label="Planned" tone="warning" /> : null}
+                                    {isPlanOwned ? (
+                                      <Badge label="From plan" tone="primary" />
+                                    ) : isPlanned ? (
+                                      <Badge label="Planned" tone="warning" />
+                                    ) : null}
                                     {!isPlanned && entry.mealLabel ? (
                                       <Badge label={entry.mealLabel} tone="neutral" />
                                     ) : null}
@@ -1252,9 +1284,9 @@ export function TimelineScreen() {
                                   </View>
                                 </View>
                               </Tappable>
-                              {isPlanned && !selectionMode ? (
+                              {isPlanned && !isFutureDay && !selectionMode ? (
                                 <Tappable
-                                  label={`Confirm ${entry.name} eaten`}
+                                  label={`Mark ${entry.name} eaten`}
                                   onPress={() => foodLogActions.confirmEntriesEaten([entry.id])}
                                   style={st.confirmItemBtn}
                                 >
@@ -1425,7 +1457,7 @@ export function TimelineScreen() {
         <View style={st.undoBar}>
           <Text variant="smallStrong" numberOfLines={1} style={{ flex: 1 }}>
             {undoBanner.kind === "delete"
-              ? formatDeleteUndoLabel(undoBanner.entries, undoBanner.hour)
+              ? (undoBanner.message ?? formatDeleteUndoLabel(undoBanner.entries, undoBanner.hour))
               : undoBanner.label}
           </Text>
           <Button
@@ -1469,7 +1501,11 @@ export function TimelineScreen() {
             label: entry.name,
           })
         }
-        onDelete={(entryId) => foodLogActions.deleteEntries([entryId])}
+        onDelete={(entryId) => {
+          const target = getFoodLogStateSnapshot().entries.find((e) => e.id === entryId);
+          if (target) deleteEntriesWithUndo([target], undefined, { skipTrack: true });
+          else foodLogActions.deleteEntries([entryId]);
+        }}
       />
 
       <EditMealSheet

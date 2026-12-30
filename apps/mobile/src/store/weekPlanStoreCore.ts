@@ -1,15 +1,20 @@
 import {
   DateKeySchema,
+  DeletedWeekPlanEntrySchema,
   getWeekStartDateKey,
+  isDeletedPlanExpired,
   sumMacros,
   WeekPlanSchema,
   type DateKey,
+  type DeletedWeekPlanEntry,
+  type DeletedWeekPlanReason,
   type FoodEntry,
   type Hour,
   type WeekPlan,
   type WeekPlanDayOverride,
   type WeekPlanMealItemSnapshot,
   type WeekPlanMealSnapshot,
+  type WeekPlanSlot,
 } from "@diana/contracts";
 
 export const WEEK_PLAN_STORAGE_KEY = "diana.weekPlans.v1";
@@ -29,15 +34,22 @@ export type WeekPlanUndoToken = {
   removedEntries: FoodEntry[];
   appliedFingerprints?: AppliedEntryFingerprint[];
   previousPlan: WeekPlan | null;
+  committedDraft?: WeekPlan;
+  replacedDeletedId?: string;
 };
 
 export type WeekPlanStoreSnapshot = {
   hydrated: boolean;
   plans: Record<DateKey, WeekPlan>;
   drafts: Record<DateKey, WeekPlan>;
+  deletedPlans: DeletedWeekPlanEntry[];
+  hasSeenPostCommitOnboarding: boolean;
   lastApplyUndo: WeekPlanUndoToken | null;
   mutationVersion: number;
 };
+
+export type RestoreDeletedPlanResult =
+  { status: "restored"; plan: WeekPlan } | { status: "conflict"; existingWeekKey: DateKey } | { status: "not-found" };
 
 export type WeekPlanStorageLike = {
   getItem(key: string): Promise<string | null>;
@@ -45,16 +57,40 @@ export type WeekPlanStorageLike = {
   removeItem?(key: string): Promise<void>;
 };
 
+export type CreateWeekPlanStoreOptions = {
+  now?: () => string;
+};
+
 type PersistedWeekPlansPayload = {
   plans: Record<DateKey, WeekPlan>;
   drafts: Record<DateKey, WeekPlan>;
+  deletedPlans: DeletedWeekPlanEntry[];
+  hasSeenPostCommitOnboarding: boolean;
 };
 
 function createEmptyPersistedPayload(): PersistedWeekPlansPayload {
   return {
     plans: {},
     drafts: {},
+    deletedPlans: [],
+    hasSeenPostCommitOnboarding: false,
   };
+}
+
+function pruneDeletedPlans(entries: readonly DeletedWeekPlanEntry[], nowIso: string): DeletedWeekPlanEntry[] {
+  return entries.filter((entry) => !isDeletedPlanExpired(entry, nowIso));
+}
+
+function parseDeletedPlansList(raw: unknown, nowIso: string): DeletedWeekPlanEntry[] {
+  if (!Array.isArray(raw)) return [];
+  const result: DeletedWeekPlanEntry[] = [];
+  for (const item of raw) {
+    const parsed = DeletedWeekPlanEntrySchema.safeParse(item);
+    if (!parsed.success) continue;
+    if (isDeletedPlanExpired(parsed.data, nowIso)) continue;
+    result.push(parsed.data);
+  }
+  return result;
 }
 
 function parseWeekPlanRecord(raw: unknown): Record<DateKey, WeekPlan> {
@@ -77,7 +113,7 @@ function parseWeekPlanRecord(raw: unknown): Record<DateKey, WeekPlan> {
  * Parses persisted week plans defensively per week entry so a single malformed plan or draft
  * never wipes the rest of the user's weekly plans.
  */
-function parsePersistedWeekPlans(raw: string | null): PersistedWeekPlansPayload {
+function parsePersistedWeekPlans(raw: string | null, nowIso: string): PersistedWeekPlansPayload {
   if (!raw) return createEmptyPersistedPayload();
   try {
     const parsed: unknown = JSON.parse(raw);
@@ -85,9 +121,18 @@ function parsePersistedWeekPlans(raw: string | null): PersistedWeekPlansPayload 
       return createEmptyPersistedPayload();
     }
     const obj = parsed as Record<string, unknown>;
+    const plans = parseWeekPlanRecord(obj.plans);
+    const drafts = parseWeekPlanRecord(obj.drafts);
+    const deletedPlans = parseDeletedPlansList(obj.deletedPlans, nowIso);
+    const hasSeenPostCommitOnboarding =
+      typeof obj.hasSeenPostCommitOnboarding === "boolean"
+        ? obj.hasSeenPostCommitOnboarding
+        : Object.keys(plans).length > 0;
     return {
-      plans: parseWeekPlanRecord(obj.plans),
-      drafts: parseWeekPlanRecord(obj.drafts),
+      plans,
+      drafts,
+      deletedPlans,
+      hasSeenPostCommitOnboarding,
     };
   } catch {
     return createEmptyPersistedPayload();
@@ -99,6 +144,95 @@ function stripDraftFlag(plan: WeekPlan): WeekPlan {
   void _isDraft;
   void _pending;
   return rest;
+}
+
+function cloneMealItemSnapshot(item: WeekPlanMealItemSnapshot): WeekPlanMealItemSnapshot {
+  return {
+    ...item,
+    ...(item.allergens !== undefined ? { allergens: [...item.allergens] } : {}),
+    ...(item.traces !== undefined ? { traces: [...item.traces] } : {}),
+    ...(item.dietaryTags !== undefined ? { dietaryTags: [...item.dietaryTags] } : {}),
+  };
+}
+
+function cloneMealSnapshot(meal: WeekPlanMealSnapshot): WeekPlanMealSnapshot {
+  return {
+    ...meal,
+    items: meal.items.map(cloneMealItemSnapshot),
+  };
+}
+
+function cloneDayOverride(override: WeekPlanDayOverride): WeekPlanDayOverride {
+  switch (override.kind) {
+    case "skip":
+      return override.preAdd !== undefined ? { kind: "skip", preAdd: override.preAdd } : { kind: "skip" };
+    case "replace":
+      return {
+        ...override,
+        meal: cloneMealSnapshot(override.meal),
+        ...(override.scaledItems !== undefined ? { scaledItems: override.scaledItems.map(cloneMealItemSnapshot) } : {}),
+      };
+    case "scale":
+      return {
+        ...override,
+        scaledItems: override.scaledItems.map(cloneMealItemSnapshot),
+      };
+  }
+}
+
+function cloneSlots(slots: readonly WeekPlanSlot[]): WeekPlanSlot[] {
+  return slots.map((slot) => {
+    const clonedOverrides: Record<DateKey, WeekPlanDayOverride> = {};
+    for (const [dateKey, override] of Object.entries(slot.overrides)) {
+      clonedOverrides[dateKey] = cloneDayOverride(override);
+    }
+    return {
+      ...slot,
+      rules: slot.rules.map((rule) => ({
+        id: rule.id,
+        meal: cloneMealSnapshot(rule.meal),
+        days: [...rule.days],
+      })),
+      overrides: clonedOverrides,
+    };
+  });
+}
+
+function stampPreAddOnOverrides(plan: WeekPlan): WeekPlan {
+  let anyChanged = false;
+  const nextSlots = plan.slots.map((slot) => {
+    const entries = Object.entries(slot.overrides);
+    if (entries.length === 0) return slot;
+    let slotChanged = false;
+    const nextOverrides: Record<DateKey, WeekPlanDayOverride> = {};
+    for (const [dateKey, override] of entries) {
+      if (override.preAdd === true || override.preAdd === false) {
+        nextOverrides[dateKey] = override;
+      } else {
+        slotChanged = true;
+        nextOverrides[dateKey] = { ...override, preAdd: true };
+      }
+    }
+    if (!slotChanged) return slot;
+    anyChanged = true;
+    return {
+      ...slot,
+      overrides: nextOverrides,
+    };
+  });
+  return anyChanged ? { ...plan, slots: nextSlots } : plan;
+}
+
+function applyPlanTitle(plan: WeekPlan, trimmedTitle: string, nowIso: string): WeekPlan | null {
+  const { title: _oldTitle, ...rest } = plan;
+  void _oldTitle;
+  const candidate: WeekPlan = {
+    ...rest,
+    ...(trimmedTitle.length > 0 ? { title: trimmedTitle.slice(0, 80) } : {}),
+    updatedAt: nowIso,
+  };
+  const parsed = WeekPlanSchema.safeParse(candidate);
+  return parsed.success ? parsed.data : null;
 }
 
 function normalizeWeekKey(weekKey: DateKey): DateKey | null {
@@ -282,11 +416,16 @@ type DeletedOverrideSnapshot = {
   draft?: WeekPlanDayOverride;
 };
 
-export function createWeekPlanStore(storage: WeekPlanStorageLike) {
+export function createWeekPlanStore(storage: WeekPlanStorageLike, options?: CreateWeekPlanStoreOptions) {
+  const getNowIso = options?.now ?? (() => new Date().toISOString());
+  let deletedIdCounter = 0;
+
   let snapshot: WeekPlanStoreSnapshot = {
     hydrated: false,
     plans: {},
     drafts: {},
+    deletedPlans: [],
+    hasSeenPostCommitOnboarding: false,
     lastApplyUndo: null,
     mutationVersion: 0,
   };
@@ -298,6 +437,18 @@ export function createWeekPlanStore(storage: WeekPlanStorageLike) {
 
   function emit() {
     for (const listener of listeners) listener();
+  }
+
+  function makeDeletedEntry(plan: WeekPlan, reason: DeletedWeekPlanReason, nowIso: string): DeletedWeekPlanEntry {
+    const ts = Date.parse(nowIso);
+    const stamp = Number.isFinite(ts) ? ts : Date.now();
+    deletedIdCounter += 1;
+    return {
+      id: `del:${stamp}:${deletedIdCounter}`,
+      plan,
+      deletedAt: nowIso,
+      reason,
+    };
   }
 
   function invalidateUndoOnExternalMutation() {
@@ -314,11 +465,20 @@ export function createWeekPlanStore(storage: WeekPlanStorageLike) {
     nextPlans: Record<DateKey, WeekPlan>,
     nextDrafts: Record<DateKey, WeekPlan>,
     nextUndo: WeekPlanUndoToken | null = snapshot.lastApplyUndo,
+    extra?: {
+      deletedPlans?: DeletedWeekPlanEntry[];
+      hasSeenPostCommitOnboarding?: boolean;
+    },
   ): Promise<void> {
+    const nowIso = getNowIso();
+    const prunedDeleted = pruneDeletedPlans(extra?.deletedPlans ?? snapshot.deletedPlans, nowIso);
+    const nextHasSeenOnboarding = extra?.hasSeenPostCommitOnboarding ?? snapshot.hasSeenPostCommitOnboarding;
     snapshot = {
       hydrated: true,
       plans: nextPlans,
       drafts: nextDrafts,
+      deletedPlans: prunedDeleted,
+      hasSeenPostCommitOnboarding: nextHasSeenOnboarding,
       lastApplyUndo: nextUndo,
       mutationVersion: snapshot.mutationVersion + 1,
     };
@@ -327,6 +487,8 @@ export function createWeekPlanStore(storage: WeekPlanStorageLike) {
     const payload: PersistedWeekPlansPayload = {
       plans: nextPlans,
       drafts: nextDrafts,
+      deletedPlans: prunedDeleted,
+      hasSeenPostCommitOnboarding: nextHasSeenOnboarding,
     };
     try {
       await storage.setItem(WEEK_PLAN_STORAGE_KEY, JSON.stringify(payload));
@@ -341,7 +503,7 @@ export function createWeekPlanStore(storage: WeekPlanStorageLike) {
     hydratePromise = (async () => {
       let persisted = createEmptyPersistedPayload();
       try {
-        persisted = parsePersistedWeekPlans(await storage.getItem(WEEK_PLAN_STORAGE_KEY));
+        persisted = parsePersistedWeekPlans(await storage.getItem(WEEK_PLAN_STORAGE_KEY), getNowIso());
         loadFailed = false;
       } catch {
         loadFailed = true;
@@ -352,6 +514,8 @@ export function createWeekPlanStore(storage: WeekPlanStorageLike) {
         hydrated: true,
         plans: persisted.plans,
         drafts: persisted.drafts,
+        deletedPlans: persisted.deletedPlans,
+        hasSeenPostCommitOnboarding: persisted.hasSeenPostCommitOnboarding,
         lastApplyUndo: snapshot.lastApplyUndo,
         mutationVersion: snapshot.mutationVersion,
       };
@@ -373,18 +537,23 @@ export function createWeekPlanStore(storage: WeekPlanStorageLike) {
       };
     },
     hydrate,
-    saveDraft: async (draft: WeekPlan): Promise<boolean> => {
+    saveDraft: async (draft: WeekPlan, saveOptions?: { archiveExistingDraft?: boolean }): Promise<boolean> => {
       const parsed = WeekPlanSchema.safeParse({
         ...draft,
         isDraft: true,
       });
       if (!parsed.success) return false;
       if (!snapshot.hydrated) await hydrate();
+      const existingDraft = snapshot.drafts[parsed.data.weekKey];
+      const nextDeletedPlans =
+        saveOptions?.archiveExistingDraft === true && existingDraft
+          ? [makeDeletedEntry(existingDraft, "replaced", getNowIso()), ...snapshot.deletedPlans]
+          : snapshot.deletedPlans;
       const nextDrafts: Record<DateKey, WeekPlan> = {
         ...snapshot.drafts,
         [parsed.data.weekKey]: parsed.data,
       };
-      await persist(snapshot.plans, nextDrafts);
+      await persist(snapshot.plans, nextDrafts, snapshot.lastApplyUndo, { deletedPlans: nextDeletedPlans });
       return true;
     },
     discardDraft: async (weekKey: DateKey): Promise<void> => {
@@ -396,16 +565,226 @@ export function createWeekPlanStore(storage: WeekPlanStorageLike) {
       await persist(snapshot.plans, nextDrafts);
     },
     commitPlan: async (plan: WeekPlan, undoToken: WeekPlanUndoToken | null): Promise<boolean> => {
-      const parsed = WeekPlanSchema.safeParse(stripDraftFlag(plan));
+      const stampedPlan = stampPreAddOnOverrides(stripDraftFlag(plan));
+      const parsed = WeekPlanSchema.safeParse({
+        ...stampedPlan,
+        committedSlots: cloneSlots(stampedPlan.slots),
+      });
       if (!parsed.success) return false;
       if (!snapshot.hydrated) await hydrate();
+      const wk = parsed.data.weekKey;
+      const previousPlan = snapshot.plans[wk];
+      const existingDraft = snapshot.drafts[wk];
+      const nowIso = getNowIso();
+      const replacedEntry = previousPlan ? makeDeletedEntry(previousPlan, "replaced", nowIso) : null;
+      const nextDeletedPlans = replacedEntry ? [replacedEntry, ...snapshot.deletedPlans] : snapshot.deletedPlans;
       const nextPlans: Record<DateKey, WeekPlan> = {
         ...snapshot.plans,
-        [parsed.data.weekKey]: parsed.data,
+        [wk]: parsed.data,
       };
       const nextDrafts: Record<DateKey, WeekPlan> = { ...snapshot.drafts };
-      delete nextDrafts[parsed.data.weekKey];
-      await persist(nextPlans, nextDrafts, undoToken);
+      delete nextDrafts[wk];
+
+      let nextUndo: WeekPlanUndoToken | null = undoToken;
+      if (undoToken !== null) {
+        const draftToRestore =
+          undoToken.committedDraft ?? existingDraft ?? (plan.isDraft === true ? { ...plan, isDraft: true } : undefined);
+        nextUndo = {
+          ...undoToken,
+          ...(draftToRestore !== undefined ? { committedDraft: draftToRestore } : {}),
+          ...(replacedEntry !== null ? { replacedDeletedId: replacedEntry.id } : {}),
+        };
+      }
+
+      await persist(nextPlans, nextDrafts, nextUndo, { deletedPlans: nextDeletedPlans });
+      return true;
+    },
+    undoLastApply: async (): Promise<WeekPlanUndoToken | null> => {
+      if (!snapshot.hydrated) await hydrate();
+      const token = snapshot.lastApplyUndo;
+      if (token === null) return null;
+      const wk = normalizeWeekKey(token.weekKey);
+      if (!wk) return null;
+
+      const nextPlans: Record<DateKey, WeekPlan> = { ...snapshot.plans };
+      if (token.previousPlan) {
+        nextPlans[wk] = token.previousPlan;
+      } else {
+        delete nextPlans[wk];
+      }
+
+      const nextDrafts: Record<DateKey, WeekPlan> = { ...snapshot.drafts };
+      if (token.committedDraft) {
+        const parsedDraft = WeekPlanSchema.safeParse({
+          ...token.committedDraft,
+          isDraft: true,
+        });
+        if (parsedDraft.success) {
+          nextDrafts[wk] = parsedDraft.data;
+        }
+      }
+
+      const nextDeletedPlans = token.replacedDeletedId
+        ? snapshot.deletedPlans.filter((entry) => entry.id !== token.replacedDeletedId)
+        : snapshot.deletedPlans;
+
+      await persist(nextPlans, nextDrafts, null, { deletedPlans: nextDeletedPlans });
+      return token;
+    },
+    markPostCommitOnboardingSeen: async (): Promise<void> => {
+      if (!snapshot.hydrated) await hydrate();
+      if (snapshot.hasSeenPostCommitOnboarding) return;
+      await persist(snapshot.plans, snapshot.drafts, snapshot.lastApplyUndo, {
+        hasSeenPostCommitOnboarding: true,
+      });
+    },
+    renamePlan: async (weekKey: DateKey, title: string): Promise<boolean> => {
+      if (!snapshot.hydrated) await hydrate();
+      const normalized = normalizeWeekKey(weekKey);
+      if (!normalized) return false;
+      const livePlan = snapshot.plans[normalized];
+      const draftPlan = snapshot.drafts[normalized];
+      if (!livePlan && !draftPlan) return false;
+
+      const trimmed = title.trim();
+      const nowIso = getNowIso();
+      const updatedLive = livePlan ? applyPlanTitle(livePlan, trimmed, nowIso) : null;
+      const updatedDraft = draftPlan ? applyPlanTitle(draftPlan, trimmed, nowIso) : null;
+      if (!updatedLive && !updatedDraft) return false;
+
+      const nextPlans = updatedLive ? { ...snapshot.plans, [normalized]: updatedLive } : snapshot.plans;
+      const nextDrafts = updatedDraft ? { ...snapshot.drafts, [normalized]: updatedDraft } : snapshot.drafts;
+      await persist(nextPlans, nextDrafts, null);
+      return true;
+    },
+    removePlanFromFoodLog: async (weekKey: DateKey): Promise<WeekPlan | null> => {
+      if (!snapshot.hydrated) await hydrate();
+      const normalized = normalizeWeekKey(weekKey);
+      if (!normalized) return null;
+      const livePlan = snapshot.plans[normalized];
+      if (!livePlan) return null;
+
+      const nowIso = getNowIso();
+      const demoted = WeekPlanSchema.safeParse({
+        ...livePlan,
+        isDraft: true,
+        updatedAt: nowIso,
+      });
+      if (!demoted.success) return null;
+
+      const existingDraft = snapshot.drafts[normalized];
+      const nextDeletedPlans = existingDraft
+        ? [makeDeletedEntry(existingDraft, "replaced", nowIso), ...snapshot.deletedPlans]
+        : snapshot.deletedPlans;
+
+      const nextPlans: Record<DateKey, WeekPlan> = { ...snapshot.plans };
+      delete nextPlans[normalized];
+      const nextDrafts: Record<DateKey, WeekPlan> = {
+        ...snapshot.drafts,
+        [normalized]: demoted.data,
+      };
+      await persist(nextPlans, nextDrafts, null, { deletedPlans: nextDeletedPlans });
+      return demoted.data;
+    },
+    deletePlan: async (
+      weekKey: DateKey,
+      deleteOptions?: { reason?: DeletedWeekPlanReason },
+    ): Promise<DeletedWeekPlanEntry | null> => {
+      if (!snapshot.hydrated) await hydrate();
+      const normalized = normalizeWeekKey(weekKey);
+      if (!normalized) return null;
+      const livePlan = snapshot.plans[normalized];
+      const draftPlan = snapshot.drafts[normalized];
+      const archivedPlan = livePlan ?? draftPlan;
+      if (!archivedPlan) return null;
+
+      const nowIso = getNowIso();
+      const reason = deleteOptions?.reason ?? "deleted";
+      const primaryEntry = makeDeletedEntry(archivedPlan, reason, nowIso);
+      const secondaryDraftEntry = livePlan && draftPlan ? makeDeletedEntry(draftPlan, reason, nowIso) : null;
+      const nextPlans: Record<DateKey, WeekPlan> = { ...snapshot.plans };
+      delete nextPlans[normalized];
+      const nextDrafts: Record<DateKey, WeekPlan> = { ...snapshot.drafts };
+      delete nextDrafts[normalized];
+      const nextDeletedPlans = secondaryDraftEntry
+        ? [primaryEntry, secondaryDraftEntry, ...snapshot.deletedPlans]
+        : [primaryEntry, ...snapshot.deletedPlans];
+      await persist(nextPlans, nextDrafts, null, { deletedPlans: nextDeletedPlans });
+      return primaryEntry;
+    },
+    restoreDeletedPlan: async (
+      deletedId: string,
+      restoreOptions?: { overwriteTarget?: boolean },
+    ): Promise<RestoreDeletedPlanResult> => {
+      if (!snapshot.hydrated) await hydrate();
+      const nowIso = getNowIso();
+      const targetEntry = snapshot.deletedPlans.find((item) => item.id === deletedId);
+      if (!targetEntry || isDeletedPlanExpired(targetEntry, nowIso)) {
+        return { status: "not-found" };
+      }
+
+      const targetWeekKey = targetEntry.plan.weekKey;
+      const existingLive = snapshot.plans[targetWeekKey];
+      const existingDraft = snapshot.drafts[targetWeekKey];
+      if ((existingLive || existingDraft) && !restoreOptions?.overwriteTarget) {
+        return { status: "conflict", existingWeekKey: targetWeekKey };
+      }
+
+      const restoredParsed = WeekPlanSchema.safeParse({
+        ...targetEntry.plan,
+        isDraft: true,
+        updatedAt: nowIso,
+      });
+      if (!restoredParsed.success) {
+        return { status: "not-found" };
+      }
+
+      const nextPlans: Record<DateKey, WeekPlan> = { ...snapshot.plans };
+      let nextDeletedPlans = snapshot.deletedPlans.filter((item) => item.id !== deletedId);
+      if (restoreOptions?.overwriteTarget) {
+        if (existingLive) {
+          delete nextPlans[targetWeekKey];
+          nextDeletedPlans = [makeDeletedEntry(existingLive, "replaced", nowIso), ...nextDeletedPlans];
+        }
+        if (existingDraft) {
+          nextDeletedPlans = [makeDeletedEntry(existingDraft, "replaced", nowIso), ...nextDeletedPlans];
+        }
+      }
+
+      const nextDrafts: Record<DateKey, WeekPlan> = {
+        ...snapshot.drafts,
+        [targetWeekKey]: restoredParsed.data,
+      };
+      await persist(nextPlans, nextDrafts, null, { deletedPlans: nextDeletedPlans });
+      return { status: "restored", plan: restoredParsed.data };
+    },
+    undoDeletePlan: async (deletedId: string, wasLive: boolean): Promise<boolean> => {
+      if (!snapshot.hydrated) await hydrate();
+      const targetEntry = snapshot.deletedPlans.find((item) => item.id === deletedId);
+      if (!targetEntry) return false;
+
+      const nextDeletedPlans = snapshot.deletedPlans.filter((item) => item.id !== deletedId);
+      if (wasLive) {
+        const parsed = WeekPlanSchema.safeParse(stripDraftFlag(targetEntry.plan));
+        if (!parsed.success) return false;
+        const nextPlans: Record<DateKey, WeekPlan> = {
+          ...snapshot.plans,
+          [parsed.data.weekKey]: parsed.data,
+        };
+        await persist(nextPlans, snapshot.drafts, null, { deletedPlans: nextDeletedPlans });
+        return true;
+      }
+
+      const parsed = WeekPlanSchema.safeParse({
+        ...targetEntry.plan,
+        isDraft: true,
+      });
+      if (!parsed.success) return false;
+      const nextDrafts: Record<DateKey, WeekPlan> = {
+        ...snapshot.drafts,
+        [parsed.data.weekKey]: parsed.data,
+      };
+      await persist(snapshot.plans, nextDrafts, null, { deletedPlans: nextDeletedPlans });
       return true;
     },
     updateLivePlan: async (plan: WeekPlan): Promise<boolean> => {
@@ -418,14 +797,6 @@ export function createWeekPlanStore(storage: WeekPlanStorageLike) {
       };
       await persist(nextPlans, snapshot.drafts);
       return true;
-    },
-    removeLivePlan: async (weekKey: DateKey): Promise<void> => {
-      if (!snapshot.hydrated) await hydrate();
-      const normalized = normalizeWeekKey(weekKey);
-      if (!normalized || !(normalized in snapshot.plans)) return;
-      const nextPlans: Record<DateKey, WeekPlan> = { ...snapshot.plans };
-      delete nextPlans[normalized];
-      await persist(nextPlans, snapshot.drafts);
     },
     recordPlanSlotSkip: async (
       weekKey: DateKey,
@@ -607,17 +978,6 @@ export function createWeekPlanStore(storage: WeekPlanStorageLike) {
       emit();
       return token;
     },
-    getLatestLivePlanBefore: (weekKey: DateKey): WeekPlan | null => {
-      const normalized = normalizeWeekKey(weekKey);
-      if (!normalized) return null;
-      let latest: WeekPlan | null = null;
-      for (const plan of Object.values(snapshot.plans)) {
-        if (plan.weekKey < normalized && (latest === null || plan.weekKey > latest.weekKey)) {
-          latest = plan;
-        }
-      }
-      return latest;
-    },
     clear: async (clearOptions?: { throwOnError?: boolean }): Promise<void> => {
       clearedBeforeHydrate = true;
       loadFailed = false;
@@ -626,6 +986,8 @@ export function createWeekPlanStore(storage: WeekPlanStorageLike) {
         hydrated: true,
         plans: {},
         drafts: {},
+        deletedPlans: [],
+        hasSeenPostCommitOnboarding: false,
         lastApplyUndo: null,
         mutationVersion: snapshot.mutationVersion + 1,
       };
