@@ -343,17 +343,17 @@ describe("buildRemovalBreakdown", () => {
     assert.equal(breakdown.addedGrams, 400);
     assert.equal(breakdown.totalGrams, 900);
     assert.equal(breakdown.isMealLinked, true);
-    assert.ok(breakdown.lines.some((l) => l.includes("Piotr's Week plan")));
+    assert.ok(breakdown.lines.some((l) => l.includes("Piotr's Food Log")));
     assert.ok(breakdown.lines.some((l) => l.includes("Makaron z indykiem")));
   });
 
-  it("uses 'your Week plan' when ownerDisplayName is omitted", () => {
+  it("uses 'your Food Log' when ownerDisplayName is omitted", () => {
     const breakdown = buildRemovalBreakdown({
       item: makeViewItem(),
       rangeLabel: "Wed 30 – Sun 3",
     });
     assert.equal(breakdown.canRemoveOnlyAdded, false);
-    assert.ok(breakdown.lines.some((l) => l.includes("your Week plan")));
+    assert.ok(breakdown.lines.some((l) => l.includes("your Food Log")));
   });
 });
 

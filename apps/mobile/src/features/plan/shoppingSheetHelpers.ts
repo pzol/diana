@@ -500,7 +500,7 @@ export type RemovalBreakdown = {
 
 /**
  * Builds the owner-aware removal confirmation breakdown for a shopping list item,
- * distinguishing planned Week plan quantities from added meal quantities.
+ * distinguishing planned Food Log quantities from added meal quantities.
  */
 export function buildRemovalBreakdown(params: {
   item: ShoppingListViewItem;
@@ -509,7 +509,7 @@ export function buildRemovalBreakdown(params: {
 }): RemovalBreakdown {
   const { item, rangeLabel } = params;
   const ownerName = params.ownerDisplayName?.trim();
-  const planOwnerLabel = ownerName ? `${ownerName}'s Week plan` : "your Week plan";
+  const planOwnerLabel = ownerName ? `${ownerName}'s Food Log` : "your Food Log";
 
   const totalGrams = roundTwo(item.requiredGrams);
   const plannedGrams = roundTwo(item.plannedGrams);

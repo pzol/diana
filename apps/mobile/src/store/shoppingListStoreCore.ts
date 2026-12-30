@@ -25,7 +25,6 @@ import {
   type ShoppingListViewMode,
   type ShoppingManualItem,
   type ShoppingTripRecord,
-  type WeekPlan,
 } from "@diana/contracts";
 
 export const SHOPPING_LIST_STORAGE_KEY = "diana.shoppingLists.v1";
@@ -70,7 +69,6 @@ export type ShoppingTripStartContext = ShoppingTripRange & {
 };
 
 export type ShoppingRangeCarryContext = {
-  plan: WeekPlan | null;
   entries: readonly FoodEntry[];
 };
 
@@ -802,26 +800,6 @@ export function createShoppingListStore(storage: ShoppingListStorageLike, option
       };
       await persist({ ...snapshot.listsByWeek, [normalizedWeekKey]: updatedRecord }, snapshot.aisleOverridesByKey);
     },
-    toggleRecipeBatchRoundUp: async (weekKey: DateKey, recipeKey: string): Promise<void> => {
-      const normalizedWeekKey = normalizeWeekKey(weekKey);
-      const trimmedRecipeKey = recipeKey.trim();
-      if (!normalizedWeekKey || !trimmedRecipeKey) return;
-
-      if (!snapshot.hydrated) await hydrate();
-      const nowIso = getNowIso();
-      const current = getOrCreateWeekRecord(snapshot.listsByWeek, normalizedWeekKey, nowIso);
-      const exists = current.roundUpRecipeIds.includes(trimmedRecipeKey);
-      const nextRoundUpRecipeIds = exists
-        ? current.roundUpRecipeIds.filter((id) => id !== trimmedRecipeKey)
-        : [...current.roundUpRecipeIds, trimmedRecipeKey];
-
-      const updatedRecord: ShoppingListRecord = {
-        ...current,
-        roundUpRecipeIds: nextRoundUpRecipeIds,
-        updatedAt: nowIso,
-      };
-      await persist({ ...snapshot.listsByWeek, [normalizedWeekKey]: updatedRecord }, snapshot.aisleOverridesByKey);
-    },
     addManualItem: addManualItemInternal,
     updateManualItemQuantity: async (
       weekKey: DateKey,
@@ -1033,7 +1011,6 @@ export function createShoppingListStore(storage: ShoppingListStorageLike, option
 
       if (carryContext !== undefined || hasStartedTrips) {
         const { overlappingTripKeys, carriedTrip } = computeRangeCarryOver({
-          plan: carryContext?.plan ?? null,
           entries: carryContext?.entries ?? [],
           tripsByRange: existingTrips,
           targetRangeStart: newStart,

@@ -51,8 +51,8 @@ function makeDeps(overrides: Partial<DeleteAccountDeps> = {}): {
     resetFoodLog: async () => {
       events.push("resetFoodLog");
     },
-    resetWeekPlans: async () => {
-      events.push("resetWeekPlans");
+    resetLegacyWeekPlans: async () => {
+      events.push("resetLegacyWeekPlans");
     },
     resetShoppingLists: async () => {
       events.push("resetShoppingLists");
@@ -121,7 +121,7 @@ describe("executeDeleteAccount", () => {
       "clearAuthSession",
       "resetSync",
       "resetFoodLog",
-      "resetWeekPlans",
+      "resetLegacyWeekPlans",
       "resetShoppingLists",
       "resetSharedShopping",
       "resetFriends",
@@ -287,7 +287,7 @@ describe("executeDeleteAccount", () => {
       "clearAuthSession",
       "resetSync",
       "resetFoodLog",
-      "resetWeekPlans",
+      "resetLegacyWeekPlans",
       "resetShoppingLists",
       "resetSharedShopping",
       "resetFriends",
@@ -317,7 +317,7 @@ describe("executeDeleteAccount", () => {
       "clearAuthSession",
       "resetSync",
       "resetFoodLog",
-      "resetWeekPlans",
+      "resetLegacyWeekPlans",
       "resetShoppingLists",
       "resetSharedShopping",
       "resetFriends",
@@ -325,11 +325,11 @@ describe("executeDeleteAccount", () => {
     ]);
   });
 
-  it("propagates resetWeekPlans errors before clearPendingWipe so week plan wipe is retried", async () => {
+  it("propagates resetLegacyWeekPlans errors before clearPendingWipe so week plan wipe is retried", async () => {
     const { deps, events, state } = makeDeps({
       fetchFn: async () => Response.json(makeValidDeleteResponse("owner-weekplan-err"), { status: 200 }),
-      resetWeekPlans: async () => {
-        events.push("resetWeekPlans");
+      resetLegacyWeekPlans: async () => {
+        events.push("resetLegacyWeekPlans");
         throw new Error("AsyncStorage removeItem failed for week plans");
       },
     });
@@ -342,7 +342,7 @@ describe("executeDeleteAccount", () => {
       "clearAuthSession",
       "resetSync",
       "resetFoodLog",
-      "resetWeekPlans",
+      "resetLegacyWeekPlans",
     ]);
   });
 
@@ -363,7 +363,7 @@ describe("executeDeleteAccount", () => {
       "clearAuthSession",
       "resetSync",
       "resetFoodLog",
-      "resetWeekPlans",
+      "resetLegacyWeekPlans",
       "resetShoppingLists",
     ]);
   });
@@ -385,7 +385,7 @@ describe("executeDeleteAccount", () => {
       "clearAuthSession",
       "resetSync",
       "resetFoodLog",
-      "resetWeekPlans",
+      "resetLegacyWeekPlans",
       "resetShoppingLists",
       "resetSharedShopping",
     ]);
@@ -408,7 +408,7 @@ describe("executeDeleteAccount", () => {
       "clearAuthSession",
       "resetSync",
       "resetFoodLog",
-      "resetWeekPlans",
+      "resetLegacyWeekPlans",
       "resetShoppingLists",
       "resetSharedShopping",
       "resetFriends",

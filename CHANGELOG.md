@@ -1,5 +1,9 @@
 # Changelog
 
+## Build 68 — unpushed
+
+- Dropped the weekly meal planner (**Week**, **My plans**, **Fit to goal**, and plan drafts) and streamlined the **Plan** tab into three direct top-level tabs — **Shopping**, **Library**, and **Recipes** — with standalone shopping list copy, direct Library-to-Food-Log day adding, and full backwards compatibility for existing planned entries and shared shopping lists.
+
 ## Build 67 — 2026-12-30
 
 - Added **Friends** management under **More & Settings → Account & Sync → Friends** (registered-user email invites with confirmation, unregistered OS-share fallback, incoming/outgoing invite actions, per-friend **Can see my food log** switches, and full account-deletion cleanup) plus a read-only **Food Log** friend switcher (`My log` | `<Friend>'s log`) with consumed-only macro totals, planned-item badges, and 1-tap copying of single items (with live gram scaling), whole meals, or full days into your own log with **View** and **Undo**.

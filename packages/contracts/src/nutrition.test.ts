@@ -14,6 +14,8 @@ import {
   formatHour,
   formatKcal,
   getMonthGrid,
+  getWeekDateKeys,
+  getWeekStartDateKey,
   kcalFromMacros,
   pickExtendedNutrients,
   roundSalt,
@@ -209,6 +211,23 @@ describe("nutrition arithmetic", () => {
     }
     const inMonthDays = dec2026.flat().filter((c) => c.inMonth);
     assert.equal(inMonthDays.length, 31);
+  });
+
+  test("getWeekStartDateKey and getWeekDateKeys compute ISO Monday-first weeks", () => {
+    assert.equal(getWeekStartDateKey("2026-01-05"), "2026-01-05"); // Mon
+    assert.equal(getWeekStartDateKey("2026-01-08"), "2026-01-05"); // Thu
+    assert.equal(getWeekStartDateKey("2026-01-11"), "2026-01-05"); // Sun
+    assert.equal(getWeekStartDateKey("2026-01-01"), "2025-12-29"); // Thu -> prev year Mon
+
+    assert.deepEqual(getWeekDateKeys("2026-01-08"), [
+      "2026-01-05",
+      "2026-01-06",
+      "2026-01-07",
+      "2026-01-08",
+      "2026-01-09",
+      "2026-01-10",
+      "2026-01-11",
+    ]);
   });
 
   test("calorie adherence bands", () => {

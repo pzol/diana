@@ -32,8 +32,6 @@ export * from "./recipeCsv";
 export * from "./bowel";
 export * from "./dashboardLayout";
 export * from "./foodGraph";
-export * from "./weekPlan";
-export * from "./weekPlanScaling";
 export * from "./shoppingList";
 export * from "./sharedShoppingList";
 export * from "./friends";

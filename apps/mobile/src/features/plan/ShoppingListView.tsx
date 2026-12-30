@@ -30,7 +30,6 @@ import {
   type ShoppingManualItem,
   type ShoppingMealGroup,
   type ShoppingMealGroupItem,
-  type WeekPlan,
 } from "@diana/contracts";
 import { confirmDestructiveAction } from "@/features/shared/confirmDestructiveAction";
 import { useTimedUndo } from "@/features/shared/useTimedUndo";
@@ -79,12 +78,10 @@ import {
 export type ShoppingListViewProps = {
   weekKey: DateKey;
   onChangeWeekKey: (weekKey: DateKey) => void;
-  activePlan: WeekPlan | null;
   entries: readonly FoodEntry[];
   todayDateKey: DateKey;
   view: ShoppingListViewData;
   record: ShoppingListRecord | null;
-  onOpenWeekTab: () => void;
   recipes: readonly Recipe[];
   savedMeals: readonly SavedMeal[];
   frequentMeals: readonly FrequentMealBundle[];
@@ -356,42 +353,6 @@ const useSt = themedStyles((c) => ({
     gap: 6,
     maxWidth: "100%",
   },
-  batchCard: {
-    gap: space.sm,
-  },
-  batchRow: {
-    flexDirection: "row",
-    alignItems: "center",
-    justifyContent: "space-between",
-    gap: space.sm,
-    paddingTop: space.xs,
-    borderTopWidth: 1,
-    borderTopColor: c.border,
-  },
-  batchRowFirst: {
-    paddingTop: 0,
-    borderTopWidth: 0,
-  },
-  batchInfo: {
-    flex: 1,
-    minWidth: 0,
-    gap: 2,
-  },
-  batchPill: {
-    minHeight: 34,
-    paddingHorizontal: space.sm,
-    paddingVertical: 6,
-    borderRadius: radius.pill,
-    borderWidth: 1,
-    borderColor: c.borderStrong,
-    backgroundColor: c.surfaceMuted,
-    alignItems: "center",
-    justifyContent: "center",
-  },
-  batchPillActive: {
-    borderColor: c.primary,
-    backgroundColor: c.primarySoft,
-  },
   aisleSection: {
     gap: space.xs,
   },
@@ -604,12 +565,10 @@ const useSt = themedStyles((c) => ({
 export function ShoppingListView({
   weekKey,
   onChangeWeekKey,
-  activePlan,
   entries,
   todayDateKey,
   view,
   record,
-  onOpenWeekTab,
   recipes,
   savedMeals,
   frequentMeals,
@@ -978,7 +937,6 @@ export function ShoppingListView({
 
   const buildTripStartContext = () => {
     const snapshot = captureShoppingStartSnapshot({
-      plan: activePlan,
       entries,
       rangeStart: view.rangeStart,
       rangeEnd: view.rangeEnd,
@@ -1015,7 +973,7 @@ export function ShoppingListView({
   };
 
   const applyRangePreset = (start: DateKey, end: DateKey) => {
-    void shoppingListActions.setDateRange(weekKey, start, end, { plan: activePlan, entries });
+    void shoppingListActions.setDateRange(weekKey, start, end, { entries });
     setRangeSheetOpen(false);
   };
 
@@ -2138,45 +2096,6 @@ export function ShoppingListView({
           </View>
         ) : null}
 
-        {/* Recipe Batch Rounding (Owner view only) */}
-        {!isCollaboratorView && activeView.recipeBatches.length > 0 ? (
-          <Card style={st.batchCard}>
-            <Text variant="smallStrong" color="textMuted">
-              RECIPE BATCH ROUNDING
-            </Text>
-            {activeView.recipeBatches.map((batch, idx) => {
-              const batchUnit = batch.fullBatchesCount === 1 ? "batch" : "batches";
-              const pillLabel = batch.isRoundedUp
-                ? `✓ ${batch.fullBatchesCount} full ${batchUnit} (${batch.fullBatchServings})`
-                : `Round up to ${batch.fullBatchesCount} ${batchUnit} (${batch.fullBatchServings})?`;
-              return (
-                <View key={batch.recipeKey} style={[st.batchRow, idx === 0 ? st.batchRowFirst : null]}>
-                  <View style={st.batchInfo}>
-                    <Text variant="smallStrong" color="text">
-                      {batch.title}
-                    </Text>
-                    <Text variant="caption" color="textMuted" tabular>
-                      {batch.plannedServings} of {batch.recipeServingsTotal} servings
-                    </Text>
-                  </View>
-                  <Tappable
-                    label={`${batch.isRoundedUp ? "Undo batch rounding for" : "Round up"} ${batch.title}`}
-                    selected={batch.isRoundedUp}
-                    onPress={() => {
-                      void shoppingListActions.toggleRecipeBatchRoundUp(weekKey, batch.recipeKey);
-                    }}
-                    style={[st.batchPill, batch.isRoundedUp ? st.batchPillActive : null]}
-                  >
-                    <Text variant="caption" color={batch.isRoundedUp ? "primary" : "text"}>
-                      {pillLabel}
-                    </Text>
-                  </Tappable>
-                </View>
-              );
-            })}
-          </Card>
-        ) : null}
-
         {/* Empty State */}
         {isEmpty ? (
           <Card tone="muted" style={st.emptyCard}>
@@ -2186,10 +2105,10 @@ export function ShoppingListView({
                 ? `You no longer have access to ${activeOwnerName}'s shared shopping list.`
                 : isCollaboratorView
                   ? `${activeOwnerName} hasn't added any items for ${rangeLabel} yet. You can add items or meals below.`
-                  : `Plan meals for ${rangeLabel} in the Week tab to build your shopping list automatically, or add foods and meals below.`}
+                  : `No items for ${rangeLabel} yet. Add foods or meals below to start your shopping list.`}
             </Text>
-            <View style={st.emptyActions}>
-              {isAccessRemoved ? (
+            {isAccessRemoved ? (
+              <View style={st.emptyActions}>
                 <Button
                   title="Switch to My list"
                   variant="primary"
@@ -2198,10 +2117,8 @@ export function ShoppingListView({
                     void sharedShoppingActions.setSelectedListOwnerId(null);
                   }}
                 />
-              ) : !isCollaboratorView ? (
-                <Button title="Go to Week" icon="plan" variant="primary" size="sm" onPress={onOpenWeekTab} />
-              ) : null}
-            </View>
+              </View>
+            ) : null}
           </Card>
         ) : shoppingSnap.viewMode === "aisle" ? (
           /* BY AISLE VIEW */
@@ -2270,7 +2187,7 @@ export function ShoppingListView({
                       {item.name}
                     </Text>
                     <Text variant="caption" color="textMuted">
-                      {item.statusNote ?? "Removed from plan"}
+                      {item.statusNote ?? "No longer needed"}
                     </Text>
                   </View>
                   <View style={st.noLongerRight}>

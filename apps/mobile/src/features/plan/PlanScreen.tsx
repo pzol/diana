@@ -1,38 +1,30 @@
-import { useCallback, useEffect, useMemo, useState } from "react";
+import { useMemo, useState } from "react";
 import { Alert, ScrollView, View } from "react-native";
 import { router, useIsFocused } from "expo-router";
 import {
   aggregateMealNutriScoreInput,
   BAKERS_RECIPE_TEMPLATES,
   buildWeeklyShoppingList,
-  cloneWeekPlanForCleanReuse,
+  computeEntryNutrition,
   computeMealGlycemicSummary,
   computeMealNutriScore,
   computeRecipeNutrition,
-  computeWeekPlanRemovalEntries,
-  createEmptyWeekPlan,
   formatGrams,
   formatHour,
   formatKcal,
-  formatWeekPlanDisplayTitle,
-  getTargetsForDate,
-  getWeekDateKeys,
   getWeekStartDateKey,
   parseDateKey,
   POLISH_FOOD_STAPLES,
-  resolveWeekDayMeals,
-  seedWeekPlanFromFrequentMeals,
-  seedWeekPlanFromLoggedWeek,
+  roundKcal,
+  roundMacro,
   shiftDateKey,
+  sumMacros,
   WEEKDAY_SHORT_LABELS,
   weekdayIndexFromDateKey,
   type DateKey,
-  type FitToGoalScope,
   type Hour,
-  type OmittedReusableSwap,
   type Recipe,
   type SavedMeal,
-  type WeekPlan,
 } from "@diana/contracts";
 import { track } from "@/features/analytics";
 import { EditRecipeSheet, type EditRecipeDraft } from "@/features/recipes/EditRecipeSheet";
@@ -55,11 +47,10 @@ import { useTimedUndo } from "@/features/shared/useTimedUndo";
 import { SwipeToDeleteRow } from "@/features/timeline/SwipeToDeleteRow";
 import { shareMealBundle } from "@/lib/mealShare";
 import { useAuthSession } from "@/lib/auth/authStore";
-import { extractFrequentMeals, type FrequentMealBundle } from "@/store/foodLogEngine";
+import { extractFrequentMeals, type FrequentMealBundle, type FrequentMealItemSnapshot } from "@/store/foodLogEngine";
 import { foodLogActions, useFoodLog } from "@/store/foodLogStore";
 import { useSharedShoppingStore } from "@/store/sharedShoppingStore";
 import { useShoppingListStore } from "@/store/shoppingListStore";
-import { useWeekPlanStore, weekPlanActions } from "@/store/weekPlanStore";
 import {
   Badge,
   Button,
@@ -78,22 +69,8 @@ import {
   space,
 } from "@/ui";
 import { EditMealSheet, type EditMealDraft } from "./EditMealSheet";
-import { FitToGoalSheet } from "./FitToGoalSheet";
-import { MyPlansSheet } from "./MyPlansSheet";
-import { NewPlanSheet, type NewPlanSource } from "./NewPlanSheet";
-import { RemovePlanSheet } from "./RemovePlanSheet";
 import { ShoppingListView } from "./ShoppingListView";
 import { computeSnapshotToBuyCount } from "./shoppingSheetHelpers";
-import { WeekPlanView, type PendingSwapRequest } from "./WeekPlanView";
-import {
-  applyLibraryMealToWeekPlan,
-  bundleToFrequentMealSeedBundle,
-  getNextFreeWeekKey,
-  isExternalPlannedEntry,
-  mergePendingManualReplacements,
-  recipeToWeekPlanMealSnapshot,
-  resolveLibraryTargetSlot,
-} from "./weekPlanUiHelpers";
 import {
   areAllBundlesSelected,
   countActiveAdvancedFilters,
@@ -131,8 +108,7 @@ const BAKERS_TEMPLATE_LABELS: readonly string[] = [
   "Sourdough Country",
 ];
 
-type TopPlanTab = "week" | "shopping" | "library";
-type LibraryTab = "meals" | "recipes";
+type PlanTab = "shopping" | "library" | "recipes";
 
 const useSt = themedStyles((c) => ({
   header: {
@@ -358,11 +334,6 @@ const useSt = themedStyles((c) => ({
     borderColor: c.border,
     backgroundColor: c.surface,
   },
-  occupiedSheetContent: {
-    padding: space.lg,
-    gap: space.md,
-    paddingBottom: space.xl,
-  },
 }));
 
 const SHORT_MONTHS = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"] as const;
@@ -377,30 +348,77 @@ type LibraryAddTarget = {
   bundle: FrequentMealBundle;
 };
 
-type OccupiedSlotChoice = {
-  target: LibraryAddTarget;
-  dateKey: DateKey;
-  dayLabel: string;
-  slotLabel: string;
-  existingSummary: string;
-  isEaten: boolean;
-};
-
-type RemovePlanTarget = {
-  weekKey: DateKey;
-  planTitle: string;
-  uneatenCount: number;
-  eatenCount: number;
-};
-
-type PlanUndoSnackbar = {
-  label: string;
-  expectedMutationVersion: number;
-  onUndo: () => void;
-};
-
 function recipeToLibraryBundle(recipe: Recipe, todayKey: DateKey): FrequentMealBundle {
-  const snapshot = recipeToWeekPlanMealSnapshot(recipe, 1);
+  const nutrition = computeRecipeNutrition(recipe);
+  const totalServings = nutrition.servingsCount > 0 ? nutrition.servingsCount : 1;
+
+  let items: FrequentMealItemSnapshot[];
+
+  if (recipe.kind === "standard") {
+    const ratio = 1 / totalServings;
+    items = recipe.ingredients.map((ing): FrequentMealItemSnapshot => {
+      const totalGrams = Math.max(0.1, roundMacro(ing.grams * ratio));
+      const macros = computeEntryNutrition(ing.per100g, totalGrams);
+      const hasServing = ing.servingGrams !== undefined && ing.servingGrams > 0 && Boolean(ing.servingLabel);
+      const servingGrams = hasServing ? ing.servingGrams! : 1;
+      const servingLabel = hasServing ? ing.servingLabel! : "g";
+      const servingId = hasServing ? `recipe-ing:${ing.id}` : "g";
+      const amount = hasServing ? Math.max(0.01, roundMacro(totalGrams / servingGrams)) : totalGrams;
+
+      return {
+        foodId: ing.foodId,
+        name: ing.name,
+        ...(ing.brand !== undefined ? { brand: ing.brand } : {}),
+        source: ing.source,
+        servingId,
+        servingLabel,
+        servingGrams,
+        amount,
+        totalGrams,
+        kcal: macros.kcal,
+        protein: macros.protein,
+        fat: macros.fat,
+        carbs: macros.carbs,
+        ...(macros.fiber !== undefined ? { fiber: macros.fiber } : {}),
+        ...(macros.sugars !== undefined ? { sugars: macros.sugars } : {}),
+        ...(macros.saturatedFat !== undefined ? { saturatedFat: macros.saturatedFat } : {}),
+        ...(macros.salt !== undefined ? { salt: macros.salt } : {}),
+        ...(macros.alcohol !== undefined ? { alcohol: macros.alcohol } : {}),
+        ...(ing.glycemicIndex !== undefined ? { glycemicIndex: ing.glycemicIndex } : {}),
+      };
+    });
+  } else {
+    const gramsPerServing = Math.max(1, roundMacro(nutrition.gramsPerServing));
+    items = [
+      {
+        foodId: `recipe:${recipe.id}`,
+        name: recipe.name,
+        source: "custom",
+        servingId: `recipe-serving:${recipe.id}`,
+        servingLabel: nutrition.servingLabel,
+        servingGrams: gramsPerServing,
+        amount: 1,
+        totalGrams: gramsPerServing,
+        kcal: roundKcal(nutrition.perServingMacros.kcal),
+        protein: roundMacro(nutrition.perServingMacros.protein),
+        fat: roundMacro(nutrition.perServingMacros.fat),
+        carbs: roundMacro(nutrition.perServingMacros.carbs),
+        ...(nutrition.perServingMacros.fiber !== undefined
+          ? { fiber: roundMacro(nutrition.perServingMacros.fiber) }
+          : {}),
+        ...(nutrition.perServingMacros.sugars !== undefined
+          ? { sugars: roundMacro(nutrition.perServingMacros.sugars) }
+          : {}),
+        ...(nutrition.perServingMacros.saturatedFat !== undefined
+          ? { saturatedFat: roundMacro(nutrition.perServingMacros.saturatedFat) }
+          : {}),
+        ...(nutrition.perServingMacros.salt !== undefined ? { salt: roundMacro(nutrition.perServingMacros.salt) } : {}),
+      },
+    ];
+  }
+
+  const totals = sumMacros(items);
+
   return {
     id: `recipe:${recipe.id}`,
     signature: `recipe:${recipe.id}`,
@@ -409,41 +427,8 @@ function recipeToLibraryBundle(recipe: Recipe, todayKey: DateKey): FrequentMealB
     timesLogged: 0,
     lastLoggedDate: todayKey,
     saved: true,
-    items: snapshot.items.map((item) => ({
-      foodId: item.foodId,
-      name: item.name,
-      ...(item.brand !== undefined ? { brand: item.brand } : {}),
-      source: item.source,
-      servingId: item.servingId,
-      servingLabel: item.servingLabel,
-      servingGrams: item.servingGrams,
-      amount: item.amount,
-      totalGrams: item.totalGrams,
-      kcal: item.kcal,
-      protein: item.protein,
-      fat: item.fat,
-      carbs: item.carbs,
-      ...(item.fiber !== undefined ? { fiber: item.fiber } : {}),
-      ...(item.sugars !== undefined ? { sugars: item.sugars } : {}),
-      ...(item.saturatedFat !== undefined ? { saturatedFat: item.saturatedFat } : {}),
-      ...(item.salt !== undefined ? { salt: item.salt } : {}),
-      ...(item.alcohol !== undefined ? { alcohol: item.alcohol } : {}),
-      ...(item.glycemicIndex !== undefined ? { glycemicIndex: item.glycemicIndex } : {}),
-      ...(item.novaGroup !== undefined ? { novaGroup: item.novaGroup } : {}),
-      ...(item.allergens !== undefined ? { allergens: [...item.allergens] } : {}),
-      ...(item.traces !== undefined ? { traces: [...item.traces] } : {}),
-      ...(item.dietaryTags !== undefined ? { dietaryTags: [...item.dietaryTags] } : {}),
-      ...(item.ingredientMetadataSource !== undefined
-        ? { ingredientMetadataSource: item.ingredientMetadataSource }
-        : {}),
-      ...(item.aiRecognized !== undefined ? { aiRecognized: item.aiRecognized } : {}),
-    })),
-    totals: {
-      kcal: snapshot.baseKcal,
-      protein: snapshot.baseProtein,
-      fat: snapshot.baseFat,
-      carbs: snapshot.baseCarbs,
-    },
+    items,
+    totals,
   };
 }
 
@@ -465,25 +450,14 @@ export function PlanScreen() {
   const tomorrowKey = shiftDateKey(todayKey, 1);
   const yesterdayKey = shiftDateKey(todayKey, -1);
 
-  const [topTab, setTopTab] = useState<TopPlanTab>("week");
-  const [libraryTab, setLibraryTab] = useState<LibraryTab>("meals");
+  const [activeTab, setActiveTab] = useState<PlanTab>("shopping");
 
   const currentWeekKey = useMemo(() => getWeekStartDateKey(todayKey), [todayKey]);
-  const lastWeekKey = useMemo(() => shiftDateKey(currentWeekKey, -7), [currentWeekKey]);
   const [activeWeekKey, setActiveWeekKey] = useState<DateKey>(currentWeekKey);
 
   const authSession = useAuthSession();
-  const weekPlanSnap = useWeekPlanStore();
-  const hasAnyPlansOrDrafts =
-    Object.keys(weekPlanSnap.plans).length > 0 ||
-    Object.keys(weekPlanSnap.drafts).length > 0 ||
-    weekPlanSnap.deletedPlans.length > 0;
-  const isBrandNewUser = !hasAnyPlansOrDrafts && savedMeals.length === 0 && recipes.length === 0;
-  const effectiveTopTab: TopPlanTab = isBrandNewUser ? "week" : topTab;
-
   const shoppingSnap = useShoppingListStore();
   const sharedShoppingSnap = useSharedShoppingStore();
-  const activeWeekPlanForShopping = weekPlanSnap.drafts[activeWeekKey] ?? weekPlanSnap.plans[activeWeekKey] ?? null;
   const shoppingRecord = shoppingSnap.listsByWeek[activeWeekKey] ?? null;
   const recentFoods = useMemo(() => state.recents.map((r) => r.food), [state.recents]);
   const onlineSourcesEnabled =
@@ -504,7 +478,6 @@ export function PlanScreen() {
   const shoppingView = useMemo(
     () =>
       buildWeeklyShoppingList({
-        plan: activeWeekPlanForShopping,
         entries,
         todayDateKey: todayKey,
         record: shoppingRecord,
@@ -512,15 +485,7 @@ export function PlanScreen() {
         weekKey: activeWeekKey,
         foodCategoriesById,
       }),
-    [
-      activeWeekPlanForShopping,
-      entries,
-      todayKey,
-      shoppingRecord,
-      shoppingSnap.aisleOverridesByKey,
-      activeWeekKey,
-      foodCategoriesById,
-    ],
+    [entries, todayKey, shoppingRecord, shoppingSnap.aisleOverridesByKey, activeWeekKey, foodCategoriesById],
   );
   const shoppingToBuyCount = useMemo(() => {
     const selectedOwnerId = sharedShoppingSnap.selectedListOwnerId;
@@ -541,123 +506,12 @@ export function PlanScreen() {
     shoppingView.summary.toBuyCount,
   ]);
 
-  const [myPlansSheetOpen, setMyPlansSheetOpen] = useState(false);
-  const [newPlanSheetOpen, setNewPlanSheetOpen] = useState(false);
-  const [removePlanTarget, setRemovePlanTarget] = useState<RemovePlanTarget | null>(null);
-  const [omittedSwapsByWeek, setOmittedSwapsByWeek] = useState<Record<DateKey, OmittedReusableSwap[]>>({});
-  const [planUndoSnackbar, setPlanUndoSnackbar] = useState<PlanUndoSnackbar | null>(null);
   const [libraryAddTarget, setLibraryAddTarget] = useState<LibraryAddTarget | null>(null);
-  const [occupiedSlotChoice, setOccupiedSlotChoice] = useState<OccupiedSlotChoice | null>(null);
-  const [fitSheetState, setFitSheetState] = useState<{ plan: WeekPlan; scope: FitToGoalScope } | null>(null);
-  const [pendingSwapRequest, setPendingSwapRequest] = useState<PendingSwapRequest | null>(null);
-  const [replacementPreview, setReplacementPreview] = useState<{ weekKey: DateKey; createdAt: string } | null>(null);
-
-  useEffect(() => {
-    if (!replacementPreview) return;
-    if (activeWeekKey !== replacementPreview.weekKey || topTab !== "week") {
-      const preview = replacementPreview;
-      const currentDraft = weekPlanActions.getSnapshot().drafts[preview.weekKey];
-      const discardPromise =
-        currentDraft && currentDraft.createdAt === preview.createdAt
-          ? weekPlanActions.discardDraft(preview.weekKey)
-          : Promise.resolve();
-      void discardPromise.then(() => {
-        setReplacementPreview((curr) =>
-          curr?.weekKey === preview.weekKey && curr.createdAt === preview.createdAt ? null : curr,
-        );
-      });
-    }
-  }, [replacementPreview, activeWeekKey, topTab]);
-
-  const clearOmittedSwapsForWeek = useCallback((wk: DateKey) => {
-    setOmittedSwapsByWeek((prev) => {
-      if (!(wk in prev)) return prev;
-      const next = { ...prev };
-      delete next[wk];
-      return next;
-    });
-  }, []);
-
-  const visiblePlanUndoSnackbar =
-    planUndoSnackbar !== null && weekPlanSnap.mutationVersion === planUndoSnackbar.expectedMutationVersion
-      ? planUndoSnackbar
-      : null;
-
-  // Auto-dismiss plan Undo snackbar after 10 seconds.
-  useEffect(() => {
-    if (!visiblePlanUndoSnackbar) return;
-    const timer = setTimeout(() => {
-      setPlanUndoSnackbar(null);
-    }, 10_000);
-    return () => clearTimeout(timer);
-  }, [visiblePlanUndoSnackbar]);
 
   const upcomingFourteenDays = useMemo<DateKey[]>(
     () => Array.from({ length: 14 }, (_, i) => shiftDateKey(todayKey, i)),
     [todayKey],
   );
-
-  const persistWeekPlanChange = useCallback(
-    (
-      nextPlan: WeekPlan,
-      targetIsDraft: boolean,
-      options?: {
-        archiveExistingDraft?: boolean;
-        replaceManualPlannedFor?: readonly { date: DateKey; hour: Hour; slotId?: string }[];
-      },
-    ) => {
-      weekPlanActions.clearUndo();
-      if (targetIsDraft) {
-        const mergedPending = mergePendingManualReplacements(
-          nextPlan.pendingManualReplacements,
-          options?.replaceManualPlannedFor,
-        );
-        const planToSave: WeekPlan =
-          mergedPending !== undefined ? { ...nextPlan, pendingManualReplacements: mergedPending } : nextPlan;
-        void weekPlanActions.saveDraft(
-          planToSave,
-          options?.archiveExistingDraft !== undefined
-            ? { archiveExistingDraft: options.archiveExistingDraft }
-            : undefined,
-        );
-      } else {
-        foodLogActions.applyWeekPlan(
-          nextPlan,
-          todayKey,
-          options?.replaceManualPlannedFor && options.replaceManualPlannedFor.length > 0
-            ? { replaceManualPlannedFor: options.replaceManualPlannedFor }
-            : undefined,
-        );
-        void weekPlanActions.updateLivePlan(nextPlan);
-      }
-    },
-    [todayKey],
-  );
-
-  const clearPendingSwapRequest = useCallback(() => {
-    setPendingSwapRequest(null);
-  }, []);
-
-  const lastWeekLoggedEntries = useMemo(() => {
-    const lastWeekDateSet = new Set<DateKey>(getWeekDateKeys(lastWeekKey));
-    return entries.filter((e) => e.status !== "planned" && lastWeekDateSet.has(e.date));
-  }, [entries, lastWeekKey]);
-
-  const fitSheetKcalContext = useMemo(() => {
-    const eatenKcalByDate: Record<DateKey, number> = {};
-    const manualPlannedKcalByDate: Record<DateKey, number> = {};
-    if (!fitSheetState) return { eatenKcalByDate, manualPlannedKcalByDate };
-    const weekSet = new Set<DateKey>(getWeekDateKeys(fitSheetState.plan.weekKey));
-    for (const entry of entries) {
-      if (!weekSet.has(entry.date)) continue;
-      if (entry.status !== "planned") {
-        eatenKcalByDate[entry.date] = (eatenKcalByDate[entry.date] ?? 0) + entry.kcal;
-      } else if (isExternalPlannedEntry(entry, fitSheetState.plan)) {
-        manualPlannedKcalByDate[entry.date] = (manualPlannedKcalByDate[entry.date] ?? 0) + entry.kcal;
-      }
-    }
-    return { eatenKcalByDate, manualPlannedKcalByDate };
-  }, [fitSheetState, entries]);
   const [recipeQuery, setRecipeQuery] = useState("");
   const [recipeKindFilter, setRecipeKindFilter] = useState<RecipeKindFilter>("all");
   const [newRecipePickerOpen, setNewRecipePickerOpen] = useState(false);
@@ -782,348 +636,19 @@ export function PlanScreen() {
     router.navigate("/food-log");
   };
 
-  const handleUseAgainPlan = (sourcePlan: WeekPlan, options?: { startWeekKey?: DateKey }) => {
-    const snap = weekPlanActions.getSnapshot();
-    const targetWeekKey = getNextFreeWeekKey({
-      plans: snap.plans,
-      drafts: snap.drafts,
-      todayDateKey: todayKey,
-      ...(options?.startWeekKey !== undefined ? { startWeekKey: options.startWeekKey } : {}),
+  const handleSelectDayInLibraryPicker = (target: LibraryAddTarget, dateKey: DateKey) => {
+    const dayLabel = formatUpcomingDayLabel(dateKey, todayKey);
+    setLibraryAddTarget(null);
+    foodLogActions.planMealBundle({
+      date: dateKey,
+      bundle: target.bundle,
+      hour: target.bundle.typicalHour,
     });
-    const { plan: cloned, omittedSwaps } = cloneWeekPlanForCleanReuse(
-      sourcePlan,
-      targetWeekKey,
-      new Date().toISOString(),
-    );
-    persistWeekPlanChange(cloned, true);
-    setOmittedSwapsByWeek((prev) => ({
-      ...prev,
-      [targetWeekKey]: omittedSwaps,
-    }));
-    setActiveWeekKey(targetWeekKey);
-    setTopTab("week");
-    setMyPlansSheetOpen(false);
-  };
-
-  const handleIncludeOmittedSwap = (swap: OmittedReusableSwap) => {
-    const snap = weekPlanActions.getSnapshot();
-    const targetDraft = snap.drafts[activeWeekKey];
-    if (!targetDraft) return;
-    const nextPlan: WeekPlan = {
-      ...targetDraft,
-      updatedAt: new Date().toISOString(),
-      slots: targetDraft.slots.map((slot) =>
-        slot.id === swap.slotId
-          ? {
-              ...slot,
-              overrides: {
-                ...slot.overrides,
-                [swap.targetDate]: {
-                  kind: "replace",
-                  meal: swap.meal,
-                  handEdited: true,
-                  preAdd: true,
-                },
-              },
-            }
-          : slot,
-      ),
-    };
-    persistWeekPlanChange(nextPlan, true);
-    setOmittedSwapsByWeek((prev) => ({
-      ...prev,
-      [activeWeekKey]: (prev[activeWeekKey] ?? []).filter(
-        (item) =>
-          !(item.slotId === swap.slotId && item.targetDate === swap.targetDate && item.meal.id === swap.meal.id),
-      ),
-    }));
-  };
-
-  const handleDismissOmittedSwap = (swap: OmittedReusableSwap) => {
-    setOmittedSwapsByWeek((prev) => ({
-      ...prev,
-      [activeWeekKey]: (prev[activeWeekKey] ?? []).filter(
-        (item) =>
-          !(item.slotId === swap.slotId && item.targetDate === swap.targetDate && item.meal.id === swap.meal.id),
-      ),
-    }));
-  };
-
-  const handleRenamePlan = (weekKeyToRename: DateKey, nextTitle: string) => {
-    void weekPlanActions.renamePlan(weekKeyToRename, nextTitle);
-  };
-
-  const handleRequestDeletePlan = (weekKeyToDelete: DateKey) => {
-    const snap = weekPlanActions.getSnapshot();
-    const targetPlan = snap.plans[weekKeyToDelete] ?? snap.drafts[weekKeyToDelete] ?? null;
-    if (!targetPlan) return;
-    const planTitle = formatWeekPlanDisplayTitle(targetPlan);
-    const removal = computeWeekPlanRemovalEntries(entries, weekKeyToDelete);
-
-    if (removal.uneatenMealCount > 0 || removal.uneatenPlanEntryIds.length > 0) {
-      setRemovePlanTarget({
-        weekKey: weekKeyToDelete,
-        planTitle,
-        uneatenCount: removal.uneatenMealCount,
-        eatenCount: removal.eatenMealCount,
-      });
-      return;
-    }
-
-    const wasLive = Boolean(snap.plans[weekKeyToDelete]);
-    clearOmittedSwapsForWeek(weekKeyToDelete);
-    void weekPlanActions.deletePlan(weekKeyToDelete).then((deleted) => {
-      if (!deleted) return;
-      const expectedMutationVersion = weekPlanActions.getSnapshot().mutationVersion;
-      setPlanUndoSnackbar({
-        label: `Deleted "${planTitle}"`,
-        expectedMutationVersion,
-        onUndo: () => {
-          if (weekPlanActions.getSnapshot().mutationVersion !== expectedMutationVersion) {
-            setPlanUndoSnackbar(null);
-            return;
-          }
-          void weekPlanActions.undoDeletePlan(deleted.id, wasLive);
-          setPlanUndoSnackbar(null);
-        },
-      });
-    });
-  };
-
-  const handleRemovePlanFromFoodLog = () => {
-    if (!removePlanTarget) return;
-    const { weekKey: wk } = removePlanTarget;
-    const previousLivePlan = weekPlanActions.getSnapshot().plans[wk] ?? null;
-    const { removedEntries } = foodLogActions.removeWeekPlan(wk);
-    setRemovePlanTarget(null);
-    setReplacementPreview((curr) => (curr?.weekKey === wk ? null : curr));
-    clearOmittedSwapsForWeek(wk);
-    void weekPlanActions.removePlanFromFoodLog(wk).then((demoted) => {
-      if (!demoted) return;
-      const expectedMutationVersion = weekPlanActions.getSnapshot().mutationVersion;
-      setPlanUndoSnackbar({
-        label: "Removed from Food Log",
-        expectedMutationVersion,
-        onUndo: () => {
-          if (weekPlanActions.getSnapshot().mutationVersion !== expectedMutationVersion) {
-            setPlanUndoSnackbar(null);
-            return;
-          }
-          if (removedEntries.length > 0) {
-            foodLogActions.restoreEntries(removedEntries, undefined, { skipPlanSync: true });
-          }
-          if (previousLivePlan) {
-            void weekPlanActions.updateLivePlan(previousLivePlan);
-            void weekPlanActions.discardDraft(wk);
-          }
-          setPlanUndoSnackbar(null);
-        },
-      });
-    });
-  };
-
-  const handleDeletePlanToo = () => {
-    if (!removePlanTarget) return;
-    const { weekKey: wk, planTitle } = removePlanTarget;
-    const { removedEntries } = foodLogActions.removeWeekPlan(wk);
-    setRemovePlanTarget(null);
-    setMyPlansSheetOpen(false);
-    setReplacementPreview((curr) => (curr?.weekKey === wk ? null : curr));
-    clearOmittedSwapsForWeek(wk);
-    void weekPlanActions.deletePlan(wk).then((deleted) => {
-      if (!deleted) return;
-      const expectedMutationVersion = weekPlanActions.getSnapshot().mutationVersion;
-      setPlanUndoSnackbar({
-        label: `Deleted "${planTitle}"`,
-        expectedMutationVersion,
-        onUndo: () => {
-          if (weekPlanActions.getSnapshot().mutationVersion !== expectedMutationVersion) {
-            setPlanUndoSnackbar(null);
-            return;
-          }
-          if (removedEntries.length > 0) {
-            foodLogActions.restoreEntries(removedEntries, undefined, { skipPlanSync: true });
-          }
-          void weekPlanActions.undoDeletePlan(deleted.id, true);
-          setPlanUndoSnackbar(null);
-        },
-      });
-    });
-  };
-
-  const handleCreateNewPlanDraft = (params: {
-    targetWeekKey: DateKey;
-    source: NewPlanSource;
-    replaceExisting: boolean;
-  }) => {
-    let draft: WeekPlan;
-    switch (params.source) {
-      case "usual-meals": {
-        const seedBundles = frequentMeals.map(bundleToFrequentMealSeedBundle);
-        draft = seedWeekPlanFromFrequentMeals(seedBundles, params.targetWeekKey);
-        break;
-      }
-      case "last-week-log": {
-        const firstLogged = lastWeekLoggedEntries.find((entry) => entry.status !== "planned");
-        const sourceWeekKey = firstLogged ? getWeekStartDateKey(firstLogged.date) : lastWeekKey;
-        draft = seedWeekPlanFromLoggedWeek(lastWeekLoggedEntries, sourceWeekKey, params.targetWeekKey);
-        break;
-      }
-      case "empty": {
-        draft = { ...createEmptyWeekPlan(params.targetWeekKey), isDraft: true };
-        break;
-      }
-    }
-    clearOmittedSwapsForWeek(params.targetWeekKey);
-    if (replacementPreview && replacementPreview.weekKey !== params.targetWeekKey) {
-      const prevDraft = weekPlanActions.getSnapshot().drafts[replacementPreview.weekKey];
-      if (prevDraft && prevDraft.createdAt === replacementPreview.createdAt) {
-        void weekPlanActions.discardDraft(replacementPreview.weekKey);
-      }
-    }
-    persistWeekPlanChange(draft, true, { archiveExistingDraft: params.replaceExisting });
-    if (params.replaceExisting && Boolean(weekPlanSnap.plans[params.targetWeekKey])) {
-      setReplacementPreview({ weekKey: params.targetWeekKey, createdAt: draft.createdAt });
-    } else if (replacementPreview?.weekKey === params.targetWeekKey) {
-      setReplacementPreview(null);
-    }
-    setActiveWeekKey(params.targetWeekKey);
-    setTopTab("week");
-    setNewPlanSheetOpen(false);
-  };
-
-  const handleRestoreDeletedPlan = (deletedId: string, overwriteTarget?: boolean) => {
-    if (overwriteTarget) {
-      const snap = weekPlanActions.getSnapshot();
-      const deletedEntry = snap.deletedPlans.find((item) => item.id === deletedId);
-      const targetWeekKey = deletedEntry?.plan.weekKey;
-      if (targetWeekKey && snap.plans[targetWeekKey]) {
-        foodLogActions.removeWeekPlan(targetWeekKey);
-      }
-    }
-    void weekPlanActions.restoreDeletedPlan(deletedId, { overwriteTarget }).then((res) => {
-      if (res.status === "restored") {
-        setReplacementPreview((curr) => (curr?.weekKey === res.plan.weekKey ? null : curr));
-        clearOmittedSwapsForWeek(res.plan.weekKey);
-        setActiveWeekKey(res.plan.weekKey);
-        setTopTab("week");
-        setMyPlansSheetOpen(false);
-      }
-    });
-  };
-
-  const applyLibraryBundleToSingleDay = (
-    target: LibraryAddTarget,
-    dateKey: DateKey,
-    dayLabel: string,
-    mode: "replace" | "add-alongside",
-  ) => {
-    const snap = weekPlanActions.getSnapshot();
-    const wk = getWeekStartDateKey(dateKey);
-    const existingDraft = snap.drafts[wk] ?? null;
-    const existingLive = snap.plans[wk] ?? null;
-    const activePlanForDay = existingDraft ?? existingLive;
-    const targetSlot = resolveLibraryTargetSlot(activePlanForDay, target.bundle.typicalHour);
-
-    if (mode === "add-alongside" || !activePlanForDay) {
-      // Never create a surprise WeekPlan when no plan exists for that week!
-      if (mode === "replace" && !activePlanForDay) {
-        const manualPlannedAtSlot = entries.filter(
-          (e) =>
-            e.date === dateKey &&
-            e.status === "planned" &&
-            (e.hour === targetSlot.hour || e.hour === target.bundle.typicalHour),
-        );
-        if (manualPlannedAtSlot.length > 0) {
-          foodLogActions.deleteEntries(manualPlannedAtSlot.map((e) => e.id));
-        }
-      }
-      foodLogActions.planMealBundle({
-        date: dateKey,
-        bundle: target.bundle,
-        hour: mode === "add-alongside" ? target.bundle.typicalHour : targetSlot.hour,
-      });
-      track("food_entry_add", { source: "plan", item_count: 1 });
-      setNotice({
-        text:
-          mode === "add-alongside"
-            ? `Added ${target.bundle.title} alongside ${dayLabel}.`
-            : `Added ${target.bundle.title} to ${dayLabel}'s Food Log.`,
-        openDate: dateKey,
-      });
-      return;
-    }
-
-    const isDraftTarget = existingDraft !== null;
-    const nextPlan = applyLibraryMealToWeekPlan(activePlanForDay, target.bundle, { kind: "day", dateKey });
-    const replaceManualPlannedFor: { date: DateKey; hour: Hour; slotId?: string }[] = [
-      { date: dateKey, hour: targetSlot.hour, slotId: targetSlot.slotId },
-      ...(target.bundle.typicalHour !== targetSlot.hour
-        ? [{ date: dateKey, hour: target.bundle.typicalHour, slotId: targetSlot.slotId }]
-        : []),
-    ];
-    persistWeekPlanChange(nextPlan, isDraftTarget, { replaceManualPlannedFor });
     track("food_entry_add", { source: "plan", item_count: 1 });
     setNotice({
-      text: isDraftTarget
-        ? `Added ${target.bundle.title} to your draft for ${dayLabel}.`
-        : `Updated ${targetSlot.label.toLowerCase()} for ${dayLabel} in your plan & Food Log.`,
+      text: `Added ${target.bundle.title} to ${dayLabel}'s Food Log.`,
       openDate: dateKey,
     });
-  };
-
-  const handleSelectDayInLibraryPicker = (target: LibraryAddTarget, dateKey: DateKey) => {
-    const snap = weekPlanActions.getSnapshot();
-    const wk = getWeekStartDateKey(dateKey);
-    const activePlanForDay = snap.drafts[wk] ?? snap.plans[wk] ?? null;
-    const targetSlot = resolveLibraryTargetSlot(activePlanForDay, target.bundle.typicalHour);
-    const dayLabel = formatUpcomingDayLabel(dateKey, todayKey);
-
-    const eatenEntriesAtSlot = entries.filter(
-      (e) =>
-        e.date === dateKey &&
-        e.status !== "planned" &&
-        (e.hour === targetSlot.hour ||
-          e.hour === target.bundle.typicalHour ||
-          (e.planWeekKey === wk && e.planSlotId === targetSlot.slotId)),
-    );
-    const isEaten = eatenEntriesAtSlot.length > 0;
-
-    let existingTitle: string | null = null;
-    if (activePlanForDay && !targetSlot.isNewSnackSlot) {
-      const resolved = resolveWeekDayMeals(activePlanForDay, dateKey).find((m) => m.slotId === targetSlot.slotId);
-      if (resolved?.status === "planned" && resolved.meal) {
-        existingTitle = resolved.meal.title;
-      }
-    }
-
-    const manualPlannedAtSlot = entries.filter(
-      (e) =>
-        e.date === dateKey &&
-        e.status === "planned" &&
-        isExternalPlannedEntry(e, activePlanForDay) &&
-        (e.hour === targetSlot.hour || e.hour === target.bundle.typicalHour),
-    );
-
-    const isOccupied = isEaten || existingTitle !== null || manualPlannedAtSlot.length > 0;
-    setLibraryAddTarget(null);
-
-    if (isOccupied) {
-      const summary = isEaten
-        ? `${eatenEntriesAtSlot[0]?.mealLabel ?? eatenEntriesAtSlot[0]?.name ?? targetSlot.label} (already eaten)`
-        : (existingTitle ?? manualPlannedAtSlot[0]?.mealLabel ?? manualPlannedAtSlot[0]?.name ?? targetSlot.label);
-      setOccupiedSlotChoice({
-        target,
-        dateKey,
-        dayLabel,
-        slotLabel: targetSlot.label,
-        existingSummary: summary,
-        isEaten,
-      });
-      return;
-    }
-
-    applyLibraryBundleToSingleDay(target, dateKey, dayLabel, "replace");
   };
 
   const handleShareBundle = async (bundle: FrequentMealBundle) => {
@@ -1140,145 +665,102 @@ export function PlanScreen() {
 
   return (
     <Screen>
-      {effectiveTopTab !== "week" ? (
-        <View style={st.header}>
-          <View style={{ flex: 1 }}>
-            <Heading level={1}>Plan</Heading>
-            <Text variant="small" color="textMuted">
-              {effectiveTopTab === "shopping"
-                ? "Weekly grocery list from your active plan"
-                : libraryTab === "meals"
-                  ? "Plan frequent meals ahead, then 1-tap ✓ to confirm eaten"
-                  : "Multi-serving recipes & Baker's Mode dough formulas"}
-            </Text>
-          </View>
-          <View style={st.headerActions}>
-            {effectiveTopTab === "library" ? (
-              libraryTab === "meals" ? (
-                <>
-                  {visibleMeals.length > 0 || selectionMode ? (
-                    <Button
-                      title={selectionMode ? "Done" : "Select"}
-                      variant={selectionMode ? "primary" : "outline"}
-                      size="sm"
-                      onPress={() => {
-                        if (selectionMode) exitSelection();
-                        else setSelectionMode(true);
-                      }}
-                    />
-                  ) : null}
-                  {!selectionMode ? (
-                    <Button
-                      title="New Meal"
-                      icon="plus"
-                      variant="secondary"
-                      size="sm"
-                      onPress={() => setEditDraft({ kind: "new" })}
-                    />
-                  ) : null}
-                </>
-              ) : (
+      <View style={st.header}>
+        <View style={{ flex: 1 }}>
+          <Heading level={1}>Plan</Heading>
+          <Text variant="small" color="textMuted">
+            {activeTab === "shopping"
+              ? "Weekly grocery list from added meals & foods"
+              : activeTab === "library"
+                ? "Saved & frequent meals — tap + Add to plan ahead"
+                : "Multi-serving recipes & Baker's Mode dough formulas"}
+          </Text>
+        </View>
+        <View style={st.headerActions}>
+          {activeTab === "library" ? (
+            <>
+              {visibleMeals.length > 0 || selectionMode ? (
                 <Button
-                  title="New Recipe"
+                  title={selectionMode ? "Done" : "Select"}
+                  variant={selectionMode ? "primary" : "outline"}
+                  size="sm"
+                  onPress={() => {
+                    if (selectionMode) exitSelection();
+                    else setSelectionMode(true);
+                  }}
+                />
+              ) : null}
+              {!selectionMode ? (
+                <Button
+                  title="New Meal"
                   icon="plus"
                   variant="secondary"
                   size="sm"
-                  onPress={() => setNewRecipePickerOpen(true)}
+                  onPress={() => setEditDraft({ kind: "new" })}
                 />
-              )
-            ) : null}
-          </View>
+              ) : null}
+            </>
+          ) : activeTab === "recipes" ? (
+            <Button
+              title="New Recipe"
+              icon="plus"
+              variant="secondary"
+              size="sm"
+              onPress={() => setNewRecipePickerOpen(true)}
+            />
+          ) : null}
         </View>
-      ) : null}
+      </View>
 
-      {!isBrandNewUser ? (
-        <View style={[st.tabWrap, effectiveTopTab === "week" ? { paddingTop: space.sm } : null]}>
-          <View style={st.segmented}>
-            <Tappable
-              label="Show Week Plan"
-              selected={effectiveTopTab === "week"}
-              onPress={() => {
-                if (selectionMode) exitSelection();
-                setTopTab("week");
-              }}
-              style={[st.segmentBtn, effectiveTopTab === "week" ? st.segmentBtnActive : null]}
-            >
-              <Text variant="smallStrong" color={effectiveTopTab === "week" ? "primary" : "textMuted"}>
-                Week
-              </Text>
-            </Tappable>
-            <Tappable
-              label="Show Shopping List"
-              selected={effectiveTopTab === "shopping"}
-              onPress={() => {
-                if (selectionMode) exitSelection();
-                setTopTab("shopping");
-              }}
-              style={[st.segmentBtn, effectiveTopTab === "shopping" ? st.segmentBtnActive : null]}
-            >
-              <Text variant="smallStrong" color={effectiveTopTab === "shopping" ? "primary" : "textMuted"}>
-                {shoppingToBuyCount > 0 ? `Shopping (${shoppingToBuyCount})` : "Shopping"}
-              </Text>
-            </Tappable>
-            <Tappable
-              label="Show Library"
-              selected={effectiveTopTab === "library"}
-              onPress={() => setTopTab("library")}
-              style={[st.segmentBtn, effectiveTopTab === "library" ? st.segmentBtnActive : null]}
-            >
-              <Text variant="smallStrong" color={effectiveTopTab === "library" ? "primary" : "textMuted"}>
-                Library
-              </Text>
-            </Tappable>
-          </View>
+      <View style={st.tabWrap}>
+        <View style={st.segmented}>
+          <Tappable
+            label="Show Shopping List"
+            selected={activeTab === "shopping"}
+            onPress={() => {
+              if (selectionMode) exitSelection();
+              setActiveTab("shopping");
+            }}
+            style={[st.segmentBtn, activeTab === "shopping" ? st.segmentBtnActive : null]}
+          >
+            <Text variant="smallStrong" color={activeTab === "shopping" ? "primary" : "textMuted"}>
+              {shoppingToBuyCount > 0 ? `Shopping (${shoppingToBuyCount})` : "Shopping"}
+            </Text>
+          </Tappable>
+          <Tappable
+            label="Show Library"
+            selected={activeTab === "library"}
+            onPress={() => setActiveTab("library")}
+            style={[st.segmentBtn, activeTab === "library" ? st.segmentBtnActive : null]}
+          >
+            <Text variant="smallStrong" color={activeTab === "library" ? "primary" : "textMuted"}>
+              Library
+            </Text>
+          </Tappable>
+          <Tappable
+            label="Show Recipes"
+            selected={activeTab === "recipes"}
+            onPress={() => {
+              if (selectionMode) exitSelection();
+              setActiveTab("recipes");
+            }}
+            style={[st.segmentBtn, activeTab === "recipes" ? st.segmentBtnActive : null]}
+          >
+            <Text variant="smallStrong" color={activeTab === "recipes" ? "primary" : "textMuted"}>
+              Recipes
+            </Text>
+          </Tappable>
         </View>
-      ) : null}
+      </View>
 
-      {effectiveTopTab === "week" ? (
-        <WeekPlanView
-          weekKey={activeWeekKey}
-          onChangeWeekKey={setActiveWeekKey}
-          frequentBundles={frequentMeals}
-          recipes={recipes}
-          recents={state.recents}
-          customFoods={state.customFoods}
-          entries={entries}
-          targets={state.targets}
-          goalPlan={state.goalPlan ?? null}
-          nutriScoreSystem={state.nutriScoreSystem}
-          todayDateKey={todayKey}
-          isBrandNewUser={isBrandNewUser}
-          omittedSwaps={omittedSwapsByWeek[activeWeekKey] ?? []}
-          onDismissOmittedSwap={handleDismissOmittedSwap}
-          onIncludeOmittedSwap={handleIncludeOmittedSwap}
-          onClearOmittedSwaps={(wk) => {
-            setReplacementPreview((curr) => (curr?.weekKey === wk ? null : curr));
-            clearOmittedSwapsForWeek(wk);
-          }}
-          onPlanCommitted={(committedWeekKey) => {
-            setReplacementPreview((curr) => (curr?.weekKey === committedWeekKey ? null : curr));
-          }}
-          onPersistPlanChange={persistWeekPlanChange}
-          pendingSwapRequest={pendingSwapRequest}
-          onClearPendingSwapRequest={clearPendingSwapRequest}
-          onOpenMyPlans={() => setMyPlansSheetOpen(true)}
-          onOpenNewPlan={() => setNewPlanSheetOpen(true)}
-          onRepeatNextWeek={(plan) => handleUseAgainPlan(plan, { startWeekKey: shiftDateKey(plan.weekKey, 7) })}
-          onRenamePlan={handleRenamePlan}
-          onRequestDeletePlan={handleRequestDeletePlan}
-          onOpenFitSheet={(plan, scope) => setFitSheetState({ plan, scope })}
-          onOpenFoodLogForDate={openDayInLog}
-        />
-      ) : effectiveTopTab === "shopping" ? (
+      {activeTab === "shopping" ? (
         <ShoppingListView
           weekKey={activeWeekKey}
           onChangeWeekKey={setActiveWeekKey}
-          activePlan={activeWeekPlanForShopping}
           entries={entries}
           todayDateKey={todayKey}
           view={shoppingView}
           record={shoppingRecord}
-          onOpenWeekTab={() => setTopTab("week")}
           recipes={recipes}
           savedMeals={savedMeals}
           frequentMeals={frequentMeals}
@@ -1287,540 +769,508 @@ export function PlanScreen() {
           curatedStaples={POLISH_FOOD_STAPLES}
           foodCategoriesById={foodCategoriesById}
           onlineSourcesEnabled={onlineSourcesEnabled}
-          isShoppingTabActive={topTab === "shopping" && isFocused}
+          isShoppingTabActive={activeTab === "shopping" && isFocused}
         />
       ) : (
-        <>
-          <View style={st.tabWrap}>
-            <View style={st.segmented}>
-              <Tappable
-                label="Show Saved Meals"
-                selected={libraryTab === "meals"}
-                onPress={() => setLibraryTab("meals")}
-                style={[st.segmentBtn, libraryTab === "meals" ? st.segmentBtnActive : null]}
-              >
-                <Text variant="smallStrong" color={libraryTab === "meals" ? "primary" : "textMuted"}>
-                  Saved Meals ({frequentMeals.length})
-                </Text>
-              </Tappable>
-              <Tappable
-                label="Show Recipes"
-                selected={libraryTab === "recipes"}
-                onPress={() => {
-                  if (selectionMode) exitSelection();
-                  setLibraryTab("recipes");
-                }}
-                style={[st.segmentBtn, libraryTab === "recipes" ? st.segmentBtnActive : null]}
-              >
-                <Text variant="smallStrong" color={libraryTab === "recipes" ? "primary" : "textMuted"}>
-                  Recipes ({recipes.length})
-                </Text>
-              </Tappable>
+        <ScrollView contentContainerStyle={st.content} keyboardShouldPersistTaps="handled">
+          {notice ? (
+            <View style={st.banner}>
+              <Text variant="smallStrong" color="success" style={{ flex: 1 }}>
+                {notice.text}
+              </Text>
+              <Button
+                title={
+                  notice.openDate === todayKey
+                    ? "View Today"
+                    : notice.openDate === tomorrowKey
+                      ? "View Tomorrow"
+                      : notice.openDate === yesterdayKey
+                        ? "View Yesterday"
+                        : `View ${notice.openDate}`
+                }
+                variant="secondary"
+                size="sm"
+                onPress={() => openDayInLog(notice.openDate)}
+              />
             </View>
-          </View>
+          ) : null}
 
-          <ScrollView contentContainerStyle={st.content} keyboardShouldPersistTaps="handled">
-            {notice ? (
-              <View style={st.banner}>
-                <Text variant="smallStrong" color="success" style={{ flex: 1 }}>
-                  {notice.text}
+          {activeTab === "recipes" ? (
+            <>
+              {recipes.length > 0 ? (
+                <>
+                  <TextField
+                    value={recipeQuery}
+                    onChangeText={setRecipeQuery}
+                    placeholder="Search recipes, flours, ingredients…"
+                    leadingIcon="search"
+                    returnKeyType="search"
+                    clearable
+                  />
+                  <View style={st.chipWrap}>
+                    {RECIPE_FILTER_OPTIONS.map((opt) => {
+                      const active = recipeKindFilter === opt.value;
+                      return (
+                        <Tappable
+                          key={opt.value}
+                          label={`Filter recipes by ${opt.label}`}
+                          selected={active}
+                          onPress={() => setRecipeKindFilter(opt.value)}
+                          style={[st.chip, active ? st.chipActive : null]}
+                        >
+                          <Text variant="caption" color={active ? "primary" : "text"}>
+                            {opt.label}
+                          </Text>
+                        </Tappable>
+                      );
+                    })}
+                  </View>
+                </>
+              ) : null}
+
+              {recipes.length === 0 ? (
+                <Card tone="muted" style={{ gap: space.sm }}>
+                  <Heading level={3}>No recipes yet</Heading>
+                  <Text variant="small" color="textMuted">
+                    Create multi-serving meals with cooked weight scaling, or use Baker&apos;s Mode for pizza and bread
+                    formulas with poolish, biga, or levain.
+                  </Text>
+                  <View style={st.emptyCtaCol}>
+                    <Button
+                      title="Create Standard Recipe"
+                      icon="plus"
+                      variant="primary"
+                      onPress={() => setEditRecipeDraft({ kind: "new-standard" })}
+                    />
+                    <Button
+                      title="Start Neapolitan Pizza (Poolish)"
+                      icon="fire"
+                      variant="secondary"
+                      onPress={() => setEditRecipeDraft({ kind: "new-bakers", templateIndex: 0 })}
+                    />
+                  </View>
+                </Card>
+              ) : visibleRecipes.length === 0 ? (
+                <Card tone="muted" style={{ gap: space.sm }}>
+                  <Text variant="bodyStrong">No recipes match your search</Text>
+                  <Text variant="small" color="textMuted">
+                    Try clearing your search or switching the category filter.
+                  </Text>
+                  <View style={{ alignItems: "flex-start" }}>
+                    <Button
+                      title="Clear Filters"
+                      variant="secondary"
+                      size="sm"
+                      onPress={() => {
+                        setRecipeQuery("");
+                        setRecipeKindFilter("all");
+                      }}
+                    />
+                  </View>
+                </Card>
+              ) : (
+                visibleRecipes.map((recipe) => {
+                  const nutrition = computeRecipeNutrition(recipe);
+                  const summary = formatRecipeSummaryLine(recipe);
+                  return (
+                    <Tappable
+                      key={recipe.id}
+                      label={`Open recipe ${recipe.name}`}
+                      onPress={() => setDetailRecipeId(recipe.id)}
+                    >
+                      <Card style={st.mealCard}>
+                        <View style={st.mealTop}>
+                          <View style={{ flex: 1, gap: 4 }}>
+                            <View style={st.mealTitleRow}>
+                              <Heading level={3}>{recipe.name}</Heading>
+                              <Badge
+                                label={recipe.kind === "bakers" ? "Baker's" : "Standard"}
+                                tone={recipe.kind === "bakers" ? "warning" : "neutral"}
+                              />
+                            </View>
+                            <Text variant="small" color="textMuted">
+                              {summary}
+                            </Text>
+                          </View>
+                          <View style={{ alignItems: "flex-end", gap: 2 }}>
+                            <Text variant="h3" color="primary" tabular>
+                              {formatKcal(nutrition.perServingMacros.kcal)} kcal
+                            </Text>
+                            <Text variant="caption" color="textMuted">
+                              per {nutrition.servingLabel}
+                            </Text>
+                          </View>
+                        </View>
+
+                        <View style={st.recipeCardFooter}>
+                          <View style={st.macroRow}>
+                            <Badge label={`P ${formatGrams(nutrition.perServingMacros.protein)}g`} tone="protein" />
+                            <Badge label={`F ${formatGrams(nutrition.perServingMacros.fat)}g`} tone="fat" />
+                            <Badge label={`C ${formatGrams(nutrition.perServingMacros.carbs)}g`} tone="carbs" />
+                          </View>
+                          <Button
+                            title="+ Add"
+                            variant="secondary"
+                            size="sm"
+                            onPress={() => setLibraryAddTarget({ bundle: recipeToLibraryBundle(recipe, todayKey) })}
+                            style={{ minHeight: layout.touch }}
+                          />
+                        </View>
+                      </Card>
+                    </Tappable>
+                  );
+                })
+              )}
+            </>
+          ) : (
+            <>
+              <View style={st.sectionHeader}>
+                <Heading level={3}>
+                  Frequent Meals (
+                  {filtersActive ? `${visibleMeals.length} of ${frequentMeals.length}` : frequentMeals.length})
+                </Heading>
+                <Text variant="caption" color="textMuted">
+                  {selectionMode ? "Tap meals to select" : "Swipe left to delete / hide"}
                 </Text>
-                <Button
-                  title={
-                    notice.openDate === todayKey
-                      ? "View Today"
-                      : notice.openDate === tomorrowKey
-                        ? "View Tomorrow"
-                        : notice.openDate === yesterdayKey
-                          ? "View Yesterday"
-                          : `View ${notice.openDate}`
-                  }
-                  variant="secondary"
-                  size="sm"
-                  onPress={() => openDayInLog(notice.openDate)}
-                />
               </View>
-            ) : null}
 
-            {libraryTab === "recipes" ? (
-              <>
-                {recipes.length > 0 ? (
-                  <>
+              {frequentMeals.length > 0 ? (
+                <>
+                  <View style={st.searchRow}>
                     <TextField
-                      value={recipeQuery}
-                      onChangeText={setRecipeQuery}
-                      placeholder="Search recipes, flours, ingredients…"
+                      value={queryText}
+                      onChangeText={setQueryText}
+                      placeholder="Filter by name or ingredient..."
                       leadingIcon="search"
                       returnKeyType="search"
                       clearable
+                      style={{ flex: 1 }}
                     />
-                    <View style={st.chipWrap}>
-                      {RECIPE_FILTER_OPTIONS.map((opt) => {
-                        const active = recipeKindFilter === opt.value;
-                        return (
-                          <Tappable
-                            key={opt.value}
-                            label={`Filter recipes by ${opt.label}`}
-                            selected={active}
-                            onPress={() => setRecipeKindFilter(opt.value)}
-                            style={[st.chip, active ? st.chipActive : null]}
-                          >
-                            <Text variant="caption" color={active ? "primary" : "text"}>
-                              {opt.label}
-                            </Text>
-                          </Tappable>
-                        );
-                      })}
-                    </View>
-                  </>
-                ) : null}
+                    <Button
+                      title={activeAdvancedCount > 0 ? `Filters (${activeAdvancedCount})` : "Filters"}
+                      icon="settings"
+                      variant={filtersOpen || activeAdvancedCount > 0 ? "secondary" : "outline"}
+                      size="sm"
+                      onPress={() => setFiltersOpen((prev) => !prev)}
+                      style={{ minHeight: layout.touch }}
+                    />
+                  </View>
 
-                {recipes.length === 0 ? (
-                  <Card tone="muted" style={{ gap: space.sm }}>
-                    <Heading level={3}>No recipes yet</Heading>
-                    <Text variant="small" color="textMuted">
-                      Create multi-serving meals with cooked weight scaling, or use Baker&apos;s Mode for pizza and
-                      bread formulas with poolish, biga, or levain.
-                    </Text>
-                    <View style={st.emptyCtaCol}>
-                      <Button
-                        title="Create Standard Recipe"
-                        icon="plus"
-                        variant="primary"
-                        onPress={() => setEditRecipeDraft({ kind: "new-standard" })}
-                      />
-                      <Button
-                        title="Start Neapolitan Pizza (Poolish)"
-                        icon="fire"
-                        variant="secondary"
-                        onPress={() => setEditRecipeDraft({ kind: "new-bakers", templateIndex: 0 })}
-                      />
-                    </View>
-                  </Card>
-                ) : visibleRecipes.length === 0 ? (
-                  <Card tone="muted" style={{ gap: space.sm }}>
-                    <Text variant="bodyStrong">No recipes match your search</Text>
-                    <Text variant="small" color="textMuted">
-                      Try clearing your search or switching the category filter.
-                    </Text>
-                    <View style={{ alignItems: "flex-start" }}>
-                      <Button
-                        title="Clear Filters"
-                        variant="secondary"
-                        size="sm"
-                        onPress={() => {
-                          setRecipeQuery("");
-                          setRecipeKindFilter("all");
-                        }}
-                      />
-                    </View>
-                  </Card>
-                ) : (
-                  visibleRecipes.map((recipe) => {
-                    const nutrition = computeRecipeNutrition(recipe);
-                    const summary = formatRecipeSummaryLine(recipe);
-                    return (
-                      <Tappable
-                        key={recipe.id}
-                        label={`Open recipe ${recipe.name}`}
-                        onPress={() => setDetailRecipeId(recipe.id)}
-                      >
-                        <Card style={st.mealCard}>
-                          <View style={st.mealTop}>
-                            <View style={{ flex: 1, gap: 4 }}>
-                              <View style={st.mealTitleRow}>
-                                <Heading level={3}>{recipe.name}</Heading>
-                                <Badge
-                                  label={recipe.kind === "bakers" ? "Baker's" : "Standard"}
-                                  tone={recipe.kind === "bakers" ? "warning" : "neutral"}
-                                />
-                              </View>
-                              <Text variant="small" color="textMuted">
-                                {summary}
-                              </Text>
-                            </View>
-                            <View style={{ alignItems: "flex-end", gap: 2 }}>
-                              <Text variant="h3" color="primary" tabular>
-                                {formatKcal(nutrition.perServingMacros.kcal)} kcal
-                              </Text>
-                              <Text variant="caption" color="textMuted">
-                                per {nutrition.servingLabel}
-                              </Text>
-                            </View>
-                          </View>
-
-                          <View style={st.recipeCardFooter}>
-                            <View style={st.macroRow}>
-                              <Badge label={`P ${formatGrams(nutrition.perServingMacros.protein)}g`} tone="protein" />
-                              <Badge label={`F ${formatGrams(nutrition.perServingMacros.fat)}g`} tone="fat" />
-                              <Badge label={`C ${formatGrams(nutrition.perServingMacros.carbs)}g`} tone="carbs" />
-                            </View>
-                            <Button
-                              title="+ Add"
-                              variant="secondary"
-                              size="sm"
-                              onPress={() => setLibraryAddTarget({ bundle: recipeToLibraryBundle(recipe, todayKey) })}
-                              style={{ minHeight: layout.touch }}
-                            />
-                          </View>
-                        </Card>
-                      </Tappable>
-                    );
-                  })
-                )}
-              </>
-            ) : (
-              <>
-                <View style={st.sectionHeader}>
-                  <Heading level={3}>
-                    Frequent Meals (
-                    {filtersActive ? `${visibleMeals.length} of ${frequentMeals.length}` : frequentMeals.length})
-                  </Heading>
-                  <Text variant="caption" color="textMuted">
-                    {selectionMode ? "Tap meals to select" : "Swipe left to delete / hide"}
-                  </Text>
-                </View>
-
-                {frequentMeals.length > 0 ? (
-                  <>
-                    <View style={st.searchRow}>
-                      <TextField
-                        value={queryText}
-                        onChangeText={setQueryText}
-                        placeholder="Filter by name or ingredient..."
-                        leadingIcon="search"
-                        returnKeyType="search"
-                        clearable
-                        style={{ flex: 1 }}
-                      />
-                      <Button
-                        title={activeAdvancedCount > 0 ? `Filters (${activeAdvancedCount})` : "Filters"}
-                        icon="settings"
-                        variant={filtersOpen || activeAdvancedCount > 0 ? "secondary" : "outline"}
-                        size="sm"
-                        onPress={() => setFiltersOpen((prev) => !prev)}
-                        style={{ minHeight: layout.touch }}
-                      />
-                    </View>
-
-                    {filtersOpen ? (
-                      <Card style={st.filterCard}>
-                        <View style={st.filterSection}>
-                          <Text variant="smallStrong" color="textMuted">
-                            Time of day
-                          </Text>
-                          <View style={st.chipWrap}>
-                            {TIME_OF_DAY_OPTIONS.map((opt) => {
-                              const active = timeOfDay === opt.value;
-                              return (
-                                <Tappable
-                                  key={opt.value}
-                                  label={`Filter by ${opt.label}`}
-                                  selected={active}
-                                  onPress={() => setTimeOfDay(opt.value)}
-                                  style={[st.chip, active ? st.chipActive : null]}
-                                >
-                                  <Text variant="caption" color={active ? "primary" : "text"}>
-                                    {opt.label}
-                                  </Text>
-                                </Tappable>
-                              );
-                            })}
-                          </View>
+                  {filtersOpen ? (
+                    <Card style={st.filterCard}>
+                      <View style={st.filterSection}>
+                        <Text variant="smallStrong" color="textMuted">
+                          Time of day
+                        </Text>
+                        <View style={st.chipWrap}>
+                          {TIME_OF_DAY_OPTIONS.map((opt) => {
+                            const active = timeOfDay === opt.value;
+                            return (
+                              <Tappable
+                                key={opt.value}
+                                label={`Filter by ${opt.label}`}
+                                selected={active}
+                                onPress={() => setTimeOfDay(opt.value)}
+                                style={[st.chip, active ? st.chipActive : null]}
+                              >
+                                <Text variant="caption" color={active ? "primary" : "text"}>
+                                  {opt.label}
+                                </Text>
+                              </Tappable>
+                            );
+                          })}
                         </View>
-
-                        <View style={st.filterSection}>
-                          <Text variant="smallStrong" color="textMuted">
-                            Calories (kcal)
-                          </Text>
-                          <View style={st.filterInputRow}>
-                            <TextField
-                              value={minKcalText}
-                              onChangeText={setMinKcalText}
-                              placeholder="Min"
-                              keyboardType="numeric"
-                              clearable
-                              style={st.filterInputCol}
-                            />
-                            <TextField
-                              value={maxKcalText}
-                              onChangeText={setMaxKcalText}
-                              placeholder="Max"
-                              keyboardType="numeric"
-                              clearable
-                              style={st.filterInputCol}
-                            />
-                          </View>
-                        </View>
-
-                        <View style={st.filterSection}>
-                          <Text variant="smallStrong" color="textMuted">
-                            Macros (g)
-                          </Text>
-                          <View style={st.filterInputRow}>
-                            <TextField
-                              value={minProteinText}
-                              onChangeText={setMinProteinText}
-                              placeholder="P ≥"
-                              keyboardType="numeric"
-                              clearable
-                              style={st.filterInputCol}
-                            />
-                            <TextField
-                              value={maxFatText}
-                              onChangeText={setMaxFatText}
-                              placeholder="F ≤"
-                              keyboardType="numeric"
-                              clearable
-                              style={st.filterInputCol}
-                            />
-                            <TextField
-                              value={maxCarbsText}
-                              onChangeText={setMaxCarbsText}
-                              placeholder="C ≤"
-                              keyboardType="numeric"
-                              clearable
-                              style={st.filterInputCol}
-                            />
-                          </View>
-                        </View>
-
-                        {filtersActive ? (
-                          <View style={st.filterFooter}>
-                            <Button title="Clear Filters" variant="ghost" size="sm" onPress={clearAllFilters} />
-                          </View>
-                        ) : null}
-                      </Card>
-                    ) : null}
-
-                    {visibleMeals.length > 1 ? (
-                      <View style={st.segmented}>
-                        <Tappable
-                          label="Sort by hour, then frequency"
-                          selected={sortMode === "hour-frequency"}
-                          onPress={() => setSortMode("hour-frequency")}
-                          style={[st.segmentBtn, sortMode === "hour-frequency" ? st.segmentBtnActive : null]}
-                        >
-                          <Icon
-                            name="timeline"
-                            size={15}
-                            color={sortMode === "hour-frequency" ? "primary" : "textMuted"}
-                          />
-                          <Text variant="smallStrong" color={sortMode === "hour-frequency" ? "primary" : "textMuted"}>
-                            Hour & Freq
-                          </Text>
-                        </Tappable>
-                        <Tappable
-                          label="Sort by frequency"
-                          selected={sortMode === "frequency"}
-                          onPress={() => setSortMode("frequency")}
-                          style={[st.segmentBtn, sortMode === "frequency" ? st.segmentBtnActive : null]}
-                        >
-                          <Icon name="history" size={15} color={sortMode === "frequency" ? "primary" : "textMuted"} />
-                          <Text variant="smallStrong" color={sortMode === "frequency" ? "primary" : "textMuted"}>
-                            Frequency
-                          </Text>
-                        </Tappable>
                       </View>
-                    ) : null}
-                  </>
-                ) : null}
 
-                {frequentMeals.length === 0 ? (
-                  <Card tone="muted" style={{ gap: space.xs }}>
-                    <Text variant="bodyStrong">No frequent meal bundles yet</Text>
-                    <Text variant="small" color="textMuted">
-                      Log meals on the Food Log tab (or load sample days in More) to unlock 1-tap meal planning here.
-                    </Text>
-                  </Card>
-                ) : visibleMeals.length === 0 ? (
-                  <Card tone="muted" style={{ gap: space.sm }}>
-                    <Text variant="bodyStrong">No meals match your filters</Text>
-                    <Text variant="small" color="textMuted">
-                      Try broadening your name, time of day, calorie, or macro filters.
-                    </Text>
-                    <View style={{ alignItems: "flex-start" }}>
-                      <Button title="Clear Filters" variant="secondary" size="sm" onPress={clearAllFilters} />
+                      <View style={st.filterSection}>
+                        <Text variant="smallStrong" color="textMuted">
+                          Calories (kcal)
+                        </Text>
+                        <View style={st.filterInputRow}>
+                          <TextField
+                            value={minKcalText}
+                            onChangeText={setMinKcalText}
+                            placeholder="Min"
+                            keyboardType="numeric"
+                            clearable
+                            style={st.filterInputCol}
+                          />
+                          <TextField
+                            value={maxKcalText}
+                            onChangeText={setMaxKcalText}
+                            placeholder="Max"
+                            keyboardType="numeric"
+                            clearable
+                            style={st.filterInputCol}
+                          />
+                        </View>
+                      </View>
+
+                      <View style={st.filterSection}>
+                        <Text variant="smallStrong" color="textMuted">
+                          Macros (g)
+                        </Text>
+                        <View style={st.filterInputRow}>
+                          <TextField
+                            value={minProteinText}
+                            onChangeText={setMinProteinText}
+                            placeholder="P ≥"
+                            keyboardType="numeric"
+                            clearable
+                            style={st.filterInputCol}
+                          />
+                          <TextField
+                            value={maxFatText}
+                            onChangeText={setMaxFatText}
+                            placeholder="F ≤"
+                            keyboardType="numeric"
+                            clearable
+                            style={st.filterInputCol}
+                          />
+                          <TextField
+                            value={maxCarbsText}
+                            onChangeText={setMaxCarbsText}
+                            placeholder="C ≤"
+                            keyboardType="numeric"
+                            clearable
+                            style={st.filterInputCol}
+                          />
+                        </View>
+                      </View>
+
+                      {filtersActive ? (
+                        <View style={st.filterFooter}>
+                          <Button title="Clear Filters" variant="ghost" size="sm" onPress={clearAllFilters} />
+                        </View>
+                      ) : null}
+                    </Card>
+                  ) : null}
+
+                  {visibleMeals.length > 1 ? (
+                    <View style={st.segmented}>
+                      <Tappable
+                        label="Sort by hour, then frequency"
+                        selected={sortMode === "hour-frequency"}
+                        onPress={() => setSortMode("hour-frequency")}
+                        style={[st.segmentBtn, sortMode === "hour-frequency" ? st.segmentBtnActive : null]}
+                      >
+                        <Icon
+                          name="timeline"
+                          size={15}
+                          color={sortMode === "hour-frequency" ? "primary" : "textMuted"}
+                        />
+                        <Text variant="smallStrong" color={sortMode === "hour-frequency" ? "primary" : "textMuted"}>
+                          Hour & Freq
+                        </Text>
+                      </Tappable>
+                      <Tappable
+                        label="Sort by frequency"
+                        selected={sortMode === "frequency"}
+                        onPress={() => setSortMode("frequency")}
+                        style={[st.segmentBtn, sortMode === "frequency" ? st.segmentBtnActive : null]}
+                      >
+                        <Icon name="history" size={15} color={sortMode === "frequency" ? "primary" : "textMuted"} />
+                        <Text variant="smallStrong" color={sortMode === "frequency" ? "primary" : "textMuted"}>
+                          Frequency
+                        </Text>
+                      </Tappable>
                     </View>
-                  </Card>
-                ) : (
-                  visibleMeals.map((bundle) => {
-                    const ingredients = bundle.items.map((item) => item.name).join(" · ");
-                    const isChecked = selectionMode && selectedIds.has(bundle.id);
-                    const nutriScore =
-                      state.nutriScoreSystem !== "off"
-                        ? computeMealNutriScore(aggregateMealNutriScoreInput(bundle.items), state.nutriScoreSystem)
-                        : null;
-                    const hasHealthProfilesActive = hasActiveHealthPreferences(state.healthPreferences);
-                    const computedMealGlycemic =
-                      state.showGlycemicIndex || hasHealthProfilesActive
-                        ? computeMealGlycemicSummary(
-                            toGlycemicMealItems(bundle.items, state.recents, state.customFoods),
-                          )
-                        : null;
-                    const mealGlycemic = state.showGlycemicIndex ? computedMealGlycemic : null;
-                    const mealHealthSummary = hasHealthProfilesActive
-                      ? evaluateMealHealthForItems({
-                          items: bundle.items,
-                          preferences: state.healthPreferences,
-                          mealGlycemic: computedMealGlycemic,
-                          recents: state.recents,
-                          customFoods: state.customFoods,
-                        })
-                      : null;
-                    const openMealInsights = (initialTab: HealthTabKey) =>
-                      setMealInsightsSheet({
-                        mode: "meal",
-                        title: bundle.title,
-                        macros: {
-                          kcal: bundle.totals.kcal,
-                          protein: bundle.totals.protein,
-                          fat: bundle.totals.fat,
-                          carbs: bundle.totals.carbs,
-                          ...(bundle.totals.fiber !== undefined ? { fiber: bundle.totals.fiber } : {}),
-                        },
-                        nutriScore,
-                        glycemic: mealGlycemic,
-                        healthSummary: mealHealthSummary,
-                        initialTab,
-                      });
+                  ) : null}
+                </>
+              ) : null}
 
-                    const cardContent = (
-                      <Card style={[st.mealCard, isChecked ? st.mealCardSelected : null]}>
-                        <View style={st.mealTop}>
-                          {selectionMode ? (
-                            <Icon
-                              name={isChecked ? "checkCircle" : "circleOutline"}
-                              size={22}
-                              color={isChecked ? "primary" : "textSubtle"}
-                              style={{ marginTop: 2 }}
-                            />
-                          ) : null}
-                          <View style={{ flex: 1, gap: 4 }}>
-                            <View style={st.mealTitleRow}>
-                              {nutriScore ? (
-                                <NutriScoreBadge
-                                  grade={nutriScore.grade}
-                                  isEstimated={nutriScore.isEstimated}
-                                  size="sm"
-                                  onPress={selectionMode ? undefined : () => openMealInsights("primary")}
-                                />
-                              ) : null}
-                              {mealGlycemic ? (
-                                <GlycemicPill
-                                  kind="gl"
-                                  value={mealGlycemic.mealGL}
-                                  band={mealGlycemic.glBand}
-                                  isEstimated={mealGlycemic.isEstimated}
-                                  size="sm"
-                                  onPress={selectionMode ? undefined : () => openMealInsights("primary")}
-                                />
-                              ) : null}
-                              {mealHealthSummary ? (
-                                <MealHealthPill
-                                  badge={mealHealthSummary.badge}
-                                  onPress={selectionMode ? undefined : () => openMealInsights("health")}
-                                />
-                              ) : null}
-                              <Heading level={3}>
-                                {bundle.title} · {formatHour(bundle.typicalHour)}
-                              </Heading>
-                              {bundle.saved ? <Badge label="Saved" tone="success" /> : null}
-                              {bundle.timesLogged > 0 ? (
-                                <Badge
-                                  label={`${bundle.timesLogged}× used`}
-                                  tone={bundle.timesLogged >= 3 ? "primary" : "neutral"}
-                                />
-                              ) : null}
-                            </View>
-                            <Text variant="small" color="textMuted">
-                              {ingredients}
-                            </Text>
-                          </View>
-                          <View style={{ alignItems: "flex-end", gap: 4 }}>
-                            <Text variant="h3" color="primary" tabular>
-                              {formatKcal(bundle.totals.kcal)} kcal
-                            </Text>
-                            {!selectionMode ? (
-                              <View style={{ flexDirection: "row", alignItems: "center", gap: space.xs }}>
-                                <IconButton
-                                  icon="share"
-                                  label={`Share ${bundle.title}`}
-                                  variant="surface"
-                                  size={18}
-                                  disabled={sharingBundleId !== null}
-                                  onPress={() => void handleShareBundle(bundle)}
-                                />
-                                <Button
-                                  title={bundle.saved ? "Edit" : "Save / Edit"}
-                                  icon="pencil"
-                                  variant="outline"
-                                  size="sm"
-                                  onPress={() => setEditDraft({ kind: "bundle", bundle })}
-                                />
-                              </View>
+              {frequentMeals.length === 0 ? (
+                <Card tone="muted" style={{ gap: space.xs }}>
+                  <Text variant="bodyStrong">No frequent meal bundles yet</Text>
+                  <Text variant="small" color="textMuted">
+                    Log meals on the Food Log tab (or load sample days in More) to unlock 1-tap meal planning here.
+                  </Text>
+                </Card>
+              ) : visibleMeals.length === 0 ? (
+                <Card tone="muted" style={{ gap: space.sm }}>
+                  <Text variant="bodyStrong">No meals match your filters</Text>
+                  <Text variant="small" color="textMuted">
+                    Try broadening your name, time of day, calorie, or macro filters.
+                  </Text>
+                  <View style={{ alignItems: "flex-start" }}>
+                    <Button title="Clear Filters" variant="secondary" size="sm" onPress={clearAllFilters} />
+                  </View>
+                </Card>
+              ) : (
+                visibleMeals.map((bundle) => {
+                  const ingredients = bundle.items.map((item) => item.name).join(" · ");
+                  const isChecked = selectionMode && selectedIds.has(bundle.id);
+                  const nutriScore =
+                    state.nutriScoreSystem !== "off"
+                      ? computeMealNutriScore(aggregateMealNutriScoreInput(bundle.items), state.nutriScoreSystem)
+                      : null;
+                  const hasHealthProfilesActive = hasActiveHealthPreferences(state.healthPreferences);
+                  const computedMealGlycemic =
+                    state.showGlycemicIndex || hasHealthProfilesActive
+                      ? computeMealGlycemicSummary(toGlycemicMealItems(bundle.items, state.recents, state.customFoods))
+                      : null;
+                  const mealGlycemic = state.showGlycemicIndex ? computedMealGlycemic : null;
+                  const mealHealthSummary = hasHealthProfilesActive
+                    ? evaluateMealHealthForItems({
+                        items: bundle.items,
+                        preferences: state.healthPreferences,
+                        mealGlycemic: computedMealGlycemic,
+                        recents: state.recents,
+                        customFoods: state.customFoods,
+                      })
+                    : null;
+                  const openMealInsights = (initialTab: HealthTabKey) =>
+                    setMealInsightsSheet({
+                      mode: "meal",
+                      title: bundle.title,
+                      macros: {
+                        kcal: bundle.totals.kcal,
+                        protein: bundle.totals.protein,
+                        fat: bundle.totals.fat,
+                        carbs: bundle.totals.carbs,
+                        ...(bundle.totals.fiber !== undefined ? { fiber: bundle.totals.fiber } : {}),
+                      },
+                      nutriScore,
+                      glycemic: mealGlycemic,
+                      healthSummary: mealHealthSummary,
+                      initialTab,
+                    });
+
+                  const cardContent = (
+                    <Card style={[st.mealCard, isChecked ? st.mealCardSelected : null]}>
+                      <View style={st.mealTop}>
+                        {selectionMode ? (
+                          <Icon
+                            name={isChecked ? "checkCircle" : "circleOutline"}
+                            size={22}
+                            color={isChecked ? "primary" : "textSubtle"}
+                            style={{ marginTop: 2 }}
+                          />
+                        ) : null}
+                        <View style={{ flex: 1, gap: 4 }}>
+                          <View style={st.mealTitleRow}>
+                            {nutriScore ? (
+                              <NutriScoreBadge
+                                grade={nutriScore.grade}
+                                isEstimated={nutriScore.isEstimated}
+                                size="sm"
+                                onPress={selectionMode ? undefined : () => openMealInsights("primary")}
+                              />
+                            ) : null}
+                            {mealGlycemic ? (
+                              <GlycemicPill
+                                kind="gl"
+                                value={mealGlycemic.mealGL}
+                                band={mealGlycemic.glBand}
+                                isEstimated={mealGlycemic.isEstimated}
+                                size="sm"
+                                onPress={selectionMode ? undefined : () => openMealInsights("primary")}
+                              />
+                            ) : null}
+                            {mealHealthSummary ? (
+                              <MealHealthPill
+                                badge={mealHealthSummary.badge}
+                                onPress={selectionMode ? undefined : () => openMealInsights("health")}
+                              />
+                            ) : null}
+                            <Heading level={3}>
+                              {bundle.title} · {formatHour(bundle.typicalHour)}
+                            </Heading>
+                            {bundle.saved ? <Badge label="Saved" tone="success" /> : null}
+                            {bundle.timesLogged > 0 ? (
+                              <Badge
+                                label={`${bundle.timesLogged}× used`}
+                                tone={bundle.timesLogged >= 3 ? "primary" : "neutral"}
+                              />
                             ) : null}
                           </View>
+                          <Text variant="small" color="textMuted">
+                            {ingredients}
+                          </Text>
                         </View>
+                        <View style={{ alignItems: "flex-end", gap: 4 }}>
+                          <Text variant="h3" color="primary" tabular>
+                            {formatKcal(bundle.totals.kcal)} kcal
+                          </Text>
+                          {!selectionMode ? (
+                            <View style={{ flexDirection: "row", alignItems: "center", gap: space.xs }}>
+                              <IconButton
+                                icon="share"
+                                label={`Share ${bundle.title}`}
+                                variant="surface"
+                                size={18}
+                                disabled={sharingBundleId !== null}
+                                onPress={() => void handleShareBundle(bundle)}
+                              />
+                              <Button
+                                title={bundle.saved ? "Edit" : "Save / Edit"}
+                                icon="pencil"
+                                variant="outline"
+                                size="sm"
+                                onPress={() => setEditDraft({ kind: "bundle", bundle })}
+                              />
+                            </View>
+                          ) : null}
+                        </View>
+                      </View>
 
-                        <View style={st.macroRow}>
-                          <Badge label={`P ${formatGrams(bundle.totals.protein)}g`} tone="protein" />
-                          <Badge label={`F ${formatGrams(bundle.totals.fat)}g`} tone="fat" />
-                          <Badge label={`C ${formatGrams(bundle.totals.carbs)}g`} tone="carbs" />
-                          <Badge
-                            label={`${bundle.items.length} ${bundle.items.length === 1 ? "item" : "items"}`}
-                            tone="neutral"
+                      <View style={st.macroRow}>
+                        <Badge label={`P ${formatGrams(bundle.totals.protein)}g`} tone="protein" />
+                        <Badge label={`F ${formatGrams(bundle.totals.fat)}g`} tone="fat" />
+                        <Badge label={`C ${formatGrams(bundle.totals.carbs)}g`} tone="carbs" />
+                        <Badge
+                          label={`${bundle.items.length} ${bundle.items.length === 1 ? "item" : "items"}`}
+                          tone="neutral"
+                        />
+                      </View>
+
+                      {!selectionMode ? (
+                        <View style={st.perMealActions}>
+                          <Button
+                            title="+ Add"
+                            variant="secondary"
+                            size="sm"
+                            fullWidth
+                            onPress={() => setLibraryAddTarget({ bundle })}
+                            style={{ minHeight: layout.touch }}
                           />
                         </View>
+                      ) : null}
+                    </Card>
+                  );
 
-                        {!selectionMode ? (
-                          <View style={st.perMealActions}>
-                            <Button
-                              title="+ Add"
-                              variant="secondary"
-                              size="sm"
-                              fullWidth
-                              onPress={() => setLibraryAddTarget({ bundle })}
-                              style={{ minHeight: layout.touch }}
-                            />
-                          </View>
-                        ) : null}
-                      </Card>
-                    );
-
-                    return (
-                      <SwipeToDeleteRow
-                        key={bundle.id}
-                        itemLabel={bundle.title}
-                        actionLabel={bundle.saved ? "Delete" : "Hide"}
-                        actionIcon={bundle.saved ? "trash" : "eyeOff"}
-                        tone={bundle.saved ? "danger" : "warning"}
-                        cornerRadius={radius.lg}
-                        disabled={selectionMode}
-                        onDelete={() => removeBundlesWithUndo([bundle])}
-                      >
-                        {selectionMode ? (
-                          <Tappable
-                            label={`${isChecked ? "Deselect" : "Select"} ${bundle.title}`}
-                            selected={isChecked}
-                            onPress={() => toggleSelectId(bundle.id)}
-                          >
-                            {cardContent}
-                          </Tappable>
-                        ) : (
-                          cardContent
-                        )}
-                      </SwipeToDeleteRow>
-                    );
-                  })
-                )}
-              </>
-            )}
-          </ScrollView>
-        </>
+                  return (
+                    <SwipeToDeleteRow
+                      key={bundle.id}
+                      itemLabel={bundle.title}
+                      actionLabel={bundle.saved ? "Delete" : "Hide"}
+                      actionIcon={bundle.saved ? "trash" : "eyeOff"}
+                      tone={bundle.saved ? "danger" : "warning"}
+                      cornerRadius={radius.lg}
+                      disabled={selectionMode}
+                      onDelete={() => removeBundlesWithUndo([bundle])}
+                    >
+                      {selectionMode ? (
+                        <Tappable
+                          label={`${isChecked ? "Deselect" : "Select"} ${bundle.title}`}
+                          selected={isChecked}
+                          onPress={() => toggleSelectId(bundle.id)}
+                        >
+                          {cardContent}
+                        </Tappable>
+                      ) : (
+                        cardContent
+                      )}
+                    </SwipeToDeleteRow>
+                  );
+                })
+              )}
+            </>
+          )}
+        </ScrollView>
       )}
 
-      {effectiveTopTab === "library" && libraryTab === "meals" && selectionMode ? (
+      {activeTab === "library" && selectionMode ? (
         <View style={st.selectionBar}>
           <View style={st.selectionLeft}>
             <Button
@@ -1850,7 +1300,7 @@ export function PlanScreen() {
             />
           </View>
         </View>
-      ) : effectiveTopTab === "library" && undoAction ? (
+      ) : activeTab === "library" && undoAction ? (
         <View style={st.undoBar}>
           <Text variant="smallStrong" numberOfLines={1} style={{ flex: 1 }}>
             {undoAction.label}
@@ -1867,14 +1317,6 @@ export function PlanScreen() {
               clearUndo();
             }}
           />
-        </View>
-      ) : visiblePlanUndoSnackbar ? (
-        <View style={st.undoBar}>
-          <Text variant="smallStrong" numberOfLines={1} style={{ flex: 1 }}>
-            {visiblePlanUndoSnackbar.label}
-          </Text>
-          <Button title="Undo" variant="secondary" size="sm" onPress={visiblePlanUndoSnackbar.onUndo} />
-          <IconButton icon="close" label="Dismiss" size={16} onPress={() => setPlanUndoSnackbar(null)} />
         </View>
       ) : null}
 
@@ -1990,8 +1432,7 @@ export function PlanScreen() {
         onClose={() => setEditRecipeDraft(null)}
         onSave={(recipe) => {
           foodLogActions.saveRecipe(recipe);
-          setTopTab("library");
-          setLibraryTab("recipes");
+          setActiveTab("recipes");
           setNotice({ text: `Saved recipe "${recipe.name}".`, openDate: todayKey });
         }}
       />
@@ -2009,59 +1450,6 @@ export function PlanScreen() {
         }}
       />
 
-      <MyPlansSheet
-        visible={myPlansSheetOpen}
-        onClose={() => setMyPlansSheetOpen(false)}
-        plans={weekPlanSnap.plans}
-        drafts={weekPlanSnap.drafts}
-        deletedPlans={weekPlanSnap.deletedPlans}
-        currentWeekKey={currentWeekKey}
-        nowIso={new Date().toISOString()}
-        onOpenWeek={(wk) => {
-          setActiveWeekKey(wk);
-          setTopTab("week");
-          setMyPlansSheetOpen(false);
-        }}
-        onUseAgain={handleUseAgainPlan}
-        onOpenNewPlan={() => {
-          setMyPlansSheetOpen(false);
-          setNewPlanSheetOpen(true);
-        }}
-        onRenamePlan={handleRenamePlan}
-        onRequestDeletePlan={(wk) => {
-          setMyPlansSheetOpen(false);
-          handleRequestDeletePlan(wk);
-        }}
-        onRestoreDeleted={handleRestoreDeletedPlan}
-      />
-
-      <NewPlanSheet
-        visible={newPlanSheetOpen}
-        onClose={() => setNewPlanSheetOpen(false)}
-        plans={weekPlanSnap.plans}
-        drafts={weekPlanSnap.drafts}
-        todayDateKey={todayKey}
-        hasUsualMeals={frequentMeals.some((b) => b.items.length > 0 && b.timesLogged > 0)}
-        hasLastWeekLog={lastWeekLoggedEntries.length > 0}
-        onOpenExistingWeek={(wk) => {
-          setActiveWeekKey(wk);
-          setTopTab("week");
-          setNewPlanSheetOpen(false);
-        }}
-        onCreateDraft={handleCreateNewPlanDraft}
-      />
-
-      <RemovePlanSheet
-        visible={removePlanTarget !== null}
-        onClose={() => setRemovePlanTarget(null)}
-        planTitle={removePlanTarget?.planTitle ?? ""}
-        uneatenCount={removePlanTarget?.uneatenCount ?? 0}
-        eatenCount={removePlanTarget?.eatenCount ?? 0}
-        onRemoveFromFoodLog={handleRemovePlanFromFoodLog}
-        onDeletePlanToo={handleDeletePlanToo}
-      />
-
-      {/* Library "+ Add" Full-Height Day Picker Sheet (R5) */}
       <Sheet
         visible={libraryAddTarget !== null}
         variant="full"
@@ -2072,25 +1460,9 @@ export function PlanScreen() {
         <ScrollView contentContainerStyle={st.dayPickerContent} keyboardShouldPersistTaps="handled">
           {libraryAddTarget
             ? upcomingFourteenDays.map((dayKey) => {
-                const wk = getWeekStartDateKey(dayKey);
-                const draft = weekPlanSnap.drafts[wk] ?? null;
-                const live = weekPlanSnap.plans[wk] ?? null;
-                const activePlanForDay = draft ?? live;
-                const targetSlot = resolveLibraryTargetSlot(activePlanForDay, libraryAddTarget.bundle.typicalHour);
                 const dayLabel = formatUpcomingDayLabel(dayKey, todayKey);
                 const dayShort = WEEKDAY_SHORT_LABELS[weekdayIndexFromDateKey(dayKey)];
-
-                let outcomeSubtitle: string;
-                if (draft) {
-                  outcomeSubtitle = "Draft plan · Adds to your draft";
-                } else if (live) {
-                  const resolved = resolveWeekDayMeals(live, dayKey).find((m) => m.slotId === targetSlot.slotId);
-                  const existingMealTitle =
-                    resolved?.status === "planned" && resolved.meal ? resolved.meal.title : "Empty";
-                  outcomeSubtitle = `${targetSlot.label}: ${existingMealTitle} · Updates Food Log`;
-                } else {
-                  outcomeSubtitle = `No plan · Adds to ${dayShort}'s Food Log`;
-                }
+                const outcomeSubtitle = `Adds to ${dayShort}'s Food Log`;
 
                 return (
                   <Tappable
@@ -2114,80 +1486,6 @@ export function PlanScreen() {
             : null}
         </ScrollView>
       </Sheet>
-
-      {/* Library Occupied Slot Sheet (R5) */}
-      <Sheet
-        visible={occupiedSlotChoice !== null}
-        variant="bottom"
-        onClose={() => setOccupiedSlotChoice(null)}
-        title={occupiedSlotChoice ? `${occupiedSlotChoice.slotLabel} is occupied` : "Slot occupied"}
-        subtitle={
-          occupiedSlotChoice ? `${occupiedSlotChoice.dayLabel} · ${occupiedSlotChoice.existingSummary}` : undefined
-        }
-      >
-        <View style={st.occupiedSheetContent}>
-          {occupiedSlotChoice && !occupiedSlotChoice.isEaten ? (
-            <Button
-              title={`Replace ${occupiedSlotChoice.slotLabel.toLowerCase()}`}
-              variant="primary"
-              fullWidth
-              onPress={() => {
-                const choice = occupiedSlotChoice;
-                setOccupiedSlotChoice(null);
-                applyLibraryBundleToSingleDay(choice.target, choice.dateKey, choice.dayLabel, "replace");
-              }}
-              style={{ minHeight: layout.touch }}
-            />
-          ) : null}
-          {occupiedSlotChoice ? (
-            <Button
-              title="Add alongside"
-              variant={occupiedSlotChoice.isEaten ? "primary" : "secondary"}
-              fullWidth
-              onPress={() => {
-                const choice = occupiedSlotChoice;
-                setOccupiedSlotChoice(null);
-                applyLibraryBundleToSingleDay(choice.target, choice.dateKey, choice.dayLabel, "add-alongside");
-              }}
-              style={{ minHeight: layout.touch }}
-            />
-          ) : null}
-          <Button
-            title="Cancel"
-            variant="ghost"
-            fullWidth
-            onPress={() => setOccupiedSlotChoice(null)}
-            style={{ minHeight: layout.touch }}
-          />
-        </View>
-      </Sheet>
-
-      {fitSheetState ? (
-        <FitToGoalSheet
-          visible
-          onClose={() => setFitSheetState(null)}
-          plan={fitSheetState.plan}
-          scope={fitSheetState.scope}
-          getTargetForDate={(dateKey) => getTargetsForDate(dateKey, state.targets)}
-          eatenKcalByDate={fitSheetKcalContext.eatenKcalByDate}
-          manualPlannedKcalByDate={fitSheetKcalContext.manualPlannedKcalByDate}
-          existingEntries={entries}
-          onApplyFittedPlan={(updatedPlan) => {
-            const isDraftPlan = Boolean(weekPlanSnap.drafts[updatedPlan.weekKey]);
-            persistWeekPlanChange(updatedPlan, isDraftPlan);
-          }}
-          onAddSnackForGap={(dateKey) => {
-            setActiveWeekKey(getWeekStartDateKey(dateKey));
-            setTopTab("week");
-            setPendingSwapRequest({ dateKey, slotId: "snack", id: Date.now() });
-          }}
-          onSwapDinnerForGap={(dateKey) => {
-            setActiveWeekKey(getWeekStartDateKey(dateKey));
-            setTopTab("week");
-            setPendingSwapRequest({ dateKey, slotId: "dinner", id: Date.now() });
-          }}
-        />
-      ) : null}
     </Screen>
   );
 }
