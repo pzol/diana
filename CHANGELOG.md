@@ -1,5 +1,9 @@
 # Changelog
 
+## Build 69 — unpushed
+
+- Surfaced existing Diana friends first in **Plan → Shopping → Share** (`SUGGESTED FRIENDS`) so signed-in users can invite friends to permanent live shopping-list sharing with 1 tap (backed by backwards-compatible friend-ID invites and active-friend deduplication) before falling back to inviting by email.
+
 ## Build 68 — 2026-12-30
 
 - Dropped the weekly meal planner (**Week**, **My plans**, **Fit to goal**, and plan drafts) and streamlined the **Plan** tab into three direct top-level tabs — **Shopping**, **Library**, and **Recipes** — with standalone shopping list copy, direct Library-to-Food-Log day adding, and full backwards compatibility for existing planned entries and shared shopping lists.
