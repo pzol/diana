@@ -44,6 +44,7 @@
 0142-mobile-ai-multi-photo-capture-and-notes	Multi-photo AI food capture, gallery multi-select, and per-photo context notes	[mobile, ai, camera, gallery, photos, food-log, ux]	0142-mobile-ai-multi-photo-capture-and-notes.md
 0143-mobile-weekly-meal-planner-and-fit-to-goal	Weekly meal planner with repeating templates, exceptions, and Fit to Goal scaling	[mobile, contracts, plan, meal-planning, scaling, food-log, sync, ux]	0143-mobile-weekly-meal-planner-and-fit-to-goal.md
 0144-mobile-weekly-shopping-list	Weekly shopping list from planned meals and recipes with acquired-quantity tracking	[mobile, contracts, plan, shopping-list, recipes, sync, ux]	0144-mobile-weekly-shopping-list.md
+0145-mobile-my-plans-unified-meal-sheet-and-beginner-flow	My Plans list, 1-tap beginner starter week, unified meal sheet, post-commit onboarding, and safe plan deletion	[mobile, contracts, plan, meal-planning, food-log, ux]	0145-mobile-my-plans-unified-meal-sheet-and-beginner-flow.md
 0201-api-and-mobile-record-sync	Idempotent record-level sync backend (Turso / SQLite) and Xenia-style mobile sync queue	[api, mobile, contracts, sync, turso, sqlite, tailscale]	0201-api-and-mobile-record-sync.md
 0202-google-auth-and-owner-binding	Google Sign-In authentication and binding ownerId to Google accounts	[api, mobile, contracts, auth, google, sync]	0202-google-auth-and-owner-binding.md
 0203-apple-auth-and-owner-binding	Sign in with Apple authentication and ownerId binding alongside Google Sign-In	[api, mobile, contracts, auth, apple, ios, sync]	0203-apple-auth-and-owner-binding.md
