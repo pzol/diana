@@ -3,7 +3,10 @@ import { describe, it } from "node:test";
 import type { FriendFoodLogEntry, FriendInvite, FriendMember } from "@diana/contracts";
 import {
   FriendsApiError,
+  acceptFriendInviteLink,
+  createFriendInviteLink,
   getFriendFoodLog,
+  getFriendInviteLink,
   inviteFriend,
   listFriends,
   removeFriend,
@@ -308,6 +311,118 @@ describe("friendsClient", () => {
       (err: unknown) => {
         assert.equal(err instanceof FriendsApiError, false);
         assert.ok(err instanceof TypeError);
+        return true;
+      },
+    );
+  });
+
+  it("creates, previews (without bearer token), and accepts friend invite links", async () => {
+    const token = "AbCdEfGhIjKlMnOpQrStUvWx";
+    const friend = makeFriendMember({ friendshipId: "fr-link-1", friendName: "Piotr" });
+    const calls: { method: string; url: string; auth: string | null; body?: unknown }[] = [];
+
+    const fetchImpl: typeof fetch = async (url, init) => {
+      const method = init?.method ?? "GET";
+      const auth = new Headers(init?.headers).get("authorization");
+      const body = typeof init?.body === "string" ? (JSON.parse(init.body) as unknown) : undefined;
+      calls.push({ method, url: String(url), auth, body });
+
+      if (method === "POST" && String(url).endsWith("/api/friends/invite-link")) {
+        return Response.json({
+          ok: true,
+          token,
+          deepLinkUrl: `diana://friends/invite/${token}`,
+          shareUrl: `https://sync.example.test/friends/invite/${token}`,
+          expiresAt: "2027-01-06T12:00:00.000Z",
+          creatorSharesLog: false,
+        });
+      }
+      if (method === "GET" && String(url).endsWith(`/api/friends/invite-link/${token}`)) {
+        return Response.json({
+          ok: true,
+          status: "active",
+          inviterName: "Piotr",
+          inviterEmailMasked: "p•••@example.com",
+          creatorSharesLog: true,
+          expiresAt: "2027-01-06T12:00:00.000Z",
+        });
+      }
+      if (method === "POST" && String(url).endsWith(`/api/friends/invite-link/${token}/accept`)) {
+        return Response.json({
+          ok: true,
+          status: "accepted",
+          friend,
+        });
+      }
+      return Response.json({ error: "Not found" }, { status: 404 });
+    };
+
+    const created = await createFriendInviteLink({
+      apiUrl: "https://sync.example.test///",
+      bearerToken: "tok-creator",
+      shareMyLog: false,
+      fetchImpl,
+    });
+    assert.equal(created.token, token);
+    assert.equal(created.creatorSharesLog, false);
+
+    const preview = await getFriendInviteLink({
+      apiUrl: "https://sync.example.test///",
+      token,
+      fetchImpl,
+    });
+    assert.equal(preview.status, "active");
+    assert.equal(preview.inviterName, "Piotr");
+    assert.equal(preview.creatorSharesLog, true);
+
+    const accepted = await acceptFriendInviteLink({
+      apiUrl: "https://sync.example.test",
+      bearerToken: "tok-recipient",
+      token,
+      shareMyLog: true,
+      fetchImpl,
+    });
+    assert.equal(accepted.status, "accepted");
+    assert.equal(accepted.friend.friendshipId, "fr-link-1");
+
+    assert.deepEqual(calls, [
+      {
+        method: "POST",
+        url: "https://sync.example.test/api/friends/invite-link",
+        auth: "Bearer tok-creator",
+        body: { shareMyLog: false },
+      },
+      {
+        method: "GET",
+        url: `https://sync.example.test/api/friends/invite-link/${token}`,
+        auth: null,
+        body: undefined,
+      },
+      {
+        method: "POST",
+        url: `https://sync.example.test/api/friends/invite-link/${token}/accept`,
+        auth: "Bearer tok-recipient",
+        body: { shareMyLog: true },
+      },
+    ]);
+  });
+
+  it("sanitizes HTML error pages in getFriendInviteLink", async () => {
+    await assert.rejects(
+      () =>
+        getFriendInviteLink({
+          apiUrl: "https://sync.example.test",
+          token: "AbCdEfGhIjKlMnOpQrStUvWx",
+          fetchImpl: async () =>
+            new Response("<!DOCTYPE html><html><body>404</body></html>", {
+              status: 404,
+              headers: { "Content-Type": "text/html" },
+            }),
+        }),
+      (err: unknown) => {
+        assert.ok(err instanceof FriendsApiError);
+        assert.equal(err.status, 404);
+        assert.equal(err.detail, "Server endpoint not found (HTTP 404). Make sure the server is up to date.");
         return true;
       },
     );

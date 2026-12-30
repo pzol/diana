@@ -3,12 +3,18 @@ import type { Client, InStatement } from "@libsql/client";
 import type { AuthUser, SyncPushRequest } from "@diana/contracts";
 import { bindGoogleAccountAndCreateSession, deleteAccountByOwnerId } from "./authDb";
 import {
+  acceptFriendInviteLink,
+  createFriendInviteLink,
   ForbiddenFriendError,
+  FRIEND_INVITE_LINK_TTL_MS,
   FriendInviteCooldownError,
   getFriendFoodLogForDate,
+  getFriendInviteLinkInfo,
   inviteFriendByEmail,
+  InviteLinkUnavailableError,
   listFriendsForUser,
   makeFriendshipPairKey,
+  MAX_ACTIVE_INVITE_LINKS_PER_USER,
   NotFoundFriendError,
   removeFriendship,
   respondToFriendInvite,
@@ -460,5 +466,342 @@ describe("friendsDb", () => {
     // Deleted user cannot be re-invited.
     const reinvite = await inviteFriendByEmail(client, anna, "piotr@example.com");
     expect(reinvite.status).toBe("not-registered");
+  });
+
+  describe("friend invite links", () => {
+    it("creates a 7-day link, previews active/expired/used states without leaking PII, and prunes oldest beyond 5", async () => {
+      const baseTime = Date.parse("2026-12-30T10:00:00.000Z");
+      const createdTokens: string[] = [];
+
+      for (let i = 0; i < MAX_ACTIVE_INVITE_LINKS_PER_USER + 2; i++) {
+        const res = await createFriendInviteLink(
+          client,
+          piotr,
+          i % 2 === 0,
+          "https://diana.example.com/",
+          new Date(baseTime + i * 1000).toISOString(),
+        );
+        expect(res.ok).toBe(true);
+        expect(res.deepLinkUrl).toBe(`diana://friends/invite/${res.token}`);
+        expect(res.shareUrl).toBe(`https://diana.example.com/friends/invite/${res.token}`);
+        expect(res.creatorSharesLog).toBe(i % 2 === 0);
+        expect(Date.parse(res.expiresAt)).toBe(baseTime + i * 1000 + FRIEND_INVITE_LINK_TTL_MS);
+        createdTokens.push(res.token);
+      }
+
+      // Oldest 2 tokens were pruned.
+      await expect(getFriendInviteLinkInfo(client, createdTokens[0]!)).rejects.toThrow(NotFoundFriendError);
+      await expect(getFriendInviteLinkInfo(client, createdTokens[1]!)).rejects.toThrow(NotFoundFriendError);
+
+      // Malformed token throws NotFoundFriendError.
+      await expect(getFriendInviteLinkInfo(client, "too-short")).rejects.toThrow(NotFoundFriendError);
+
+      // Newest token is active and returns masked metadata.
+      const newestToken = createdTokens[createdTokens.length - 1]!;
+      const activeInfo = await getFriendInviteLinkInfo(client, newestToken, new Date(baseTime + 60_000).toISOString());
+      expect(activeInfo).toEqual({
+        ok: true,
+        status: "active",
+        inviterName: "Piotr",
+        inviterEmailMasked: "p•••@example.com",
+        creatorSharesLog: true,
+        expiresAt: new Date(baseTime + 6 * 1000 + FRIEND_INVITE_LINK_TTL_MS).toISOString(),
+      });
+
+      // Expired preview omits all PII.
+      const expiredInfo = await getFriendInviteLinkInfo(
+        client,
+        newestToken,
+        new Date(baseTime + 6 * 1000 + FRIEND_INVITE_LINK_TTL_MS + 1000).toISOString(),
+      );
+      expect(expiredInfo).toEqual({ ok: true, status: "expired" });
+    });
+
+    it("accepts a link atomically (single-use), rejects self-accept, expired, and double-accept", async () => {
+      const t0 = Date.parse("2026-12-30T10:00:00.000Z");
+      const created = await createFriendInviteLink(
+        client,
+        piotr,
+        true,
+        "https://diana.example.com",
+        new Date(t0).toISOString(),
+      );
+
+      // Self-accept rejected with SelfFriendError.
+      await expect(
+        acceptFriendInviteLink(client, piotr, created.token, true, new Date(t0 + 1000).toISOString()),
+      ).rejects.toThrow(SelfFriendError);
+
+      // Expired accept rejected with InviteLinkUnavailableError.
+      await expect(
+        acceptFriendInviteLink(
+          client,
+          anna,
+          created.token,
+          true,
+          new Date(t0 + FRIEND_INVITE_LINK_TTL_MS + 1000).toISOString(),
+        ),
+      ).rejects.toThrow(InviteLinkUnavailableError);
+
+      // Anna accepts view-only (shareMyLog = false).
+      const accepted = await acceptFriendInviteLink(
+        client,
+        anna,
+        created.token,
+        false,
+        new Date(t0 + 2000).toISOString(),
+      );
+      expect(accepted.ok).toBe(true);
+      expect(accepted.status).toBe("accepted");
+      expect(accepted.friend.friendOwnerId).toBe(piotr.ownerId);
+      expect(accepted.friend.friendName).toBe("Piotr");
+      expect(accepted.friend.canViewMyLog).toBe(false);
+      expect(accepted.friend.canViewTheirLog).toBe(true);
+
+      // Preview now reports used with no PII.
+      const usedInfo = await getFriendInviteLinkInfo(client, created.token, new Date(t0 + 3000).toISOString());
+      expect(usedInfo).toEqual({ ok: true, status: "used" });
+
+      // Second accept by another user fails with InviteLinkUnavailableError.
+      await expect(
+        acceptFriendInviteLink(client, marek, created.token, true, new Date(t0 + 4000).toISOString()),
+      ).rejects.toThrow(InviteLinkUnavailableError);
+
+      // Accepting a new link when already friends returns already-friends without clobbering sharing prefs.
+      const secondLink = await createFriendInviteLink(
+        client,
+        piotr,
+        false,
+        "https://diana.example.com",
+        new Date(t0 + 5000).toISOString(),
+      );
+      const alreadyFriends = await acceptFriendInviteLink(
+        client,
+        anna,
+        secondLink.token,
+        true,
+        new Date(t0 + 6000).toISOString(),
+      );
+      expect(alreadyFriends.status).toBe("already-friends");
+      expect(alreadyFriends.friend.canViewMyLog).toBe(false);
+      expect(alreadyFriends.friend.canViewTheirLog).toBe(true);
+    });
+
+    it("upgrades a pending or declined friendship when accepting an invite link", async () => {
+      const t0 = Date.parse("2026-12-30T10:00:00.000Z");
+      const inv = await inviteFriendByEmail(client, piotr, "anna@example.com", false, new Date(t0).toISOString());
+      await respondToFriendInvite(client, anna.ownerId, inv.invite!.friendshipId, "decline", true);
+
+      const link = await createFriendInviteLink(
+        client,
+        piotr,
+        true,
+        "https://diana.example.com",
+        new Date(t0 + 10_000).toISOString(),
+      );
+      const accepted = await acceptFriendInviteLink(
+        client,
+        anna,
+        link.token,
+        true,
+        new Date(t0 + 20_000).toISOString(),
+      );
+      expect(accepted.status).toBe("accepted");
+      expect(accepted.friend.canViewMyLog).toBe(true);
+      expect(accepted.friend.canViewTheirLog).toBe(true);
+
+      const piotrList = await listFriendsForUser(client, piotr.ownerId);
+      expect(piotrList.friends).toHaveLength(1);
+    });
+
+    it("upgrades a pending email invite to active when accepting an invite link", async () => {
+      const t0 = Date.parse("2026-12-30T10:00:00.000Z");
+      await inviteFriendByEmail(client, piotr, "anna@example.com", false, new Date(t0).toISOString());
+
+      const link = await createFriendInviteLink(
+        client,
+        piotr,
+        true,
+        "https://diana.example.com",
+        new Date(t0 + 10_000).toISOString(),
+      );
+      const accepted = await acceptFriendInviteLink(
+        client,
+        anna,
+        link.token,
+        false,
+        new Date(t0 + 20_000).toISOString(),
+      );
+      expect(accepted.status).toBe("accepted");
+      expect(accepted.friend.friendOwnerId).toBe(piotr.ownerId);
+      expect(accepted.friend.canViewMyLog).toBe(false);
+      expect(accepted.friend.canViewTheirLog).toBe(true);
+
+      const piotrList = await listFriendsForUser(client, piotr.ownerId);
+      expect(piotrList.friends).toHaveLength(1);
+      expect(piotrList.outgoingInvites).toHaveLength(0);
+    });
+
+    it("rolls back the single-use link claim if the friendship write fails, allowing retry", async () => {
+      const t0 = Date.parse("2026-12-30T10:00:00.000Z");
+      const link = await createFriendInviteLink(
+        client,
+        piotr,
+        true,
+        "https://diana.example.com",
+        new Date(t0).toISOString(),
+      );
+
+      await client.execute(`
+        CREATE TRIGGER fail_friendship_insert
+        BEFORE INSERT ON friendships
+        BEGIN
+          SELECT RAISE(ABORT, 'simulated friendship insert failure');
+        END;
+      `);
+
+      try {
+        await expect(
+          acceptFriendInviteLink(client, anna, link.token, true, new Date(t0 + 1000).toISOString()),
+        ).rejects.toThrow(/simulated friendship insert failure/i);
+      } finally {
+        await client.execute(`DROP TRIGGER IF EXISTS fail_friendship_insert`);
+      }
+
+      // Single-use link must NOT be burned after the rolled-back failure.
+      const rowRes = await client.execute({
+        sql: `SELECT used_at, used_by_owner_id FROM friend_invite_links WHERE token = ?`,
+        args: [link.token],
+      });
+      expect(rowRes.rows[0]?.used_at).toBeNull();
+      expect(rowRes.rows[0]?.used_by_owner_id).toBeNull();
+
+      // Retry succeeds cleanly.
+      const retried = await acceptFriendInviteLink(client, anna, link.token, true, new Date(t0 + 2000).toISOString());
+      expect(retried.ok).toBe(true);
+      expect(retried.status).toBe("accepted");
+      expect(retried.friend.friendOwnerId).toBe(piotr.ownerId);
+    });
+
+    it("treats same-user retry of an already-accepted link as idempotent already-friends while rejecting others", async () => {
+      const t0 = Date.parse("2026-12-30T10:00:00.000Z");
+      const link = await createFriendInviteLink(
+        client,
+        piotr,
+        true,
+        "https://diana.example.com",
+        new Date(t0).toISOString(),
+      );
+
+      const first = await acceptFriendInviteLink(client, anna, link.token, false, new Date(t0 + 1000).toISOString());
+      expect(first.status).toBe("accepted");
+
+      // Same user retrying the same token gets already-friends (not 410).
+      const retry = await acceptFriendInviteLink(client, anna, link.token, true, new Date(t0 + 2000).toISOString());
+      expect(retry.ok).toBe(true);
+      expect(retry.status).toBe("already-friends");
+      expect(retry.friend.friendshipId).toBe(first.friend.friendshipId);
+      expect(retry.friend.canViewMyLog).toBe(false);
+
+      // A different user trying the same token still gets InviteLinkUnavailableError (410).
+      await expect(
+        acceptFriendInviteLink(client, marek, link.token, true, new Date(t0 + 3000).toISOString()),
+      ).rejects.toThrow(InviteLinkUnavailableError);
+    });
+
+    it("prevents concurrent double-accept race via atomic conditional UPDATE", async () => {
+      const t0 = Date.parse("2026-12-30T10:00:00.000Z");
+      const link = await createFriendInviteLink(
+        client,
+        piotr,
+        true,
+        "https://diana.example.com",
+        new Date(t0).toISOString(),
+      );
+
+      // Simulate Marek claiming the link right before Anna's atomic UPDATE executes inside the transaction.
+      let raced = false;
+      const racingClient = new Proxy(client, {
+        get(target, prop, receiver) {
+          if (prop === "transaction") {
+            return async (mode?: "write" | "read" | "deferred") => {
+              const tx = await target.transaction(mode);
+              return new Proxy(tx, {
+                get(txTarget, txProp, txReceiver) {
+                  if (txProp === "execute") {
+                    return async (stmt: InStatement) => {
+                      const sql = typeof stmt === "string" ? stmt : stmt.sql;
+                      if (!raced && sql.includes("UPDATE friend_invite_links") && sql.includes("used_at IS NULL")) {
+                        raced = true;
+                        await txTarget.execute({
+                          sql: `UPDATE friend_invite_links SET used_at = ?, used_by_owner_id = ? WHERE token = ?`,
+                          args: [new Date(t0 + 500).toISOString(), marek.ownerId, link.token],
+                        });
+                      }
+                      return txTarget.execute(stmt);
+                    };
+                  }
+                  const txValue = Reflect.get(txTarget, txProp, txReceiver);
+                  return typeof txValue === "function" ? txValue.bind(txTarget) : txValue;
+                },
+              });
+            };
+          }
+          const value = Reflect.get(target, prop, receiver);
+          return typeof value === "function" ? value.bind(target) : value;
+        },
+      });
+
+      await expect(
+        acceptFriendInviteLink(racingClient, anna, link.token, true, new Date(t0 + 1000).toISOString()),
+      ).rejects.toThrow(InviteLinkUnavailableError);
+    });
+
+    it("purges invite links created or redeemed by a deleted account and treats deleted creator as not found", async () => {
+      const t0 = Date.parse("2026-12-30T10:00:00.000Z");
+      const piotrLink = await createFriendInviteLink(
+        client,
+        piotr,
+        true,
+        "https://diana.example.com",
+        new Date(t0).toISOString(),
+      );
+      const annaLink = await createFriendInviteLink(
+        client,
+        anna,
+        true,
+        "https://diana.example.com",
+        new Date(t0 + 1000).toISOString(),
+      );
+      await acceptFriendInviteLink(client, piotr, annaLink.token, true, new Date(t0 + 2000).toISOString());
+
+      await deleteAccountByOwnerId(client, piotr.ownerId);
+
+      // Both Piotr's created link and the link Piotr redeemed are purged.
+      await expect(getFriendInviteLinkInfo(client, piotrLink.token)).rejects.toThrow(NotFoundFriendError);
+      await expect(getFriendInviteLinkInfo(client, annaLink.token)).rejects.toThrow(NotFoundFriendError);
+
+      // Even if a link row somehow remained for a deleted creator, preview and accept reject as not found.
+      await client.execute({
+        sql: `INSERT INTO friend_invite_links (
+                token, creator_owner_id, creator_email, creator_name,
+                creator_shares_log, created_at, expires_at
+              ) VALUES (?, ?, ?, ?, 1, ?, ?)`,
+        args: [
+          "orphan_token_1234567890abcdef",
+          piotr.ownerId,
+          "piotr@example.com",
+          "Piotr",
+          new Date(t0).toISOString(),
+          new Date(t0 + FRIEND_INVITE_LINK_TTL_MS).toISOString(),
+        ],
+      });
+      await expect(getFriendInviteLinkInfo(client, "orphan_token_1234567890abcdef")).rejects.toThrow(
+        NotFoundFriendError,
+      );
+      await expect(acceptFriendInviteLink(client, anna, "orphan_token_1234567890abcdef", true)).rejects.toThrow(
+        NotFoundFriendError,
+      );
+    });
   });
 });

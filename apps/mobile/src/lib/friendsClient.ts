@@ -1,13 +1,19 @@
 import type { z } from "zod";
 import {
+  AcceptFriendInviteLinkResponseSchema,
+  CreateFriendInviteLinkResponseSchema,
   FriendFoodLogResponseSchema,
+  GetFriendInviteLinkResponseSchema,
   InviteFriendResponseSchema,
   ListFriendsResponseSchema,
   RemoveFriendResponseSchema,
   RespondFriendInviteResponseSchema,
   UpdateFriendSharingResponseSchema,
+  type AcceptFriendInviteLinkResponse,
+  type CreateFriendInviteLinkResponse,
   type DateKey,
   type FriendFoodLogResponse,
+  type GetFriendInviteLinkResponse,
   type InviteFriendResponse,
   type ListFriendsResponse,
   type RemoveFriendResponse,
@@ -15,7 +21,11 @@ import {
   type RespondFriendInviteResponse,
   type UpdateFriendSharingResponse,
 } from "@diana/contracts";
-import { requestAuthedJson, type AuthedJsonClientBaseOptions } from "./authedJsonClient";
+import {
+  requestAuthedJson,
+  requestJson as requestHttpJson,
+  type AuthedJsonClientBaseOptions,
+} from "./authedJsonClient";
 
 export class FriendsApiError extends Error {
   readonly status: number;
@@ -56,6 +66,22 @@ export type RemoveFriendOptions = FriendsClientBaseOptions & {
 export type GetFriendFoodLogOptions = FriendsClientBaseOptions & {
   friendOwnerId: string;
   date: DateKey;
+};
+
+export type CreateFriendInviteLinkOptions = FriendsClientBaseOptions & {
+  shareMyLog?: boolean;
+};
+
+export type GetFriendInviteLinkOptions = {
+  apiUrl: string;
+  token: string;
+  fetchImpl?: typeof fetch;
+  timeoutMs?: number;
+};
+
+export type AcceptFriendInviteLinkOptions = FriendsClientBaseOptions & {
+  token: string;
+  shareMyLog?: boolean;
 };
 
 function parseRetryAfterSec(res: Response, bodyText: string): number | undefined {
@@ -188,5 +214,47 @@ export async function getFriendFoodLog(options: GetFriendFoodLogOptions): Promis
     `/api/friends/${encodeURIComponent(options.friendOwnerId)}/food-log?date=${encodeURIComponent(options.date)}`,
     { method: "GET" },
     FriendFoodLogResponseSchema,
+  );
+}
+
+export async function createFriendInviteLink(
+  options: CreateFriendInviteLinkOptions,
+): Promise<CreateFriendInviteLinkResponse> {
+  return requestJson(
+    options,
+    "/api/friends/invite-link",
+    {
+      method: "POST",
+      body: {
+        shareMyLog: options.shareMyLog ?? true,
+      },
+    },
+    CreateFriendInviteLinkResponseSchema,
+  );
+}
+
+export async function getFriendInviteLink(options: GetFriendInviteLinkOptions): Promise<GetFriendInviteLinkResponse> {
+  return requestHttpJson(
+    options,
+    `/api/friends/invite-link/${encodeURIComponent(options.token)}`,
+    { method: "GET" },
+    GetFriendInviteLinkResponseSchema,
+    FRIENDS_ERROR_FACTORY,
+  );
+}
+
+export async function acceptFriendInviteLink(
+  options: AcceptFriendInviteLinkOptions,
+): Promise<AcceptFriendInviteLinkResponse> {
+  return requestJson(
+    options,
+    `/api/friends/invite-link/${encodeURIComponent(options.token)}/accept`,
+    {
+      method: "POST",
+      body: {
+        shareMyLog: options.shareMyLog ?? true,
+      },
+    },
+    AcceptFriendInviteLinkResponseSchema,
   );
 }

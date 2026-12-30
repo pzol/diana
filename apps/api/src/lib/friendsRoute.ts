@@ -1,7 +1,13 @@
 import { NextResponse } from "next/server";
 import { requireAuthSession, type AuthedRouteResult } from "./authedRoute";
 import { corsHeadersForRequest, jsonNoStore } from "./cors";
-import { ForbiddenFriendError, FriendInviteCooldownError, NotFoundFriendError, SelfFriendError } from "./friendsDb";
+import {
+  ForbiddenFriendError,
+  FriendInviteCooldownError,
+  InviteLinkUnavailableError,
+  NotFoundFriendError,
+  SelfFriendError,
+} from "./friendsDb";
 import type { RateLimitBucket } from "./rateLimit";
 
 export { readBoundedJsonBody, type BoundedJsonResult } from "./authedRoute";
@@ -24,6 +30,9 @@ export function mapFriendsError(error: unknown, request: Request): NextResponse 
   }
   if (error instanceof NotFoundFriendError) {
     return jsonNoStore({ ok: false, error: error.message }, 404, request);
+  }
+  if (error instanceof InviteLinkUnavailableError) {
+    return jsonNoStore({ ok: false, error: error.message }, 410, request);
   }
   if (error instanceof FriendInviteCooldownError) {
     return NextResponse.json(
