@@ -1,7 +1,8 @@
 ---
 id: 0149-mobile-drop-week-plan-keep-shopping-library-recipes
 title: Drop weekly meal planner and keep Shopping, Library, and Recipes in Plan
-status: built
+status: release
+build: 68
 created: 2026-12-30
 updated: 2026-12-30
 owner: pzol

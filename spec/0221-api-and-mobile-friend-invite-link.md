@@ -1,7 +1,8 @@
 ---
 id: 0221-api-and-mobile-friend-invite-link
 title: Shareable friend invite link via OS share sheet, deep-link acceptance, and clean HTML error handling
-status: built
+status: release
+build: 68
 created: 2026-12-30
 updated: 2026-12-30
 owner: pzol
