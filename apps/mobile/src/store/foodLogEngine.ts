@@ -11,6 +11,7 @@ import {
   computeRecipeNutrition,
   computeTotalGrams,
   computeWeekPlanApplyDiff,
+  computeWeekPlanRemovalEntries,
   DEFAULT_DAILY_TARGETS,
   DEFAULT_DASHBOARD_LAYOUT,
   DEFAULT_HEALTH_PREFERENCES,
@@ -2496,6 +2497,32 @@ export function undoWeekPlanEntries(
   }
 
   return restoreEntries(afterRemove, restorable);
+}
+
+export function removeWeekPlanEntries(
+  state: FoodLogState,
+  weekKey: DateKey,
+): {
+  nextState: FoodLogState;
+  removedEntries: FoodEntry[];
+  keptEatenCount: number;
+} {
+  const { uneatenPlanEntryIds, eatenPlanEntryCount } = computeWeekPlanRemovalEntries(state.entries, weekKey);
+  if (uneatenPlanEntryIds.length === 0) {
+    return {
+      nextState: state,
+      removedEntries: [],
+      keptEatenCount: eatenPlanEntryCount,
+    };
+  }
+  const removeIdSet = new Set(uneatenPlanEntryIds);
+  const removedEntries = state.entries.filter((entry) => removeIdSet.has(entry.id));
+  const nextState = deleteEntries(state, uneatenPlanEntryIds);
+  return {
+    nextState,
+    removedEntries,
+    keptEatenCount: eatenPlanEntryCount,
+  };
 }
 
 export function confirmHourEaten(state: FoodLogState, date: DateKey, hour: Hour): FoodLogState {

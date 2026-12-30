@@ -1,37 +1,52 @@
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
 import {
+  buildCompleteStarterWeekPlan,
+  cloneWeekPlanForCleanReuse,
+  computeFitToGoalPlan,
   createEmptyWeekPlan,
+  getWeekDateKeys,
   resolveWeekDayMeals,
-  setSlotMealDays,
+  shiftDateKey,
   WeekPlanMealSnapshotSchema,
+  type DateKey,
   type FoodEntry,
   type Recipe,
   type WeekPlan,
+  type WeekPlanMealSnapshot,
 } from "@diana/contracts";
 import type { FrequentMealBundle } from "@/store/foodLogEngine";
 import {
   applyLibraryMealToWeekPlan,
-  applyRepeatSlotUpdatePreservingExceptions,
+  applyUnifiedMealSaveToPlan,
   bundleToWeekPlanMealSnapshot,
-  clearSlotExceptions,
+  computeFitToGoalEligibility,
   findNextFreeSnackHour,
-  formatExceptionDaysLabel,
-  formatWeekdayRangeLabel,
-  formatWeekRangeLabel,
-  getAvailableStartSources,
-  hasLibraryPlanConflict,
+  formatConciseWeekRange,
+  formatKcalNbsp,
+  getNextFreeWeekKey,
+  groupPlansForMyPlansList,
   isExternalPlannedEntry,
-  isLibrarySlotOccupiedInWeekPlan,
   matchesMealPickerQuery,
+  mergePendingManualReplacements,
+  pluralizeSlotLabel,
   recipeToWeekPlanMealSnapshot,
   resolveLibraryTargetSlot,
-  searchMealPickerFoods,
-  seedStarterBreakfastDraft,
   slotIdForTypicalHour,
   sortMealPickerBundlesByHour,
   STARTER_BREAKFAST_MEALS,
 } from "./weekPlanUiHelpers";
+
+function makeBreakfastDraft(weekKey: DateKey, meal: WeekPlanMealSnapshot, nowIso?: string): WeekPlan {
+  const plan = createEmptyWeekPlan(weekKey, nowIso);
+  plan.isDraft = true;
+  plan.slots[0]!.rules.push({
+    id: `rule:breakfast:${meal.id}`,
+    meal,
+    days: [0, 1, 2, 3, 4, 5, 6],
+  });
+  return plan;
+}
 
 function makeBundle(overrides?: Partial<FrequentMealBundle>): FrequentMealBundle {
   return {
@@ -187,147 +202,6 @@ describe("weekPlanUiHelpers", () => {
     });
   });
 
-  describe("getAvailableStartSources", () => {
-    it("prioritizes repeat-plan > copy-log > frequent-meals > scratch and hides empty sources", () => {
-      const prevPlan = createEmptyWeekPlan("2026-12-21");
-      prevPlan.slots[0]!.rules.push({
-        id: "r1",
-        meal: STARTER_BREAKFAST_MEALS[0]!,
-        days: [0, 1, 2, 3, 4, 5, 6],
-      });
-
-      const all = getAvailableStartSources({
-        previousPlan: prevPlan,
-        lastWeekLoggedEntries: [makeLoggedEntry()],
-        frequentBundles: [makeBundle()],
-      });
-      assert.deepEqual(
-        all.map((o) => o.id),
-        ["repeat-plan", "copy-log", "frequent-meals", "scratch"],
-      );
-      assert.equal(all[0]?.recommended, true);
-      assert.equal(all[0]?.skipsRepeatSheet, true);
-      assert.equal(all[1]?.recommended, false);
-      assert.equal(all[1]?.skipsRepeatSheet, true);
-      assert.equal(all[2]?.skipsRepeatSheet, false);
-      assert.equal(all[3]?.skipsRepeatSheet, false);
-
-      const noPrev = getAvailableStartSources({
-        previousPlan: null,
-        lastWeekLoggedEntries: [makeLoggedEntry()],
-        frequentBundles: [makeBundle()],
-      });
-      assert.deepEqual(
-        noPrev.map((o) => o.id),
-        ["copy-log", "frequent-meals", "scratch"],
-      );
-      assert.equal(noPrev[0]?.recommended, true);
-
-      const onlyFrequent = getAvailableStartSources({
-        previousPlan: createEmptyWeekPlan("2026-12-21"),
-        lastWeekLoggedEntries: [makeLoggedEntry({ status: "planned" })],
-        frequentBundles: [makeBundle()],
-      });
-      assert.deepEqual(
-        onlyFrequent.map((o) => o.id),
-        ["frequent-meals", "scratch"],
-      );
-      assert.equal(onlyFrequent[0]?.recommended, true);
-
-      const brandNew = getAvailableStartSources({
-        previousPlan: null,
-        lastWeekLoggedEntries: [],
-        frequentBundles: [],
-      });
-      assert.deepEqual(
-        brandNew.map((o) => o.id),
-        ["scratch"],
-      );
-      assert.equal(brandNew[0]?.recommended, true);
-    });
-  });
-
-  describe("applyRepeatSlotUpdatePreservingExceptions & clearSlotExceptions", () => {
-    it("preserves single-day overrides and reports kept exception dates", () => {
-      const plan: WeekPlan = createEmptyWeekPlan("2026-12-28");
-      const dinner = plan.slots.find((s) => s.id === "dinner")!;
-      dinner.rules.push({
-        id: "r-dinner",
-        meal: STARTER_BREAKFAST_MEALS[0]!,
-        days: [0, 1, 2, 3, 4, 5, 6],
-      });
-      // Thursday 2026-12-31 is hand-edited override
-      dinner.overrides["2026-12-31"] = {
-        kind: "replace",
-        meal: STARTER_BREAKFAST_MEALS[1]!,
-        handEdited: true,
-      };
-
-      const { nextPlan, keptExceptionDates } = applyRepeatSlotUpdatePreservingExceptions(plan, "dinner", (slot) =>
-        setSlotMealDays(slot, "r-dinner", [0, 1, 2, 3, 4]),
-      );
-
-      assert.deepEqual(keptExceptionDates, ["2026-12-31"]);
-      assert.equal(formatExceptionDaysLabel(keptExceptionDates), "Thu");
-
-      const updatedDinner = nextPlan.slots.find((s) => s.id === "dinner")!;
-      assert.deepEqual(updatedDinner.rules[0]?.days, [0, 1, 2, 3, 4]);
-      assert.equal(updatedDinner.overrides["2026-12-31"]?.kind, "replace");
-
-      const cleared = clearSlotExceptions(nextPlan, "dinner");
-      const clearedDinner = cleared.slots.find((s) => s.id === "dinner")!;
-      assert.deepEqual(clearedDinner.overrides, {});
-    });
-
-    it("prunes stale scale overrides when repeat meal or days change while keeping replace/skip exceptions", () => {
-      const plan: WeekPlan = createEmptyWeekPlan("2026-12-28");
-      const dinner = plan.slots.find((s) => s.id === "dinner")!;
-      dinner.rules.push({
-        id: "r-dinner",
-        meal: STARTER_BREAKFAST_MEALS[0]!,
-        days: [0, 1, 2, 3, 4, 5, 6],
-      });
-      // Stale scale override tied to STARTER_BREAKFAST_MEALS[0] on Tue
-      dinner.overrides["2026-12-29"] = {
-        kind: "scale",
-        sourceMealId: STARTER_BREAKFAST_MEALS[0]!.id,
-        scaleFactor: 1.2,
-        scaledItems: STARTER_BREAKFAST_MEALS[0]!.items,
-        fromFitToGoal: true,
-      };
-      // Genuine replace exception on Thu
-      dinner.overrides["2026-12-31"] = {
-        kind: "replace",
-        meal: STARTER_BREAKFAST_MEALS[1]!,
-        handEdited: true,
-      };
-      // Genuine skip exception on Fri
-      dinner.overrides["2027-01-01"] = { kind: "skip" };
-
-      const { nextPlan, keptExceptionDates } = applyRepeatSlotUpdatePreservingExceptions(plan, "dinner", (slot) => ({
-        ...slot,
-        rules: [{ ...slot.rules[0]!, meal: STARTER_BREAKFAST_MEALS[2]! }],
-      }));
-
-      const updatedDinner = nextPlan.slots.find((s) => s.id === "dinner")!;
-      assert.equal(updatedDinner.overrides["2026-12-29"], undefined);
-      assert.equal(updatedDinner.overrides["2026-12-31"]?.kind, "replace");
-      assert.equal(updatedDinner.overrides["2027-01-01"]?.kind, "skip");
-      assert.deepEqual(keptExceptionDates, ["2026-12-31", "2027-01-01"]);
-    });
-  });
-
-  describe("formatWeekdayRangeLabel", () => {
-    it("formats full week, weekdays, weekend, and custom day lists", () => {
-      assert.equal(formatWeekdayRangeLabel([0, 1, 2, 3, 4, 5, 6]), "Every day");
-      assert.equal(formatWeekdayRangeLabel([4, 0, 2, 1, 3]), "Mon–Fri");
-      assert.equal(formatWeekdayRangeLabel([5, 6]), "Sat–Sun");
-      assert.equal(formatWeekdayRangeLabel([0, 2, 4]), "Mon, Wed, Fri");
-      assert.equal(formatWeekdayRangeLabel([3]), "Thu");
-      assert.equal(formatWeekdayRangeLabel([]), "No days");
-    });
-  });
-
   describe("findNextFreeSnackHour & matchesMealPickerQuery", () => {
     it("picks an unused snack hour and matches Polish diacritics", () => {
       const plan = createEmptyWeekPlan("2026-12-28");
@@ -337,10 +211,14 @@ describe("weekPlanUiHelpers", () => {
     });
   });
 
-  describe("formatWeekRangeLabel & slotIdForTypicalHour", () => {
-    it("formats same-month and cross-month week ranges", () => {
-      assert.equal(formatWeekRangeLabel("2026-01-05"), "Mon 5 – Sun 11 Jan");
-      assert.equal(formatWeekRangeLabel("2026-12-28"), "Mon 28 Dec – Sun 3 Jan");
+  describe("pluralizeSlotLabel & slotIdForTypicalHour", () => {
+    it("pluralizes meal slot labels properly (L21)", () => {
+      assert.equal(pluralizeSlotLabel("Lunch"), "lunches");
+      assert.equal(pluralizeSlotLabel("Breakfast"), "breakfasts");
+      assert.equal(pluralizeSlotLabel("Dinner"), "dinners");
+      assert.equal(pluralizeSlotLabel("Snack"), "snacks");
+      assert.equal(pluralizeSlotLabel("Brunch"), "brunches");
+      assert.equal(pluralizeSlotLabel(""), "");
     });
 
     it("maps typical hours to breakfast, lunch, dinner, or null for snack hours", () => {
@@ -386,30 +264,22 @@ describe("weekPlanUiHelpers", () => {
     });
   });
 
-  describe("seedStarterBreakfastDraft & Library routing helpers", () => {
-    it("seeds a 7-day breakfast draft from a starter meal", () => {
-      const draft = seedStarterBreakfastDraft("2026-12-28", STARTER_BREAKFAST_MEALS[0]!);
-      assert.equal(draft.isDraft, true);
-      const breakfast = draft.slots.find((s) => s.id === "breakfast")!;
-      assert.equal(breakfast.rules.length, 1);
-      assert.deepEqual(breakfast.rules[0]?.days, [0, 1, 2, 3, 4, 5, 6]);
-    });
-
-    it("detects occupied slots and routes day or week Library meals into WeekPlan", () => {
+  describe("Library routing helpers", () => {
+    it("routes day or week Library meals into WeekPlan", () => {
       const empty = createEmptyWeekPlan("2026-12-28");
-      assert.equal(isLibrarySlotOccupiedInWeekPlan(empty, "breakfast", ["2026-12-29"]), false);
 
       const withDay = applyLibraryMealToWeekPlan(empty, makeBundle({ typicalHour: 8 }), {
         kind: "day",
         dateKey: "2026-12-29",
       });
-      assert.equal(isLibrarySlotOccupiedInWeekPlan(withDay, "breakfast", ["2026-12-29"]), true);
-      assert.equal(isLibrarySlotOccupiedInWeekPlan(withDay, "breakfast", ["2026-12-30"]), false);
+      assert.equal(resolveWeekDayMeals(withDay, "2026-12-29").find((m) => m.slotId === "breakfast")?.status, "planned");
+      assert.equal(resolveWeekDayMeals(withDay, "2026-12-30").find((m) => m.slotId === "breakfast")?.status, "empty");
 
       const withWeek = applyLibraryMealToWeekPlan(empty, makeBundle({ typicalHour: 13 }), {
         kind: "week",
       });
-      assert.equal(isLibrarySlotOccupiedInWeekPlan(withWeek, "lunch", ["2026-12-28", "2027-01-03"]), true);
+      assert.equal(resolveWeekDayMeals(withWeek, "2026-12-28").find((m) => m.slotId === "lunch")?.status, "planned");
+      assert.equal(resolveWeekDayMeals(withWeek, "2027-01-03").find((m) => m.slotId === "lunch")?.status, "planned");
     });
 
     it("preserves 16:00 snack hour in a dedicated Snack slot instead of collapsing into Dinner", () => {
@@ -429,44 +299,6 @@ describe("weekPlanUiHelpers", () => {
       assert.ok(snackSlot);
       assert.equal(snackSlot.overrides["2026-12-29"]?.kind, "replace");
       assert.equal(resolveLibraryTargetSlot(withSnack, 16).isNewSnackSlot, false);
-    });
-
-    it("checks conflicts against draft/live plans, manual planned entries, and eaten entries", () => {
-      const draft = applyLibraryMealToWeekPlan(createEmptyWeekPlan("2026-12-28"), makeBundle({ typicalHour: 8 }), {
-        kind: "day",
-        dateKey: "2026-12-29",
-      });
-      assert.equal(
-        hasLibraryPlanConflict({
-          typicalHour: 8,
-          dates: ["2026-12-29"],
-          getActivePlanForWeek: () => draft,
-          entries: [],
-        }),
-        true,
-      );
-
-      // Eaten entry at 13:00 conflicts with lunch
-      assert.equal(
-        hasLibraryPlanConflict({
-          typicalHour: 13,
-          dates: ["2026-12-30"],
-          getActivePlanForWeek: () => null,
-          entries: [makeLoggedEntry({ date: "2026-12-30", hour: 13, status: "eaten" })],
-        }),
-        true,
-      );
-
-      // Manual planned entry at 16:00 conflicts with 16:00 snack
-      assert.equal(
-        hasLibraryPlanConflict({
-          typicalHour: 16,
-          dates: ["2026-12-30"],
-          getActivePlanForWeek: () => null,
-          entries: [makeLoggedEntry({ date: "2026-12-30", hour: 16, status: "planned" })],
-        }),
-        true,
-      );
     });
 
     it("applies partial rolling week dates and preserves exceptions unless replaceExceptions is true", () => {
@@ -582,38 +414,527 @@ describe("weekPlanUiHelpers", () => {
     });
   });
 
-  describe("searchMealPickerFoods", () => {
-    it("finds matching recent foods (using remembered serving) and bundled Polish staples", () => {
-      const biscoffFood = {
-        id: "recent-biscoff",
-        name: "Biscoff Europe's Favourite Cookie With Coffee",
-        source: "openfoodfacts-pl" as const,
-        per100g: { kcal: 484, protein: 4.9, fat: 19, carbs: 72.6 },
-        servings: [
-          { id: "cookie", label: "cookie", grams: 8 },
-          { id: "g", label: "g", grams: 1 },
-        ],
-        defaultServingId: "cookie",
-        defaultAmount: 1,
-      };
-      const recents = [
-        {
-          food: biscoffFood,
-          lastServingId: "cookie",
-          lastAmount: 2,
-          lastUsedAt: "2026-12-29T10:00:00.000Z",
-          useCount: 5,
+  describe("formatConciseWeekRange & formatKcalNbsp", () => {
+    it("formats concise same-month and cross-month date ranges", () => {
+      assert.equal(formatConciseWeekRange("2027-01-04"), "4–10 Jan");
+      assert.equal(formatConciseWeekRange("2026-12-28"), "28 Dec–3 Jan");
+    });
+
+    it("formats kcal with non-breaking space thousands separators", () => {
+      assert.equal(formatKcalNbsp(2140), "2\u00A0140");
+      assert.equal(formatKcalNbsp(850), "850");
+      assert.equal(formatKcalNbsp(0), "0");
+    });
+  });
+
+  describe("groupPlansForMyPlansList", () => {
+    it("merges live plans and drafts, derives titles/avg kcal, and sorts sections", () => {
+      const currentWeekKey = "2027-01-04";
+      const liveThisWeek = makeBreakfastDraft(currentWeekKey, STARTER_BREAKFAST_MEALS[0]!, "2027-01-04T08:00:00.000Z");
+      liveThisWeek.isDraft = false;
+      liveThisWeek.title = "Live Title";
+
+      const draftThisWeek = makeBreakfastDraft(currentWeekKey, STARTER_BREAKFAST_MEALS[1]!, "2027-01-04T09:00:00.000Z");
+      draftThisWeek.title = "Draft Override Title";
+
+      const upcomingWeek2 = makeBreakfastDraft("2027-01-18", STARTER_BREAKFAST_MEALS[0]!, "2027-01-05T08:00:00.000Z");
+      const upcomingWeek1 = makeBreakfastDraft("2027-01-11", STARTER_BREAKFAST_MEALS[2]!, "2027-01-05T07:00:00.000Z");
+
+      const pastOlderUpdated = makeBreakfastDraft(
+        "2026-12-28",
+        STARTER_BREAKFAST_MEALS[0]!,
+        "2026-12-29T08:00:00.000Z",
+      );
+      pastOlderUpdated.isDraft = false;
+      const pastNewerUpdated = makeBreakfastDraft(
+        "2026-12-21",
+        STARTER_BREAKFAST_MEALS[1]!,
+        "2027-01-02T12:00:00.000Z",
+      );
+      pastNewerUpdated.isDraft = false;
+
+      const grouped = groupPlansForMyPlansList({
+        plans: {
+          [currentWeekKey]: liveThisWeek,
+          "2026-12-28": pastOlderUpdated,
+          "2026-12-21": pastNewerUpdated,
         },
+        drafts: {
+          [currentWeekKey]: draftThisWeek,
+          "2027-01-18": upcomingWeek2,
+          "2027-01-11": upcomingWeek1,
+        },
+        currentWeekKey,
+      });
+
+      assert.equal(grouped.thisWeek.length, 1);
+      assert.equal(grouped.thisWeek[0]?.title, "Draft Override Title");
+      assert.equal(grouped.thisWeek[0]?.isLive, true);
+      assert.equal(grouped.thisWeek[0]?.isDraft, true);
+      assert.equal(grouped.thisWeek[0]?.dateRangeLabel, "4–10 Jan");
+      assert.equal(grouped.thisWeek[0]?.avgKcal, STARTER_BREAKFAST_MEALS[1]!.baseKcal);
+
+      // Upcoming sorted ascending by weekKey
+      assert.deepEqual(
+        grouped.upcoming.map((item) => item.weekKey),
+        ["2027-01-11", "2027-01-18"],
+      );
+      assert.equal(grouped.upcoming[0]?.isLive, false);
+      assert.equal(grouped.upcoming[0]?.isDraft, true);
+      assert.equal(grouped.upcoming[0]?.title, STARTER_BREAKFAST_MEALS[2]!.title);
+
+      // Recently used sorted descending by updatedAt, then weekKey
+      assert.deepEqual(
+        grouped.recentlyUsed.map((item) => item.weekKey),
+        ["2026-12-21", "2026-12-28"],
+      );
+      assert.equal(grouped.recentlyUsed[1]?.dateRangeLabel, "28 Dec–3 Jan");
+    });
+  });
+
+  describe("getNextFreeWeekKey", () => {
+    it("starts on current week Mon–Thu, next week Fri–Sun, skips occupied weeks, and caps at 12 weeks", () => {
+      // Wednesday 2027-01-06 -> starts on 2027-01-04
+      assert.equal(getNextFreeWeekKey({ plans: {}, drafts: {}, todayDateKey: "2027-01-06" }), "2027-01-04");
+
+      // Friday 2027-01-08 -> starts on 2027-01-11
+      assert.equal(getNextFreeWeekKey({ plans: {}, drafts: {}, todayDateKey: "2027-01-08" }), "2027-01-11");
+
+      // Skips both live plans and drafts
+      assert.equal(
+        getNextFreeWeekKey({
+          plans: { "2027-01-04": createEmptyWeekPlan("2027-01-04") },
+          drafts: { "2027-01-11": createEmptyWeekPlan("2027-01-11") },
+          todayDateKey: "2027-01-06",
+        }),
+        "2027-01-18",
+      );
+
+      // Caps at +12 weeks when all 13 weeks are occupied
+      const fullPlans: Record<string, WeekPlan> = {};
+      for (let i = 0; i <= 12; i += 1) {
+        const wk = shiftDateKey("2027-01-04", i * 7);
+        fullPlans[wk] = createEmptyWeekPlan(wk);
+      }
+      assert.equal(
+        getNextFreeWeekKey({ plans: fullPlans, drafts: {}, todayDateKey: "2027-01-06" }),
+        shiftDateKey("2027-01-04", 12 * 7),
+      );
+    });
+  });
+
+  describe("computeFitToGoalEligibility", () => {
+    it("returns canReachGoal: true when scaling can bring the selected day into tolerance", () => {
+      const plan = buildCompleteStarterWeekPlan({
+        weekKey: "2027-01-04",
+        todayDateKey: "2027-01-04",
+        targetKcal: 2000,
+        nowIso: "2027-01-04T07:00:00.000Z",
+      });
+
+      // Ask for 2200 kcal (~10% higher than ~2000 kcal plan -> reachable within 1.25x scaling)
+      const eligibility = computeFitToGoalEligibility({
+        plan,
+        entries: [],
+        todayDateKey: "2027-01-04",
+        selectedDate: "2027-01-04",
+        dailyTargetKcal: 2200,
+        goalPlan: null,
+      });
+
+      assert.equal(eligibility.canReachGoal, true);
+      assert.equal(eligibility.selectedDayStatus, "under");
+      assert.ok(eligibility.selectedDayGapKcal > 0);
+    });
+
+    it("Item 3: returns on-target and canReachGoal: false after computeFitToGoalPlan fits the day", () => {
+      const basePlan = buildCompleteStarterWeekPlan({
+        weekKey: "2027-01-04",
+        todayDateKey: "2027-01-04",
+        targetKcal: 2000,
+        nowIso: "2027-01-04T07:00:00.000Z",
+      });
+
+      const before = computeFitToGoalEligibility({
+        plan: basePlan,
+        entries: [],
+        todayDateKey: "2027-01-04",
+        selectedDate: "2027-01-04",
+        dailyTargetKcal: 2300,
+        goalPlan: null,
+      });
+      assert.equal(before.canReachGoal, true);
+      assert.equal(before.selectedDayStatus, "under");
+
+      const fitted = computeFitToGoalPlan({
+        plan: basePlan,
+        scope: { kind: "day", dateKey: "2027-01-04" },
+        getTargetForDate: () => ({ kcal: 2300, protein: 140, fat: 75, carbs: 265 }),
+      });
+      assert.equal(fitted.days[0]?.status, "fitted");
+
+      const after = computeFitToGoalEligibility({
+        plan: fitted.updatedPlan,
+        entries: [],
+        todayDateKey: "2027-01-04",
+        selectedDate: "2027-01-04",
+        dailyTargetKcal: 2300,
+        goalPlan: null,
+      });
+      assert.equal(after.canReachGoal, false);
+      assert.equal(after.selectedDayStatus, "on-target");
+      assert.equal(after.selectedDayGapKcal, 0);
+    });
+
+    it("H6: returns canReachGoal: false when selected Monday is 552/2400 kcal (capped) even if Tue-Sun can fit", () => {
+      const plan = buildCompleteStarterWeekPlan({
+        weekKey: "2027-01-04",
+        todayDateKey: "2027-01-04",
+        targetKcal: 2200,
+        nowIso: "2027-01-04T07:00:00.000Z",
+      });
+      // Skip Monday lunch and dinner so Monday only has ~552 kcal breakfast against 2400 kcal target
+      plan.slots[1]!.overrides["2027-01-04"] = { kind: "skip" };
+      plan.slots[2]!.overrides["2027-01-04"] = { kind: "skip" };
+
+      const monEligibility = computeFitToGoalEligibility({
+        plan,
+        entries: [],
+        todayDateKey: "2027-01-04",
+        selectedDate: "2027-01-04",
+        dailyTargetKcal: 2400,
+        goalPlan: null,
+      });
+      assert.equal(monEligibility.canReachGoal, false);
+      assert.equal(monEligibility.selectedDayStatus, "under");
+      assert.ok(monEligibility.selectedDayGapKcal > 1500);
+
+      // Meanwhile Tuesday (~2200 kcal vs 2400 kcal target) CAN reach goal
+      const tueEligibility = computeFitToGoalEligibility({
+        plan,
+        entries: [],
+        todayDateKey: "2027-01-04",
+        selectedDate: "2027-01-05",
+        dailyTargetKcal: 2400,
+        goalPlan: null,
+      });
+      assert.equal(tueEligibility.canReachGoal, true);
+      assert.equal(tueEligibility.selectedDayStatus, "under");
+    });
+
+    it("returns canReachGoal: false when remaining days are too far under goal to reach within 1.25x", () => {
+      // Only breakfast (~403 kcal) against a 2170 kcal target -> capped far below tolerance
+      const plan = makeBreakfastDraft("2027-01-04", STARTER_BREAKFAST_MEALS[0]!);
+
+      const eligibility = computeFitToGoalEligibility({
+        plan,
+        entries: [],
+        todayDateKey: "2027-01-06",
+        selectedDate: "2027-01-06",
+        dailyTargetKcal: 2170,
+        goalPlan: null,
+      });
+
+      assert.equal(eligibility.canReachGoal, false);
+      assert.equal(eligibility.selectedDayStatus, "incomplete");
+      assert.equal(eligibility.selectedDayGapKcal, 2170 - STARTER_BREAKFAST_MEALS[0]!.baseKcal);
+    });
+
+    it("returns canReachGoal: false when already on target or empty", () => {
+      const emptyPlan = createEmptyWeekPlan("2027-01-04");
+      const emptyRes = computeFitToGoalEligibility({
+        plan: emptyPlan,
+        entries: [],
+        todayDateKey: "2027-01-04",
+        selectedDate: "2027-01-04",
+        dailyTargetKcal: 2000,
+        goalPlan: null,
+      });
+      assert.equal(emptyRes.canReachGoal, false);
+      assert.equal(emptyRes.selectedDayStatus, "empty");
+
+      const onTargetPlan = buildCompleteStarterWeekPlan({
+        weekKey: "2027-01-04",
+        todayDateKey: "2027-01-04",
+        targetKcal: 2160,
+        nowIso: "2027-01-04T07:00:00.000Z",
+      });
+      const onTargetRes = computeFitToGoalEligibility({
+        plan: onTargetPlan,
+        entries: [],
+        todayDateKey: "2027-01-04",
+        selectedDate: "2027-01-04",
+        dailyTargetKcal: 2160,
+        goalPlan: null,
+      });
+      assert.equal(onTargetRes.canReachGoal, false);
+      assert.equal(onTargetRes.selectedDayStatus, "on-target");
+    });
+  });
+
+  describe("applyUnifiedMealSaveToPlan (M18)", () => {
+    it("applies 7-day rule, single-day replace/scale, add-alongside, and new snack slot creation", () => {
+      const base = createEmptyWeekPlan("2027-01-04", "2027-01-03T10:00:00.000Z");
+      const weekDates = [
+        "2027-01-04",
+        "2027-01-05",
+        "2027-01-06",
+        "2027-01-07",
+        "2027-01-08",
+        "2027-01-09",
+        "2027-01-10",
       ];
 
-      const biscoffResults = searchMealPickerFoods("Biscof", recents, [], 10);
-      assert.equal(biscoffResults.length, 1);
-      assert.equal(biscoffResults[0]?.title, biscoffFood.name);
-      assert.equal(biscoffResults[0]?.items[0]?.amount, 2);
-      assert.equal(biscoffResults[0]?.items[0]?.totalGrams, 16);
+      // 1. All 7 days -> writes repeat rule and clears overrides
+      const withRule = applyUnifiedMealSaveToPlan(
+        base,
+        {
+          slotId: "breakfast",
+          targetDates: weekDates,
+          meal: STARTER_BREAKFAST_MEALS[0]!,
+          scaleFactor: 1,
+          hour: 8,
+          mode: "replace",
+        },
+        true,
+        undefined,
+        "2027-01-03T11:00:00.000Z",
+      );
+      assert.equal(withRule.slots[0]?.rules.length, 1);
+      assert.deepEqual(withRule.slots[0]?.rules[0]?.days, [0, 1, 2, 3, 4, 5, 6]);
 
-      const stapleResults = searchMealPickerFoods("skyr", [], [], 10);
-      assert.ok(stapleResults.length >= 1);
+      // 2. Single-day scale of same meal -> writes scale override with preAdd: true in draft
+      const withScale = applyUnifiedMealSaveToPlan(
+        withRule,
+        {
+          slotId: "breakfast",
+          targetDates: ["2027-01-05"],
+          meal: STARTER_BREAKFAST_MEALS[0]!,
+          scaleFactor: 1.2,
+          hour: 8,
+          mode: "replace",
+        },
+        true,
+      );
+      const tueOverride = withScale.slots[0]?.overrides["2027-01-05"];
+      assert.equal(tueOverride?.kind, "scale");
+      assert.equal(tueOverride?.preAdd, true);
+
+      // 3. Single-day add-alongside on live plan -> combines meals without preAdd
+      const withAlongside = applyUnifiedMealSaveToPlan(
+        withScale,
+        {
+          slotId: "breakfast",
+          targetDates: ["2027-01-06"],
+          meal: STARTER_BREAKFAST_MEALS[1]!,
+          scaleFactor: 1,
+          hour: 8,
+          mode: "add-alongside",
+        },
+        false,
+      );
+      const wedOverride = withAlongside.slots[0]?.overrides["2027-01-06"];
+      assert.equal(wedOverride?.kind, "replace");
+      assert.equal(wedOverride?.preAdd, undefined);
+      if (wedOverride?.kind === "replace") {
+        assert.equal(
+          wedOverride.meal.items.length,
+          STARTER_BREAKFAST_MEALS[0]!.items.length + STARTER_BREAKFAST_MEALS[1]!.items.length,
+        );
+      }
+
+      // 4. New snack slot creation sorted by hour
+      const withSnack = applyUnifiedMealSaveToPlan(
+        withAlongside,
+        {
+          slotId: "snack-16",
+          targetDates: ["2027-01-07"],
+          meal: STARTER_BREAKFAST_MEALS[2]!,
+          scaleFactor: 1,
+          hour: 16,
+          mode: "replace",
+        },
+        true,
+        { label: "Afternoon Snack" },
+      );
+      const snackSlot = withSnack.slots.find((s) => s.id === "snack-16");
+      assert.ok(snackSlot);
+      assert.equal(snackSlot.label, "Afternoon Snack");
+      assert.equal(snackSlot.optionalDays, true);
+      assert.equal(snackSlot.overrides["2027-01-07"]?.kind, "replace");
+    });
+
+    it("Item 1: all-days edit and mid-week isAllMatchingDays edit update committedSlots and carry forward on reuse", () => {
+      const weekDates = getWeekDateKeys("2027-01-04");
+      const base = createEmptyWeekPlan("2027-01-04", "2027-01-03T10:00:00.000Z");
+      const lunchSlot = base.slots[1]!;
+      // Commit 7 different lunches as pre-add overrides
+      for (const d of weekDates) {
+        lunchSlot.overrides[d] = {
+          kind: "replace",
+          preAdd: true,
+          meal: {
+            ...STARTER_BREAKFAST_MEALS[0]!,
+            id: `old-lunch-${d}`,
+            title: `Old Lunch ${d}`,
+          },
+        };
+      }
+      const committed: WeekPlan = {
+        ...base,
+        committedSlots: structuredClone(base.slots),
+      };
+
+      // 1. All-7-days replace updates committedSlots so reuse does NOT revert to 7 old lunches
+      const newLunch = { ...STARTER_BREAKFAST_MEALS[1]!, id: "new-lunch", title: "Chicken Bowl" };
+      const afterAllDays = applyUnifiedMealSaveToPlan(
+        committed,
+        {
+          slotId: "lunch",
+          targetDates: [...weekDates],
+          meal: newLunch,
+          scaleFactor: 1,
+          hour: 13,
+          mode: "replace",
+          isAllMatchingDays: true,
+        },
+        false,
+      );
+      const reusedAll = cloneWeekPlanForCleanReuse(afterAllDays, "2027-01-11", "2027-01-10T10:00:00.000Z");
+      assert.equal(reusedAll.omittedSwaps.length, 0);
+      for (const d of getWeekDateKeys("2027-01-11")) {
+        const lunch = resolveWeekDayMeals(reusedAll.plan, d).find((m) => m.slotId === "lunch");
+        assert.equal(lunch?.status, "planned");
+        assert.equal(lunch?.meal?.id, "new-lunch");
+      }
+
+      // 2. Mid-week isAllMatchingDays (Wed–Sun) scale to 1.2x carries forward cleanly with 0 pills
+      const wedToSun = weekDates.slice(2);
+      const afterMidWeekScale = applyUnifiedMealSaveToPlan(
+        afterAllDays,
+        {
+          slotId: "lunch",
+          targetDates: wedToSun,
+          meal: newLunch,
+          scaleFactor: 1.2,
+          hour: 13,
+          mode: "replace",
+          isAllMatchingDays: true,
+        },
+        false,
+      );
+      const reusedMidWeek = cloneWeekPlanForCleanReuse(afterMidWeekScale, "2027-01-11", "2027-01-10T11:00:00.000Z");
+      assert.equal(reusedMidWeek.omittedSwaps.length, 0);
+      const nextWedLunch = resolveWeekDayMeals(reusedMidWeek.plan, "2027-01-13").find((m) => m.slotId === "lunch");
+      assert.equal(nextWedLunch?.status, "planned");
+      assert.equal(nextWedLunch?.scaleFactor, 1.2);
+    });
+
+    it("Item 6: explicit timeOnlyChange preserves multi-day fitted grams, while re-picking same meal ID with new contents applies", () => {
+      const basePlan = buildCompleteStarterWeekPlan({
+        weekKey: "2027-01-04",
+        todayDateKey: "2027-01-04",
+        targetKcal: 2000,
+        nowIso: "2027-01-04T07:00:00.000Z",
+      });
+      const fitted = computeFitToGoalPlan({
+        plan: basePlan,
+        scope: { kind: "day", dateKey: "2027-01-04" },
+        getTargetForDate: () => ({ kcal: 2300, protein: 140, fat: 75, carbs: 265 }),
+      });
+      const fittedPlan: WeekPlan = {
+        ...fitted.updatedPlan,
+        committedSlots: structuredClone(fitted.updatedPlan.slots),
+      };
+      const weekDates = getWeekDateKeys("2027-01-04");
+      const beforeMon = resolveWeekDayMeals(fittedPlan, "2027-01-04").find((m) => m.slotId === "lunch")!;
+      const beforeTue = resolveWeekDayMeals(fittedPlan, "2027-01-05").find((m) => m.slotId === "lunch")!;
+      assert.equal(beforeMon.status, "planned");
+      assert.ok(beforeMon.meal);
+      assert.ok(beforeMon.items);
+      const beforeMonGrams = beforeMon.items.map((item) => item.totalGrams);
+      const beforeTueGrams = beforeTue.items?.map((item) => item.totalGrams);
+
+      // 1. Multi-day time-only save (13 -> 14) with explicit timeOnlyChange: true preserves BOTH Mon (fitted) and Tue (base)
+      const afterTimeChange = applyUnifiedMealSaveToPlan(
+        fittedPlan,
+        {
+          slotId: "lunch",
+          targetDates: [...weekDates],
+          meal: beforeMon.meal,
+          scaleFactor: beforeMon.scaleFactor ?? 1,
+          hour: 14,
+          mode: "replace",
+          timeOnlyChange: true,
+        },
+        false,
+      );
+      const afterLunchSlot = afterTimeChange.slots.find((s) => s.id === "lunch")!;
+      assert.equal(afterLunchSlot.hour, 14);
+      assert.equal(afterTimeChange.committedSlots?.find((s) => s.id === "lunch")?.hour, 14);
+
+      const afterMon = resolveWeekDayMeals(afterTimeChange, "2027-01-04").find((m) => m.slotId === "lunch")!;
+      const afterTue = resolveWeekDayMeals(afterTimeChange, "2027-01-05").find((m) => m.slotId === "lunch")!;
+      assert.deepEqual(
+        afterMon.items?.map((item) => item.totalGrams),
+        beforeMonGrams,
+      );
+      assert.deepEqual(
+        afterTue.items?.map((item) => item.totalGrams),
+        beforeTueGrams,
+      );
+
+      // 2. Re-picking a meal with the SAME id but updated contents (no timeOnlyChange flag) MUST apply
+      const editedSameIdMeal = {
+        ...beforeTue.meal!,
+        baseKcal: 800,
+        items: beforeTue.meal!.items.map((item, idx) => (idx === 0 ? { ...item, kcal: 800, totalGrams: 350 } : item)),
+      };
+      const afterSameIdRepick = applyUnifiedMealSaveToPlan(
+        afterTimeChange,
+        {
+          slotId: "lunch",
+          targetDates: ["2027-01-05"],
+          meal: editedSameIdMeal,
+          scaleFactor: 1,
+          hour: 14,
+          mode: "replace",
+        },
+        false,
+      );
+      const afterRepickTue = resolveWeekDayMeals(afterSameIdRepick, "2027-01-05").find((m) => m.slotId === "lunch")!;
+      assert.equal(afterRepickTue.items?.[0]?.totalGrams, 350);
+    });
+  });
+
+  describe("getNextFreeWeekKey past-week clamp (Item 4)", () => {
+    it("never returns a past week when startWeekKey is earlier than current week", () => {
+      const nextWeek = getNextFreeWeekKey({
+        plans: {},
+        drafts: {},
+        todayDateKey: "2025-12-30",
+        startWeekKey: "2025-12-14",
+      });
+      assert.ok(nextWeek >= "2025-12-29", `expected >= 2025-12-29, got ${nextWeek}`);
+      assert.notEqual(nextWeek, "2025-12-14");
+      assert.notEqual(nextWeek, "2025-12-08");
+    });
+  });
+
+  describe("mergePendingManualReplacements (Item 7)", () => {
+    it("merges and deduplicates manual replacement targets by (date, slotId) and unions hours", () => {
+      const merged = mergePendingManualReplacements(
+        [{ date: "2027-01-05", slotId: "breakfast", hours: [8] }],
+        [
+          { date: "2027-01-05", hour: 9, slotId: "breakfast" },
+          { date: "2027-01-05", hour: 8, slotId: "breakfast" },
+          { date: "2027-01-06", hour: 13, slotId: "lunch" },
+        ],
+      );
+      assert.deepEqual(merged, [
+        { date: "2027-01-05", slotId: "breakfast", hours: [8, 9] },
+        { date: "2027-01-06", slotId: "lunch", hours: [13] },
+      ]);
     });
   });
 });

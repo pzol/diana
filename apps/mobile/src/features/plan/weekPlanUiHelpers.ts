@@ -1,39 +1,46 @@
 import {
   aggregateMealNutriScoreInput,
   computeEntryNutrition,
+  computeFitToGoalPlan,
   computeMealNutriScore,
   computeRecipeNutrition,
   computeTotalGrams,
-  createEmptyWeekPlan,
+  computeWeekPlanAverageKcal,
+  FIT_TO_GOAL_TOLERANCE_PCT,
+  formatWeekPlanDisplayTitle,
+  getDefaultStarterWeekKey,
+  getTargetsForDate,
   getWeekDateKeys,
   getWeekStartDateKey,
+  isEntryOwnedByPlanSlot,
+  isSlotFulfilledByEatenEntry,
   normalizePolish,
   parseDateKey,
   pickExtendedNutrients,
   pickFoodHealthMetadata,
-  POLISH_FOOD_STAPLES,
   pruneStaleScaleOverrides,
   resolveServing,
   resolveWeekDayMeals,
   roundKcal,
   roundMacro,
-  searchFoodsLocally,
   setSlotMealDays,
+  shiftDateKey,
   sumMacros,
-  WEEKDAY_SHORT_LABELS,
   weekdayIndexFromDateKey,
+  type DailyTargets,
   type DateKey,
   type FoodEntry,
   type FoodItem,
   type FrequentMealSeedBundle,
+  type GoalPlan,
   type Hour,
   type MealNutriScoreResult,
   type NutriScoreSystem,
-  type RecentFood,
   type Recipe,
   type WeekdayIndex,
   type WeekPlan,
   type WeekPlanDayOverride,
+  type WeekPlanManualReplacement,
   type WeekPlanMealItemSnapshot,
   type WeekPlanMealSnapshot,
   type WeekPlanSlot,
@@ -124,46 +131,6 @@ export function foodItemToWeekPlanMealSnapshot(
     baseFat: macros.fat,
     baseCarbs: macros.carbs,
   };
-}
-
-/** Searches recents, custom foods, and bundled Polish staples for single-food picker results. */
-export function searchMealPickerFoods(
-  query: string,
-  recents: readonly RecentFood[],
-  customFoods: readonly FoodItem[],
-  limit = 10,
-): WeekPlanMealSnapshot[] {
-  const trimmed = query.trim();
-  if (!trimmed) return [];
-
-  const recentById = new Map<string, RecentFood>();
-  const combined: FoodItem[] = [];
-  const seen = new Set<string>();
-
-  for (const recent of recents) {
-    recentById.set(recent.food.id, recent);
-    if (!seen.has(recent.food.id)) {
-      seen.add(recent.food.id);
-      combined.push(recent.food);
-    }
-  }
-  for (const custom of customFoods) {
-    if (!seen.has(custom.id)) {
-      seen.add(custom.id);
-      combined.push(custom);
-    }
-  }
-  for (const staple of POLISH_FOOD_STAPLES) {
-    if (!seen.has(staple.id)) {
-      seen.add(staple.id);
-      combined.push(staple);
-    }
-  }
-
-  return searchFoodsLocally(combined, trimmed, limit).map((food) => {
-    const recent = recentById.get(food.id);
-    return foodItemToWeekPlanMealSnapshot(food, recent?.lastServingId, recent?.lastAmount);
-  });
 }
 
 // ---------------------------------------------------------------------------
@@ -480,75 +447,7 @@ export const STARTER_BREAKFAST_MEALS: readonly WeekPlanMealSnapshot[] = [
 ];
 
 // ---------------------------------------------------------------------------
-// Start Week Source Availability
-// ---------------------------------------------------------------------------
-
-export type StartWeekSourceId = "repeat-plan" | "copy-log" | "frequent-meals" | "scratch";
-
-export type StartWeekSourceOption = {
-  id: StartWeekSourceId;
-  title: string;
-  subtitle: string;
-  recommended: boolean;
-  skipsRepeatSheet: boolean;
-};
-
-function hasPlannedContent(plan: WeekPlan | null): boolean {
-  if (!plan) return false;
-  return plan.slots.some((slot) => slot.rules.length > 0 || Object.keys(slot.overrides).length > 0);
-}
-
-export function getAvailableStartSources(params: {
-  previousPlan: WeekPlan | null;
-  lastWeekLoggedEntries: readonly FoodEntry[];
-  frequentBundles: readonly FrequentMealBundle[];
-}): StartWeekSourceOption[] {
-  const options: Omit<StartWeekSourceOption, "recommended">[] = [];
-
-  if (hasPlannedContent(params.previousPlan)) {
-    options.push({
-      id: "repeat-plan",
-      title: "Repeat last plan",
-      subtitle: "Carry over your repeating meals and schedule directly into Draft",
-      skipsRepeatSheet: true,
-    });
-  }
-
-  const loggedCount = params.lastWeekLoggedEntries.filter((e) => e.status !== "planned").length;
-  if (loggedCount > 0) {
-    options.push({
-      id: "copy-log",
-      title: "Copy last week's log",
-      subtitle: `Seed from ${loggedCount} logged ${loggedCount === 1 ? "item" : "items"} from last week`,
-      skipsRepeatSheet: true,
-    });
-  }
-
-  const eligibleFrequent = params.frequentBundles.filter((b) => b.items.length > 0 && b.timesLogged > 0);
-  if (eligibleFrequent.length > 0) {
-    options.push({
-      id: "frequent-meals",
-      title: "Seed from top frequent meals",
-      subtitle: "Pre-fill breakfast, lunch & dinner from your most-logged meals",
-      skipsRepeatSheet: false,
-    });
-  }
-
-  options.push({
-    id: "scratch",
-    title: "Build from scratch",
-    subtitle: "Pick repeating meals for each slot and choose their days",
-    skipsRepeatSheet: false,
-  });
-
-  return options.map((opt, index) => ({
-    ...opt,
-    recommended: index === 0,
-  }));
-}
-
-// ---------------------------------------------------------------------------
-// Repeat Slot Update Preserving Exceptions
+// Formatting & UI Helpers
 // ---------------------------------------------------------------------------
 
 function isExceptionOverride(override: WeekPlanDayOverride): boolean {
@@ -562,86 +461,14 @@ function isExceptionOverride(override: WeekPlanDayOverride): boolean {
   }
 }
 
-export function getSlotExceptionDates(slot: WeekPlanSlot): DateKey[] {
-  return Object.entries(slot.overrides)
-    .filter(([, override]) => isExceptionOverride(override))
-    .map(([dateKey]) => dateKey)
-    .sort();
-}
-
-export function applyRepeatSlotUpdatePreservingExceptions(
-  plan: WeekPlan,
-  slotId: string,
-  updater: (slot: WeekPlanSlot) => WeekPlanSlot,
-): { nextPlan: WeekPlan; keptExceptionDates: DateKey[] } {
-  let keptExceptionDates: DateKey[] = [];
-  let found = false;
-
-  const nextSlots = plan.slots.map((slot) => {
-    if (slot.id !== slotId) return slot;
-    found = true;
-    const updated = updater(slot);
-    // Preserve existing overrides on this slot so single-day exceptions survive repeat edits,
-    // while pruning any stale `scale` overrides whose meal or repeat day no longer matches.
-    const mergedSlot = pruneStaleScaleOverrides({
-      ...updated,
-      overrides: { ...slot.overrides },
-    });
-    keptExceptionDates = getSlotExceptionDates(mergedSlot);
-    return mergedSlot;
-  });
-
-  if (!found) {
-    return { nextPlan: plan, keptExceptionDates: [] };
+/** Pluralizes a meal slot label cleanly (e.g. "Lunch" -> "lunches", "Dinner" -> "dinners"). */
+export function pluralizeSlotLabel(label: string): string {
+  const normalized = label.trim().toLowerCase();
+  if (!normalized) return "";
+  if (/(?:ch|sh|x|s|z)$/.test(normalized)) {
+    return `${normalized}es`;
   }
-
-  return {
-    nextPlan: {
-      ...plan,
-      updatedAt: new Date().toISOString(),
-      slots: nextSlots,
-    },
-    keptExceptionDates,
-  };
-}
-
-export function clearSlotExceptions(plan: WeekPlan, slotId: string): WeekPlan {
-  let changed = false;
-  const nextSlots = plan.slots.map((slot) => {
-    if (slot.id !== slotId) return slot;
-    if (Object.keys(slot.overrides).length === 0) return slot;
-    changed = true;
-    return {
-      ...slot,
-      overrides: {},
-    };
-  });
-
-  if (!changed) return plan;
-
-  return {
-    ...plan,
-    updatedAt: new Date().toISOString(),
-    slots: nextSlots,
-  };
-}
-
-// ---------------------------------------------------------------------------
-// Formatting & UI Helpers
-// ---------------------------------------------------------------------------
-
-export function formatWeekdayRangeLabel(days: readonly WeekdayIndex[]): string {
-  const unique = Array.from(new Set(days)).sort((a, b) => a - b) as WeekdayIndex[];
-  if (unique.length === 0) return "No days";
-  if (unique.length === 7) return "Every day";
-  if (unique.length === 5 && unique[0] === 0 && unique[4] === 4) return "Mon–Fri";
-  if (unique.length === 2 && unique[0] === 5 && unique[1] === 6) return "Sat–Sun";
-  return unique.map((d) => WEEKDAY_SHORT_LABELS[d]).join(", ");
-}
-
-export function formatExceptionDaysLabel(dates: readonly DateKey[]): string {
-  const labels = Array.from(new Set(dates.map((d) => WEEKDAY_SHORT_LABELS[weekdayIndexFromDateKey(d)])));
-  return labels.join(", ");
+  return `${normalized}s`;
 }
 
 const PREFERRED_SNACK_HOURS: readonly Hour[] = [16, 10, 15, 11, 20, 17, 14, 9, 19, 21, 12, 7, 22, 6];
@@ -666,7 +493,8 @@ export function matchesMealPickerQuery(meal: Pick<WeekPlanMealSnapshot, "title" 
 
 const SHORT_MONTHS = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"] as const;
 
-export function formatWeekRangeLabel(weekKey: DateKey): string {
+/** Formats a concise week range like `4–10 Jan` or `28 Dec–3 Jan`. */
+export function formatConciseWeekRange(weekKey: DateKey): string {
   const days = getWeekDateKeys(weekKey);
   const startDate = parseDateKey(days[0]);
   const endDate = parseDateKey(days[6]);
@@ -675,9 +503,478 @@ export function formatWeekRangeLabel(weekKey: DateKey): string {
   const startMonth = SHORT_MONTHS[startDate.getMonth()] ?? "";
   const endMonth = SHORT_MONTHS[endDate.getMonth()] ?? "";
   if (startDate.getMonth() === endDate.getMonth()) {
-    return `Mon ${startDay} – Sun ${endDay} ${endMonth}`;
+    return `${startDay}–${endDay} ${endMonth}`;
   }
-  return `Mon ${startDay} ${startMonth} – Sun ${endDay} ${endMonth}`;
+  return `${startDay} ${startMonth}–${endDay} ${endMonth}`;
+}
+
+/** Formats kcal with non-breaking space thousands separators (e.g. `2\u00A0140`). */
+export function formatKcalNbsp(kcal: number): string {
+  return Math.round(Math.max(0, kcal))
+    .toString()
+    .replace(/\B(?=(\d{3})+(?!\d))/g, "\u00A0");
+}
+
+// ---------------------------------------------------------------------------
+// My Plans List, Next Free Week, and Fit-to-Goal Eligibility (Spec 0145)
+// ---------------------------------------------------------------------------
+
+export type MyPlansListItem = {
+  weekKey: DateKey;
+  plan: WeekPlan;
+  isLive: boolean;
+  isDraft: boolean;
+  title: string;
+  dateRangeLabel: string;
+  avgKcal: number;
+  section: "this-week" | "upcoming" | "recently-used";
+};
+
+export function groupPlansForMyPlansList(params: {
+  plans: Record<DateKey, WeekPlan>;
+  drafts: Record<DateKey, WeekPlan>;
+  currentWeekKey: DateKey;
+}): {
+  thisWeek: MyPlansListItem[];
+  upcoming: MyPlansListItem[];
+  recentlyUsed: MyPlansListItem[];
+} {
+  const currentMonday = getWeekStartDateKey(params.currentWeekKey);
+  const allKeys = new Set<DateKey>([...Object.keys(params.plans), ...Object.keys(params.drafts)]);
+
+  const thisWeek: MyPlansListItem[] = [];
+  const upcoming: MyPlansListItem[] = [];
+  const recentlyUsed: MyPlansListItem[] = [];
+
+  for (const weekKey of allKeys) {
+    const draft = params.drafts[weekKey];
+    const live = params.plans[weekKey];
+    const plan = draft ?? live;
+    if (!plan) continue;
+
+    const normalizedKey = getWeekStartDateKey(weekKey);
+    const section: MyPlansListItem["section"] =
+      normalizedKey === currentMonday ? "this-week" : normalizedKey > currentMonday ? "upcoming" : "recently-used";
+
+    const item: MyPlansListItem = {
+      weekKey: normalizedKey,
+      plan,
+      isLive: Boolean(live),
+      isDraft: Boolean(draft),
+      title: formatWeekPlanDisplayTitle(plan),
+      dateRangeLabel: formatConciseWeekRange(normalizedKey),
+      avgKcal: computeWeekPlanAverageKcal(plan),
+      section,
+    };
+
+    if (section === "this-week") {
+      thisWeek.push(item);
+    } else if (section === "upcoming") {
+      upcoming.push(item);
+    } else {
+      recentlyUsed.push(item);
+    }
+  }
+
+  thisWeek.sort((a, b) => a.weekKey.localeCompare(b.weekKey));
+  upcoming.sort((a, b) => a.weekKey.localeCompare(b.weekKey));
+  recentlyUsed.sort((a, b) => {
+    const updatedCmp = b.plan.updatedAt.localeCompare(a.plan.updatedAt);
+    if (updatedCmp !== 0) return updatedCmp;
+    return b.weekKey.localeCompare(a.weekKey);
+  });
+
+  return { thisWeek, upcoming, recentlyUsed };
+}
+
+export function getNextFreeWeekKey(params: {
+  plans: Record<DateKey, WeekPlan>;
+  drafts: Record<DateKey, WeekPlan>;
+  todayDateKey: DateKey;
+  startWeekKey?: DateKey;
+}): DateKey {
+  const minWeekKey = getWeekStartDateKey(params.todayDateKey);
+  let candidate =
+    params.startWeekKey && getWeekStartDateKey(params.startWeekKey) >= minWeekKey
+      ? getWeekStartDateKey(params.startWeekKey)
+      : getDefaultStarterWeekKey(params.todayDateKey);
+  for (let offsetWeeks = 0; offsetWeeks <= 12; offsetWeeks += 1) {
+    if (!params.plans[candidate] && !params.drafts[candidate]) {
+      return candidate;
+    }
+    if (offsetWeeks < 12) {
+      candidate = shiftDateKey(candidate, 7);
+    }
+  }
+  return candidate;
+}
+
+export type FitToGoalSelectedDayStatus = "on-target" | "under" | "over" | "incomplete" | "empty";
+
+export function computeFitToGoalEligibility(params: {
+  plan: WeekPlan;
+  entries: readonly FoodEntry[];
+  todayDateKey: DateKey;
+  selectedDate?: DateKey;
+  dailyTargetKcal: number;
+  goalPlan: GoalPlan | null;
+}): {
+  canReachGoal: boolean;
+  selectedDayStatus: FitToGoalSelectedDayStatus;
+  selectedDayGapKcal: number;
+} {
+  const safeDailyKcal =
+    Number.isFinite(params.dailyTargetKcal) && params.dailyTargetKcal > 0
+      ? Math.round(params.dailyTargetKcal)
+      : (params.goalPlan?.plannedTargets.kcal ?? 2000);
+
+  const baseTargets: DailyTargets = params.goalPlan?.plannedTargets
+    ? {
+        ...params.goalPlan.plannedTargets,
+        kcal: safeDailyKcal,
+      }
+    : {
+        kcal: safeDailyKcal,
+        protein: Math.round((safeDailyKcal * 0.25) / 4),
+        fat: Math.round((safeDailyKcal * 0.3) / 9),
+        carbs: Math.round((safeDailyKcal * 0.45) / 4),
+      };
+
+  const weekDateSet = new Set<DateKey>(getWeekDateKeys(params.plan.weekKey));
+  const eatenKcalByDate: Record<DateKey, number> = {};
+  const manualPlannedKcalByDate: Record<DateKey, number> = {};
+
+  for (const entry of params.entries) {
+    if (!weekDateSet.has(entry.date)) continue;
+    if (entry.status !== "planned") {
+      eatenKcalByDate[entry.date] = (eatenKcalByDate[entry.date] ?? 0) + entry.kcal;
+    } else if (isExternalPlannedEntry(entry, params.plan)) {
+      manualPlannedKcalByDate[entry.date] = (manualPlannedKcalByDate[entry.date] ?? 0) + entry.kcal;
+    }
+  }
+
+  const getTargetForDate = (dateKey: DateKey) => getTargetsForDate(dateKey, baseTargets);
+  const targetSelectedDate = params.selectedDate ?? params.todayDateKey;
+  const dayTargetKcal = Math.max(0, roundKcal(getTargetForDate(targetSelectedDate).kcal));
+  const selectedDayEntries = params.entries.filter((e) => e.date === targetSelectedDate);
+  const resolvedSelectedMeals = resolveWeekDayMeals(params.plan, targetSelectedDate);
+
+  const plannedSlotKcal = resolvedSelectedMeals.reduce((sum, resolved) => {
+    if (resolved.status !== "planned" || !resolved.items) return sum;
+    if (isSlotFulfilledByEatenEntry(selectedDayEntries, params.plan.weekKey, resolved.slotId, targetSelectedDate)) {
+      const remainingPlanned = selectedDayEntries
+        .filter((e) => e.status === "planned" && isEntryOwnedByPlanSlot(e, params.plan.weekKey, resolved.slotId))
+        .reduce((acc, e) => acc + e.kcal, 0);
+      return sum + remainingPlanned;
+    }
+    return sum + sumMacros(resolved.items).kcal;
+  }, 0);
+
+  const currentDayKcal = roundKcal(
+    (eatenKcalByDate[targetSelectedDate] ?? 0) + (manualPlannedKcalByDate[targetSelectedDate] ?? 0) + plannedSlotKcal,
+  );
+  const hasEmptySlot = resolvedSelectedMeals.some((m) => m.status === "empty");
+  const hasAnyPlannedMeal = resolvedSelectedMeals.some((m) => m.status === "planned");
+
+  if (!hasEmptySlot && hasAnyPlannedMeal && currentDayKcal > 0 && dayTargetKcal > 0) {
+    if (Math.abs(currentDayKcal - dayTargetKcal) <= dayTargetKcal * FIT_TO_GOAL_TOLERANCE_PCT) {
+      return {
+        canReachGoal: false,
+        selectedDayStatus: "on-target",
+        selectedDayGapKcal: 0,
+      };
+    }
+  }
+
+  const selectedDayResult = computeFitToGoalPlan({
+    plan: params.plan,
+    scope: { kind: "day", dateKey: targetSelectedDate },
+    getTargetForDate,
+    eatenKcalByDate,
+    manualPlannedKcalByDate,
+    existingEntries: params.entries,
+  });
+  const selectedDay = selectedDayResult.days[0];
+
+  let selectedDayStatus: FitToGoalSelectedDayStatus = "empty";
+  if (selectedDay && selectedDay.meals.length > 0 && currentDayKcal > 0) {
+    if (selectedDay.status === "incomplete") {
+      selectedDayStatus = "incomplete";
+    } else {
+      const toleranceKcal = selectedDay.targetKcal * FIT_TO_GOAL_TOLERANCE_PCT;
+      if (currentDayKcal < selectedDay.targetKcal - toleranceKcal) {
+        selectedDayStatus = "under";
+      } else if (currentDayKcal > selectedDay.targetKcal + toleranceKcal) {
+        selectedDayStatus = "over";
+      } else {
+        selectedDayStatus = "on-target";
+      }
+    }
+  }
+
+  const selectedDayHasMealChange = selectedDay
+    ? selectedDay.meals.some((m) => Math.abs(m.scaleFactor - 1) > 0.001 || m.fittedKcal !== m.baseKcal)
+    : false;
+  const canReachGoal =
+    (selectedDayStatus === "under" || selectedDayStatus === "over") &&
+    selectedDay?.status === "fitted" &&
+    selectedDayHasMealChange;
+  const selectedDayGapKcal = selectedDay ? roundKcal(selectedDay.targetKcal - currentDayKcal) : 0;
+
+  return {
+    canReachGoal,
+    selectedDayStatus,
+    selectedDayGapKcal,
+  };
+}
+
+// ---------------------------------------------------------------------------
+// Unified Meal Sheet Save Helper
+// ---------------------------------------------------------------------------
+
+export type UnifiedMealSavePayload = {
+  slotId: string;
+  targetDates: DateKey[];
+  meal: WeekPlanMealSnapshot;
+  scaleFactor: number;
+  hour: Hour;
+  mode: "replace" | "add-alongside";
+  isAllMatchingDays?: boolean;
+  /** True when ONLY the slot's meal time changed (no portion, meal, or day-copy edit). */
+  timeOnlyChange?: boolean;
+};
+
+function scaleMealSnapshot(meal: WeekPlanMealSnapshot, scaleFactor: number): WeekPlanMealSnapshot {
+  if (Math.abs(scaleFactor - 1) < 0.001) return meal;
+  const scaledItems: WeekPlanMealItemSnapshot[] = meal.items.map((item) => ({
+    ...item,
+    amount: Math.max(0.01, roundMacro(item.amount * scaleFactor)),
+    totalGrams: Math.max(0.1, roundMacro(item.totalGrams * scaleFactor)),
+    kcal: roundKcal(item.kcal * scaleFactor),
+    protein: roundMacro(item.protein * scaleFactor),
+    fat: roundMacro(item.fat * scaleFactor),
+    carbs: roundMacro(item.carbs * scaleFactor),
+    ...(item.fiber !== undefined ? { fiber: roundMacro(item.fiber * scaleFactor) } : {}),
+    ...(item.sugars !== undefined ? { sugars: roundMacro(item.sugars * scaleFactor) } : {}),
+    ...(item.saturatedFat !== undefined ? { saturatedFat: roundMacro(item.saturatedFat * scaleFactor) } : {}),
+    ...(item.salt !== undefined ? { salt: roundMacro(item.salt * scaleFactor) } : {}),
+    ...(item.alcohol !== undefined ? { alcohol: roundMacro(item.alcohol * scaleFactor) } : {}),
+  }));
+  const totals = sumMacros(scaledItems);
+  return {
+    ...meal,
+    items: scaledItems,
+    baseKcal: totals.kcal,
+    baseProtein: totals.protein,
+    baseFat: totals.fat,
+    baseCarbs: totals.carbs,
+  };
+}
+
+function combineMealSnapshots(base: WeekPlanMealSnapshot, extra: WeekPlanMealSnapshot): WeekPlanMealSnapshot {
+  const combinedItems = [...base.items, ...extra.items];
+  const totals = sumMacros(combinedItems);
+  return {
+    id: `${base.id}+${extra.id}`,
+    title: `${base.title} + ${extra.title}`,
+    sourceKind: base.sourceKind,
+    items: combinedItems,
+    baseKcal: totals.kcal,
+    baseProtein: totals.protein,
+    baseFat: totals.fat,
+    baseCarbs: totals.carbs,
+  };
+}
+
+export function applyUnifiedMealSaveToPlan(
+  plan: WeekPlan,
+  payload: UnifiedMealSavePayload,
+  isDraft: boolean,
+  newSlotMeta?: { label: string },
+  nowIso?: string,
+): WeekPlan {
+  const timestamp = nowIso ?? new Date().toISOString();
+  const weekDates = getWeekDateKeys(plan.weekKey);
+  const existingSlot = plan.slots.find((s) => s.id === payload.slotId);
+
+  // Item 6: Explicit time-only save preserves fitted per-ingredient scaledItems untouched.
+  if (existingSlot !== undefined && payload.timeOnlyChange === true) {
+    const nextSlots = plan.slots
+      .map((slot) => (slot.id === payload.slotId ? { ...slot, hour: payload.hour } : slot))
+      .sort((a, b) => a.hour - b.hour);
+    const nextCommittedSlots = plan.committedSlots
+      ? plan.committedSlots
+          .map((slot) => (slot.id === payload.slotId ? { ...slot, hour: payload.hour } : slot))
+          .sort((a, b) => a.hour - b.hour)
+      : undefined;
+    return {
+      ...plan,
+      updatedAt: timestamp,
+      slots: nextSlots,
+      ...(nextCommittedSlots !== undefined ? { committedSlots: nextCommittedSlots } : {}),
+    };
+  }
+
+  const createNewSlot = (): WeekPlanSlot => ({
+    id: payload.slotId,
+    label: newSlotMeta?.label ?? "Snack",
+    hour: payload.hour,
+    optionalDays: true,
+    rules: [],
+    overrides: {},
+  });
+
+  const slotsWithTarget: WeekPlanSlot[] = existingSlot
+    ? plan.slots
+    : [...plan.slots, createNewSlot()].sort((a, b) => a.hour - b.hour);
+
+  const scaledMeal = scaleMealSnapshot(payload.meal, payload.scaleFactor);
+  const allSevenDays = payload.targetDates.length === 7 && weekDates.every((d) => payload.targetDates.includes(d));
+  const isAllDaysIntent = allSevenDays || payload.isAllMatchingDays === true;
+  const shouldMarkPreAdd = isDraft || isAllDaysIntent;
+
+  const transformSlot = (slot: WeekPlanSlot, resolveSourcePlan: WeekPlan): WeekPlanSlot => {
+    if (slot.id !== payload.slotId) return slot;
+
+    if (payload.mode === "add-alongside") {
+      const nextOverrides: Record<DateKey, WeekPlanDayOverride> = { ...slot.overrides };
+      for (const dateKey of payload.targetDates) {
+        const resolved = resolveWeekDayMeals(resolveSourcePlan, dateKey).find((m) => m.slotId === slot.id);
+        const existingMeal =
+          resolved?.status === "planned" && resolved.meal && resolved.items
+            ? {
+                ...resolved.meal,
+                items: resolved.items,
+                baseKcal: resolved.totals?.kcal ?? resolved.meal.baseKcal,
+                baseProtein: resolved.totals?.protein ?? resolved.meal.baseProtein,
+                baseFat: resolved.totals?.fat ?? resolved.meal.baseFat,
+                baseCarbs: resolved.totals?.carbs ?? resolved.meal.baseCarbs,
+              }
+            : null;
+        const nextMeal = existingMeal ? combineMealSnapshots(existingMeal, scaledMeal) : scaledMeal;
+        nextOverrides[dateKey] = {
+          kind: "replace",
+          meal: nextMeal,
+          handEdited: true,
+          ...(shouldMarkPreAdd ? { preAdd: true } : {}),
+        };
+      }
+      return {
+        ...slot,
+        hour: payload.hour,
+        overrides: nextOverrides,
+      };
+    }
+
+    if (allSevenDays) {
+      return pruneStaleScaleOverrides({
+        ...slot,
+        hour: payload.hour,
+        rules: [
+          {
+            id: `rule:${slot.id}:${scaledMeal.id}`,
+            meal: scaledMeal,
+            days: [0, 1, 2, 3, 4, 5, 6] as WeekdayIndex[],
+          },
+        ],
+        overrides: {},
+      });
+    }
+
+    const nextOverrides: Record<DateKey, WeekPlanDayOverride> = { ...slot.overrides };
+    for (const dateKey of payload.targetDates) {
+      const wd = weekdayIndexFromDateKey(dateKey);
+      const matchingRule = slot.rules.find((r) => r.days.includes(wd));
+      const sameMealAsRule =
+        matchingRule !== undefined &&
+        matchingRule.meal.id === payload.meal.id &&
+        matchingRule.meal.baseKcal === payload.meal.baseKcal &&
+        matchingRule.meal.items.length === payload.meal.items.length &&
+        matchingRule.meal.items.every(
+          (it, idx) =>
+            it.foodId === payload.meal.items[idx]?.foodId &&
+            Math.abs(it.totalGrams - (payload.meal.items[idx]?.totalGrams ?? -1)) < 0.01,
+        );
+
+      if (sameMealAsRule) {
+        if (Math.abs(payload.scaleFactor - 1) < 0.001) {
+          delete nextOverrides[dateKey];
+        } else {
+          nextOverrides[dateKey] = {
+            kind: "scale",
+            scaleFactor: payload.scaleFactor,
+            scaledItems: scaledMeal.items,
+            sourceMealId: payload.meal.id,
+            handEdited: true,
+            ...(shouldMarkPreAdd ? { preAdd: true } : {}),
+          };
+        }
+      } else {
+        nextOverrides[dateKey] = {
+          kind: "replace",
+          meal: scaledMeal,
+          handEdited: true,
+          ...(shouldMarkPreAdd ? { preAdd: true } : {}),
+        };
+      }
+    }
+
+    return {
+      ...slot,
+      hour: payload.hour,
+      overrides: nextOverrides,
+    };
+  };
+
+  const nextSlots = slotsWithTarget.map((slot) => transformSlot(slot, plan)).sort((a, b) => a.hour - b.hour);
+
+  let nextCommittedSlots = plan.committedSlots;
+  if (isAllDaysIntent && plan.committedSlots !== undefined) {
+    const hasCommittedSlot = plan.committedSlots.some((s) => s.id === payload.slotId);
+    const committedBaseSlots = hasCommittedSlot
+      ? plan.committedSlots
+      : [...plan.committedSlots, createNewSlot()].sort((a, b) => a.hour - b.hour);
+    const committedSourcePlan: WeekPlan = { ...plan, slots: committedBaseSlots };
+    nextCommittedSlots = committedBaseSlots
+      .map((slot) => transformSlot(slot, committedSourcePlan))
+      .sort((a, b) => a.hour - b.hour);
+  }
+
+  return {
+    ...plan,
+    updatedAt: timestamp,
+    slots: nextSlots,
+    ...(nextCommittedSlots !== undefined ? { committedSlots: nextCommittedSlots } : {}),
+  };
+}
+
+export function mergePendingManualReplacements(
+  existing: readonly WeekPlanManualReplacement[] | undefined,
+  additions: readonly { date: DateKey; hour: Hour; slotId?: string }[] | undefined,
+): WeekPlanManualReplacement[] | undefined {
+  if (!additions || additions.length === 0) {
+    return existing ? [...existing] : undefined;
+  }
+  const byKey = new Map<string, { date: DateKey; slotId: string; hours: Set<Hour> }>();
+  for (const item of existing ?? []) {
+    const key = `${item.date}|${item.slotId}`;
+    const entry = byKey.get(key) ?? { date: item.date, slotId: item.slotId, hours: new Set<Hour>() };
+    for (const h of item.hours) entry.hours.add(h);
+    byKey.set(key, entry);
+  }
+  for (const add of additions) {
+    if (!add.slotId) continue;
+    const key = `${add.date}|${add.slotId}`;
+    const entry = byKey.get(key) ?? { date: add.date, slotId: add.slotId, hours: new Set<Hour>() };
+    entry.hours.add(add.hour);
+    byKey.set(key, entry);
+  }
+  if (byKey.size === 0) return undefined;
+  return Array.from(byKey.values()).map((entry) => ({
+    date: entry.date,
+    slotId: entry.slotId,
+    hours: Array.from(entry.hours).sort((a, b) => a - b),
+  }));
 }
 
 export function isExternalPlannedEntry(entry: FoodEntry, activePlan: WeekPlan | null | undefined): boolean {
@@ -744,82 +1041,6 @@ export function resolveLibraryTargetSlot(
     hour: typicalHour,
     isNewSnackSlot: true,
   };
-}
-
-export function seedStarterBreakfastDraft(weekKey: DateKey, meal: WeekPlanMealSnapshot, nowIso?: string): WeekPlan {
-  const plan = createEmptyWeekPlan(weekKey, nowIso);
-  plan.isDraft = true;
-  return {
-    ...plan,
-    slots: plan.slots.map((slot) =>
-      slot.id === "breakfast"
-        ? {
-            ...slot,
-            rules: [
-              {
-                id: `rule:breakfast:${meal.id}`,
-                meal,
-                days: [0, 1, 2, 3, 4, 5, 6],
-              },
-            ],
-          }
-        : slot,
-    ),
-  };
-}
-
-export function isLibrarySlotOccupiedInWeekPlan(
-  plan: WeekPlan | null | undefined,
-  slotId: string,
-  dates: readonly DateKey[],
-): boolean {
-  if (!plan) return false;
-  for (const dateKey of dates) {
-    const resolved = resolveWeekDayMeals(plan, dateKey);
-    const match = resolved.find((m) => m.slotId === slotId);
-    if (match?.status === "planned") return true;
-  }
-  return false;
-}
-
-export function hasLibraryPlanConflict(params: {
-  typicalHour: Hour;
-  dates: readonly DateKey[];
-  getActivePlanForWeek: (weekKey: DateKey) => WeekPlan | null;
-  entries: readonly FoodEntry[];
-}): boolean {
-  const { typicalHour, dates, getActivePlanForWeek, entries } = params;
-
-  for (const dateKey of dates) {
-    const weekKey = getWeekStartDateKey(dateKey);
-    const activePlan = getActivePlanForWeek(weekKey);
-    const targetSlot = resolveLibraryTargetSlot(activePlan, typicalHour);
-
-    if (activePlan && !targetSlot.isNewSnackSlot) {
-      const resolved = resolveWeekDayMeals(activePlan, dateKey);
-      const match = resolved.find((m) => m.slotId === targetSlot.slotId);
-      if (match?.status === "planned") return true;
-    }
-
-    for (const entry of entries) {
-      if (entry.date !== dateKey) continue;
-      if (entry.status !== "planned") {
-        if (
-          entry.hour === targetSlot.hour ||
-          entry.hour === typicalHour ||
-          (entry.planWeekKey === weekKey && entry.planSlotId === targetSlot.slotId)
-        ) {
-          return true;
-        }
-      } else if (isExternalPlannedEntry(entry, activePlan)) {
-        if (entry.hour === targetSlot.hour || entry.hour === typicalHour) {
-          return true;
-        }
-      }
-    }
-  }
-
-  return false;
 }
 
 function assignMealToSlotWeekdays(

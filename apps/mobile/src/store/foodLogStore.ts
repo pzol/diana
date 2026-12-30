@@ -98,6 +98,7 @@ import {
   prepareMacroFactorImportAsync as enginePrepareMacroFactorImportAsync,
   removeFoodPhoto as engineRemoveFoodPhoto,
   removeFrequentMeals as engineRemoveFrequentMeals,
+  removeWeekPlanEntries as engineRemoveWeekPlanEntries,
   restoreFrequentMeals as engineRestoreFrequentMeals,
   unhideFrequentMeal as engineUnhideFrequentMeal,
   logBowelEntry as engineLogBowelEntry,
@@ -700,6 +701,31 @@ export const foodLogActions = {
       lastAppliedWeekPlanFingerprints.delete(id);
     }
   },
+  removeWeekPlan(weekKey: DateKey): { removedEntries: FoodEntry[]; keptEatenCount: number } {
+    const preview = engineRemoveWeekPlanEntries(snapshot.state, weekKey);
+    if (preview.removedEntries.length === 0) {
+      return {
+        removedEntries: [],
+        keptEatenCount: preview.keptEatenCount,
+      };
+    }
+    let result = preview;
+    commit(
+      (prev) => {
+        result = engineRemoveWeekPlanEntries(prev, weekKey);
+        return result.nextState;
+      },
+      (prev) =>
+        engineDeleteEntries(
+          prev,
+          result.removedEntries.map((e) => e.id),
+        ),
+    );
+    return {
+      removedEntries: result.removedEntries,
+      keptEatenCount: result.keptEatenCount,
+    };
+  },
   confirmEntriesEaten(entryIds: readonly string[]) {
     commit((prev) => engineConfirmEntriesEaten(prev, entryIds));
   },
@@ -718,8 +744,8 @@ export const foodLogActions = {
     commit((prev) => engineDeleteEntries(prev, entryIds));
     syncPlanSlotsAfterMutation(affectedSlots, snapshot.state.entries, { captureUndoSnapshot: true });
   },
-  restoreEntries(entries: readonly FoodEntry[], photos?: readonly FoodPhoto[]) {
-    const restoredPlanSlots = collectPlanSlotRefs(entries);
+  restoreEntries(entries: readonly FoodEntry[], photos?: readonly FoodPhoto[], options?: { skipPlanSync?: boolean }) {
+    const restoredPlanSlots = options?.skipPlanSync ? [] : collectPlanSlotRefs(entries);
     commit((prev) => engineRestoreEntries(prev, entries, photos));
     for (const ref of restoredPlanSlots) {
       const slotEntriesAfterRestore = snapshot.state.entries.filter(

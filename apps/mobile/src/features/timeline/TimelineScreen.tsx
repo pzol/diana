@@ -19,6 +19,8 @@ import {
   roundMacro,
   shiftDateKey,
   sumMacros,
+  WEEKDAY_SHORT_LABELS,
+  weekdayIndexFromDateKey,
   type BowelEntry,
   type DateKey,
   type DayLogFlag,
@@ -90,7 +92,7 @@ import { areAllDayEntriesSelected, getSelectedDayIds, toggleSelectAllDayEntries 
 import { SwipeToDeleteRow } from "./SwipeToDeleteRow";
 
 type UndoBanner =
-  | { kind: "delete"; entries: FoodEntry[]; photos: FoodPhoto[] }
+  | { kind: "delete"; entries: FoodEntry[]; photos: FoodPhoto[]; message?: string }
   | { kind: "copy-day"; label: string; createdIds: string[] };
 
 type BowelSheetState = { mode: "create"; hour: Hour; minute: number } | { mode: "edit"; entry: BowelEntry };
@@ -322,15 +324,15 @@ const useSt = themedStyles((c) => ({
     alignItems: "center",
     gap: 4,
     paddingHorizontal: space.sm,
-    minHeight: 32,
+    minHeight: layout.touch,
     borderRadius: radius.pill,
     backgroundColor: c.successBg,
     borderWidth: 1,
     borderColor: c.success,
   },
   confirmItemBtn: {
-    minWidth: 36,
-    minHeight: 36,
+    minWidth: layout.touch,
+    minHeight: layout.touch,
     borderRadius: radius.pill,
     backgroundColor: c.successBg,
     borderWidth: 1,
@@ -425,6 +427,7 @@ export function TimelineScreen() {
   const st = useSt();
   const c = useColors();
   const { state, selectedDate, todayDate: todayKey } = useFoodLog();
+  const isFutureDay = selectedDate > todayKey;
   const { entries, savedMeals, hiddenMealSignatures } = state;
   const selectedDayTargets = useMemo(
     () => getTargetsForDate(selectedDate, state.targets),
@@ -474,14 +477,27 @@ export function TimelineScreen() {
     foodLogActions.setSelectedDate(date);
   };
 
-  const deleteWithUndo = (entry: FoodEntry) => {
-    const deletedPhoto = entry.photoId
-      ? getFoodLogStateSnapshot().foodPhotos.find((p) => p.id === entry.photoId)
-      : undefined;
+  const deleteWithUndo = (entry: FoodEntry, options?: { skipTrack?: boolean }) => {
+    const snapshot = getFoodLogStateSnapshot();
+    const deletedPhoto = entry.photoId ? snapshot.foodPhotos.find((p) => p.id === entry.photoId) : undefined;
     const photos = deletedPhoto ? [deletedPhoto] : [];
+    const isPlanSlotIngredient =
+      entry.status === "planned" &&
+      Boolean(entry.planWeekKey && entry.planSlotId) &&
+      snapshot.entries.some(
+        (other) =>
+          other.id !== entry.id &&
+          other.date === entry.date &&
+          other.planWeekKey === entry.planWeekKey &&
+          other.planSlotId === entry.planSlotId,
+      );
+    const shortWeekday = WEEKDAY_SHORT_LABELS[weekdayIndexFromDateKey(entry.date)];
+    const message = isPlanSlotIngredient ? `${entry.name} removed for ${shortWeekday}` : undefined;
     foodLogActions.deleteEntries([entry.id]);
-    track("food_entry_delete", { count: 1 });
-    showUndoBanner({ kind: "delete", entries: [entry], photos });
+    if (!options?.skipTrack) {
+      track("food_entry_delete", { count: 1 });
+    }
+    showUndoBanner({ kind: "delete", entries: [entry], photos, message });
   };
 
   const handleRepeatDay = (option: RepeatDayOption) => {
@@ -1019,9 +1035,9 @@ export function TimelineScreen() {
 
                         {!selectionMode ? (
                           <View style={st.hourTools}>
-                            {plannedInHour.length > 0 ? (
+                            {plannedInHour.length > 0 && !isFutureDay ? (
                               <Tappable
-                                label={`Confirm ${plannedInHour.length} planned items eaten at ${formatHour(hour)}`}
+                                label={`Mark ${plannedInHour.length} planned items eaten at ${formatHour(hour)}`}
                                 onPress={() => foodLogActions.confirmHourEaten(selectedDate, hour)}
                                 style={st.confirmHourBtn}
                               >
@@ -1114,6 +1130,7 @@ export function TimelineScreen() {
                       {items.map((entry) => {
                         const isChecked = selectedIds.has(entry.id);
                         const isPlanned = entry.status === "planned";
+                        const isPlanOwned = isPlanned && Boolean(entry.planWeekKey && entry.planSlotId);
                         return (
                           <SwipeToDeleteRow
                             key={entry.id}
@@ -1129,7 +1146,7 @@ export function TimelineScreen() {
                               ]}
                             >
                               <Tappable
-                                label={`${entry.name}, ${entry.kcal} calories${isPlanned ? ", planned" : ""}`}
+                                label={`${entry.name}, ${entry.kcal} calories${isPlanOwned ? ", from plan" : isPlanned ? ", planned" : ""}`}
                                 selected={isChecked}
                                 onPress={() => {
                                   if (selectionMode) toggleSelectId(entry.id);
@@ -1173,7 +1190,11 @@ export function TimelineScreen() {
                                     >
                                       {entry.name}
                                     </Text>
-                                    {isPlanned ? <Badge label="Planned" tone="warning" /> : null}
+                                    {isPlanOwned ? (
+                                      <Badge label="From plan" tone="primary" />
+                                    ) : isPlanned ? (
+                                      <Badge label="Planned" tone="warning" />
+                                    ) : null}
                                     {!isPlanned && entry.mealLabel ? (
                                       <Badge label={entry.mealLabel} tone="neutral" />
                                     ) : null}
@@ -1212,9 +1233,9 @@ export function TimelineScreen() {
                                   </View>
                                 </View>
                               </Tappable>
-                              {isPlanned && !selectionMode ? (
+                              {isPlanned && !isFutureDay && !selectionMode ? (
                                 <Tappable
-                                  label={`Confirm ${entry.name} eaten`}
+                                  label={`Mark ${entry.name} eaten`}
                                   onPress={() => foodLogActions.confirmEntriesEaten([entry.id])}
                                   style={st.confirmItemBtn}
                                 >
@@ -1385,9 +1406,10 @@ export function TimelineScreen() {
         <View style={st.undoBar}>
           <Text variant="smallStrong" numberOfLines={1} style={{ flex: 1 }}>
             {undoBanner.kind === "delete"
-              ? undoBanner.entries.length === 1
-                ? `Deleted ${undoBanner.entries[0]!.name}`
-                : `Deleted ${undoBanner.entries.length} items`
+              ? (undoBanner.message ??
+                (undoBanner.entries.length === 1
+                  ? `Deleted ${undoBanner.entries[0]!.name}`
+                  : `Deleted ${undoBanner.entries.length} items`))
               : undoBanner.label}
           </Text>
           <Button
@@ -1431,7 +1453,11 @@ export function TimelineScreen() {
             label: entry.name,
           })
         }
-        onDelete={(entryId) => foodLogActions.deleteEntries([entryId])}
+        onDelete={(entryId) => {
+          const target = getFoodLogStateSnapshot().entries.find((e) => e.id === entryId);
+          if (target) deleteWithUndo(target, { skipTrack: true });
+          else foodLogActions.deleteEntries([entryId]);
+        }}
       />
 
       <EditMealSheet
