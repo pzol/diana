@@ -1455,7 +1455,6 @@ export function applySharedShoppingMutationToSnapshot(
             : Math.max(0, item.mealCount - addedContribs.length);
 
         if (nextRequired <= 0.5 && remainingContribs.length === 0) {
-          moveToNoLongerNeededIfAcquired(item, acquiredByKey, noLongerNeeded);
           continue;
         }
 
@@ -1512,6 +1511,22 @@ export function applySharedShoppingMutationToSnapshot(
 
       if (!removedSomething) {
         return { snapshot, applied: false };
+      }
+
+      // If no planned/remaining occurrences of this item exist in `items` or `hiddenItems`,
+      // clear acquired/dismissed/noLongerNeeded state so deleting a checked-off item removes it cleanly.
+      const stillInItems = items.some((i) => i.key === mutation.itemKey);
+      const stillInHidden = hiddenItems.some((h) => h.key === mutation.itemKey);
+      if (!stillInItems && !stillInHidden) {
+        if (Object.hasOwn(acquiredByKey, mutation.itemKey)) {
+          delete acquiredByKey[mutation.itemKey];
+          recordTombstone(unacquiredAtByKey, mutation.itemKey, effectiveUpdatedAt);
+        }
+        if (Object.hasOwn(dismissedByKey, mutation.itemKey)) {
+          delete dismissedByKey[mutation.itemKey];
+          recordTombstone(restoredItemKeys, mutation.itemKey, effectiveUpdatedAt);
+        }
+        noLongerNeeded = noLongerNeeded.filter((n) => n.key !== mutation.itemKey);
       }
 
       activityEvent = makeActivityEvent(actor, "removed-item", itemName, effectiveUpdatedAt);

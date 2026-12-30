@@ -140,7 +140,8 @@ function ShoppingItemActionSheetContent({
     });
   }, [target, ownerDisplayName, rangeLabel]);
 
-  const startedInConfirmRemove = initialMode === "confirm-remove" && Boolean(breakdown?.isMealLinked);
+  const isLegacyPlannedItem = target.kind === "list-item" && target.item.plannedGrams > 0;
+  const startedInConfirmRemove = initialMode === "confirm-remove" && isLegacyPlannedItem;
   const [mode, setMode] = useState<ActionSheetMode>(() => (startedInConfirmRemove ? "confirm-remove" : "menu"));
   const [gramsDraft, setGramsDraft] = useState(() =>
     effectiveManualItem?.grams !== undefined ? String(Math.round(effectiveManualItem.grams)) : "",
@@ -207,7 +208,7 @@ function ShoppingItemActionSheetContent({
       onClose();
       return;
     }
-    if (breakdown?.isMealLinked) {
+    if (isLegacyPlannedItem) {
       setMode("confirm-remove");
       return;
     }
@@ -234,7 +235,7 @@ function ShoppingItemActionSheetContent({
     >
       {mode === "menu" ? (
         <View style={st.body}>
-          {target.kind === "list-item" ? (
+          {target.kind === "list-item" && target.item.plannedGrams > 0 ? (
             <Tappable
               label={`Mark ${itemName} as already have it`}
               onPress={() => {
@@ -299,7 +300,7 @@ function ShoppingItemActionSheetContent({
                 <Text variant="bodyStrong" color="danger">
                   Remove from shopping list
                 </Text>
-                {target.kind === "list-item" && breakdown?.isMealLinked ? (
+                {isLegacyPlannedItem ? (
                   <Text variant="caption" color="danger">
                     Used by planned or added meals
                   </Text>

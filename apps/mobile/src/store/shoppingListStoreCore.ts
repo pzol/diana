@@ -1299,13 +1299,83 @@ export function createShoppingListStore(storage: ShoppingListStorageLike, option
         return true;
       });
 
-      if (!changed) return;
+      const nextTopLevelAcquired = { ...current.acquiredByKey };
+      if (Object.hasOwn(nextTopLevelAcquired, trimmedKey)) {
+        delete nextTopLevelAcquired[trimmedKey];
+        changed = true;
+      }
+
+      const nextTopLevelDismissed = current.dismissedByKey ? { ...current.dismissedByKey } : undefined;
+      if (nextTopLevelDismissed && Object.hasOwn(nextTopLevelDismissed, trimmedKey)) {
+        delete nextTopLevelDismissed[trimmedKey];
+        changed = true;
+      }
 
       const nowIso = getNowIso();
-      const { addedMeals: _oldAddedMeals, ...rest } = current;
+      let nextTripsByRange = current.tripsByRange ? { ...current.tripsByRange } : undefined;
+      if (nextTripsByRange) {
+        for (const [rangeKey, trip] of Object.entries(nextTripsByRange)) {
+          const hasTripAcq = Object.hasOwn(trip.acquiredByKey, trimmedKey);
+          const hasTripDismissed = Boolean(trip.dismissedByKey && Object.hasOwn(trip.dismissedByKey, trimmedKey));
+          if (!hasTripAcq && !hasTripDismissed) continue;
+
+          changed = true;
+          const nextTripAcquired = hasTripAcq ? { ...trip.acquiredByKey } : trip.acquiredByKey;
+          if (hasTripAcq) {
+            delete nextTripAcquired[trimmedKey];
+          }
+          const nextTripDismissed =
+            hasTripDismissed && trip.dismissedByKey ? { ...trip.dismissedByKey } : trip.dismissedByKey;
+          if (hasTripDismissed && nextTripDismissed) {
+            delete nextTripDismissed[trimmedKey];
+          }
+
+          const { dismissedByKey: _oldTripDismissed, ...tripRest } = trip;
+          void _oldTripDismissed;
+          nextTripsByRange[rangeKey] = {
+            ...tripRest,
+            acquiredByKey: nextTripAcquired,
+            ...(nextTripDismissed && Object.keys(nextTripDismissed).length > 0
+              ? { dismissedByKey: nextTripDismissed }
+              : {}),
+            updatedAt: nowIso,
+          };
+        }
+      }
+
+      if (!changed) return;
+
+      const anyManualChecked = nextManualItems.some((item) => item.checked);
+      nextTripsByRange = cleanupEmptyStartedTrips(nextTripsByRange, anyManualChecked, nowIso);
+
+      const anyTripStarted = findAnyStartedTripTimestamp(nextTripsByRange);
+      const shouldKeepTopLevelStart =
+        anyTripStarted !== undefined ||
+        anyManualChecked ||
+        (nextTripsByRange === undefined && Object.keys(nextTopLevelAcquired).length > 0);
+
+      const {
+        addedMeals: _oldAddedMeals,
+        dismissedByKey: _oldDismissed,
+        listStartedAt: _oldListStartedAt,
+        eatenBeforeStartKeys: _oldEatenBeforeStartKeys,
+        countedManualEntryIds: _oldCountedManualEntryIds,
+        ...rest
+      } = current;
       void _oldAddedMeals;
+      void _oldDismissed;
+      void _oldListStartedAt;
+      void _oldEatenBeforeStartKeys;
+      void _oldCountedManualEntryIds;
+
       const updatedRecord: ShoppingListRecord = {
         ...rest,
+        ...(shouldKeepTopLevelStart ? { listStartedAt: anyTripStarted ?? current.listStartedAt } : {}),
+        acquiredByKey: nextTopLevelAcquired,
+        ...(nextTopLevelDismissed && Object.keys(nextTopLevelDismissed).length > 0
+          ? { dismissedByKey: nextTopLevelDismissed }
+          : {}),
+        ...(nextTripsByRange !== undefined ? { tripsByRange: nextTripsByRange } : {}),
         manualItems: nextManualItems,
         ...(nextAddedMeals.length > 0 ? { addedMeals: nextAddedMeals } : {}),
         updatedAt: nowIso,

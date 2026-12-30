@@ -188,43 +188,22 @@ describe("getDefaultShoppingRange", () => {
 
 describe("quantityAcquired delta state machine", () => {
   it("handles need-more (+200 g), spare (160 g), no-longer-needed, and manual items", () => {
-    const entries: FoodEntry[] = [
-      makeEntry({
-        id: "e-chicken-1",
-        date: "2026-01-05",
-        foodId: "food-chicken",
-        name: "Pierś z kurczaka bez skóry",
-        totalGrams: 550,
-        amount: 550,
-      }),
-      makeEntry({
-        id: "e-chicken-2",
-        date: "2026-01-06",
-        foodId: "food-chicken",
-        name: "Pierś z kurczaka bez skóry",
-        totalGrams: 550,
-        amount: 550,
-      }),
-      makeEntry({
-        id: "e-skyr-1",
-        date: "2026-01-05",
-        foodId: "food-skyr",
-        name: "Skyr naturalny",
-        totalGrams: 370,
-        amount: 370,
-      }),
-      makeEntry({
-        id: "e-skyr-2",
-        date: "2026-01-06",
-        foodId: "food-skyr",
-        name: "Skyr naturalny",
-        totalGrams: 370,
-        amount: 370,
-      }),
-    ];
-
     const record = makeRecord({
       listStartedAt: "2026-01-05T08:00:00.000Z",
+      addedMeals: [
+        {
+          id: "meal-prep-1",
+          sourceKind: "saved-meal",
+          sourceId: "saved-1",
+          title: "Obiad",
+          multiplierLabel: "2 meals",
+          ingredients: [
+            { foodId: "food-chicken", name: "Pierś z kurczaka bez skóry", grams: 1100 },
+            { foodId: "food-skyr", name: "Skyr naturalny", grams: 740 },
+          ],
+          createdAt: "2026-01-05T08:00:00.000Z",
+        },
+      ],
       acquiredByKey: {
         "food-chicken:raw": {
           grams: 900,
@@ -258,7 +237,6 @@ describe("quantityAcquired delta state machine", () => {
     });
 
     const view = buildWeeklyShoppingList({
-      entries,
       todayDateKey: "2026-01-04",
       weekKey: "2026-01-05",
       record,
@@ -276,12 +254,9 @@ describe("quantityAcquired delta state machine", () => {
     assert.equal(skyr.spareGrams, 160);
     assert.equal(skyr.statusNote, "160 g spare");
 
-    assert.equal(view.noLongerNeeded.length, 1);
-    assert.equal(view.noLongerNeeded[0]?.key, "food-salmon:raw");
-    assert.equal(view.noLongerNeeded[0]?.name, "Łosoś atlantycki wędzony");
-    assert.equal(view.noLongerNeeded[0]?.status, "no-longer-needed");
-    assert.equal(view.noLongerNeeded[0]?.requiredGrams, 0);
-    assert.equal(view.noLongerNeeded[0]?.acquiredGrams, 200);
+    // Orphaned acquired records (e.g. from legacy Food Log check-offs or removed meals) are suppressed.
+    assert.equal(view.noLongerNeeded.length, 0);
+    assert.equal(view.summary.noLongerNeededCount, 0);
 
     const otherGroup = view.aisleGroups.find((g) => g.aisle === "other");
     assert.ok(otherGroup);
@@ -292,42 +267,38 @@ describe("quantityAcquired delta state machine", () => {
     assert.equal(view.summary.acquiredCount, 1); // skyr
     assert.equal(view.summary.needMoreCount, 1); // chicken
     assert.equal(view.summary.toBuyCount, 2); // chicken + paper towels
-    assert.equal(view.summary.noLongerNeededCount, 1); // salmon
+    assert.equal(view.summary.noLongerNeededCount, 0);
     assert.equal(view.summary.progressPct, 33);
   });
 });
 
 describe("deduplication, units, and raw vs cooked separation", () => {
   it("formats countable pieces with known weight as '4 pcs (~220 g)'", () => {
-    const entries: FoodEntry[] = [
-      makeEntry({
-        id: "eggs-mon",
-        date: "2026-01-05",
-        foodId: "food-eggs",
-        name: "Jaja kurze (L)",
-        servingId: "szt",
-        servingLabel: "szt",
-        servingGrams: 55,
-        amount: 2,
-        totalGrams: 110,
-      }),
-      makeEntry({
-        id: "eggs-tue",
-        date: "2026-01-06",
-        foodId: "food-eggs",
-        name: "Jaja kurze (L)",
-        servingId: "szt",
-        servingLabel: "szt",
-        servingGrams: 55,
-        amount: 2,
-        totalGrams: 110,
-      }),
-    ];
-
     const view = buildWeeklyShoppingList({
-      entries,
       todayDateKey: "2026-01-04",
       weekKey: "2026-01-05",
+      record: makeRecord({
+        addedMeals: [
+          {
+            id: "eggs-mon",
+            sourceKind: "saved-meal",
+            sourceId: "s-eggs-1",
+            title: "Śniadanie 1",
+            multiplierLabel: "1 meal",
+            ingredients: [{ foodId: "food-eggs", name: "Jaja kurze (L)", grams: 110, count: 2, unitLabel: "szt" }],
+            createdAt: "2026-01-05T08:00:00.000Z",
+          },
+          {
+            id: "eggs-tue",
+            sourceKind: "saved-meal",
+            sourceId: "s-eggs-2",
+            title: "Śniadanie 2",
+            multiplierLabel: "1 meal",
+            ingredients: [{ foodId: "food-eggs", name: "Jaja kurze (L)", grams: 110, count: 2, unitLabel: "szt" }],
+            createdAt: "2026-01-05T08:05:00.000Z",
+          },
+        ],
+      }),
     });
 
     const eggs = findItem(view, "food-eggs:raw");
@@ -338,36 +309,31 @@ describe("deduplication, units, and raw vs cooked separation", () => {
   });
 
   it("formats mixed countable and gram entries as '2 pcs + 100 g' without guessing", () => {
-    const applePieces = makeEntry({
-      id: "apple-pcs",
-      date: "2026-01-05",
-      status: "planned",
-      foodId: "food-apple",
-      name: "Jabłko",
-      servingId: "piece",
-      servingLabel: "piece",
-      servingGrams: 1,
-      amount: 2,
-      totalGrams: 2,
-    });
-
-    const appleGrams = makeEntry({
-      id: "apple-grams",
-      date: "2026-01-06",
-      status: "planned",
-      foodId: "food-apple",
-      name: "Jabłko",
-      servingId: "g",
-      servingLabel: "g",
-      servingGrams: 1,
-      amount: 100,
-      totalGrams: 100,
-    });
-
     const view = buildWeeklyShoppingList({
-      entries: [applePieces, appleGrams],
       todayDateKey: "2026-01-04",
       weekKey: "2026-01-05",
+      record: makeRecord({
+        addedMeals: [
+          {
+            id: "apple-meal-1",
+            sourceKind: "saved-meal",
+            sourceId: "s-apple-1",
+            title: "Przekąska",
+            multiplierLabel: "1 meal",
+            ingredients: [{ foodId: "food-apple", name: "Jabłko", grams: 2, count: 2, unitLabel: "piece" }],
+            createdAt: "2026-01-05T08:00:00.000Z",
+          },
+          {
+            id: "apple-meal-2",
+            sourceKind: "saved-meal",
+            sourceId: "s-apple-2",
+            title: "Owsianka",
+            multiplierLabel: "1 meal",
+            ingredients: [{ foodId: "food-apple", name: "Jabłko", grams: 100, unitLabel: "g" }],
+            createdAt: "2026-01-05T08:05:00.000Z",
+          },
+        ],
+      }),
     });
 
     const apple = findItem(view, "food-apple:raw");
@@ -388,45 +354,37 @@ describe("deduplication, units, and raw vs cooked separation", () => {
       buildShoppingItemKey({ foodId: "food-rice", name: "Ryż biały gotowany" }),
     );
 
-    const entries: FoodEntry[] = [
-      makeEntry({
-        id: "dry-1",
-        date: "2026-01-05",
-        foodId: "food-rice",
-        name: "Ryż biały",
-        totalGrams: 100,
-        amount: 100,
-      }),
-      makeEntry({
-        id: "dry-2",
-        date: "2026-01-06",
-        foodId: "food-rice",
-        name: "Ryż biały",
-        totalGrams: 100,
-        amount: 100,
-      }),
-      makeEntry({
-        id: "cooked-1",
-        date: "2026-01-05",
-        foodId: "food-rice",
-        name: "Ryż biały gotowany",
-        totalGrams: 275,
-        amount: 275,
-      }),
-      makeEntry({
-        id: "cooked-2",
-        date: "2026-01-06",
-        foodId: "food-rice",
-        name: "Ryż biały gotowany",
-        totalGrams: 275,
-        amount: 275,
-      }),
-    ];
-
     const view = buildWeeklyShoppingList({
-      entries,
       todayDateKey: "2026-01-04",
       weekKey: "2026-01-05",
+      record: makeRecord({
+        addedMeals: [
+          {
+            id: "rice-meal-1",
+            sourceKind: "saved-meal",
+            sourceId: "s-rice-1",
+            title: "Obiad 1",
+            multiplierLabel: "1 meal",
+            ingredients: [
+              { foodId: "food-rice", name: "Ryż biały", grams: 100 },
+              { foodId: "food-rice", name: "Ryż biały gotowany", grams: 275 },
+            ],
+            createdAt: "2026-01-05T08:00:00.000Z",
+          },
+          {
+            id: "rice-meal-2",
+            sourceKind: "saved-meal",
+            sourceId: "s-rice-2",
+            title: "Obiad 2",
+            multiplierLabel: "1 meal",
+            ingredients: [
+              { foodId: "food-rice", name: "Ryż biały", grams: 100 },
+              { foodId: "food-rice", name: "Ryż biały gotowany", grams: 275 },
+            ],
+            createdAt: "2026-01-05T08:05:00.000Z",
+          },
+        ],
+      }),
     });
 
     const dryRice = findItem(view, "food-rice:raw");
@@ -441,7 +399,7 @@ describe("deduplication, units, and raw vs cooked separation", () => {
     assert.equal(cookedRice.requiredLabel, "550 g cooked");
   });
 
-  it("includes legacy plan-tagged planned entries alongside regular planned entries", () => {
+  it("ignores Food Log planned and eaten entries (including legacy plan-tagged entries) and accepts omitted entries", () => {
     const legacyPlanEntry = makeEntry({
       id: "legacy-plan-owned",
       date: "2026-01-05",
@@ -460,16 +418,33 @@ describe("deduplication, units, and raw vs cooked separation", () => {
       totalGrams: 150,
       amount: 150,
     });
+    const eatenEntry = makeEntry({
+      id: "eaten-skyr",
+      date: "2026-01-06",
+      status: "eaten",
+      foodId: "food-skyr",
+      name: "Skyr naturalny",
+      totalGrams: 150,
+      amount: 150,
+    });
 
-    const view = buildWeeklyShoppingList({
-      entries: [legacyPlanEntry, manualPlannedEntry],
+    const viewWithEntries = buildWeeklyShoppingList({
+      entries: [legacyPlanEntry, manualPlannedEntry, eatenEntry],
       todayDateKey: "2026-01-04",
       weekKey: "2026-01-05",
     });
 
-    const chicken = findItem(view, "food-chicken:raw");
-    assert.ok(chicken);
-    assert.equal(chicken.requiredGrams, 350);
+    assert.equal(viewWithEntries.aisleGroups.length, 0);
+    assert.equal(viewWithEntries.mealGroups.length, 0);
+    assert.equal(viewWithEntries.summary.totalItems, 0);
+
+    // Omitting `entries` works identically
+    const viewWithoutEntries = buildWeeklyShoppingList({
+      todayDateKey: "2026-01-04",
+      weekKey: "2026-01-05",
+    });
+    assert.equal(viewWithoutEntries.aisleGroups.length, 0);
+    assert.equal(viewWithoutEntries.summary.totalItems, 0);
   });
 });
 
@@ -492,26 +467,21 @@ describe("aisle inference, overrides, and share formatting", () => {
   });
 
   it("applies remembered aisle overrides and formats clean plain-text share checklist", () => {
-    const entries: FoodEntry[] = [
-      makeEntry({
-        id: "c-1",
-        date: "2026-01-05",
-        foodId: "food-chicken",
-        name: "Pierś z kurczaka",
-        totalGrams: 1100,
-        amount: 1100,
-      }),
-      makeEntry({
-        id: "s-1",
-        date: "2026-01-05",
-        foodId: "food-skyr",
-        name: "Skyr naturalny",
-        totalGrams: 1540,
-        amount: 1540,
-      }),
-    ];
-
     const record = makeRecord({
+      addedMeals: [
+        {
+          id: "meal-share-1",
+          sourceKind: "saved-meal",
+          sourceId: "saved-share",
+          title: "Obiad",
+          multiplierLabel: "1 meal",
+          ingredients: [
+            { foodId: "food-chicken", name: "Pierś z kurczaka", grams: 1100 },
+            { foodId: "food-skyr", name: "Skyr naturalny", grams: 1540 },
+          ],
+          createdAt: "2026-01-05T08:00:00.000Z",
+        },
+      ],
       acquiredByKey: {
         "food-chicken:raw": {
           grams: 900,
@@ -544,7 +514,6 @@ describe("aisle inference, overrides, and share formatting", () => {
     });
 
     const view = buildWeeklyShoppingList({
-      entries,
       todayDateKey: "2026-01-04",
       weekKey: "2026-01-05",
       record,
@@ -570,35 +539,12 @@ describe("aisle inference, overrides, and share formatting", () => {
 
 describe("trip snapshots, range isolation, and carry-over", () => {
   it("keeps frozen trip range intact on later days with 0 false spare and 0 no-longer-needed", () => {
-    const entries: FoodEntry[] = [
-      makeEntry({ id: "c-mon", date: "2026-01-05", foodId: "food-chicken", totalGrams: 200, amount: 200 }),
-      makeEntry({ id: "c-tue", date: "2026-01-06", foodId: "food-chicken", totalGrams: 200, amount: 200 }),
-      makeEntry({ id: "c-wed", date: "2026-01-07", foodId: "food-chicken", totalGrams: 200, amount: 200 }),
-      makeEntry({ id: "c-thu", date: "2026-01-08", foodId: "food-chicken", totalGrams: 200, amount: 200 }),
-      makeEntry({ id: "c-fri", date: "2026-01-09", foodId: "food-chicken", totalGrams: 200, amount: 200 }),
-      makeEntry({
-        id: "oats-mon",
-        date: "2026-01-05",
-        foodId: "food-oats",
-        name: "Płatki owsiane",
-        totalGrams: 80,
-        amount: 80,
-      }),
-    ];
-
     const rangeKey = makeShoppingRangeKey("2026-01-05", "2026-01-11");
-    const snapshot = captureShoppingStartSnapshot({
-      entries,
-      rangeStart: "2026-01-05",
-      rangeEnd: "2026-01-11",
-    });
 
     const trip = ShoppingTripRecordSchema.parse({
       rangeStart: "2026-01-05",
       rangeEnd: "2026-01-11",
       listStartedAt: "2026-01-05T08:00:00.000Z",
-      eatenBeforeStartKeys: snapshot.eatenBeforeStartKeys,
-      countedManualEntryIds: snapshot.countedManualEntryIds,
       acquiredByKey: {
         "food-chicken:raw": {
           grams: 1000,
@@ -619,12 +565,25 @@ describe("trip snapshots, range isolation, and carry-over", () => {
     const record = makeRecord({
       rangeStart: "2026-01-05",
       rangeEnd: "2026-01-11",
+      addedMeals: [
+        {
+          id: "trip-meal",
+          sourceKind: "saved-meal",
+          sourceId: "s-trip",
+          title: "Meal prep",
+          multiplierLabel: "5 meals",
+          ingredients: [
+            { foodId: "food-chicken", name: "Pierś z kurczaka bez skóry", grams: 1000 },
+            { foodId: "food-oats", name: "Płatki owsiane", grams: 80 },
+          ],
+          createdAt: "2026-01-05T08:00:00.000Z",
+        },
+      ],
       tripsByRange: { [rangeKey]: trip },
     });
 
     for (const todayDateKey of ["2026-01-07", "2026-01-10"] as const) {
       const view = buildWeeklyShoppingList({
-        entries,
         todayDateKey,
         weekKey: "2026-01-05",
         record,
@@ -641,7 +600,7 @@ describe("trip snapshots, range isolation, and carry-over", () => {
     }
   });
 
-  it("keeps captured planned entry counted after being eaten, while excluding unplanned eaten entries", () => {
+  it("captureShoppingStartSnapshot remains backwards-compatible while buildWeeklyShoppingList ignores Food Log entries", () => {
     const manualPlanned = makeEntry({
       id: "manual-planned-1",
       date: "2026-01-06",
@@ -669,67 +628,36 @@ describe("trip snapshots, range isolation, and carry-over", () => {
     assert.deepEqual(snapshot.countedManualEntryIds, ["manual-planned-1"]);
 
     const manualNowEaten: FoodEntry = { ...manualPlanned, status: "eaten" };
-    const rangeKey = makeShoppingRangeKey("2026-01-05", "2026-01-11");
-    const record = makeRecord({
-      rangeStart: "2026-01-05",
-      rangeEnd: "2026-01-11",
-      tripsByRange: {
-        [rangeKey]: {
-          rangeStart: "2026-01-05",
-          rangeEnd: "2026-01-11",
-          listStartedAt: "2026-01-05T09:00:00.000Z",
-          eatenBeforeStartKeys: snapshot.eatenBeforeStartKeys,
-          countedManualEntryIds: snapshot.countedManualEntryIds,
-          acquiredByKey: {
-            "food-skyr:raw": {
-              grams: 150,
-              name: "Skyr naturalny",
-              aisle: "dairy-eggs",
-              updatedAt: "2026-01-05T09:05:00.000Z",
-            },
-          },
-          updatedAt: "2026-01-05T09:05:00.000Z",
-        },
-      },
-    });
-
     const view = buildWeeklyShoppingList({
       entries: [manualNowEaten, unplannedEaten],
       todayDateKey: "2026-01-06",
       weekKey: "2026-01-05",
-      record,
+      record: makeRecord({
+        rangeStart: "2026-01-05",
+        rangeEnd: "2026-01-11",
+      }),
     });
 
-    const skyr = findItem(view, "food-skyr:raw");
-    assert.equal(skyr?.requiredGrams, 150);
-    assert.equal(skyr?.status, "acquired");
-    assert.equal(skyr?.spareGrams, undefined);
+    assert.equal(findItem(view, "food-skyr:raw"), undefined);
+    assert.equal(view.summary.totalItems, 0);
   });
 
-  it("isolates disjoint trips (Mon-Wed 540 g vs Thu-Sun 720 g) and preserves acquired state when switching back", () => {
-    const dates = [
-      "2026-01-05",
-      "2026-01-06",
-      "2026-01-07",
-      "2026-01-08",
-      "2026-01-09",
-      "2026-01-10",
-      "2026-01-11",
-    ] as const;
-    const entries: FoodEntry[] = dates.map((date, idx) =>
-      makeEntry({
-        id: `chicken-${idx}`,
-        date,
-        foodId: "food-chicken",
-        totalGrams: 180,
-        amount: 180,
-      }),
-    );
-
+  it("isolates disjoint trips and preserves acquired state when switching back", () => {
     const monWedKey = makeShoppingRangeKey("2026-01-05", "2026-01-07");
     const record = makeRecord({
       rangeStart: "2026-01-05",
       rangeEnd: "2026-01-07",
+      addedMeals: [
+        {
+          id: "chicken-meal",
+          sourceKind: "saved-meal",
+          sourceId: "s-chicken",
+          title: "Kurczak",
+          multiplierLabel: "3 meals",
+          ingredients: [{ foodId: "food-chicken", name: "Pierś z kurczaka bez skóry", grams: 540 }],
+          createdAt: "2026-01-05T08:00:00.000Z",
+        },
+      ],
       tripsByRange: {
         [monWedKey]: {
           rangeStart: "2026-01-05",
@@ -748,9 +676,8 @@ describe("trip snapshots, range isolation, and carry-over", () => {
       },
     });
 
-    // Switch to Thu–Sun: fresh trip, full 720 g to buy
+    // Switch to Thu–Sun: fresh trip, full 540 g to buy
     const thuSunView = buildWeeklyShoppingList({
-      entries,
       todayDateKey: "2026-01-05",
       weekKey: "2026-01-05",
       rangeStart: "2026-01-08",
@@ -758,13 +685,12 @@ describe("trip snapshots, range isolation, and carry-over", () => {
       record,
     });
     const thuSunChicken = findItem(thuSunView, "food-chicken:raw");
-    assert.equal(thuSunChicken?.requiredGrams, 720);
+    assert.equal(thuSunChicken?.requiredGrams, 540);
     assert.equal(thuSunChicken?.acquiredGrams, 0);
     assert.equal(thuSunChicken?.status, "to-buy");
 
     // Switch back to Mon–Wed: 540 g acquired preserved
     const monWedView = buildWeeklyShoppingList({
-      entries,
       todayDateKey: "2026-01-05",
       weekKey: "2026-01-05",
       rangeStart: "2026-01-05",
@@ -777,7 +703,7 @@ describe("trip snapshots, range isolation, and carry-over", () => {
     assert.equal(monWedChicken?.status, "acquired");
   });
 
-  it("carries over acquired items across overlapping ranges and deducts eaten entries on dropped covered dates", () => {
+  it("carries over acquired items across overlapping ranges via computeRangeCarryOver", () => {
     const monEntry = makeEntry({
       id: "mon-chicken",
       date: "2026-01-05",
@@ -843,16 +769,26 @@ describe("trip snapshots, range isolation, and carry-over", () => {
       record: makeRecord({
         rangeStart: "2026-01-06",
         rangeEnd: "2026-01-07",
+        addedMeals: [
+          {
+            id: "carried-meal",
+            sourceKind: "saved-meal",
+            sourceId: "s-carried",
+            title: "Kurczak",
+            multiplierLabel: "3 meals",
+            ingredients: [{ foodId: "food-chicken", name: "Pierś z kurczaka bez skóry", grams: 600 }],
+            createdAt: "2026-01-06T08:00:00.000Z",
+          },
+        ],
         tripsByRange: { [tueWedKey]: carryResult.carriedTrip },
       }),
     });
 
-    // 400 g bought for Mon+Tue, 200 g eaten on dropped Mon -> 200 g remaining acquired for Tue+Wed (400 g needed)
+    // 400 g carried over acquired against 600 g added meal -> need +200 g more (Food Log entries ignored)
     const chicken = findItem(view, "food-chicken:raw");
     assert.ok(chicken);
-    assert.equal(chicken.requiredGrams, 400);
-    assert.equal(chicken.acquiredGrams, 200);
-    assert.equal(chicken.droppedEatenGrams, 200);
+    assert.equal(chicken.requiredGrams, 600);
+    assert.equal(chicken.acquiredGrams, 400);
     assert.equal(chicken.status, "need-more");
     assert.equal(chicken.deltaGrams, 200);
   });
@@ -869,21 +805,24 @@ describe("edge cases, security, and aisle precision", () => {
 
   it("foodId 'constructor' does not crash on prototype lookups", () => {
     const view = buildWeeklyShoppingList({
-      entries: [
-        makeEntry({
-          id: "proto-1",
-          date: "2026-01-05",
-          foodId: "constructor",
-          name: "Tajemniczy produkt",
-          totalGrams: 100,
-          amount: 100,
-        }),
-      ],
       todayDateKey: "2026-01-04",
       weekKey: "2026-01-05",
       aisleOverrides: {},
       foodCategoriesById: {},
-      record: makeRecord({ acquiredByKey: {} }),
+      record: makeRecord({
+        acquiredByKey: {},
+        manualItems: [
+          {
+            id: "proto-1",
+            foodId: "constructor",
+            name: "Tajemniczy produkt",
+            grams: 100,
+            aisle: "other",
+            checked: false,
+            createdAt: "2026-01-05T08:00:00.000Z",
+          },
+        ],
+      }),
     });
 
     const item = findItem(view, "constructor:raw");
@@ -892,15 +831,7 @@ describe("edge cases, security, and aisle precision", () => {
     assert.equal(item.status, "to-buy");
   });
 
-  it("supports < 0.5 g spice acquisition, skips quick-add, and maps Polish spices/jarred tomato/jam to pantry-dry", () => {
-    const pepperEntry = makeEntry({
-      id: "pepper-1",
-      date: "2026-01-05",
-      foodId: "food-pepper",
-      name: "Pieprz mielony",
-      totalGrams: 0.3,
-      amount: 0.3,
-    });
+  it("supports < 0.5 g spice acquisition, ignores Food Log quick-add, and maps Polish spices/jarred tomato/jam to pantry-dry", () => {
     const quickAddEntry = makeEntry({
       id: "quick-add-1",
       date: "2026-01-05",
@@ -913,10 +844,21 @@ describe("edge cases, security, and aisle precision", () => {
     });
 
     const view = buildWeeklyShoppingList({
-      entries: [pepperEntry, quickAddEntry],
+      entries: [quickAddEntry],
       todayDateKey: "2026-01-04",
       weekKey: "2026-01-05",
       record: makeRecord({
+        addedMeals: [
+          {
+            id: "spice-meal",
+            sourceKind: "saved-meal",
+            sourceId: "s-spice",
+            title: "Przyprawy",
+            multiplierLabel: "1 meal",
+            ingredients: [{ foodId: "food-pepper", name: "Pieprz mielony", grams: 0.3 }],
+            createdAt: "2026-01-05T08:00:00.000Z",
+          },
+        ],
         acquiredByKey: {
           "food-pepper:raw": {
             grams: 0.3,
@@ -947,47 +889,33 @@ describe("edge cases, security, and aisle precision", () => {
   });
 
   it("handles mixed eggs (55 g) + 100 g with hasMixedUnknownUnits=false, and unknown piece weight compares acquired.count", () => {
-    const entries: FoodEntry[] = [
-      makeEntry({
-        id: "eggs-pcs",
-        date: "2026-01-05",
-        foodId: "food-eggs",
-        name: "Jaja kurze (L)",
-        servingId: "szt",
-        servingLabel: "szt",
-        servingGrams: 55,
-        amount: 2,
-        totalGrams: 110,
-      }),
-      makeEntry({
-        id: "eggs-grams",
-        date: "2026-01-06",
-        foodId: "food-eggs",
-        name: "Jaja kurze (L)",
-        servingId: "g",
-        servingLabel: "g",
-        servingGrams: 1,
-        amount: 100,
-        totalGrams: 100,
-      }),
-      makeEntry({
-        id: "bun-pcs",
-        date: "2026-01-05",
-        foodId: "food-bun",
-        name: "Bułka kajzerka",
-        servingId: "piece",
-        servingLabel: "piece",
-        servingGrams: 1,
-        amount: 3,
-        totalGrams: 3,
-      }),
-    ];
-
     const view = buildWeeklyShoppingList({
-      entries,
       todayDateKey: "2026-01-04",
       weekKey: "2026-01-05",
       record: makeRecord({
+        addedMeals: [
+          {
+            id: "mixed-meal-1",
+            sourceKind: "saved-meal",
+            sourceId: "s-mixed-1",
+            title: "Śniadanie",
+            multiplierLabel: "1 meal",
+            ingredients: [
+              { foodId: "food-eggs", name: "Jaja kurze (L)", grams: 110, count: 2, unitLabel: "szt" },
+              { foodId: "food-bun", name: "Bułka kajzerka", grams: 3, count: 3, unitLabel: "piece" },
+            ],
+            createdAt: "2026-01-05T08:00:00.000Z",
+          },
+          {
+            id: "mixed-meal-2",
+            sourceKind: "saved-meal",
+            sourceId: "s-mixed-2",
+            title: "Kolacja",
+            multiplierLabel: "1 meal",
+            ingredients: [{ foodId: "food-eggs", name: "Jaja kurze (L)", grams: 100, unitLabel: "g" }],
+            createdAt: "2026-01-05T08:05:00.000Z",
+          },
+        ],
         acquiredByKey: {
           "food-bun:raw": {
             grams: 2,
@@ -1028,131 +956,51 @@ describe("edge cases, security, and aisle precision", () => {
     assert.equal(inferShoppingAisle("Sos pomidorowy"), "pantry-dry");
   });
 
-  it("counts legacy plan-owned eaten entries on in-progress trips without false spare or no-longer-needed", () => {
-    const weekDates = [
-      "2026-01-05",
-      "2026-01-06",
-      "2026-01-07",
-      "2026-01-08",
-      "2026-01-09",
-      "2026-01-10",
-      "2026-01-11",
-    ] as const;
-    const makeLegacyPlanEntries = (eatenCount: number): FoodEntry[] =>
-      weekDates.map((date, idx) =>
-        makeEntry({
-          id: `legacy-plan-${idx}`,
-          date,
-          foodId: "food-chicken",
-          name: "Chicken breast",
-          amount: 100,
-          totalGrams: 100,
-          status: idx < eatenCount ? "eaten" : "planned",
-          planWeekKey: "2026-01-05",
-          planSlotId: "lunch",
-        }),
-      );
-
-    // Legacy trip created before Week Plan removal: countedManualEntryIds is empty,
-    // listStartedAt is set, and eatenBeforeStartKeys is empty.
-    const legacyRecord = makeRecord({
-      weekKey: "2026-01-05",
-      rangeStart: "2026-01-05",
-      rangeEnd: "2026-01-11",
-      listStartedAt: "2026-01-05T08:00:00.000Z",
-      countedManualEntryIds: [],
-      eatenBeforeStartKeys: [],
-      acquiredByKey: {
-        "food-chicken:raw": {
-          grams: 700,
-          name: "Chicken breast",
-          aisle: "meat-fish",
-          updatedAt: "2026-01-05T08:00:00.000Z",
-        },
-      },
+  it("ignores legacy plan-owned entries (planned or eaten) and does not populate hiddenItems from dismissed Food Log items", () => {
+    const legacyEntry = makeEntry({
+      id: "legacy-plan-0",
+      date: "2026-01-05",
+      foodId: "food-chicken",
+      name: "Chicken breast",
+      amount: 100,
+      totalGrams: 100,
+      status: "planned",
+      planWeekKey: "2026-01-05",
+      planSlotId: "lunch",
+    });
+    const legacyEatenEntry = makeEntry({
+      id: "legacy-plan-1",
+      date: "2026-01-06",
+      foodId: "food-chicken",
+      name: "Chicken breast",
+      amount: 100,
+      totalGrams: 100,
+      status: "eaten",
+      planWeekKey: "2026-01-05",
+      planSlotId: "lunch",
     });
 
-    // 2 of 7 eaten -> still 700 g required, 700 g acquired, 0 spare
-    const view2 = buildWeeklyShoppingList({
-      entries: makeLegacyPlanEntries(2),
+    const view = buildWeeklyShoppingList({
+      entries: [legacyEntry, legacyEatenEntry],
       todayDateKey: "2026-01-06",
       weekKey: "2026-01-05",
-      record: legacyRecord,
-    });
-    const chicken2 = findItem(view2, "food-chicken:raw");
-    assert.ok(chicken2);
-    assert.equal(chicken2.status, "acquired");
-    assert.equal(chicken2.requiredGrams, 700);
-    assert.equal(chicken2.acquiredGrams, 700);
-    assert.equal(chicken2.spareGrams, undefined);
-
-    // 7 of 7 eaten -> still acquired (NOT no-longer-needed)
-    const view7 = buildWeeklyShoppingList({
-      entries: makeLegacyPlanEntries(7),
-      todayDateKey: "2026-01-11",
-      weekKey: "2026-01-05",
-      record: legacyRecord,
-    });
-    const chicken7 = findItem(view7, "food-chicken:raw");
-    assert.ok(chicken7);
-    assert.equal(chicken7.status, "acquired");
-    assert.equal(chicken7.requiredGrams, 700);
-    assert.equal(chicken7.spareGrams, undefined);
-
-    // Pre-start eaten slot in eatenBeforeStartKeys is still excluded
-    const viewPreStart = buildWeeklyShoppingList({
-      entries: makeLegacyPlanEntries(2),
-      todayDateKey: "2026-01-06",
-      weekKey: "2026-01-05",
-      record: {
-        ...legacyRecord,
-        eatenBeforeStartKeys: ["2026-01-05:lunch"],
-      },
-    });
-    const chickenPre = findItem(viewPreStart, "food-chicken:raw");
-    assert.ok(chickenPre);
-    assert.equal(chickenPre.requiredGrams, 600);
-    assert.equal(chickenPre.spareGrams, 100);
-
-    // Narrowing range after Mon & Tue were eaten drops them via dropped-date loop without false spare
-    const narrowedRecord = makeRecord({
-      weekKey: "2026-01-05",
-      rangeStart: "2026-01-07",
-      rangeEnd: "2026-01-11",
-      tripsByRange: {
-        "2026-01-07:2026-01-11": {
-          rangeStart: "2026-01-07",
-          rangeEnd: "2026-01-11",
-          listStartedAt: "2026-01-05T08:00:00.000Z",
-          countedManualEntryIds: [],
-          eatenBeforeStartKeys: [],
-          acquiredByKey: {
-            "food-chicken:raw": {
-              grams: 700,
-              name: "Chicken breast",
-              aisle: "meat-fish",
-              coveredDates: [...weekDates],
-              updatedAt: "2026-01-05T08:00:00.000Z",
-            },
+      record: makeRecord({
+        dismissedByKey: {
+          "food-chicken:raw": {
+            key: "food-chicken:raw",
+            name: "Chicken breast",
+            aisle: "meat-fish",
+            dismissedRequiredGrams: 200,
+            reason: "already-have",
+            dismissedAt: "2026-01-05T08:00:00.000Z",
           },
-          updatedAt: "2026-01-07T08:00:00.000Z",
         },
-      },
+      }),
     });
-    const viewNarrowed = buildWeeklyShoppingList({
-      entries: makeLegacyPlanEntries(2),
-      todayDateKey: "2026-01-07",
-      weekKey: "2026-01-05",
-      rangeStart: "2026-01-07",
-      rangeEnd: "2026-01-11",
-      record: narrowedRecord,
-    });
-    const chickenNarrowed = findItem(viewNarrowed, "food-chicken:raw");
-    assert.ok(chickenNarrowed);
-    assert.equal(chickenNarrowed.status, "acquired");
-    assert.equal(chickenNarrowed.requiredGrams, 500);
-    assert.equal(chickenNarrowed.acquiredGrams, 500);
-    assert.equal(chickenNarrowed.spareGrams, undefined);
+
+    assert.equal(findItem(view, "food-chicken:raw"), undefined);
+    assert.equal(view.hiddenItems.length, 0);
+    assert.equal(view.summary.totalItems, 0);
   });
 });
 
@@ -1199,15 +1047,15 @@ describe("Spec 0219 dual views, addedMeals, and dismissedByKey", () => {
     assert.equal(state.viewMode, "meal");
   });
 
-  it("merges addedMeals with planned entries, tracks mealContributions, and reopens already-acquired items", () => {
-    const plannedEntries: FoodEntry[] = [
+  it("merges multiple addedMeals, tracks mealContributions, ignores Food Log planned entries, and reopens already-acquired items", () => {
+    const ignoredPlannedEntries: FoodEntry[] = [
       makeEntry({
-        id: "tom-1",
+        id: "tom-ignored",
         date: "2026-01-05",
         foodId: "food-tomatoes",
         name: "Pomidory krojone",
-        totalGrams: 500,
-        amount: 500,
+        totalGrams: 999,
+        amount: 999,
       }),
     ];
 
@@ -1223,6 +1071,15 @@ describe("Spec 0219 dual views, addedMeals, and dismissedByKey", () => {
         },
       },
       addedMeals: [
+        {
+          id: "added-meal-0",
+          sourceKind: "saved-meal",
+          sourceId: "saved-shakshuka",
+          title: "Szakszuka",
+          multiplierLabel: "2 meals",
+          ingredients: [{ foodId: "food-tomatoes", name: "Pomidory krojone", grams: 500 }],
+          createdAt: "2026-01-05T08:00:00.000Z",
+        },
         {
           id: "added-meal-1",
           sourceKind: "recipe",
@@ -1243,7 +1100,7 @@ describe("Spec 0219 dual views, addedMeals, and dismissedByKey", () => {
     });
 
     const view = buildWeeklyShoppingList({
-      entries: plannedEntries,
+      entries: ignoredPlannedEntries,
       todayDateKey: "2026-01-04",
       weekKey: "2026-01-05",
       record,
@@ -1251,9 +1108,9 @@ describe("Spec 0219 dual views, addedMeals, and dismissedByKey", () => {
 
     const tomatoes = findItem(view, "food-tomatoes:raw");
     assert.ok(tomatoes);
-    assert.equal(tomatoes.plannedGrams, 500);
-    assert.equal(tomatoes.addedMealGrams, 400);
-    assert.equal(tomatoes.addedMealCount, 1);
+    assert.equal(tomatoes.plannedGrams, 0);
+    assert.equal(tomatoes.addedMealGrams, 900);
+    assert.equal(tomatoes.addedMealCount, 2);
     assert.equal(tomatoes.requiredGrams, 900);
     assert.equal(tomatoes.status, "need-more");
     assert.equal(tomatoes.deltaGrams, 400);
@@ -1264,8 +1121,8 @@ describe("Spec 0219 dual views, addedMeals, and dismissedByKey", () => {
     assert.deepEqual(
       tomatoes.mealContributions.map((c) => ({ sourceKind: c.sourceKind, title: c.title, grams: c.grams })),
       [
-        { sourceKind: "week-plan", title: "Planned entries", grams: 500 },
         { sourceKind: "added-meal", title: "Makaron z indykiem", grams: 400 },
+        { sourceKind: "added-meal", title: "Szakszuka", grams: 500 },
       ],
     );
 
@@ -1274,7 +1131,7 @@ describe("Spec 0219 dual views, addedMeals, and dismissedByKey", () => {
     assert.equal(turkey.plannedGrams, 0);
     assert.equal(turkey.addedMealGrams, 600);
     assert.equal(turkey.status, "to-buy");
-    assert.equal(view.addedMeals.length, 1);
+    assert.equal(view.addedMeals.length, 2);
   });
 
   it("builds By meal groups with bidirectional check-off and partial acquired accounting", () => {
@@ -1358,26 +1215,21 @@ describe("Spec 0219 dual views, addedMeals, and dismissedByKey", () => {
   });
 
   it("hides dismissed items while requiredGrams <= dismissedRequiredGrams and resurfaces on delta increase", () => {
-    const baseEntries: FoodEntry[] = [
-      makeEntry({
-        id: "cab-1",
-        date: "2026-01-05",
-        foodId: "food-cabbage",
-        name: "Red cabbage",
-        totalGrams: 300,
-        amount: 300,
-      }),
-      makeEntry({
-        id: "ch-1",
-        date: "2026-01-05",
-        foodId: "food-chicken",
-        name: "Pierś z kurczaka",
-        totalGrams: 400,
-        amount: 400,
-      }),
-    ];
+    const baseMeal = {
+      id: "added-base",
+      sourceKind: "saved-meal" as const,
+      sourceId: "saved-base",
+      title: "Obiad",
+      multiplierLabel: "1 meal",
+      ingredients: [
+        { foodId: "food-cabbage", name: "Red cabbage", grams: 300 },
+        { foodId: "food-chicken", name: "Pierś z kurczaka", grams: 400 },
+      ],
+      createdAt: "2026-01-05T07:30:00.000Z",
+    };
 
     const dismissedRecord = makeRecord({
+      addedMeals: [baseMeal],
       dismissedByKey: {
         "food-cabbage:raw": {
           key: "food-cabbage:raw",
@@ -1393,7 +1245,6 @@ describe("Spec 0219 dual views, addedMeals, and dismissedByKey", () => {
     });
 
     const hiddenView = buildWeeklyShoppingList({
-      entries: baseEntries,
       todayDateKey: "2026-01-04",
       weekKey: "2026-01-05",
       record: dismissedRecord,
@@ -1410,12 +1261,12 @@ describe("Spec 0219 dual views, addedMeals, and dismissedByKey", () => {
 
     // Adding an addedMeal with +200 g cabbage raises required to 500 g > 300 g -> resurfaces!
     const resurfacedView = buildWeeklyShoppingList({
-      entries: baseEntries,
       todayDateKey: "2026-01-04",
       weekKey: "2026-01-05",
       record: {
         ...dismissedRecord,
         addedMeals: [
+          baseMeal,
           {
             id: "added-coleslaw",
             sourceKind: "saved-meal",
@@ -1518,19 +1369,20 @@ describe("Spec 0219 dual views, addedMeals, and dismissedByKey", () => {
 
   it("folds food-search manual items (foodId + grams > 0) into ingredient buckets and keeps free-text manual items standalone", () => {
     const view = buildWeeklyShoppingList({
-      entries: [
-        makeEntry({
-          id: "tom-planned",
-          date: "2026-01-05",
-          foodId: "food-tomatoes",
-          name: "Pomidory krojone",
-          totalGrams: 500,
-          amount: 500,
-        }),
-      ],
       todayDateKey: "2026-01-04",
       weekKey: "2026-01-05",
       record: makeRecord({
+        addedMeals: [
+          {
+            id: "added-pasta",
+            sourceKind: "saved-meal",
+            sourceId: "saved-pasta",
+            title: "Makaron",
+            multiplierLabel: "1 meal",
+            ingredients: [{ foodId: "food-tomatoes", name: "Pomidory krojone", grams: 500 }],
+            createdAt: "2026-01-05T07:30:00.000Z",
+          },
+        ],
         acquiredByKey: {
           "food-tomatoes:raw": {
             grams: 500,
@@ -1564,8 +1416,8 @@ describe("Spec 0219 dual views, addedMeals, and dismissedByKey", () => {
     // Folded into food-tomatoes:raw and reopened to need-more
     const tomatoes = findItem(view, "food-tomatoes:raw");
     assert.ok(tomatoes);
-    assert.equal(tomatoes.plannedGrams, 500);
-    assert.equal(tomatoes.addedMealGrams, 300);
+    assert.equal(tomatoes.plannedGrams, 0);
+    assert.equal(tomatoes.addedMealGrams, 800);
     assert.equal(tomatoes.manualAddedGrams, 300);
     assert.equal(tomatoes.requiredGrams, 800);
     assert.equal(tomatoes.status, "need-more");

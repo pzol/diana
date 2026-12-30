@@ -479,14 +479,13 @@ export function PlanScreen() {
   const shoppingView = useMemo(
     () =>
       buildWeeklyShoppingList({
-        entries,
         todayDateKey: todayKey,
         record: shoppingRecord,
         aisleOverrides: shoppingSnap.aisleOverridesByKey,
         weekKey: activeWeekKey,
         foodCategoriesById,
       }),
-    [entries, todayKey, shoppingRecord, shoppingSnap.aisleOverridesByKey, activeWeekKey, foodCategoriesById],
+    [todayKey, shoppingRecord, shoppingSnap.aisleOverridesByKey, activeWeekKey, foodCategoriesById],
   );
   const shoppingToBuyCount = useMemo(() => {
     const selectedOwnerId = sharedShoppingSnap.selectedListOwnerId;
