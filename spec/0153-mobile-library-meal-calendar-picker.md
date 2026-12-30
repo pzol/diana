@@ -1,7 +1,7 @@
 ---
 id: 0153-mobile-library-meal-calendar-picker
 title: Calendar day picker when adding a meal from Plan Library or Recipes
-status: spec
+status: built
 created: 2026-12-30
 updated: 2026-12-30
 owner: pzol
@@ -62,12 +62,27 @@ No material cost. Mobile UI only (`apps/mobile`); reuses existing `getMonthGrid`
 
 ## Requirements
 
-_To be written in Stage 2 (`build`)._
+- Tapping `+ Add` on a meal in **Plan → Library** or a recipe in **Plan → Recipes** opens a `variant="bottom"` `MealDayCalendarSheet` titled `Add "<meal title>"` with a subtitle summarizing the meal's kcal and typical hour (e.g. `420 kcal · adds to Food Log at 08:00`).
+- The sheet opens with `todayKey` selected and the calendar displaying `todayKey`'s month, resetting cleanly each time a new target is opened.
+- `Today` and `Tomorrow` quick-pick pills at the top jump the calendar to the corresponding month and select that day, highlighting the active pill when `selectedDate` matches.
+- The calendar renders a Monday–Sunday month grid using `@diana/contracts`'s `getMonthGrid(viewYear, viewMonth)` with previous/next month arrows (`‹` / `›`), supporting any past, present, or future date without a 14-day cap.
+- Out-of-month leading/trailing day cells are visually dimmed; tapping one selects that date and switches the visible month to match.
+- Today's cell is visually distinguished even when another day is selected, and the currently selected cell uses the primary highlight styling (`c.primary` / `c.primarySoft`).
+- Days with existing Food Log entries display a subtle status dot (`c.success` for logged/eaten entries, `c.carbs` for planned-only entries) computed via `dayCaloriesAndPlannedMaps`, paired with a compact legend and a selected-day calorie hint (e.g. `1 480 kcal logged`, `640 kcal planned`, `1 480 logged · 420 planned`, or `No entries yet`).
+- A full-width primary CTA button (`Add to Today · Wed 30 Dec`, `Add to Tomorrow · Thu 31 Dec`, or `Add to <Day>`) confirms the selection, calls `foodLogActions.planMealBundle`, closes the sheet, tracks `food_entry_add`, and shows the existing notice banner with an **Open** action.
+- Obsolete 14-day list code (`upcomingFourteenDays`, `dayPickerContent`, `dayPickerRow`, and unused imports/helpers) is removed from `PlanScreen.tsx`.
 
 ## Implementation plan
 
-_To be written in Stage 2 (`build`)._
+- [x] **Slice 1 — Calendar picker pure helpers & unit tests**
+  - **Files:** `apps/mobile/src/features/plan/mealDayCalendarHelpers.ts`, `apps/mobile/src/features/plan/mealDayCalendarHelpers.test.ts`
+  - **Interfaces:** Pure Node-testable helpers (`formatMealCalendarDayLabel`, `formatMealCalendarCtaLabel`, `formatMealCalendarDayHint`, `getCalendarDayStatus`, `shiftCalendarMonth`) with zero React Native imports, covering Today/Tomorrow/other dates, month rollover, and logged/planned/combined/empty calorie status.
+- [x] **Slice 2 — `MealDayCalendarSheet` component & `PlanScreen` integration**
+  - **Files:** `apps/mobile/src/features/plan/MealDayCalendarSheet.tsx`, `apps/mobile/src/features/plan/PlanScreen.tsx`
+  - **Interfaces:** `MealDayCalendarSheet` (`visible`, `mealTitle`, `mealKcal`, `typicalHour`, `todayKey`, `entries`, `onClose`, `onConfirm(dateKey)`) using `@/ui` primitives, `themedStyles`, `getMonthGrid`, and `dayCaloriesAndPlannedMaps`; wire `PlanScreen`'s `libraryAddTarget` sheet to `MealDayCalendarSheet` and remove the obsolete 14-day list code.
 
 ## Shipped
 
-_To be written in Stage 4 (`built`)._
+- Added pure calendar day-picker formatting, month-shifting, and logged/planned entry status helpers in `apps/mobile/src/features/plan/mealDayCalendarHelpers.ts` with Node unit tests in `apps/mobile/src/features/plan/mealDayCalendarHelpers.test.ts` (covering Today/Tomorrow/cross-year labels, month/year rollover, and positive/0-kcal/empty entry states).
+- Built `MealDayCalendarSheet` (`apps/mobile/src/features/plan/MealDayCalendarSheet.tsx`) as a compact `variant="bottom"` sheet with `Today`/`Tomorrow` quick-select pills, a fixed 6-row Monday–Sunday month grid (`getMonthGrid`) with prev/next month navigation, dimmed out-of-month jump-on-tap cells, logged/planned status dots (`dayCaloriesAndPlannedMaps`) with legend and wrapped selected-day calorie hint, and a full-width `Add to <Day>` confirmation CTA.
+- Replaced the full-screen 14-day list sheet in `apps/mobile/src/features/plan/PlanScreen.tsx` with `MealDayCalendarSheet` for both **Plan → Library** and **Plan → Recipes** `+ Add` actions, and removed the obsolete `upcomingFourteenDays`, `formatUpcomingDayLabel`, and `dayPicker*` styles/imports.

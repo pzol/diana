@@ -2,6 +2,7 @@
 
 ## Build 69 — unpushed
 
+- Replaced the 14-day vertical list when adding a meal from **Plan → Library** or **Plan → Recipes** with a compact **calendar bottom sheet** featuring **Today** / **Tomorrow** quick-select pills, a full Monday–Sunday month grid with month navigation, logged/planned day dots with calorie hints, and a clear **Add to `<Day>`** confirmation button.
 - Added bidirectional swipe actions to active **Plan → Shopping** items in both **By aisle** and **By meal** views (personal and shared collaborator lists): swipe right to mark **Done** (or **Undo** when already checked) and swipe left to **Delete** (removing standalone/manual items immediately with timed **Undo**, or opening the meal-aware removal breakdown for meal-linked items).
 - Grouped **Food Log** entries within each hour by meal label so the meal badge appears once on top of its entries instead of repeating inside every item card.
 - Consolidated the **Food Log** top bars into one compact header bar (date heading + inline **Today** jump chip on non-today dates, **Calendar**, and a **`•••` Day actions** sheet housing **What should I eat?**, **Select entries**, **Copy entire day**, **Log bowel movement**, and **Switch food log**) and simplified the read-only friend log view into a single tinted header bar with `< Date >` stepping, **Copy day**, and 1-tap **My log**.
