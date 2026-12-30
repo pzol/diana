@@ -38,48 +38,52 @@ const useSt = themedStyles((c) => ({
   root: {
     flex: 1,
   },
-  banner: {
+  topBar: {
     flexDirection: "row",
     alignItems: "center",
     justifyContent: "space-between",
     gap: space.sm,
-    marginHorizontal: space.md,
-    marginTop: space.xs,
-    paddingHorizontal: space.md,
-    paddingVertical: space.xs + 2,
-    borderRadius: radius.md,
-    backgroundColor: c.primarySoft,
-    borderWidth: 1,
-    borderColor: c.primaryTint,
-  },
-  bannerLeft: {
-    flexDirection: "row",
-    alignItems: "center",
-    gap: 6,
-    flex: 1,
-    minWidth: 0,
-  },
-  dateRow: {
-    flexDirection: "row",
-    alignItems: "center",
-    justifyContent: "space-between",
     paddingHorizontal: space.md,
     paddingVertical: space.xs,
-    gap: space.xs,
+    backgroundColor: c.primarySoft,
+    borderBottomWidth: 1,
+    borderBottomColor: c.primaryTint,
   },
-  dateNav: {
+  topBarLeft: {
+    flex: 1,
+    minWidth: 0,
+    gap: 4,
+  },
+  friendPickerBtn: {
     flexDirection: "row",
     alignItems: "center",
     gap: 2,
-    flex: 1,
+    alignSelf: "flex-start",
+    maxWidth: "100%",
+    paddingVertical: 2,
   },
-  dateTitleBtn: {
+  friendPickerLabel: {
+    flexShrink: 1,
+  },
+  dateStepper: {
+    flexDirection: "row",
+    alignItems: "center",
+    marginLeft: -space.sm,
+  },
+  dateJumpBtn: {
     paddingHorizontal: space.xs,
     paddingVertical: space.xs,
+    flexShrink: 1,
+  },
+  topBarActions: {
+    flexDirection: "row",
+    alignItems: "center",
+    gap: space.xs,
+    flexShrink: 0,
   },
   scrollContent: {
     paddingHorizontal: space.lg,
-    paddingTop: space.xs,
+    paddingTop: space.sm,
     paddingBottom: 112,
     gap: space.md,
   },
@@ -209,6 +213,7 @@ export type FriendLogViewProps = {
   onChangeDate: (date: DateKey) => void;
   onBackToMyLog: () => void;
   onCopyRequest: (request: FriendCopyRequest) => void;
+  onOpenLogPicker?: () => void;
 };
 
 export function FriendLogView({
@@ -219,6 +224,7 @@ export function FriendLogView({
   onChangeDate,
   onBackToMyLog,
   onCopyRequest,
+  onOpenLogPicker,
 }: FriendLogViewProps) {
   const st = useSt();
   const c = useColors();
@@ -254,38 +260,60 @@ export function FriendLogView({
 
   return (
     <View style={st.root}>
-      <View style={st.banner}>
-        <View style={st.bannerLeft}>
-          <Text variant="smallStrong" color="primary" numberOfLines={1}>
-            Viewing {logLabel} (read-only)
-          </Text>
-        </View>
-        <Button
-          title="Copy day"
-          icon="copy"
-          size="sm"
-          variant="secondary"
-          disabled={!canCopyDay}
-          onPress={() => onCopyRequest({ kind: "day", entries: eatenEntries, sourceDate: date })}
-        />
-      </View>
-
-      <View style={st.dateRow}>
-        <View style={st.dateNav}>
-          <IconButton icon="chevronLeft" label="Previous day" onPress={() => onChangeDate(shiftDateKey(date, -1))} />
-          <Tappable label="Jump to today" onPress={() => onChangeDate(todayDate)} style={st.dateTitleBtn}>
-            <Heading level={2} numberOfLines={1}>
-              {formatFriendHeaderDate(date, todayDate)}
-            </Heading>
-            <Text variant="caption" color="textMuted" tabular>
-              {date}
+      <View style={st.topBar}>
+        <View style={st.topBarLeft}>
+          {onOpenLogPicker ? (
+            <Tappable
+              label={`Switch food log, currently viewing ${logLabel}`}
+              onPress={onOpenLogPicker}
+              style={st.friendPickerBtn}
+            >
+              <Text variant="smallStrong" color="primary" numberOfLines={1} style={st.friendPickerLabel}>
+                {logLabel}
+              </Text>
+              <Icon name="chevronDown" size={14} color="primary" />
+            </Tappable>
+          ) : (
+            <Text variant="smallStrong" color="primary" numberOfLines={1}>
+              {logLabel}
             </Text>
-          </Tappable>
-          <IconButton icon="chevronRight" label="Next day" onPress={() => onChangeDate(shiftDateKey(date, 1))} />
+          )}
+          <View style={st.dateStepper}>
+            <IconButton
+              icon="chevronLeft"
+              label="Previous day"
+              size={18}
+              onPress={() => onChangeDate(shiftDateKey(date, -1))}
+            />
+            <Tappable
+              label={`Jump to today, currently ${date}`}
+              onPress={() => onChangeDate(todayDate)}
+              style={st.dateJumpBtn}
+            >
+              <Heading level={3} numberOfLines={1}>
+                {formatFriendHeaderDate(date, todayDate)}
+              </Heading>
+            </Tappable>
+            <IconButton
+              icon="chevronRight"
+              label="Next day"
+              size={18}
+              onPress={() => onChangeDate(shiftDateKey(date, 1))}
+            />
+          </View>
         </View>
-        {date !== todayDate ? (
-          <Button title="Today" size="sm" variant="outline" onPress={() => onChangeDate(todayDate)} />
-        ) : null}
+        <View style={st.topBarActions}>
+          {canCopyDay ? (
+            <IconButton
+              icon="copy"
+              label="Copy entire day"
+              variant="surface"
+              size={18}
+              onPress={() => onCopyRequest({ kind: "day", entries: eatenEntries, sourceDate: date })}
+            />
+          ) : null}
+          <Button title="My log" size="sm" variant="outline" onPress={onBackToMyLog} />
+        </View>
       </View>
 
       <ScrollView

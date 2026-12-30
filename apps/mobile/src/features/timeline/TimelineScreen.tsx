@@ -86,6 +86,7 @@ import {
 } from "@/ui";
 import { CopyMoveSheet, type CopyMoveMode } from "./CopyMoveSheet";
 import { CopyPreviousDayMealSheet, InferredMealCopyPrompt } from "./CopyPreviousDayMealSheet";
+import { buildDayActionItems, canSwitchFromFriendLog, type DayActionItem } from "./dayActionsHelpers";
 import { DayScrollbar } from "./DayScrollbar";
 import { EntryEditSheet } from "./EntryEditSheet";
 import { FriendCopySheet, type FriendCopyRequest } from "./FriendCopySheet";
@@ -112,34 +113,6 @@ type CopyMoveRequest =
   | { kind: "day"; mode: "copy"; sourceDate: DateKey; label: string };
 
 const useSt = themedStyles((c) => ({
-  switcherWrap: {
-    paddingHorizontal: space.md,
-    paddingTop: space.xs,
-    paddingBottom: 2,
-  },
-  switcherRow: {
-    flexDirection: "row",
-    alignItems: "center",
-    gap: space.xs,
-  },
-  switcherPill: {
-    flex: 1,
-    minHeight: 38,
-    paddingHorizontal: space.sm,
-    paddingVertical: space.xs,
-    borderRadius: radius.pill,
-    borderWidth: 1,
-    borderColor: c.border,
-    backgroundColor: c.surfaceMuted,
-    flexDirection: "row",
-    alignItems: "center",
-    justifyContent: "center",
-    gap: 6,
-  },
-  switcherPillActive: {
-    borderColor: c.primary,
-    backgroundColor: c.primarySoft,
-  },
   pickerSheetBody: {
     padding: space.lg,
     gap: space.sm,
@@ -160,6 +133,19 @@ const useSt = themedStyles((c) => ({
     borderColor: c.primary,
     backgroundColor: c.primarySoft,
   },
+  dayActionRow: {
+    justifyContent: "flex-start",
+    gap: space.md,
+  },
+  dayActionIconWrap: {
+    width: 34,
+    height: 34,
+    borderRadius: radius.sm,
+    backgroundColor: c.primarySoft,
+    alignItems: "center",
+    justifyContent: "center",
+    flexShrink: 0,
+  },
   undoActions: {
     flexDirection: "row",
     alignItems: "center",
@@ -171,33 +157,36 @@ const useSt = themedStyles((c) => ({
     justifyContent: "space-between",
     paddingHorizontal: space.md,
     paddingVertical: space.xs,
-    gap: space.xs,
+    gap: space.sm,
   },
-  dateNav: {
+  headerDateCol: {
+    flex: 1,
+    minWidth: 0,
+    gap: 2,
+  },
+  headerDateRow: {
     flexDirection: "row",
     alignItems: "center",
-    gap: 2,
-    flex: 1,
+    gap: space.xs,
   },
-  dateTitleBtn: {
-    paddingHorizontal: space.xs,
-    paddingVertical: space.xs,
+  headerDateHeading: {
+    flexShrink: 1,
+  },
+  todayChip: {
+    minHeight: 26,
+    paddingHorizontal: space.sm,
+    paddingVertical: 2,
+    borderRadius: radius.pill,
+    borderWidth: 1,
+    borderColor: c.primary,
+    backgroundColor: c.primarySoft,
+    alignItems: "center",
+    justifyContent: "center",
   },
   headerActions: {
     flexDirection: "row",
     alignItems: "center",
     gap: space.xs,
-  },
-  bowelQuickBtn: {
-    flexDirection: "row",
-    alignItems: "center",
-    gap: 3,
-    minHeight: 34,
-    paddingHorizontal: space.sm,
-    borderRadius: radius.pill,
-    backgroundColor: c.surfaceMuted,
-    borderWidth: 1,
-    borderColor: c.border,
   },
   bowelPillList: {
     flexDirection: "row",
@@ -562,6 +551,7 @@ export function TimelineScreen() {
   const [sharingHour, setSharingHour] = useState<Hour | null>(null);
   const [selectionMode, setSelectionMode] = useState(false);
   const [selectedIds, setSelectedIds] = useState<Set<string>>(() => new Set());
+  const [dayActionsOpen, setDayActionsOpen] = useState(false);
   const [prevDayPickerHour, setPrevDayPickerHour] = useState<Hour | null>(null);
   const [prevSelectedDate, setPrevSelectedDate] = useState(selectedDate);
   if (selectedDate !== prevSelectedDate) {
@@ -570,6 +560,7 @@ export function TimelineScreen() {
     if (lastSelectedFriend !== null) setLastSelectedFriend(null);
     if (selectionMode) setSelectionMode(false);
     if (selectedIds.size > 0) setSelectedIds(new Set());
+    if (dayActionsOpen) setDayActionsOpen(false);
     if (prevDayPickerHour !== null) setPrevDayPickerHour(null);
     if (bowelSheet !== null) setBowelSheet(null);
   }
@@ -887,6 +878,47 @@ export function TimelineScreen() {
     }
   };
 
+  const dayActionItems = useMemo(
+    () =>
+      buildDayActionItems({
+        hasEntriesToday,
+        selectedDate,
+        showBowelTracking: state.showBowelTracking,
+        viewableFriends,
+      }),
+    [hasEntriesToday, selectedDate, state.showBowelTracking, viewableFriends],
+  );
+
+  const handleDayAction = (item: DayActionItem) => {
+    setDayActionsOpen(false);
+    switch (item.id) {
+      case "macro-gap":
+        setMacroGapOpen(true);
+        return;
+      case "select":
+        setSelectionMode(true);
+        return;
+      case "copy-day":
+        setCopyMoveReq({
+          kind: "day",
+          mode: "copy",
+          sourceDate: selectedDate,
+          label: `all items from ${selectedDate}`,
+        });
+        return;
+      case "bowel":
+        openNewBowelSheet();
+        return;
+      case "switch-log":
+        if (item.mode === "direct") {
+          selectFriendLog(item.friendOwnerId);
+        } else {
+          setLogPickerOpen(true);
+        }
+        return;
+    }
+  };
+
   const handleFriendCopyConfirm = (copiedEntries: FoodEntry[], targetDate: DateKey, targetHour?: Hour) => {
     const createdIds = foodLogActions.addCopiedEntries(copiedEntries);
     if (createdIds.length === 0) return;
@@ -903,60 +935,19 @@ export function TimelineScreen() {
     });
   };
 
-  const singleViewableFriend =
-    viewableFriends.length === 1 &&
-    (!selectedFriend || selectedFriend.friendOwnerId === viewableFriends[0]?.friendOwnerId)
-      ? viewableFriends[0]!
-      : null;
-
   return (
     <Screen>
-      {showLogSwitcher ? (
-        <View style={st.switcherWrap}>
-          {singleViewableFriend ? (
-            <View style={st.switcherRow}>
-              <Tappable
-                label="Switch to My log"
-                selected={!isViewingFriend}
-                onPress={() => selectFriendLog(null)}
-                style={[st.switcherPill, !isViewingFriend ? st.switcherPillActive : null]}
-              >
-                <Text variant="smallStrong" color={!isViewingFriend ? "primary" : "text"} numberOfLines={1}>
-                  My log
-                </Text>
-              </Tappable>
-              <Tappable
-                label={`Switch to ${formatFriendLogLabel(singleViewableFriend)}`}
-                selected={isViewingFriend}
-                onPress={() => selectFriendLog(singleViewableFriend.friendOwnerId)}
-                style={[st.switcherPill, isViewingFriend ? st.switcherPillActive : null]}
-              >
-                <Text variant="smallStrong" color={isViewingFriend ? "primary" : "text"} numberOfLines={1}>
-                  {formatFriendLogLabel(singleViewableFriend)}
-                </Text>
-              </Tappable>
-            </View>
-          ) : (
-            <Tappable
-              label="Choose food log"
-              onPress={() => setLogPickerOpen(true)}
-              style={[st.switcherPill, st.switcherPillActive]}
-            >
-              <Text variant="smallStrong" color="primary" numberOfLines={1}>
-                {selectedFriend ? formatFriendLogLabel(selectedFriend) : "My log"}
-              </Text>
-              <Icon name="chevronDown" size={16} color="primary" />
-            </Tappable>
-          )}
-        </View>
-      ) : null}
-
       {selectedFriend ? (
         <FriendLogView
           friend={selectedFriend}
           date={friendDate}
           todayDate={todayKey}
           logEntry={activeFriendLogEntry}
+          onOpenLogPicker={
+            canSwitchFromFriendLog(viewableFriends, selectedFriend.friendOwnerId)
+              ? () => setLogPickerOpen(true)
+              : undefined
+          }
           onChangeDate={setFriendDate}
           onBackToMyLog={() => selectFriendLog(null)}
           onCopyRequest={setFriendCopyReq}
@@ -964,81 +955,50 @@ export function TimelineScreen() {
       ) : (
         <>
           <View style={st.header}>
-            <View style={st.dateNav}>
-              <IconButton
-                icon="chevronLeft"
-                label="Previous day"
-                onPress={() => switchToDate(shiftDateKey(selectedDate, -1))}
-              />
-              <Tappable label="Jump to today" onPress={() => switchToDate(todayKey)} style={st.dateTitleBtn}>
-                <Heading level={2} numberOfLines={1}>
+            <View style={st.headerDateCol}>
+              <View style={st.headerDateRow}>
+                <Heading level={2} numberOfLines={1} style={st.headerDateHeading}>
                   {formatHeaderDate(selectedDate, todayKey)}
                 </Heading>
-                <Text variant="caption" color="textMuted" tabular>
-                  {selectedDate}
-                </Text>
-              </Tappable>
-              <IconButton
-                icon="chevronRight"
-                label="Next day"
-                onPress={() => switchToDate(shiftDateKey(selectedDate, 1))}
-              />
+                {selectedDate !== todayKey ? (
+                  <Tappable
+                    label="Jump to today"
+                    onPress={() => switchToDate(todayKey)}
+                    hitSlop={8}
+                    style={st.todayChip}
+                  >
+                    <Text variant="caption" color="primary">
+                      Today
+                    </Text>
+                  </Tappable>
+                ) : null}
+              </View>
+              <Text variant="caption" color="textMuted" tabular>
+                {selectedDate}
+              </Text>
             </View>
 
             <View style={st.headerActions}>
-              {state.showBowelTracking && !selectionMode ? (
-                <Tappable label="Log bowel movement" onPress={openNewBowelSheet} style={st.bowelQuickBtn}>
-                  <Icon name="plus" size={14} color="textMuted" />
-                  <Text variant="caption" color="textBody">
-                    Bowel
-                  </Text>
-                </Tappable>
-              ) : null}
-              {hasEntriesToday || selectionMode ? (
-                <Button
-                  title={selectionMode ? "Done" : "Select"}
-                  variant={selectionMode ? "primary" : "outline"}
-                  size="sm"
-                  onPress={() => {
-                    if (selectionMode) exitSelection();
-                    else setSelectionMode(true);
-                  }}
-                />
-              ) : null}
-              {hasEntriesToday && !selectionMode ? (
-                <IconButton
-                  icon="copy"
-                  label="Copy entire day"
-                  variant="surface"
-                  size={18}
-                  onPress={() =>
-                    setCopyMoveReq({
-                      kind: "day",
-                      mode: "copy",
-                      sourceDate: selectedDate,
-                      label: `all items from ${selectedDate}`,
-                    })
-                  }
-                />
-              ) : null}
-              {!selectionMode ? (
-                <IconButton
-                  icon="sparkle"
-                  label="What should I eat? Macro-gap finder"
-                  variant="surface"
-                  size={18}
-                  onPress={() => setMacroGapOpen(true)}
-                />
-              ) : null}
-              {!selectionMode ? (
-                <IconButton
-                  icon="calendar"
-                  label="Open full calorie calendar"
-                  variant="surface"
-                  size={18}
-                  onPress={() => router.push("/calendar")}
-                />
-              ) : null}
+              {selectionMode ? (
+                <Button title="Done" variant="primary" size="sm" onPress={exitSelection} />
+              ) : (
+                <>
+                  <IconButton
+                    icon="calendar"
+                    label="Open full calorie calendar"
+                    variant="surface"
+                    size={18}
+                    onPress={() => router.push("/calendar")}
+                  />
+                  <IconButton
+                    icon="dots"
+                    label="Day actions"
+                    variant="surface"
+                    size={18}
+                    onPress={() => setDayActionsOpen(true)}
+                  />
+                </>
+              )}
             </View>
           </View>
 
@@ -1679,6 +1639,36 @@ export function TimelineScreen() {
           </View>
         </View>
       ) : null}
+
+      <Sheet
+        visible={dayActionsOpen && !isViewingFriend && !selectionMode}
+        onClose={() => setDayActionsOpen(false)}
+        title="Day actions"
+      >
+        <ScrollView contentContainerStyle={st.pickerSheetBody}>
+          {dayActionItems.map((item) => (
+            <Tappable
+              key={item.id}
+              label={`${item.title}. ${item.subtitle}`}
+              onPress={() => handleDayAction(item)}
+              style={[st.pickerRow, st.dayActionRow]}
+            >
+              <View style={st.dayActionIconWrap}>
+                <Icon name={item.icon} size={18} color="primary" />
+              </View>
+              <View style={{ flex: 1, minWidth: 0, gap: 2 }}>
+                <Text variant="bodyStrong" color="text" numberOfLines={1}>
+                  {item.title}
+                </Text>
+                <Text variant="caption" color="textMuted" numberOfLines={1}>
+                  {item.subtitle}
+                </Text>
+              </View>
+              <Icon name="chevronRight" size={18} color="textSubtle" />
+            </Tappable>
+          ))}
+        </ScrollView>
+      </Sheet>
 
       <Sheet
         visible={logPickerOpen && showLogSwitcher}

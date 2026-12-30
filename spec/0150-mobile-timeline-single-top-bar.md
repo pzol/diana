@@ -1,7 +1,7 @@
 ---
 id: 0150-mobile-timeline-single-top-bar
 title: Consolidate Food Log top bars into a single header and overflow menu
-status: spec
+status: built
 created: 2026-12-30
 updated: 2026-12-30
 owner: pzol
@@ -84,6 +84,22 @@ Viewing a friend's log (single bar replacing switcher + banner + date row):
 
 ## Requirements
 
+- **R1 — Single top bar on own Food Log:** `TimelineScreen` renders one compact header row directly above `DayScrollbar` with no separate top log-switcher bar and no `<` / `>` date-step buttons. Left shows the formatted date heading and `YYYY-MM-DD` caption, plus a compact `Today` pill button whenever `selectedDate !== todayKey`. Right shows only the Calendar icon button (`/calendar`) and the `•••` (`dots`) Day actions button in normal mode, or a single primary `Done` button in `selectionMode`.
+- **R2 — `•••` Day actions sheet:** Tapping `•••` opens a `Sheet` titled `"Day actions"` containing only the actions currently applicable: **What should I eat?** (always), **Select entries** and **Copy entire day** (only when `hasEntriesToday`), **Log bowel movement** (only when `showBowelTracking` is enabled), and **Switch food log** (only when `viewableFriends.length > 0`). Tapping any action closes the sheet and performs the action; with exactly 1 viewable friend, **Switch food log** switches directly to that friend's log (labeled with their log name), and with 2+ friends it opens the existing `Food logs` picker sheet.
+- **R3 — Single top bar on Friend Log:** `FriendLogView` replaces its stacked viewing banner + date row (and the removed parent switcher row) with one compact header bar containing the friend's log label (tappable to open the `Food logs` picker when 2+ viewable friends exist), `< Date >` stepping (tapping the date jumps to `todayDate`), a `Copy day` icon button when `eatenEntries.length > 0`, and a 1-tap `My log` button to return to the user's own log.
+- **R4 — Pure helper tests & zero regressions:** Menu item visibility, labels, and friend-switch mode (`direct` vs `picker`) are driven by a pure helper covered by unit tests, and all existing sheets (`MacroGapSheet`, `CopyMoveSheet`, `BowelLogSheet`, `FriendCopySheet`, `Food logs` picker, selection bar, undo bar) continue working without contract or API changes.
+
 ## Implementation plan
 
+- [x] **Slice 1 — Add `dayActionsHelpers` + unit tests and consolidate `TimelineScreen` own-log header into a single bar + `•••` Day actions sheet.**
+  - *Files:* `apps/mobile/src/features/timeline/dayActionsHelpers.ts`, `apps/mobile/src/features/timeline/dayActionsHelpers.test.ts`, `apps/mobile/src/features/timeline/TimelineScreen.tsx`.
+  - *Interfaces:* `DayActionItem` and `buildDayActionItems({ hasEntriesToday, selectedDate, showBowelTracking, viewableFriends })` pure helper; remove `switcherWrap` and own-log `<` / `>` buttons in `TimelineScreen`, add inline `Today` jump chip when `selectedDate !== todayKey`, reduce own-log header actions to `calendar` + `dots` (or `Done` in selection mode), and add the `Day actions` `Sheet`.
+- [x] **Slice 2 — Consolidate `FriendLogView` into a single compact header bar and wire friend-picker callback from `TimelineScreen`.**
+  - *Files:* `apps/mobile/src/features/timeline/FriendLogView.tsx`, `apps/mobile/src/features/timeline/TimelineScreen.tsx`.
+  - *Interfaces:* extend `FriendLogViewProps` with optional `onOpenLogPicker?: () => void`; replace `banner` + `dateRow` with a single compact bar containing friend label (with chevron when `onOpenLogPicker` is provided), `< Date >` navigation, `Copy day` icon button when `canCopyDay`, and `My log` button.
+
 ## Shipped
+
+- Consolidated the Food Log (`TimelineScreen`) own-log header into a single top bar directly above `DayScrollbar`, removing the stacked friend-switcher bar and redundant `<` / `>` date-step buttons, showing an inline `Today` jump chip when viewing another date, and reducing right-side actions to `Calendar` and `•••` (swapping to `Done` in selection mode).
+- Added the `"Day actions"` overflow `Sheet` backed by pure helpers (`buildDayActionItems` and `canSwitchFromFriendLog` in `dayActionsHelpers.ts` + 8 unit tests) housing **What should I eat?**, **Select entries**, **Copy entire day**, **Log bowel movement**, and **Switch food log** (1-tap direct switch for 1 viewable friend, picker sheet for 2+).
+- Consolidated `FriendLogView` into a single tinted header bar combining the friend's log label (tappable to open the `Food logs` picker whenever another viewable friend exists), `< Date >` navigation with full 44pt touch targets, a `Copy day` icon button when eaten entries exist, and a 1-tap `My log` return button.
