@@ -39,6 +39,7 @@ export const FOOD_CONCEPT_FALLBACK_VISUALS: Readonly<Record<FoodConceptImageKey,
   cottage_cheese: { emoji: "🥣", tone: "protein" },
   milk: { emoji: "🥛", tone: "protein" },
   protein_shake: { emoji: "🥤", tone: "protein" },
+  vanilla_protein: { emoji: "🥛", tone: "protein" },
   cheese: { emoji: "🧀", tone: "fat" },
   bread: { emoji: "🍞", tone: "carbs" },
   tortilla: { emoji: "🫓", tone: "carbs" },
@@ -63,9 +64,12 @@ export const FOOD_CONCEPT_FALLBACK_VISUALS: Readonly<Record<FoodConceptImageKey,
   legumes: { emoji: "🫘", tone: "fiber" },
   hummus: { emoji: "🧆", tone: "fiber" },
   soup_dish: { emoji: "🍲", tone: "primary" },
+  stew_dish: { emoji: "🍛", tone: "primary" },
   pierogi_dish: { emoji: "🥟", tone: "primary" },
   pancakes_waffles: { emoji: "🧇", tone: "carbs" },
   pastry_dessert: { emoji: "🥧", tone: "carbs" },
+  cookies: { emoji: "🍪", tone: "carbs" },
+  chocolate: { emoji: "🍫", tone: "fat" },
   savory_snack: { emoji: "🥨", tone: "carbs" },
   coffee: { emoji: "☕", tone: "muted" },
   juice_drink: { emoji: "🧃", tone: "carbs" },
@@ -103,8 +107,10 @@ export function resolveFoodConceptImageKeyForFood(food: {
   id: string;
   name: string;
   category?: string;
-}): FoodConceptImageKey {
+}): FoodConceptImageKey | null {
   const conceptId = resolveFoodConceptId(food);
   const conceptImageKey = conceptId ? CONCEPT_IMAGE_KEY_BY_ID.get(conceptId) : undefined;
-  return resolveFoodConceptAssetKey(conceptImageKey, food.category);
+  if (conceptImageKey) return conceptImageKey;
+  if (food.category) return resolveFoodConceptAssetKey(undefined, food.category);
+  return null;
 }

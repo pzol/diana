@@ -3,7 +3,7 @@ id: 0218-api-and-mobile-food-pairing-graph-and-suggestions
 title: Food ontology graph, personal co-logging pairings, and Nutri-Score booster cards
 status: built
 created: 2026-12-29
-updated: 2026-12-29
+updated: 2026-12-30
 owner: pzol
 tags: [api, mobile, contracts, food-database, food-graph, nutri-score, add-food, sqlite, turso, ux]
 ---
@@ -155,5 +155,5 @@ Given a **context plate** (either `[selectedFood]` in the food detail view, or t
 
 - Added the 3-layer food ontology and pairing engine in `@diana/contracts` (`packages/contracts/src/foodGraph.ts`, `foodGraph.test.ts`, `foodGraph.property.test.ts`, `healthProfiles.ts`): 62 canonical culinary concepts covering 100% of `POLISH_FOOD_STAPLES`, typed `PAIRS_WITH` / `SUBSTITUTE_FOR` / `IS_A` edges, deterministic Polish/English concept resolution, personal co-occurrence indexing (`buildPersonalCoOccurrenceIndex`), and live Nutri-Score booster simulation (`suggestFoodPairings`) supporting both `satiety` and `nutriscore-2023`, quick-add nutrition, and allergen + trace filtering.
 - Added persistent `food_concepts` and `food_graph_edges` libSQL/Turso overlay tables (`apps/api/src/lib/foodGraphDb.ts`), shared ETag matching (`apps/api/src/lib/etag.ts`), and rate-limited `ETag` / `304 Not Modified` `GET /api/foods/graph` (`apps/api/src/app/api/foods/graph/route.ts`).
-- Bundled all 24 studio-lit `256×256` WebP concept food tiles (`apps/mobile/assets/food-concepts/*.webp`, ~95 KB total) with full canonical key and category fallback resolution (`apps/mobile/src/lib/foodConceptAssets.ts`, `foodConceptAssetsCore.ts`).
+- Bundled 56 studio-lit `256×256` WebP concept food tiles (`apps/mobile/assets/food-concepts/*.webp`, ~206 KB total) with canonical key, 30-day real-food-audited Polish/English classification rules, and neutral unmapped fallback (`apps/mobile/src/lib/foodConceptAssets.ts`, `foodConceptAssetsCore.ts`), displayed on `FoodPairingGrid` (photo-on-left responsive split cards), `TimelineScreen` rows, `EntryEditSheet` hero cards, and `AddFoodSheet` search/portion views.
 - Added offline-first AsyncStorage + ETag graph caching (`apps/mobile/src/lib/foodGraphCache.ts` with version-downgrade protection and `onlineFoodDbEnabled` opt-out) and 2-column quick-add pairing cards (`apps/mobile/src/features/entry/FoodPairingGrid.tsx`, `foodPairingPinning.ts`) integrated into both the `AddFoodSheet` `Portion` tab (`Often logged with` + `Boost Nutri-Score`) and the expanded Meal Plate drawer (live Meal Nutri-Score bar + `Often finishes this meal` + `Push Nutri-Score higher`, with stable `0 → ✓ 1 → ✓ 2` card pinning and Back-stack preservation).

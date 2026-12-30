@@ -25,6 +25,7 @@ const BUNDLED_CONCEPT_IMAGES: Readonly<Record<BundledFoodConceptImageKey, ImageS
   cottage_cheese: require("../../assets/food-concepts/cottage_cheese.webp") as ImageSourcePropType,
   milk: require("../../assets/food-concepts/milk.webp") as ImageSourcePropType,
   protein_shake: require("../../assets/food-concepts/protein_shake.webp") as ImageSourcePropType,
+  vanilla_protein: require("../../assets/food-concepts/vanilla_protein.webp") as ImageSourcePropType,
   cheese: require("../../assets/food-concepts/cheese.webp") as ImageSourcePropType,
   bread: require("../../assets/food-concepts/bread.webp") as ImageSourcePropType,
   tortilla: require("../../assets/food-concepts/tortilla.webp") as ImageSourcePropType,
@@ -49,9 +50,12 @@ const BUNDLED_CONCEPT_IMAGES: Readonly<Record<BundledFoodConceptImageKey, ImageS
   legumes: require("../../assets/food-concepts/legumes.webp") as ImageSourcePropType,
   hummus: require("../../assets/food-concepts/hummus.webp") as ImageSourcePropType,
   soup_dish: require("../../assets/food-concepts/soup_dish.webp") as ImageSourcePropType,
+  stew_dish: require("../../assets/food-concepts/stew_dish.webp") as ImageSourcePropType,
   pierogi_dish: require("../../assets/food-concepts/pierogi_dish.webp") as ImageSourcePropType,
   pancakes_waffles: require("../../assets/food-concepts/pancakes_waffles.webp") as ImageSourcePropType,
   pastry_dessert: require("../../assets/food-concepts/pastry_dessert.webp") as ImageSourcePropType,
+  cookies: require("../../assets/food-concepts/cookies.webp") as ImageSourcePropType,
+  chocolate: require("../../assets/food-concepts/chocolate.webp") as ImageSourcePropType,
   savory_snack: require("../../assets/food-concepts/savory_snack.webp") as ImageSourcePropType,
   coffee: require("../../assets/food-concepts/coffee.webp") as ImageSourcePropType,
   juice_drink: require("../../assets/food-concepts/juice_drink.webp") as ImageSourcePropType,
@@ -92,6 +96,7 @@ export function getFoodConceptImageForFood(food: {
   category?: string;
 }): ImageSourcePropType | null {
   const key = resolveFoodConceptImageKeyForFood(food);
+  if (!key) return null;
   return getFoodConceptImage(key, food.category);
 }
 

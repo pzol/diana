@@ -57,9 +57,20 @@ void test("resolveFoodConceptImageKeyForFood resolves staples and English/Polish
       id: "off-7",
       name: "Potato salad (Olivier style with mayonnaise, carrots, and peas)",
     }),
-    "potato",
+    "mixed_veg",
   );
+  assert.equal(resolveFoodConceptImageKeyForFood({ id: "off-unknown", name: "Smash!" }), null);
   assert.equal(resolveFoodConceptImageKeyForFood({ id: "off-8", name: "Micellar Casein Chocolate" }), "protein_shake");
+  assert.equal(resolveFoodConceptImageKeyForFood({ id: "off-8b", name: "Protein power vanilla" }), "vanilla_protein");
+  assert.equal(
+    resolveFoodConceptImageKeyForFood({ id: "off-8c", name: "Biscoff Europe's Favourite Cookie With Coffee" }),
+    "cookies",
+  );
+  assert.equal(
+    resolveFoodConceptImageKeyForFood({ id: "off-8d", name: "Excellence 70% Cocoa Intense Dark" }),
+    "chocolate",
+  );
+  assert.equal(resolveFoodConceptImageKeyForFood({ id: "off-8e", name: "Wrap teriyaki chicken" }), "tortilla");
   assert.equal(resolveFoodConceptImageKeyForFood({ id: "off-9", name: "Homemade apple pie" }), "pastry_dessert");
   assert.equal(resolveFoodConceptImageKeyForFood({ id: "off-10", name: "Homemade Plain Waffles" }), "pancakes_waffles");
 });
