@@ -48,6 +48,9 @@ import {
   type SharedMealPayload,
   type StandardDrinkGrams,
   type SyncServerRecord,
+  type WeekPlan,
+  type WeekPlanApplyDiff,
+  type WeekPlanApplyDiffOptions,
   type WeeklyReviewClaimRecord,
   type WeeklyReviewFocusRecord,
   type WeeklyReviewStampId,
@@ -70,10 +73,12 @@ import { markDeepLinkDateSelection, resolveActivationDates } from "./activeDate"
 import { createFoodLogRuntime } from "./foodLogRuntime";
 import { createNativeFoodLogPersistence } from "./foodLogSqlite";
 import { setWeeklyCheckInLocalChangeHandler, weeklyCheckInStoreActions } from "./weeklyCheckInStore";
+import { weekPlanActions } from "./weekPlanStore";
 import {
   addFoodPhoto as engineAddFoodPhoto,
   applyGoalPlan as engineApplyGoalPlan,
   applyPreparedMacroFactorImport as engineApplyPreparedMacroFactorImport,
+  applyWeekPlanEntries as engineApplyWeekPlanEntries,
   claimWeeklyReview as engineClaimWeeklyReview,
   confirmEntriesEaten as engineConfirmEntriesEaten,
   confirmHourEaten as engineConfirmHourEaten,
@@ -133,10 +138,12 @@ import {
   syncWeightToGoalPlan as engineSyncWeightToGoalPlan,
   toggleAllergen as engineToggleAllergen,
   toggleHealthProfile as engineToggleHealthProfile,
+  undoWeekPlanEntries as engineUndoWeekPlanEntries,
   updateBowelEntry as engineUpdateBowelEntry,
   updateEntry as engineUpdateEntry,
   updateTargets as engineUpdateTargets,
   updateTimelinePrefs as engineUpdateTimelinePrefs,
+  type AppliedWeekPlanEntryFingerprint,
   type CsvImportClearMode,
   type CsvImportProgress,
   type CsvImportResult,
@@ -274,7 +281,52 @@ let snapshot: StoreSnapshot = {
 let liveActivityEpoch = 0;
 let liveActivityChain: Promise<void> = Promise.resolve();
 let onReminderReconcile: ((state: FoodLogState) => void) | null = null;
+const lastAppliedWeekPlanFingerprints = new Map<string, AppliedWeekPlanEntryFingerprint>();
 const listeners = new Set<() => void>();
+
+type PlanSlotDayRef = {
+  weekKey: DateKey;
+  slotId: string;
+  date: DateKey;
+};
+
+function collectPlanSlotRefs(entries: readonly FoodEntry[]): PlanSlotDayRef[] {
+  const refs: PlanSlotDayRef[] = [];
+  const seen = new Set<string>();
+  for (const entry of entries) {
+    if (entry.status !== "planned" || !entry.planWeekKey || !entry.planSlotId) continue;
+    const key = `${entry.planWeekKey}::${entry.planSlotId}::${entry.date}`;
+    if (seen.has(key)) continue;
+    seen.add(key);
+    refs.push({
+      weekKey: entry.planWeekKey,
+      slotId: entry.planSlotId,
+      date: entry.date,
+    });
+  }
+  return refs;
+}
+
+function syncPlanSlotsAfterMutation(
+  refs: readonly PlanSlotDayRef[],
+  currentEntries: readonly FoodEntry[],
+  options?: { captureUndoSnapshot?: boolean },
+): void {
+  for (const ref of refs) {
+    const remaining = currentEntries.filter(
+      (entry) =>
+        entry.status === "planned" &&
+        entry.planWeekKey === ref.weekKey &&
+        entry.planSlotId === ref.slotId &&
+        entry.date === ref.date,
+    );
+    if (remaining.length === 0) {
+      void weekPlanActions.recordPlanSlotSkip(ref.weekKey, ref.slotId, ref.date, options);
+    } else {
+      void weekPlanActions.recordPlanSlotHandEdit(ref.weekKey, ref.slotId, ref.date, remaining, options);
+    }
+  }
+}
 
 export function registerFoodLogReminderReconciler(handler: ((state: FoodLogState) => void) | null): void {
   onReminderReconcile = handler;
@@ -432,6 +484,7 @@ export function hydrateFoodLog(): Promise<void> {
 export async function resetLocalFoodLogForAccountDeletion(): Promise<void> {
   liveActivityEpoch += 1;
   const epoch = liveActivityEpoch;
+  lastAppliedWeekPlanFingerprints.clear();
   resetWidgetPayloadCache("liveActivity");
   resetWidgetPayloadCache("widget");
 
@@ -574,6 +627,79 @@ export const foodLogActions = {
     });
     return planned;
   },
+  applyWeekPlan(
+    plan: WeekPlan,
+    todayDateKey: DateKey,
+    options?: WeekPlanApplyDiffOptions & { nowIso?: string },
+  ): {
+    diff: WeekPlanApplyDiff;
+    addedEntryIds: string[];
+    removedEntries: FoodEntry[];
+    appliedFingerprints: AppliedWeekPlanEntryFingerprint[];
+  } {
+    let result:
+      | {
+          diff: WeekPlanApplyDiff;
+          addedEntryIds: string[];
+          removedEntries: FoodEntry[];
+          appliedFingerprints: AppliedWeekPlanEntryFingerprint[];
+          addedEntries: FoodEntry[];
+        }
+      | undefined;
+    commit(
+      (prev) => {
+        const res = engineApplyWeekPlanEntries(prev, plan, todayDateKey, options);
+        const addedIdSet = new Set(res.addedEntryIds);
+        result = {
+          diff: res.diff,
+          addedEntryIds: res.addedEntryIds,
+          removedEntries: res.removedEntries,
+          appliedFingerprints: res.appliedFingerprints,
+          addedEntries: res.nextState.entries.filter((e) => addedIdSet.has(e.id)),
+        };
+        return res.nextState;
+      },
+      (prev) => {
+        if (!result) return engineApplyWeekPlanEntries(prev, plan, todayDateKey, options).nextState;
+        const afterDelete = engineDeleteEntries(
+          prev,
+          result.removedEntries.map((e) => e.id),
+        );
+        return engineRestoreEntries(afterDelete, result.addedEntries);
+      },
+    );
+    lastAppliedWeekPlanFingerprints.clear();
+    for (const fp of result!.appliedFingerprints) {
+      lastAppliedWeekPlanFingerprints.set(fp.id, fp);
+    }
+    return {
+      diff: result!.diff,
+      addedEntryIds: result!.addedEntryIds,
+      removedEntries: result!.removedEntries,
+      appliedFingerprints: result!.appliedFingerprints,
+    };
+  },
+  undoWeekPlan(undo: {
+    addedEntryIds: readonly string[];
+    removedEntries: readonly FoodEntry[];
+    appliedFingerprints?: readonly AppliedWeekPlanEntryFingerprint[];
+  }) {
+    const resolvedFingerprints: readonly AppliedWeekPlanEntryFingerprint[] =
+      undo.appliedFingerprints ??
+      undo.addedEntryIds
+        .map((id) => lastAppliedWeekPlanFingerprints.get(id))
+        .filter((fp): fp is AppliedWeekPlanEntryFingerprint => fp !== undefined);
+    commit((prev) =>
+      engineUndoWeekPlanEntries(prev, {
+        addedEntryIds: undo.addedEntryIds,
+        removedEntries: undo.removedEntries,
+        ...(resolvedFingerprints.length > 0 ? { appliedFingerprints: resolvedFingerprints } : {}),
+      }),
+    );
+    for (const id of undo.addedEntryIds) {
+      lastAppliedWeekPlanFingerprints.delete(id);
+    }
+  },
   confirmEntriesEaten(entryIds: readonly string[]) {
     commit((prev) => engineConfirmEntriesEaten(prev, entryIds));
   },
@@ -581,16 +707,38 @@ export const foodLogActions = {
     commit((prev) => engineConfirmHourEaten(prev, date, hour));
   },
   updateEntry(entryId: string, patch: Parameters<typeof engineUpdateEntry>[2]) {
+    const prevEntry = snapshot.state.entries.find((e) => e.id === entryId);
+    const affectedSlots = prevEntry ? collectPlanSlotRefs([prevEntry]) : [];
     commit((prev) => engineUpdateEntry(prev, entryId, patch));
+    syncPlanSlotsAfterMutation(affectedSlots, snapshot.state.entries);
   },
   deleteEntries(entryIds: readonly string[]) {
+    const toDelete = new Set(entryIds);
+    const affectedSlots = collectPlanSlotRefs(snapshot.state.entries.filter((e) => toDelete.has(e.id)));
     commit((prev) => engineDeleteEntries(prev, entryIds));
+    syncPlanSlotsAfterMutation(affectedSlots, snapshot.state.entries, { captureUndoSnapshot: true });
   },
   restoreEntries(entries: readonly FoodEntry[], photos?: readonly FoodPhoto[]) {
+    const restoredPlanSlots = collectPlanSlotRefs(entries);
     commit((prev) => engineRestoreEntries(prev, entries, photos));
+    for (const ref of restoredPlanSlots) {
+      const slotEntriesAfterRestore = snapshot.state.entries.filter(
+        (entry) =>
+          entry.status === "planned" &&
+          entry.planWeekKey === ref.weekKey &&
+          entry.planSlotId === ref.slotId &&
+          entry.date === ref.date,
+      );
+      void weekPlanActions.restorePlanSlotAfterEntryRestore(ref.weekKey, ref.slotId, ref.date, slotEntriesAfterRestore);
+    }
   },
   moveEntries(entryIds: readonly string[], targetDate: DateKey, targetHour: Hour | "keep") {
+    const toMove = new Set(entryIds);
+    const affectedSlots = collectPlanSlotRefs(
+      snapshot.state.entries.filter((e) => toMove.has(e.id) && e.date !== targetDate),
+    );
     commit((prev) => engineMoveEntries(prev, entryIds, targetDate, targetHour));
+    syncPlanSlotsAfterMutation(affectedSlots, snapshot.state.entries);
   },
   copyEntries(entryIds: readonly string[], targetDate: DateKey, targetHour: Hour | "keep"): string[] {
     return commitCopyWithIds((prev) => engineCopyEntriesWithIds(prev, entryIds, targetDate, targetHour));
@@ -599,7 +747,12 @@ export const foodLogActions = {
     commit((prev) => engineCopyHour(prev, sourceDate, sourceHour, targetDate, targetHour));
   },
   moveHour(sourceDate: DateKey, sourceHour: Hour, targetDate: DateKey, targetHour: Hour) {
+    const affectedSlots =
+      sourceDate !== targetDate
+        ? collectPlanSlotRefs(snapshot.state.entries.filter((e) => e.date === sourceDate && e.hour === sourceHour))
+        : [];
     commit((prev) => engineMoveHour(prev, sourceDate, sourceHour, targetDate, targetHour));
+    syncPlanSlotsAfterMutation(affectedSlots, snapshot.state.entries);
   },
   copyDay(sourceDate: DateKey, targetDate: DateKey): string[] {
     return commitCopyWithIds((prev) => engineCopyDayWithIds(prev, sourceDate, targetDate));

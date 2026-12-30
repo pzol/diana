@@ -208,6 +208,8 @@ export const FoodEntrySchema = z.object({
   status: EntryStatusSchema.optional(),
   mealId: z.string().min(1).optional(),
   mealLabel: z.string().min(1).optional(),
+  planWeekKey: DateKeySchema.optional(),
+  planSlotId: z.string().min(1).optional(),
   foodId: z.string().min(1),
   name: z.string().min(1),
   brand: z.string().min(1).optional(),

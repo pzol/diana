@@ -1,9 +1,9 @@
 ---
 id: 0143-mobile-weekly-meal-planner-and-fit-to-goal
 title: Weekly meal planner with repeating templates, exceptions, and Fit to Goal scaling
-status: spec
+status: built
 created: 2026-12-29
-updated: 2026-12-29
+updated: 2026-12-30
 owner: pzol
 tags: [mobile, contracts, plan, meal-planning, scaling, food-log, sync, ux]
 ---
@@ -112,17 +112,38 @@ Replace the Plan tab's 2-tab layout (`Saved Meals` | `Recipes`) with a 3-segment
 
 ### What it costs
 
-- **Local-first storage & sync:** Adds a new `weekPlans` record type to `@diana/contracts`, `AsyncStorage` persistence, and the existing idempotent record sync queue (small JSON payload per week, a few KB). No new backend endpoints or third-party services required.
-- **Migration safety:** Existing planned `FoodEntry` items without a `planSlotId` are surfaced cleanly in `Week` as manually owned entries, requiring no destructive data migration.
+- **Local-first storage (multi-device `weekPlans` sync deferred):** Adds `WeekPlan` schemas to `@diana/contracts` and local-first `AsyncStorage` persistence (`diana.weekPlans.v1`, a few KB per week) plus optional `plan_week_key` / `plan_slot_id` SQLite columns on `food_entries`. Multi-device cloud sync for `weekPlans` is deferred to a follow-up `02xx` sync spec; synced planned `FoodEntry` rows remain visible on secondary devices without a local plan. No new backend endpoints or third-party services required.
+- **Migration safety:** Existing planned `FoodEntry` items without a `planSlotId` are surfaced cleanly in `Week` as manually owned entries, and the SQLite columns migrate idempotently with no destructive changes.
 
 ## Requirements
 
-_To be written in Stage 2 (`build`)._
+- **R1 (`WeekPlan` schema & persistence):** A persistent `WeekPlan` record per Monday-keyed ISO week (`DateKey`) stores whole-hour named slots (`HourSchema`), repeating meal rules (up to 2 meals per slot with exclusive M–S day ownership), per-day overrides and skips, base portions, applied scale factors, and snapshotted recipe/meal items. One autosaved draft per week is supported without mutating the live plan or Food Log until applied.
+- **R2 (Slot-linked safe Food Log sync & Undo):** Planned `FoodEntry` items written by `WeekPlan` carry optional `planWeekKey` and `planSlotId`. Re-applying replaces only plan-owned `planned` entries for that slot, never overwrites `eaten` entries or past days, and preserves manually planned entries unless explicitly replaced. Deleting a plan-owned entry in the Food Log records a per-day skip. Pre-apply summarizes `Adds X · Replaces Y · Keeps Z logged`; post-apply snackbar offers `Undo` (restoring only plan-owned entries untouched since apply).
+- **R3 (`Start` & `Repeat` sheets):** `Start` separates `Repeat last plan`, `Copy last week's log`, `Seed from top frequent meals` (ranked strictly by logged use per hour window), and `Build from scratch`, hiding empty sources. Whole-week sources skip `Repeat` and open `Week` in Draft (`≤ 3` taps to repeat). `Repeat` provides exclusive M–S toggles for up to 2 meals/slot and preserves single-day exceptions with an `Apply to <Day> too` option. New users with no history see a starter breakfast prompt.
+- **R4 (`Week` editor & per-day budgets):** Plan tab renders `Week` (default) | `Shopping` | `Library`. `Week` displays Mon–Sun with `✓` / `!` / over indicators, real per-day targets via `getTargetsForDate` (header `Avg X kcal/day`), compact 375 px meal cards (time, title, kcal, protein, max 1 exception badge like `Only Thu`; tap opens `Swap` / `Portion` / `Repeat` / `Skip`), empty-slot cards pausing scaling, and missed past planned meals (`Not logged` with `Ate it / Skip / Move`).
+- **R5 (`Fit to goal` scaling):** Explicit action opening a before/after preview sheet. Scales strictly from base portions within `0.8×–1.25×` and `±5%` ceiling-biased tolerance (`5 g`/`10 g` rounding). Repeated Breakfast and hand-edited meals default to locked (with 1-tap lock toggles); repeated Lunch is solved once across its repeated days and Dinner absorbs daily deltas; today counts already-eaten entries. Whole recipes scale by portion only; multi-item meals keep countable units fixed/whole and prefer weighable carb/fat items while protecting protein. Hitting the cap stops cleanly with a gap CTA (`Add a snack` / `Swap dinner`).
+- **R6 (Unified `Library` routing):** `+ Today`, `+ Tomorrow`, and `Whole Week` on Library cards route through `WeekPlan` (prompting `Replace / Add alongside / Cancel` on slot conflict) so `Week` and `Food Log` never drift.
 
 ## Implementation plan
 
-_To be written in Stage 2 (`build`)._
+- [x] **Slice 1 — Contracts: `WeekPlan` schemas, seeding, repeat resolution, and `FoodEntry` slot links**
+  - *Files:* `packages/contracts/src/schemas.ts`, `packages/contracts/src/weekPlan.ts`, `packages/contracts/src/weekPlan.test.ts`, `packages/contracts/src/index.ts`
+  - *Interfaces:* Optional `planWeekKey` / `planSlotId` on `FoodEntrySchema`; `WeekPlanSchema`, `WeekPlanSlotSchema`, `WeekPlanMealSnapshotSchema`, `WeekPlanDayOverrideSchema`; pure functions `getWeekStartDateKey`, `getWeekDateKeys`, `resolveWeekDayMeals`, `setSlotMealDays` (exclusive M–S ownership), `seedWeekPlanFromFrequentMeals`, `seedWeekPlanFromLoggedWeek`, `seedWeekPlanFromPreviousPlan`, `computeWeekPlanApplyDiff`.
+- [x] **Slice 2 — Contracts: `Fit to goal` ceiling-biased scaling solver**
+  - *Files:* `packages/contracts/src/weekPlanScaling.ts`, `packages/contracts/src/weekPlanScaling.test.ts`, `packages/contracts/src/index.ts`
+  - *Interfaces:* `computeFitToGoalPlan` (single day & remaining week, locked Breakfast default, once-solved repeated Lunch, Dinner daily delta, `0.8×–1.25×` cap, `±5%` ceiling-biased rounding, whole-recipe portion scaling vs. multi-item countable-fixed carb/fat scaling, gap CTA metadata).
+- [x] **Slice 3 — Mobile Store: `weekPlanStore` persistence & safe atomic Food Log sync**
+  - *Files:* `apps/mobile/src/store/weekPlanStoreCore.ts`, `apps/mobile/src/store/weekPlanStoreCore.test.ts`, `apps/mobile/src/store/weekPlanStore.ts`, `apps/mobile/src/store/foodLogEngine.ts`, `apps/mobile/src/store/foodLogStore.ts`
+  - *Interfaces:* `createWeekPlanStore` (AsyncStorage-backed live plans + autosaved drafts per week, defensive parsing), `applyWeekPlanToEntries` / `undoWeekPlanApply` in `foodLogEngine.ts` + `foodLogActions.applyWeekPlan` / `foodLogActions.undoWeekPlan` (slot-linked replace, eaten/past-day protection, skip tracking on delete).
+- [x] **Slice 4 — Mobile UI: `StartWeekSheet`, `RepeatMealsSheet`, and `FitToGoalSheet`**
+  - *Files:* `apps/mobile/src/features/plan/StartWeekSheet.tsx`, `apps/mobile/src/features/plan/RepeatMealsSheet.tsx`, `apps/mobile/src/features/plan/FitToGoalSheet.tsx`, `apps/mobile/src/features/plan/weekPlanUiHelpers.ts`, `apps/mobile/src/features/plan/weekPlanUiHelpers.test.ts`
+  - *Interfaces:* Modal sheets wired to `weekPlanStore`, `useFoodLog`, and `@diana/contracts` pure helpers, including new-user starter breakfasts, inline meal picker from Saved/Frequent/Recipes, exclusive M–S toggles, exception preservation notice, and before/after `Fit to goal` preview with lock toggles and cap gap CTA.
+- [x] **Slice 5 — Mobile UI: `WeekPlanView` and 3-segment `PlanScreen` (`Week` | `Shopping` | `Library`)**
+  - *Files:* `apps/mobile/src/features/plan/WeekPlanView.tsx`, `apps/mobile/src/features/plan/PlanScreen.tsx`
+  - *Interfaces:* `Week` default tab with Mon–Sun strip, per-day `getTargetsForDate` bar, compact 375 px meal cards + inline action bar (`Swap` / `Portion` / `Repeat` / `Skip`), Draft bar + post-apply `Undo` snackbar, `Shopping` placeholder tab (ready for Spec 0144), and unified `Library` routing (`+ Today`, `+ Tomorrow`, `Whole Week` with conflict prompt).
 
 ## Shipped
 
-_To be filled when moving to Stage 4 (`built`)._
+- Added `WeekPlan` Zod schemas, optional `planWeekKey` / `planSlotId` links on `FoodEntrySchema`, exclusive M–S repeat-day helpers, seeding helpers (`Repeat last plan`, `Copy last week's log`, `Top frequent meals`), slot-scoped safe apply diffs, and the ceiling-biased `Fit to goal` scaling solver (`0.8×–1.25×` cap, `±5%` tolerance, per-day locks, once-solved repeated Lunch, Dinner daily deltas, countable-fixed multi-item scaling, whole-recipe portion scaling) in `packages/contracts/src/weekPlan.ts` and `packages/contracts/src/weekPlanScaling.ts` with full `node:test` coverage.
+- Added local-first `weekPlanStore` persistence (`AsyncStorage` with defensive per-week parsing, `loadFailed` wipe guard, autosaved drafts, override undo snapshots, and account deletion wipe wiring), idempotent SQLite `plan_week_key` / `plan_slot_id` column migration in `foodLogSqliteCore.ts`, link stripping on copy/cross-day moves, and slot-aware `applyWeekPlan` / `undoWeekPlan` / skip & hand-edit tracking in `foodLogEngine.ts` and `foodLogStore.ts`.
+- Refactored `PlanScreen` into a 3-segment workspace (`Week` | `Shopping` placeholder | `Library`) with `WeekPlanView`, `StartWeekSheet`, `RepeatMealsSheet`, `FitToGoalSheet`, shared `MealPickerList`, per-day `dayBudgets` targets, compact 375 px cards, Draft/Live apply + post-apply Undo, and unified Library `+ Today` / `+ Tomorrow` / `Whole Week` routing with conflict prompts.

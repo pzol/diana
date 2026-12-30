@@ -10,6 +10,7 @@ import {
   computeGoalPlan,
   computeRecipeNutrition,
   computeTotalGrams,
+  computeWeekPlanApplyDiff,
   DEFAULT_DAILY_TARGETS,
   DEFAULT_DASHBOARD_LAYOUT,
   DEFAULT_HEALTH_PREFERENCES,
@@ -76,6 +77,9 @@ import {
   type SharedMealPayload,
   type ServingOption,
   type StandardDrinkGrams,
+  type WeekPlan,
+  type WeekPlanApplyDiff,
+  type WeekPlanApplyDiffOptions,
   type WeeklyCheckInPreferences,
   type WeeklyReviewClaimRecord,
   type WeeklyReviewFocusRecord,
@@ -539,6 +543,7 @@ export function updateEntry(state: FoodLogState, entryId: string, patch: EntryUp
       const nextDate = patch.date ?? entry.date;
       const nextHour = patch.hour ?? entry.hour;
       const nextName = patch.name?.trim() || entry.name;
+      const baseEntry = nextDate !== entry.date ? stripPlanLink(entry) : entry;
 
       if (patch.food && (patch.amount !== undefined || patch.servingId !== undefined)) {
         const serving = resolveServing(patch.food, patch.servingId ?? entry.servingId);
@@ -551,7 +556,7 @@ export function updateEntry(state: FoodLogState, entryId: string, patch: EntryUp
           applyAlcoholPatch(
             applyFiberPatch(
               {
-                ...stripExtendedNutrients(entry),
+                ...stripExtendedNutrients(baseEntry),
                 date: nextDate,
                 hour: nextHour,
                 name: nextName,
@@ -600,7 +605,7 @@ export function updateEntry(state: FoodLogState, entryId: string, patch: EntryUp
           applyAlcoholPatch(
             applyFiberPatch(
               {
-                ...stripExtendedNutrients(entry),
+                ...stripExtendedNutrients(baseEntry),
                 date: nextDate,
                 hour: nextHour,
                 name: nextName,
@@ -627,7 +632,7 @@ export function updateEntry(state: FoodLogState, entryId: string, patch: EntryUp
         applyAlcoholPatch(
           applyFiberPatch(
             {
-              ...entry,
+              ...baseEntry,
               date: nextDate,
               hour: nextHour,
               name: nextName,
@@ -655,6 +660,14 @@ export function stripPhotoId<T extends { photoId?: string }>(item: T): T {
   if (item.photoId === undefined) return item;
   const { photoId: _photoId, ...rest } = item;
   void _photoId;
+  return rest as T;
+}
+
+export function stripPlanLink<T extends { planWeekKey?: DateKey; planSlotId?: string }>(item: T): T {
+  if (item.planWeekKey === undefined && item.planSlotId === undefined) return item;
+  const { planWeekKey: _planWeekKey, planSlotId: _planSlotId, ...rest } = item;
+  void _planWeekKey;
+  void _planSlotId;
   return rest as T;
 }
 
@@ -802,8 +815,9 @@ export function moveEntries(
     ...state,
     entries: state.entries.map((entry) => {
       if (!toMove.has(entry.id)) return entry;
+      const base = entry.date !== targetDate ? stripPlanLink(entry) : entry;
       return {
-        ...entry,
+        ...base,
         date: targetDate,
         hour: targetHour === "keep" ? entry.hour : targetHour,
       };
@@ -854,7 +868,7 @@ export function copyEntriesWithIds(
       }
     }
     clones.push({
-      ...stripPhotoId(entry),
+      ...stripPlanLink(stripPhotoId(entry)),
       id: makeId(),
       ...(nextMealId ? { mealId: nextMealId } : {}),
       date: targetDate,
@@ -2346,6 +2360,142 @@ export function confirmEntriesEaten(state: FoodLogState, entryIds: readonly stri
       return { ...entry, status: "eaten" };
     }),
   };
+}
+
+export type AppliedWeekPlanEntryFingerprint = {
+  id: string;
+  totalGrams: number;
+  kcal: number;
+  date: DateKey;
+  hour: Hour;
+};
+
+export function applyWeekPlanEntries(
+  state: FoodLogState,
+  plan: WeekPlan,
+  todayDateKey: DateKey,
+  options?: WeekPlanApplyDiffOptions & { nowIso?: string },
+): {
+  nextState: FoodLogState;
+  diff: WeekPlanApplyDiff;
+  addedEntryIds: string[];
+  removedEntries: FoodEntry[];
+  appliedFingerprints: AppliedWeekPlanEntryFingerprint[];
+} {
+  const diff = computeWeekPlanApplyDiff(plan, state.entries, todayDateKey, {
+    ...(options?.replaceManualPlanned !== undefined ? { replaceManualPlanned: options.replaceManualPlanned } : {}),
+    ...(options?.replaceManualPlannedFor !== undefined
+      ? { replaceManualPlannedFor: options.replaceManualPlannedFor }
+      : {}),
+  });
+
+  if (diff.entriesToRemoveIds.length === 0 && diff.entriesToAdd.length === 0) {
+    return {
+      nextState: state,
+      diff,
+      addedEntryIds: [],
+      removedEntries: [],
+      appliedFingerprints: [],
+    };
+  }
+
+  const removeIdSet = new Set(diff.entriesToRemoveIds);
+  const removedEntries = state.entries.filter((entry) => removeIdSet.has(entry.id));
+  const afterRemove = diff.entriesToRemoveIds.length > 0 ? deleteEntries(state, diff.entriesToRemoveIds) : state;
+
+  const baseMs = options?.nowIso ? Date.parse(options.nowIso) : Date.now();
+  const safeBaseMs = Number.isFinite(baseMs) ? baseMs : Date.now();
+  const createdEntries: FoodEntry[] = diff.entriesToAdd.map((draft, idx) => ({
+    ...draft,
+    id: generateId("planned"),
+    loggedAt: new Date(safeBaseMs + idx).toISOString(),
+  }));
+
+  const nextState: FoodEntry[] =
+    createdEntries.length > 0 ? [...afterRemove.entries, ...createdEntries] : afterRemove.entries;
+
+  const appliedFingerprints: AppliedWeekPlanEntryFingerprint[] = createdEntries.map((entry) => ({
+    id: entry.id,
+    totalGrams: entry.totalGrams,
+    kcal: entry.kcal,
+    date: entry.date,
+    hour: entry.hour,
+  }));
+
+  return {
+    nextState:
+      nextState === afterRemove.entries
+        ? afterRemove
+        : {
+            ...afterRemove,
+            entries: nextState,
+          },
+    diff,
+    addedEntryIds: createdEntries.map((entry) => entry.id),
+    removedEntries,
+    appliedFingerprints,
+  };
+}
+
+export function undoWeekPlanEntries(
+  state: FoodLogState,
+  undo: {
+    addedEntryIds: readonly string[];
+    removedEntries: readonly FoodEntry[];
+    appliedFingerprints?: readonly AppliedWeekPlanEntryFingerprint[];
+  },
+): FoodLogState {
+  if (undo.addedEntryIds.length === 0 && undo.removedEntries.length === 0) {
+    return state;
+  }
+
+  const addedIdSet = new Set(undo.addedEntryIds);
+  const fingerprintById = new Map<string, AppliedWeekPlanEntryFingerprint>();
+  for (const fp of undo.appliedFingerprints ?? []) {
+    fingerprintById.set(fp.id, fp);
+  }
+
+  const idsToRemove: string[] = [];
+  for (const entry of state.entries) {
+    if (!addedIdSet.has(entry.id) || entry.status !== "planned") continue;
+    const fp = fingerprintById.get(entry.id);
+    if (
+      fp &&
+      (entry.totalGrams !== fp.totalGrams || entry.kcal !== fp.kcal || entry.date !== fp.date || entry.hour !== fp.hour)
+    ) {
+      continue;
+    }
+    idsToRemove.push(entry.id);
+  }
+
+  const afterRemove = idsToRemove.length > 0 ? deleteEntries(state, idsToRemove) : state;
+
+  const existingIds = new Set<string>();
+  const blockedSlotKeys = new Set<string>();
+  const keptAddedHourKeys = new Set<string>();
+  for (const entry of afterRemove.entries) {
+    existingIds.add(entry.id);
+    if (entry.planSlotId !== undefined) {
+      blockedSlotKeys.add(`${entry.date}::${entry.planSlotId}`);
+    }
+    if (addedIdSet.has(entry.id)) {
+      keptAddedHourKeys.add(`${entry.date}::${entry.hour}`);
+    }
+  }
+
+  const restorable = undo.removedEntries.filter((entry) => {
+    if (existingIds.has(entry.id)) return false;
+    if (entry.planSlotId !== undefined) {
+      return !blockedSlotKeys.has(`${entry.date}::${entry.planSlotId}`);
+    }
+    return !keptAddedHourKeys.has(`${entry.date}::${entry.hour}`);
+  });
+
+  if (restorable.length === 0) {
+    return afterRemove;
+  }
+
+  return restoreEntries(afterRemove, restorable);
 }
 
 export function confirmHourEaten(state: FoodLogState, date: DateKey, hour: Hour): FoodLogState {
