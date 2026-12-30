@@ -2169,4 +2169,320 @@ describe("shoppingListStoreCore", () => {
     assert.equal(afterPieceTick.countablePieces, 7);
     assert.equal(afterPieceTick.acquiredCount, 7);
   });
+
+  it("persists viewMode across reloads and resets to aisle on clear", async () => {
+    const storage = makeMemoryStorage();
+    const store1 = createShoppingListStore(storage);
+    await store1.hydrate();
+    assert.equal(store1.getSnapshot().viewMode, "aisle");
+
+    await store1.setViewMode("meal");
+    assert.equal(store1.getSnapshot().viewMode, "meal");
+
+    const store2 = createShoppingListStore(storage);
+    await store2.hydrate();
+    assert.equal(store2.getSnapshot().viewMode, "meal");
+
+    await store2.clear();
+    assert.equal(store2.getSnapshot().viewMode, "aisle");
+  });
+
+  it("supports food-search item add, quantity editing, and actor attribution on check-off", async () => {
+    const storage = makeMemoryStorage();
+    const store = createShoppingListStore(storage, {
+      nowIso: () => "2026-05-04T09:00:00.000Z",
+    });
+
+    const added = await store.addManualItem("2026-05-04", {
+      name: "Skyr naturalny",
+      foodId: "food-skyr",
+      grams: 450,
+      count: 3,
+      unitLabel: "tubs",
+      quantityLabel: "3 tubs · 450 g",
+      aisle: "dairy-eggs",
+      addedByOwnerId: "owner-anna",
+      addedByName: "Anna",
+    });
+    assert.ok(added);
+    assert.equal(added.foodId, "food-skyr");
+    assert.equal(added.grams, 450);
+    assert.equal(added.count, 3);
+    assert.equal(added.addedByName, "Anna");
+
+    const edited = await store.updateManualItemQuantity("2026-05-04", added.id, {
+      grams: 600,
+      count: 4,
+      quantityLabel: "4 tubs · 600 g",
+      aisle: "dairy-eggs",
+    });
+    assert.ok(edited);
+    assert.equal(edited.grams, 600);
+    assert.equal(edited.count, 4);
+    assert.equal(edited.quantityLabel, "4 tubs · 600 g");
+
+    await store.toggleManualItem(
+      "2026-05-04",
+      added.id,
+      { rangeStart: "2026-05-04", rangeEnd: "2026-05-10" },
+      { ownerId: "owner-piotr", name: "Piotr" },
+    );
+    const checkedItem = store.getSnapshot().listsByWeek["2026-05-04"]?.manualItems[0];
+    assert.equal(checkedItem?.checked, true);
+    assert.equal(checkedItem?.checkedByOwnerId, "owner-piotr");
+    assert.equal(checkedItem?.checkedByName, "Piotr");
+
+    await store.setItemAcquired(
+      "2026-05-04",
+      "food-chicken:raw",
+      {
+        grams: 500,
+        name: "Kurczak",
+        aisle: "meat-fish",
+        checkedByOwnerId: "owner-anna",
+        checkedByName: "Anna",
+      },
+      { rangeStart: "2026-05-04", rangeEnd: "2026-05-10" },
+    );
+    const acq = store.getSnapshot().listsByWeek["2026-05-04"]?.acquiredByKey["food-chicken:raw"];
+    assert.equal(acq?.checkedByOwnerId, "owner-anna");
+    assert.equal(acq?.checkedByName, "Anna");
+  });
+
+  it("adds and removes meals while preserving acquired items so bought-only ingredients move to noLongerNeeded", async () => {
+    const weekKey: DateKey = "2026-05-04";
+    const storage = makeMemoryStorage();
+    const store = createShoppingListStore(storage, {
+      nowIso: () => "2026-05-04T09:00:00.000Z",
+    });
+
+    const meal = await store.addMealToShoppingList(weekKey, {
+      sourceKind: "recipe",
+      sourceId: "recipe-turkey-pasta",
+      title: "Makaron z indykiem",
+      multiplierLabel: "2 batches = 8 servings",
+      batches: 2,
+      servings: 8,
+      ingredients: [
+        { foodId: "food-tomato", name: "Pomidory krojone", grams: 400, aisle: "produce" },
+        { foodId: "food-pasta", name: "Makaron", grams: 300, aisle: "pantry-dry" },
+      ],
+    });
+    assert.ok(meal);
+    assert.equal(store.getSnapshot().listsByWeek[weekKey]?.addedMeals?.length, 1);
+
+    await store.setItemAcquired(
+      weekKey,
+      "food-tomato:raw",
+      { grams: 400, name: "Pomidory krojone", aisle: "produce" },
+      { rangeStart: "2026-05-04", rangeEnd: "2026-05-10" },
+    );
+
+    await store.removeAddedMeal(weekKey, meal.id);
+    assert.equal(store.getSnapshot().listsByWeek[weekKey]?.addedMeals, undefined);
+
+    const view = buildWeeklyShoppingList({
+      plan: null,
+      entries: [],
+      todayDateKey: "2026-05-04",
+      record: store.getSnapshot().listsByWeek[weekKey] ?? null,
+      weekKey,
+    });
+    assert.equal(view.noLongerNeeded.length, 1);
+    assert.equal(view.noLongerNeeded[0]?.key, "food-tomato:raw");
+  });
+
+  it("dismisses and restores items per trip and removes only added portion of merged items", async () => {
+    const weekKey: DateKey = "2026-05-04";
+    const plan = makeChickenPlan(weekKey, 200);
+    const storage = makeMemoryStorage();
+    const store = createShoppingListStore(storage, {
+      nowIso: () => "2026-05-04T09:00:00.000Z",
+    });
+    const range = { rangeStart: "2026-05-04" as DateKey, rangeEnd: "2026-05-10" as DateKey };
+
+    await store.dismissItem(
+      weekKey,
+      {
+        key: "food-chicken:raw",
+        name: "Pierś z kurczaka bez skóry",
+        aisle: "meat-fish",
+        dismissedRequiredGrams: 1400,
+        reason: "already-have",
+        dismissedByOwnerId: "owner-piotr",
+        dismissedByName: "Piotr",
+      },
+      range,
+    );
+
+    let view = buildWeeklyShoppingList({
+      plan,
+      entries: [],
+      todayDateKey: "2026-05-04",
+      record: store.getSnapshot().listsByWeek[weekKey] ?? null,
+      weekKey,
+    });
+    assert.equal(view.hiddenItems.length, 1);
+    assert.equal(view.hiddenItems[0]?.key, "food-chicken:raw");
+
+    await store.restoreDismissedItem(weekKey, "food-chicken:raw", range);
+    view = buildWeeklyShoppingList({
+      plan,
+      entries: [],
+      todayDateKey: "2026-05-04",
+      record: store.getSnapshot().listsByWeek[weekKey] ?? null,
+      weekKey,
+    });
+    assert.equal(view.hiddenItems.length, 0);
+
+    // Add meal that also includes food-chicken + food-pasta, then remove ONLY added portion of food-chicken.
+    await store.addMealToShoppingList(weekKey, {
+      sourceKind: "saved-meal",
+      sourceId: "saved-1",
+      title: "Extra chicken bowl",
+      multiplierLabel: "1 meal",
+      ingredients: [
+        { foodId: "food-chicken", name: "Pierś z kurczaka bez skóry", grams: 300, aisle: "meat-fish" },
+        { foodId: "food-rice", name: "Ryż", grams: 150, aisle: "pantry-dry" },
+      ],
+    });
+    await store.removeAddedPortionOfItem(weekKey, "food-chicken:raw");
+
+    const updatedAddedMeals = store.getSnapshot().listsByWeek[weekKey]?.addedMeals ?? [];
+    assert.equal(updatedAddedMeals.length, 1);
+    assert.deepEqual(
+      updatedAddedMeals[0]?.ingredients.map((i) => i.foodId),
+      ["food-rice"],
+    );
+
+    // Removing the last remaining ingredient removes the empty added meal too.
+    await store.removeAddedPortionOfItem(weekKey, "food-rice:raw");
+    assert.equal(store.getSnapshot().listsByWeek[weekKey]?.addedMeals, undefined);
+  });
+
+  it("reconciles remote collaborator snapshot into local ShoppingListRecord via applySharedSnapshotToLocal", async () => {
+    const weekKey: DateKey = "2026-05-04";
+    const storage = makeMemoryStorage();
+    const store = createShoppingListStore(storage, {
+      nowIso: () => "2026-05-04T11:00:00.000Z",
+    });
+
+    await store.applySharedSnapshotToLocal(weekKey, {
+      weekKey,
+      rangeStart: "2026-05-04",
+      rangeEnd: "2026-05-10",
+      ownerName: "Piotr",
+      items: [],
+      noLongerNeeded: [],
+      mealGroups: [],
+      hiddenItems: [],
+      recipeBatches: [],
+      addedMeals: [],
+      manualItems: [
+        {
+          id: "m-partner-1",
+          name: "Banany",
+          aisle: "produce",
+          checked: true,
+          addedByOwnerId: "owner-anna",
+          addedByName: "Anna",
+          checkedByOwnerId: "owner-anna",
+          checkedByName: "Anna",
+          createdAt: "2026-05-04T10:30:00.000Z",
+        },
+      ],
+      acquiredByKey: {
+        "food-chicken:raw": {
+          grams: 900,
+          name: "Kurczak",
+          aisle: "meat-fish",
+          checkedByOwnerId: "owner-anna",
+          checkedByName: "Anna",
+          updatedAt: "2026-05-04T10:35:00.000Z",
+        },
+      },
+      dismissedByKey: {},
+      aisleOverrides: {
+        "food-tofu": "produce",
+      },
+    });
+
+    const record = store.getSnapshot().listsByWeek[weekKey];
+    assert.ok(record);
+    assert.equal(record.acquiredByKey["food-chicken:raw"]?.checkedByName, "Anna");
+    assert.equal(record.manualItems.length, 1);
+    assert.equal(record.manualItems[0]?.name, "Banany");
+    assert.equal(store.getSnapshot().aisleOverridesByKey["food-tofu"], "produce");
+  });
+
+  it("tracks per-meal acquiredByMealSource on setItemAcquired and preserves coveredDates/acquiredByMealSource on applySharedSnapshotToLocal", async () => {
+    const weekKey: DateKey = "2026-05-04";
+    const storage = makeMemoryStorage();
+    const store = createShoppingListStore(storage, {
+      nowIso: () => "2026-05-04T11:00:00.000Z",
+    });
+    const range = { rangeStart: "2026-05-04" as DateKey, rangeEnd: "2026-05-10" as DateKey };
+
+    // Tick Meal A (200 g) then Meal B (300 g -> total 500 g).
+    await store.setItemAcquired(
+      weekKey,
+      "food-chicken:raw",
+      { grams: 200, name: "Kurczak", aisle: "meat-fish", mealSourceKey: "week-plan:meal-a" },
+      range,
+    );
+    await store.setItemAcquired(
+      weekKey,
+      "food-chicken:raw",
+      { grams: 500, name: "Kurczak", aisle: "meat-fish", mealSourceKey: "week-plan:meal-b" },
+      range,
+    );
+
+    let acq = store.getSnapshot().listsByWeek[weekKey]?.acquiredByKey["food-chicken:raw"];
+    assert.equal(acq?.grams, 500);
+    assert.deepEqual(acq?.acquiredByMealSource, {
+      "week-plan:meal-a": 200,
+      "week-plan:meal-b": 300,
+    });
+
+    // Untick Meal A (remaining 300 g) -> Meal B stays checked in acquiredByMealSource.
+    await store.setItemAcquired(
+      weekKey,
+      "food-chicken:raw",
+      { grams: 300, name: "Kurczak", aisle: "meat-fish", mealSourceKey: "week-plan:meal-a" },
+      range,
+    );
+    acq = store.getSnapshot().listsByWeek[weekKey]?.acquiredByKey["food-chicken:raw"];
+    assert.equal(acq?.grams, 300);
+    assert.deepEqual(acq?.acquiredByMealSource, {
+      "week-plan:meal-b": 300,
+    });
+
+    // Reconcile snapshot without coveredDates -> preserves local coveredDates and incoming acquiredByMealSource.
+    await store.applySharedSnapshotToLocal(weekKey, {
+      weekKey,
+      rangeStart: "2026-05-04",
+      rangeEnd: "2026-05-10",
+      items: [],
+      noLongerNeeded: [],
+      mealGroups: [],
+      hiddenItems: [],
+      recipeBatches: [],
+      addedMeals: [],
+      manualItems: [],
+      acquiredByKey: {
+        "food-chicken:raw": {
+          grams: 300,
+          name: "Kurczak",
+          aisle: "meat-fish",
+          acquiredByMealSource: { "week-plan:meal-b": 300 },
+          updatedAt: "2026-05-04T11:05:00.000Z",
+        },
+      },
+      dismissedByKey: {},
+      aisleOverrides: {},
+    });
+    acq = store.getSnapshot().listsByWeek[weekKey]?.acquiredByKey["food-chicken:raw"];
+    assert.deepEqual(acq?.acquiredByMealSource, { "week-plan:meal-b": 300 });
+    assert.equal(acq?.coveredDates?.length, 7);
+  });
 });

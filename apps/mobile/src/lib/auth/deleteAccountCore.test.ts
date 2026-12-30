@@ -57,6 +57,9 @@ function makeDeps(overrides: Partial<DeleteAccountDeps> = {}): {
     resetShoppingLists: async () => {
       events.push("resetShoppingLists");
     },
+    resetSharedShopping: async () => {
+      events.push("resetSharedShopping");
+    },
     resetActivity: async () => {
       events.push("resetActivity");
     },
@@ -117,6 +120,7 @@ describe("executeDeleteAccount", () => {
       "resetFoodLog",
       "resetWeekPlans",
       "resetShoppingLists",
+      "resetSharedShopping",
       "resetActivity",
       "resetWeeklyCheckIn",
       "resetReminders",
@@ -281,6 +285,7 @@ describe("executeDeleteAccount", () => {
       "resetFoodLog",
       "resetWeekPlans",
       "resetShoppingLists",
+      "resetSharedShopping",
       "resetActivity",
       "resetWeeklyCheckIn",
       "resetReminders",
@@ -309,6 +314,7 @@ describe("executeDeleteAccount", () => {
       "resetFoodLog",
       "resetWeekPlans",
       "resetShoppingLists",
+      "resetSharedShopping",
       "resetActivity",
     ]);
   });
@@ -353,6 +359,29 @@ describe("executeDeleteAccount", () => {
       "resetFoodLog",
       "resetWeekPlans",
       "resetShoppingLists",
+    ]);
+  });
+
+  it("propagates resetSharedShopping errors before clearPendingWipe so shared shopping wipe is retried", async () => {
+    const { deps, events, state } = makeDeps({
+      fetchFn: async () => Response.json(makeValidDeleteResponse("owner-shared-shopping-err"), { status: 200 }),
+      resetSharedShopping: async () => {
+        events.push("resetSharedShopping");
+        throw new Error("AsyncStorage removeItem failed for shared shopping");
+      },
+    });
+
+    await assert.rejects(() => executeDeleteAccount(deps), AccountLocalWipeError);
+    assert.equal(state.pendingWipe, true);
+    assert.deepEqual(events, [
+      "markDeleteAttempted",
+      "markPendingWipe",
+      "clearAuthSession",
+      "resetSync",
+      "resetFoodLog",
+      "resetWeekPlans",
+      "resetShoppingLists",
+      "resetSharedShopping",
     ]);
   });
 });

@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useMemo, useState } from "react";
 import { Alert, ScrollView, View } from "react-native";
-import { router } from "expo-router";
+import { router, useIsFocused } from "expo-router";
 import {
   aggregateMealNutriScoreInput,
   BAKERS_RECIPE_TEMPLATES,
@@ -54,8 +54,10 @@ import { NutriScoreBadge } from "@/features/shared/NutriScoreBadge";
 import { useTimedUndo } from "@/features/shared/useTimedUndo";
 import { SwipeToDeleteRow } from "@/features/timeline/SwipeToDeleteRow";
 import { shareMealBundle } from "@/lib/mealShare";
+import { useAuthSession } from "@/lib/auth/authStore";
 import { extractFrequentMeals, type FrequentMealBundle } from "@/store/foodLogEngine";
 import { foodLogActions, useFoodLog } from "@/store/foodLogStore";
+import { useSharedShoppingStore } from "@/store/sharedShoppingStore";
 import { useShoppingListStore } from "@/store/shoppingListStore";
 import { useWeekPlanStore, weekPlanActions } from "@/store/weekPlanStore";
 import {
@@ -81,6 +83,7 @@ import { MyPlansSheet } from "./MyPlansSheet";
 import { NewPlanSheet, type NewPlanSource } from "./NewPlanSheet";
 import { RemovePlanSheet } from "./RemovePlanSheet";
 import { ShoppingListView } from "./ShoppingListView";
+import { computeSnapshotToBuyCount } from "./shoppingSheetHelpers";
 import { WeekPlanView, type PendingSwapRequest } from "./WeekPlanView";
 import {
   applyLibraryMealToWeekPlan,
@@ -456,6 +459,7 @@ function formatUpcomingDayLabel(dateKey: DateKey, todayKey: DateKey): string {
 
 export function PlanScreen() {
   const st = useSt();
+  const isFocused = useIsFocused();
   const { state, todayDate: todayKey, selectedDate } = useFoodLog();
   const { entries, savedMeals, hiddenMealSignatures, recipes } = state;
   const tomorrowKey = shiftDateKey(todayKey, 1);
@@ -468,6 +472,7 @@ export function PlanScreen() {
   const lastWeekKey = useMemo(() => shiftDateKey(currentWeekKey, -7), [currentWeekKey]);
   const [activeWeekKey, setActiveWeekKey] = useState<DateKey>(currentWeekKey);
 
+  const authSession = useAuthSession();
   const weekPlanSnap = useWeekPlanStore();
   const hasAnyPlansOrDrafts =
     Object.keys(weekPlanSnap.plans).length > 0 ||
@@ -477,8 +482,12 @@ export function PlanScreen() {
   const effectiveTopTab: TopPlanTab = isBrandNewUser ? "week" : topTab;
 
   const shoppingSnap = useShoppingListStore();
+  const sharedShoppingSnap = useSharedShoppingStore();
   const activeWeekPlanForShopping = weekPlanSnap.drafts[activeWeekKey] ?? weekPlanSnap.plans[activeWeekKey] ?? null;
   const shoppingRecord = shoppingSnap.listsByWeek[activeWeekKey] ?? null;
+  const recentFoods = useMemo(() => state.recents.map((r) => r.food), [state.recents]);
+  const onlineSourcesEnabled =
+    state.onlineFoodDbEnabled || state.usOnlineFoodDbEnabled || state.fatSecretOnlineFoodDbEnabled;
   const foodCategoriesById = useMemo(() => {
     const map: Record<string, string> = {};
     for (const staple of POLISH_FOOD_STAPLES) {
@@ -513,7 +522,24 @@ export function PlanScreen() {
       foodCategoriesById,
     ],
   );
-  const shoppingToBuyCount = shoppingView.summary.toBuyCount;
+  const shoppingToBuyCount = useMemo(() => {
+    const selectedOwnerId = sharedShoppingSnap.selectedListOwnerId;
+    const currentOwnerId = authSession.user?.ownerId ?? null;
+    if (selectedOwnerId && selectedOwnerId !== currentOwnerId && authSession.sessionToken) {
+      const env = sharedShoppingSnap.cachedListsByOwner[selectedOwnerId];
+      if (env?.snapshot) {
+        return computeSnapshotToBuyCount(env.snapshot);
+      }
+      return 0;
+    }
+    return shoppingView.summary.toBuyCount;
+  }, [
+    sharedShoppingSnap.selectedListOwnerId,
+    sharedShoppingSnap.cachedListsByOwner,
+    authSession.user?.ownerId,
+    authSession.sessionToken,
+    shoppingView.summary.toBuyCount,
+  ]);
 
   const [myPlansSheetOpen, setMyPlansSheetOpen] = useState(false);
   const [newPlanSheetOpen, setNewPlanSheetOpen] = useState(false);
@@ -1253,6 +1279,15 @@ export function PlanScreen() {
           view={shoppingView}
           record={shoppingRecord}
           onOpenWeekTab={() => setTopTab("week")}
+          recipes={recipes}
+          savedMeals={savedMeals}
+          frequentMeals={frequentMeals}
+          recentFoods={recentFoods}
+          customFoods={state.customFoods}
+          curatedStaples={POLISH_FOOD_STAPLES}
+          foodCategoriesById={foodCategoriesById}
+          onlineSourcesEnabled={onlineSourcesEnabled}
+          isShoppingTabActive={topTab === "shopping" && isFocused}
         />
       ) : (
         <>

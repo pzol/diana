@@ -1,5 +1,9 @@
 # Changelog
 
+## Build 66 — unpushed
+
+- Upgraded **Plan → Shopping** with dual **By aisle** and **By meal** views, normal food-search and barcode item addition (with pack/serving stepping, duplicate/already-bought reopen warnings, keep-open multi-item Undo, and a pinned custom-item fallback), separate **+ Add meal** breakdown for Recipes, Saved Meals, and Frequent Meals (`Batches | Servings` scaling and pre-ticked ingredient checkboxes), fast **Already have it** and meal-aware item removal (with merged planned + added split choice and 1-tap restore), and permanent live shopping-list sharing with registered Diana users (pending invite acceptance, global check-offs with actor attribution, owner-locked date ranges, collaborator view parity, and offline queue sync).
+
 ## Build 65 — 2026-12-30
 
 - Expanded the bundled Polish staples catalog with **20 common fresh fruits** (`ananas`, `mango`, `kiwi`, `grejpfrut`, `cytryna`, `limonka`, `granat`, `arbuz`, `melon`, `gruszka`, `brzoskwinia`, `nektarynka`, `śliwka`, `morela`, `czereśnie`, `wiśnie`, `jeżyny`, `porzeczki`, `agrest`, and `jagody`, alongside existing `pomelo`) with full macros, fiber, sugars, GI, Polish household servings, and **13 specialised studio food tiles** wired into food search, timeline thumbnails, and Nutri-Score pairing suggestions.

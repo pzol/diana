@@ -25,6 +25,7 @@ import { cancelAllManagedReminders } from "@/lib/localReminders";
 import { activityStoreActions } from "@/store/activityStore";
 import { applyPulledSyncRecords, foodLogActions, resetLocalFoodLogForAccountDeletion } from "@/store/foodLogStore";
 import { remindersStoreActions } from "@/store/remindersStore";
+import { sharedShoppingActions } from "@/store/sharedShoppingStore";
 import { shoppingListActions } from "@/store/shoppingListStore";
 import { weeklyCheckInStoreActions } from "@/store/weeklyCheckInStore";
 import { weekPlanActions } from "@/store/weekPlanStore";
@@ -113,6 +114,7 @@ function makeAccountDeletionWipeDeps(): AccountDeletionWipeDeps {
     resetFoodLog: () => resetLocalFoodLogForAccountDeletion(),
     resetWeekPlans: () => weekPlanActions.clear({ throwOnError: true }),
     resetShoppingLists: () => shoppingListActions.clear({ throwOnError: true }),
+    resetSharedShopping: () => sharedShoppingActions.clear({ throwOnError: true }),
     resetActivity: () => activityStoreActions.clear({ throwOnError: true }),
     resetWeeklyCheckIn: () => weeklyCheckInStoreActions.clear({ throwOnError: true }),
     resetReminders: async () => {
@@ -264,6 +266,7 @@ export async function signOutAccount(): Promise<void> {
     expiresAt: null,
   });
   clearAuthSessionFromSync();
+  void sharedShoppingActions.clear();
   foodLogActions.setLeaderboardSettings({ optIn: false, alias: "" });
 
   if (token) {
