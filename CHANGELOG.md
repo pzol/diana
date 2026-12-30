@@ -2,6 +2,7 @@
 
 ## Build 69 — unpushed
 
+- Simplified **Plan → Shopping** to be strictly manual: stopped auto-importing planned Food Log meals into the shopping list, made deleting any shopping item (free-text, food-search, or added-meal ingredient — via swipe-left or `•••`) permanently delete it with faithful **Undo** instead of hiding it under `HIDDEN BY YOU` or `NO LONGER NEEDED`, and fixed **By meal** view so food-search added items appear inside **Extras & added items**.
 - Replaced the 14-day vertical list when adding a meal from **Plan → Library** or **Plan → Recipes** with a compact **calendar bottom sheet** featuring **Today** / **Tomorrow** quick-select pills, a full Monday–Sunday month grid with month navigation, logged/planned day dots with calorie hints, and a clear **Add to `<Day>`** confirmation button.
 - Updated the **Plan → Shopping** header card to show a tappable shared-status pill on the left (`Shared with <name>`, `Shared with N people`, `Shared · pending <name>`, or `Shared by <owner>` in collaborator view) and aligned the **Share** / **Export text** button to the right.
 - Added bidirectional swipe actions to active **Plan → Shopping** items in both **By aisle** and **By meal** views (personal and shared collaborator lists): swipe right to mark **Done** (or **Undo** when already checked) and swipe left to **Delete** (removing standalone/manual items immediately with timed **Undo**, or opening the meal-aware removal breakdown for meal-linked items).
