@@ -838,6 +838,19 @@ export function createSharedShoppingStore(storage: SharedShoppingStorageLike, op
     }
   }
 
+  async function upsertOwnedMemberFromInviteResponse(
+    res: InviteShoppingMemberResponse,
+  ): Promise<InviteShoppingMemberResponse> {
+    if (res.member) {
+      const filtered = snapshot.ownedMembers.filter((m) => m.shareId !== res.member!.shareId);
+      await persistSnapshot({
+        ...snapshot,
+        ownedMembers: [...filtered, res.member],
+      });
+    }
+    return res;
+  }
+
   return {
     getSnapshot: (): SharedShoppingStoreSnapshot => snapshot,
     subscribe: (listener: () => void) => {
@@ -1019,14 +1032,20 @@ export function createSharedShoppingStore(storage: SharedShoppingStorageLike, op
         email,
         fetchImpl: auth.fetchImpl,
       });
-      if (res.member) {
-        const filtered = snapshot.ownedMembers.filter((m) => m.shareId !== res.member!.shareId);
-        await persistSnapshot({
-          ...snapshot,
-          ownedMembers: [...filtered, res.member],
-        });
-      }
-      return res;
+      return upsertOwnedMemberFromInviteResponse(res);
+    },
+    inviteFriend: async (
+      auth: SharedShoppingAuthContext,
+      friendOwnerId: string,
+    ): Promise<InviteShoppingMemberResponse> => {
+      if (!snapshot.hydrated) await hydrate();
+      const res = await inviteShoppingMember({
+        apiUrl: auth.apiUrl,
+        bearerToken: auth.bearerToken,
+        friendOwnerId,
+        fetchImpl: auth.fetchImpl,
+      });
+      return upsertOwnedMemberFromInviteResponse(res);
     },
     respondInvite: async (
       auth: SharedShoppingAuthContext,

@@ -293,9 +293,16 @@ export type SharedShoppingMutation = z.infer<typeof SharedShoppingMutationSchema
 // API Request & Response Schemas
 // ---------------------------------------------------------------------------
 
-export const InviteShoppingMemberRequestSchema = z.object({
-  email: z.string().email().max(320),
-});
+export const InviteShoppingMemberRequestSchema = z.union([
+  z.object({
+    email: z.string().email().max(320),
+    friendOwnerId: z.undefined().optional(),
+  }),
+  z.object({
+    email: z.undefined().optional(),
+    friendOwnerId: z.string().trim().min(1).max(200),
+  }),
+]);
 export type InviteShoppingMemberRequest = z.infer<typeof InviteShoppingMemberRequestSchema>;
 
 export const InviteShoppingMemberResponseSchema = z.object({

@@ -25,11 +25,13 @@ import {
   type ShoppingDismissedRecord,
 } from "@diana/contracts";
 import { ensureAuthSchema } from "./authDb";
+import { ensureFriendsSchema, isActiveFriendPair, listActiveFriendOwnerIds } from "./friendsDb";
+import { INVITE_DECLINE_COOLDOWN_MS } from "./inviteConstants";
 import { ensureLocalSqlitePragmas, hashOwnerId } from "./syncDb";
 
 const MAX_RECENT_ACTIVITY_EVENTS = 25;
 export const MAX_SERIALIZED_SNAPSHOT_BYTES = 1024 * 1024;
-export const INVITE_DECLINE_COOLDOWN_MS = 24 * 60 * 60 * 1000;
+export { INVITE_DECLINE_COOLDOWN_MS };
 
 export class SelfShareError extends Error {
   readonly status = 400 as const;
@@ -168,15 +170,17 @@ function parseShareStatus(value: unknown): "pending" | "active" {
   return value === "active" ? "active" : "pending";
 }
 
-function rowToMember(row: Row): SharedShoppingMember {
+function rowToMember(row: Row, activeFriendOwnerIds?: ReadonlySet<string>): SharedShoppingMember {
   const status = parseShareStatus(row.status);
   const isActive = status === "active";
-  const memberName = isActive ? optionalNonEmptyString(row.member_name) : undefined;
+  const rawMemberOwnerId = String(row.member_owner_id);
+  const revealIdentity = isActive || (activeFriendOwnerIds?.has(rawMemberOwnerId) ?? false);
+  const memberName = revealIdentity ? optionalNonEmptyString(row.member_name) : undefined;
   const acceptedAt = isActive ? optionalNonEmptyString(row.accepted_at) : undefined;
   return {
     shareId: String(row.share_id),
     ownerId: String(row.owner_id),
-    ...(isActive ? { memberOwnerId: String(row.member_owner_id) } : {}),
+    ...(revealIdentity ? { memberOwnerId: rawMemberOwnerId } : {}),
     memberEmailMasked: maskEmailForDisplay(String(row.member_email)),
     ...(memberName !== undefined ? { memberName } : {}),
     status,
@@ -711,7 +715,7 @@ function computeSharedShoppingCursor(params: {
       .map((e) => [e.ownerId, e.weekKey, e.rev] as const)
       .sort((a, b) => (a[0] === b[0] ? a[1].localeCompare(b[1]) : a[0].localeCompare(b[0]))),
     ownedMembers: params.ownedMembers
-      .map((m) => [m.shareId, m.status] as const)
+      .map((m) => [m.shareId, m.status, m.memberOwnerId ?? "", m.memberName ?? ""] as const)
       .sort((a, b) => a[0].localeCompare(b[0])),
     pendingInvites: params.pendingInvites
       .map((i) => [i.shareId, i.status] as const)
@@ -723,65 +727,134 @@ function computeSharedShoppingCursor(params: {
   return crypto.createHash("sha256").update(JSON.stringify(canonical), "utf8").digest("hex");
 }
 
-export interface InviteShoppingListMemberParams {
+export type InviteShoppingListMemberParams = {
   ownerId: string;
   ownerName?: string;
   ownerEmail?: string;
-  targetEmail: string;
   nowIso?: string;
+} & ({ targetEmail: string; friendOwnerId?: undefined } | { friendOwnerId: string; targetEmail?: undefined });
+
+async function isOwnerDeleted(client: Client, ownerId: string): Promise<boolean> {
+  const res = await client.execute({
+    sql: `SELECT 1 FROM deleted_owners WHERE owner_id_hash = ? LIMIT 1`,
+    args: [hashOwnerId(ownerId)],
+  });
+  return res.rows.length > 0;
+}
+
+function buildPendingSharedMember(params: {
+  shareId: string;
+  ownerId: string;
+  memberOwnerId: string;
+  emailMasked: string;
+  memberName?: string;
+  createdAt: string;
+  isActiveFriend: boolean;
+}): SharedShoppingMember {
+  // Omit memberOwnerId and memberName while invite is pending for non-friends to prevent user enumeration.
+  return {
+    shareId: params.shareId,
+    ownerId: params.ownerId,
+    ...(params.isActiveFriend ? { memberOwnerId: params.memberOwnerId } : {}),
+    memberEmailMasked: params.emailMasked,
+    ...(params.isActiveFriend && params.memberName !== undefined ? { memberName: params.memberName } : {}),
+    status: "pending",
+    createdAt: params.createdAt,
+  };
 }
 
 export async function inviteShoppingListMember(
   client: Client,
   params: InviteShoppingListMemberParams,
 ): Promise<InviteShoppingMemberResponse> {
-  await Promise.all([ensureSharedShoppingSchema(client), ensureAuthSchema(client)]);
+  await Promise.all([ensureSharedShoppingSchema(client), ensureAuthSchema(client), ensureFriendsSchema(client)]);
 
-  const normalizedEmail = params.targetEmail.trim().toLowerCase();
-  const emailMasked = maskEmailForDisplay(normalizedEmail);
+  let memberOwnerId: string;
+  let normalizedEmail: string;
+  let memberName: string | undefined;
+  let isActiveFriend: boolean;
 
-  if (params.ownerEmail && params.ownerEmail.trim().toLowerCase() === normalizedEmail) {
-    throw new SelfShareError();
-  }
-
-  const candidates = await client.execute({
-    sql: `SELECT owner_id, email, name
-          FROM owner_identities
-          WHERE LOWER(email) = ?
-          ORDER BY updated_at DESC
-          LIMIT 10`,
-    args: [normalizedEmail],
-  });
-
-  let targetRow: Row | undefined;
-  for (const candidate of candidates.rows) {
-    const candidateOwnerId = String(candidate.owner_id);
-    const deletedCheck = await client.execute({
-      sql: `SELECT 1 FROM deleted_owners WHERE owner_id_hash = ? LIMIT 1`,
-      args: [hashOwnerId(candidateOwnerId)],
-    });
-    if (deletedCheck.rows.length === 0) {
-      targetRow = candidate;
-      break;
+  if (params.friendOwnerId !== undefined) {
+    const targetFriendOwnerId = params.friendOwnerId.trim();
+    if (targetFriendOwnerId === params.ownerId) {
+      throw new SelfShareError();
     }
+
+    const activeFriend = await isActiveFriendPair(client, params.ownerId, targetFriendOwnerId);
+    if (!activeFriend) {
+      throw new ForbiddenShareError("You can only invite active friends by ID");
+    }
+
+    if (await isOwnerDeleted(client, targetFriendOwnerId)) {
+      throw new NotFoundShareError("This friend account is no longer available");
+    }
+
+    const identityRes = await client.execute({
+      sql: `SELECT email, name
+            FROM owner_identities
+            WHERE owner_id = ?
+            ORDER BY updated_at DESC
+            LIMIT 1`,
+      args: [targetFriendOwnerId],
+    });
+
+    const identityRow = identityRes.rows[0];
+    const resolvedEmail = optionalNonEmptyString(identityRow?.email);
+    if (!resolvedEmail) {
+      throw new NotFoundShareError("This friend account is no longer available");
+    }
+
+    memberOwnerId = targetFriendOwnerId;
+    normalizedEmail = resolvedEmail.toLowerCase();
+    memberName = optionalNonEmptyString(identityRow?.name);
+    isActiveFriend = true;
+  } else {
+    normalizedEmail = params.targetEmail.trim().toLowerCase();
+    const emailMasked = maskEmailForDisplay(normalizedEmail);
+
+    if (params.ownerEmail && params.ownerEmail.trim().toLowerCase() === normalizedEmail) {
+      throw new SelfShareError();
+    }
+
+    const candidates = await client.execute({
+      sql: `SELECT owner_id, email, name
+            FROM owner_identities
+            WHERE LOWER(email) = ?
+            ORDER BY updated_at DESC
+            LIMIT 10`,
+      args: [normalizedEmail],
+    });
+
+    let targetRow: Row | undefined;
+    for (const candidate of candidates.rows) {
+      const candidateOwnerId = String(candidate.owner_id);
+      if (!(await isOwnerDeleted(client, candidateOwnerId))) {
+        targetRow = candidate;
+        break;
+      }
+    }
+
+    if (!targetRow) {
+      return {
+        ok: true,
+        status: "not-registered",
+        emailMasked,
+      };
+    }
+
+    memberOwnerId = String(targetRow.owner_id);
+    if (memberOwnerId === params.ownerId) {
+      throw new SelfShareError();
+    }
+
+    memberName = optionalNonEmptyString(targetRow.name);
+    isActiveFriend = await isActiveFriendPair(client, params.ownerId, memberOwnerId);
   }
 
-  if (!targetRow) {
-    return {
-      ok: true,
-      status: "not-registered",
-      emailMasked,
-    };
-  }
-
-  const memberOwnerId = String(targetRow.owner_id);
-  if (memberOwnerId === params.ownerId) {
-    throw new SelfShareError();
-  }
-
+  const emailMasked = maskEmailForDisplay(normalizedEmail);
+  const activeFriendSet = isActiveFriend ? new Set([memberOwnerId]) : undefined;
   const nowIso = params.nowIso ?? new Date().toISOString();
   const nowMs = Date.parse(nowIso);
-  const memberName = optionalNonEmptyString(targetRow.name);
   const ownerName = optionalNonEmptyString(params.ownerName);
   const ownerEmail = optionalNonEmptyString(params.ownerEmail)?.toLowerCase();
 
@@ -800,7 +873,7 @@ export async function inviteShoppingListMember(
       return {
         ok: true,
         status: "already-shared",
-        member: rowToMember(existingRow),
+        member: rowToMember(existingRow, activeFriendSet),
         emailMasked,
       };
     }
@@ -837,13 +910,15 @@ export async function inviteShoppingListMember(
         ],
       });
 
-      const member: SharedShoppingMember = {
+      const member = buildPendingSharedMember({
         shareId: freshShareId,
         ownerId: params.ownerId,
-        memberEmailMasked: emailMasked,
-        status: "pending",
+        memberOwnerId,
+        emailMasked,
+        ...(memberName !== undefined ? { memberName } : {}),
         createdAt: nowIso,
-      };
+        isActiveFriend,
+      });
       return {
         ok: true,
         status: "invited",
@@ -884,7 +959,7 @@ export async function inviteShoppingListMember(
         return {
           ok: true,
           status: "already-shared",
-          member: rowToMember(refetched.rows[0]),
+          member: rowToMember(refetched.rows[0], activeFriendSet),
           emailMasked,
         };
       }
@@ -892,14 +967,15 @@ export async function inviteShoppingListMember(
     throw error;
   }
 
-  // Omit memberOwnerId and memberName while invite is pending to prevent user enumeration.
-  const member: SharedShoppingMember = {
+  const member = buildPendingSharedMember({
     shareId,
     ownerId: params.ownerId,
-    memberEmailMasked: emailMasked,
-    status: "pending",
+    memberOwnerId,
+    emailMasked,
+    ...(memberName !== undefined ? { memberName } : {}),
     createdAt: nowIso,
-  };
+    isActiveFriend,
+  });
 
   return {
     ok: true,
@@ -1024,36 +1100,41 @@ export async function listSharedShoppingListsForUser(
   client: Client,
   params: ListSharedShoppingListsParams,
 ): Promise<ListSharedShoppingListsResponse> {
-  await ensureSharedShoppingSchema(client);
+  await Promise.all([ensureSharedShoppingSchema(client), ensureFriendsSchema(client)]);
 
-  const [ownedRes, pendingRes, activeMemberRes] = await client.batch(
-    [
-      {
-        sql: `SELECT share_id, owner_id, member_owner_id, member_email, member_name, owner_name, owner_email, status, created_at, accepted_at
-              FROM shopping_list_shares
-              WHERE owner_id = ? AND status IN ('pending', 'active')
-              ORDER BY created_at ASC`,
-        args: [params.ownerId],
-      },
-      {
-        sql: `SELECT share_id, owner_id, member_owner_id, member_email, member_name, owner_name, owner_email, status, created_at, accepted_at
-              FROM shopping_list_shares
-              WHERE member_owner_id = ? AND status = 'pending'
-              ORDER BY created_at ASC`,
-        args: [params.ownerId],
-      },
-      {
-        sql: `SELECT share_id, owner_id, member_owner_id, member_email, member_name, owner_name, owner_email, status, created_at, accepted_at
-              FROM shopping_list_shares
-              WHERE member_owner_id = ? AND status = 'active'
-              ORDER BY created_at ASC`,
-        args: [params.ownerId],
-      },
-    ],
-    "read",
+  const [[ownedRes, pendingRes, activeMemberRes], activeFriendOwnerIds] = await Promise.all([
+    client.batch(
+      [
+        {
+          sql: `SELECT share_id, owner_id, member_owner_id, member_email, member_name, owner_name, owner_email, status, created_at, accepted_at
+                FROM shopping_list_shares
+                WHERE owner_id = ? AND status IN ('pending', 'active')
+                ORDER BY created_at ASC`,
+          args: [params.ownerId],
+        },
+        {
+          sql: `SELECT share_id, owner_id, member_owner_id, member_email, member_name, owner_name, owner_email, status, created_at, accepted_at
+                FROM shopping_list_shares
+                WHERE member_owner_id = ? AND status = 'pending'
+                ORDER BY created_at ASC`,
+          args: [params.ownerId],
+        },
+        {
+          sql: `SELECT share_id, owner_id, member_owner_id, member_email, member_name, owner_name, owner_email, status, created_at, accepted_at
+                FROM shopping_list_shares
+                WHERE member_owner_id = ? AND status = 'active'
+                ORDER BY created_at ASC`,
+          args: [params.ownerId],
+        },
+      ],
+      "read",
+    ),
+    listActiveFriendOwnerIds(client, params.ownerId),
+  ]);
+
+  const ownedMembers: SharedShoppingMember[] = (ownedRes?.rows ?? []).map((row) =>
+    rowToMember(row, activeFriendOwnerIds),
   );
-
-  const ownedMembers: SharedShoppingMember[] = (ownedRes?.rows ?? []).map(rowToMember);
   const pendingInvites: SharedShoppingInvite[] = (pendingRes?.rows ?? []).map(rowToInvite);
   const activeMemberships: SharedShoppingInvite[] = (activeMemberRes?.rows ?? []).map(rowToInvite);
 

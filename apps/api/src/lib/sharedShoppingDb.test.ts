@@ -2,6 +2,7 @@ import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import type { Client } from "@libsql/client";
 import type { SharedShoppingSnapshotPayload } from "@diana/contracts";
 import { bindGoogleAccountAndCreateSession, deleteAccountByOwnerId } from "./authDb";
+import { inviteFriendByEmail, removeFriendship, respondToFriendInvite } from "./friendsDb";
 import {
   applySharedShoppingMutation,
   ensureSharedShoppingSchema,
@@ -18,7 +19,7 @@ import {
   revokeShoppingListMember,
   SelfShareError,
 } from "./sharedShoppingDb";
-import { createSyncDbClient } from "./syncDb";
+import { createSyncDbClient, hashOwnerId } from "./syncDb";
 
 function makeSnapshot(overrides: Partial<SharedShoppingSnapshotPayload> = {}): SharedShoppingSnapshotPayload {
   return {
@@ -1282,5 +1283,222 @@ describe("sharedShoppingDb", () => {
     expect(listed.lists[0]?.snapshot).not.toBeNull();
     expect(listed.lists[0]?.snapshot?.manualItems).toHaveLength(500);
     expect(listed.lists[0]?.rev).toBe(1);
+  });
+
+  it("invites active friends by friendOwnerId, exposes identity on pending friend shares, and enforces friend/self/deleted/cooldown rules", async () => {
+    const piotrUser = {
+      ownerId: "owner-piotr",
+      provider: "google" as const,
+      providerSub: "sub-piotr",
+      email: "piotr@example.com",
+      name: "Piotr",
+      boundAt: "2026-12-30T09:00:00.000Z",
+    };
+
+    // Self-share by friendOwnerId -> SelfShareError (400)
+    await expect(
+      inviteShoppingListMember(client, {
+        ownerId: "owner-piotr",
+        ownerName: "Piotr",
+        ownerEmail: "piotr@example.com",
+        friendOwnerId: "owner-piotr",
+      }),
+    ).rejects.toThrow(SelfShareError);
+
+    // Non-friend by friendOwnerId -> ForbiddenShareError (403)
+    await expect(
+      inviteShoppingListMember(client, {
+        ownerId: "owner-piotr",
+        ownerName: "Piotr",
+        ownerEmail: "piotr@example.com",
+        friendOwnerId: "owner-anna",
+      }),
+    ).rejects.toThrow(ForbiddenShareError);
+
+    // Pending friendship (not yet accepted) -> still ForbiddenShareError (403)
+    const friendInviteAnna = await inviteFriendByEmail(client, piotrUser, "anna@example.com");
+    expect(friendInviteAnna.status).toBe("invited");
+    await expect(
+      inviteShoppingListMember(client, {
+        ownerId: "owner-piotr",
+        ownerName: "Piotr",
+        ownerEmail: "piotr@example.com",
+        friendOwnerId: "owner-anna",
+      }),
+    ).rejects.toThrow(ForbiddenShareError);
+
+    // Anna accepts friendship -> active friend
+    await respondToFriendInvite(client, "owner-anna", friendInviteAnna.invite!.friendshipId, "accept");
+
+    // Inviting active friend Anna by friendOwnerId succeeds and reveals memberOwnerId + memberName while pending
+    const t0 = "2026-12-30T10:00:00.000Z";
+    const invited = await inviteShoppingListMember(client, {
+      ownerId: "owner-piotr",
+      ownerName: "Piotr",
+      ownerEmail: "piotr@example.com",
+      friendOwnerId: "owner-anna",
+      nowIso: t0,
+    });
+    expect(invited.ok).toBe(true);
+    expect(invited.status).toBe("invited");
+    expect(invited.member?.status).toBe("pending");
+    expect(invited.member?.memberOwnerId).toBe("owner-anna");
+    expect(invited.member?.memberName).toBe("Anna");
+    expect(invited.member?.memberEmailMasked).toBe("a•••@example.com");
+    expect(invited.member?.acceptedAt).toBeUndefined();
+
+    // Non-friend Marek invited by email STILL omits memberOwnerId and memberName while pending
+    const marekEmailInvite = await inviteShoppingListMember(client, {
+      ownerId: "owner-piotr",
+      ownerName: "Piotr",
+      ownerEmail: "piotr@example.com",
+      targetEmail: "marek@example.com",
+      nowIso: "2026-12-30T10:01:00.000Z",
+    });
+    expect(marekEmailInvite.status).toBe("invited");
+    expect(marekEmailInvite.member?.memberOwnerId).toBeUndefined();
+    expect(marekEmailInvite.member?.memberName).toBeUndefined();
+
+    // listSharedShoppingListsForUser reveals Anna's pending identity but omits Marek's
+    const listed = await listSharedShoppingListsForUser(client, { ownerId: "owner-piotr" });
+    expect(listed.ownedMembers).toHaveLength(2);
+    const annaMember = listed.ownedMembers.find((m) => m.shareId === invited.member?.shareId);
+    const marekMember = listed.ownedMembers.find((m) => m.shareId === marekEmailInvite.member?.shareId);
+    expect(annaMember?.status).toBe("pending");
+    expect(annaMember?.memberOwnerId).toBe("owner-anna");
+    expect(annaMember?.memberName).toBe("Anna");
+    expect(marekMember?.status).toBe("pending");
+    expect(marekMember?.memberOwnerId).toBeUndefined();
+    expect(marekMember?.memberName).toBeUndefined();
+
+    // Re-inviting active friend Anna returns already-shared with memberOwnerId and memberName
+    const already = await inviteShoppingListMember(client, {
+      ownerId: "owner-piotr",
+      ownerName: "Piotr",
+      ownerEmail: "piotr@example.com",
+      friendOwnerId: "owner-anna",
+    });
+    expect(already.status).toBe("already-shared");
+    expect(already.member?.shareId).toBe(invited.member?.shareId);
+    expect(already.member?.memberOwnerId).toBe("owner-anna");
+    expect(already.member?.memberName).toBe("Anna");
+
+    // Anna declines -> 24h cooldown applies to friendOwnerId invites too
+    const t1 = "2026-12-30T10:10:00.000Z";
+    await respondToShoppingListInvite(client, {
+      shareId: invited.member!.shareId,
+      memberOwnerId: "owner-anna",
+      action: "decline",
+      nowIso: t1,
+    });
+
+    const tWithinCooldown = new Date(Date.parse(t1) + INVITE_DECLINE_COOLDOWN_MS - 60_000).toISOString();
+    await expect(
+      inviteShoppingListMember(client, {
+        ownerId: "owner-piotr",
+        ownerName: "Piotr",
+        ownerEmail: "piotr@example.com",
+        friendOwnerId: "owner-anna",
+        nowIso: tWithinCooldown,
+      }),
+    ).rejects.toThrow(InviteCooldownError);
+
+    // After cooldown, re-inviting by friendOwnerId succeeds and includes memberOwnerId + memberName
+    const tAfterCooldown = new Date(Date.parse(t1) + INVITE_DECLINE_COOLDOWN_MS + 1000).toISOString();
+    const reinvited = await inviteShoppingListMember(client, {
+      ownerId: "owner-piotr",
+      ownerName: "Piotr",
+      ownerEmail: "piotr@example.com",
+      friendOwnerId: "owner-anna",
+      nowIso: tAfterCooldown,
+    });
+    expect(reinvited.status).toBe("invited");
+    expect(reinvited.member?.memberOwnerId).toBe("owner-anna");
+    expect(reinvited.member?.memberName).toBe("Anna");
+
+    // Deleted friend (tombstoned in deleted_owners while friendship row still exists) -> NotFoundShareError (404)
+    await client.execute({
+      sql: `INSERT OR REPLACE INTO deleted_owners (owner_id_hash, deleted_at) VALUES (?, ?)`,
+      args: [hashOwnerId("owner-anna"), "2026-12-31T12:00:00.000Z"],
+    });
+    await expect(
+      inviteShoppingListMember(client, {
+        ownerId: "owner-piotr",
+        ownerName: "Piotr",
+        ownerEmail: "piotr@example.com",
+        friendOwnerId: "owner-anna",
+      }),
+    ).rejects.toThrow(NotFoundShareError);
+  });
+
+  it("reveals pending member identity on email invite to active friend, supports recipient-initiated friendships, updates cursor on friendship changes, and returns 404 when identity row is missing", async () => {
+    const annaUser = {
+      ownerId: "owner-anna",
+      provider: "google" as const,
+      email: "anna@example.com",
+      name: "Anna",
+      boundAt: "2026-12-30T09:00:00.000Z",
+    };
+
+    // 1. Anna initiates the friendship and Piotr accepts (inviter is the friendship recipient)
+    const fr = await inviteFriendByEmail(client, annaUser, "piotr@example.com");
+    const friendshipId = fr.invite!.friendshipId;
+    await respondToFriendInvite(client, "owner-piotr", friendshipId, "accept");
+
+    // Piotr (recipient of friendship) invites Anna by EMAIL -> pending member includes memberOwnerId & memberName
+    const emailInvite = await inviteShoppingListMember(client, {
+      ownerId: "owner-piotr",
+      ownerName: "Piotr",
+      ownerEmail: "piotr@example.com",
+      targetEmail: "anna@example.com",
+      nowIso: "2026-12-30T10:00:00.000Z",
+    });
+    expect(emailInvite.status).toBe("invited");
+    expect(emailInvite.member?.memberOwnerId).toBe("owner-anna");
+    expect(emailInvite.member?.memberName).toBe("Anna");
+
+    // 2. Listing shows Anna's pending identity and returns a cursor
+    const listedAsFriend = await listSharedShoppingListsForUser(client, { ownerId: "owner-piotr" });
+    expect(listedAsFriend.ownedMembers[0]?.memberOwnerId).toBe("owner-anna");
+    expect(listedAsFriend.ownedMembers[0]?.memberName).toBe("Anna");
+
+    // Removing the friendship changes the cursor and hides the pending member's identity
+    await removeFriendship(client, "owner-piotr", friendshipId);
+    const listedAfterUnfriend = await listSharedShoppingListsForUser(client, {
+      ownerId: "owner-piotr",
+      cursor: listedAsFriend.cursor,
+    });
+    expect(listedAfterUnfriend.unchanged).toBe(false);
+    expect(listedAfterUnfriend.cursor).not.toBe(listedAsFriend.cursor);
+    expect(listedAfterUnfriend.ownedMembers[0]?.memberOwnerId).toBeUndefined();
+    expect(listedAfterUnfriend.ownedMembers[0]?.memberName).toBeUndefined();
+
+    // 3. Re-establish friendship (Anna requests, Piotr accepts), then test friendOwnerId invite when Anna is requester
+    const fr2 = await inviteFriendByEmail(client, annaUser, "piotr@example.com");
+    await respondToFriendInvite(client, "owner-piotr", fr2.invite!.friendshipId, "accept");
+
+    // Cursor changes again when friendship is restored
+    const listedRestored = await listSharedShoppingListsForUser(client, {
+      ownerId: "owner-piotr",
+      cursor: listedAfterUnfriend.cursor,
+    });
+    expect(listedRestored.unchanged).toBe(false);
+    expect(listedRestored.cursor).not.toBe(listedAfterUnfriend.cursor);
+    expect(listedRestored.ownedMembers[0]?.memberOwnerId).toBe("owner-anna");
+    expect(listedRestored.ownedMembers[0]?.memberName).toBe("Anna");
+
+    // 4. Missing owner_identities row for an active friend -> NotFoundShareError (404), no stale fallback
+    await client.execute({
+      sql: `DELETE FROM owner_identities WHERE owner_id = ?`,
+      args: ["owner-anna"],
+    });
+    await expect(
+      inviteShoppingListMember(client, {
+        ownerId: "owner-piotr",
+        ownerName: "Piotr",
+        ownerEmail: "piotr@example.com",
+        friendOwnerId: "owner-anna",
+      }),
+    ).rejects.toThrow(NotFoundShareError);
   });
 });

@@ -18,6 +18,7 @@ import {
   type DateKey,
   type FoodEntry,
   type FoodItem,
+  type InviteShoppingMemberResponse,
   type Recipe,
   type SavedMeal,
   type SharedShoppingMutation,
@@ -36,7 +37,9 @@ import { useTimedUndo } from "@/features/shared/useTimedUndo";
 import { useAuthSession } from "@/lib/auth/authStore";
 import { getSyncApiUrl } from "@/lib/runtimeInfo";
 import { deliverShareText } from "@/lib/shareText";
+import { SharedShoppingApiError } from "@/lib/sharedShoppingClient";
 import type { FrequentMealBundle } from "@/store/foodLogEngine";
+import { friendsActions, useFriendsStore } from "@/store/friendsStore";
 import {
   deriveSharedSyncStatus,
   sharedShoppingActions,
@@ -586,6 +589,7 @@ export function ShoppingListView({
   const auth = useAuthSession();
   const shoppingSnap = useShoppingListStore();
   const sharedSnap = useSharedShoppingStore();
+  const friendsState = useFriendsStore();
 
   const currentOwnerId = auth.user?.ownerId ?? null;
   const currentUserName = auth.user?.name?.trim() || undefined;
@@ -848,6 +852,11 @@ export function ShoppingListView({
   const [addItemSheetOpen, setAddItemSheetOpen] = useState(false);
   const [addMealSheetOpen, setAddMealSheetOpen] = useState(false);
   const [shareSheetOpen, setShareSheetOpen] = useState(false);
+
+  useEffect(() => {
+    if (!shareSheetOpen || !isSignedIn) return;
+    void friendsActions.refreshFriends();
+  }, [shareSheetOpen, isSignedIn]);
   const [actionTarget, setActionTarget] = useState<ShoppingItemActionTarget | null>(null);
   const allRawManualItems = useMemo(
     () => (isCollaboratorView ? (activeEnvelope?.snapshot?.manualItems ?? []) : (record?.manualItems ?? [])),
@@ -1467,11 +1476,8 @@ export function ShoppingListView({
     }
   };
 
-  const handleInviteByEmail = async (email: string) => {
-    if (!authContext || !currentOwnerId) {
-      throw new Error("Sign in required");
-    }
-    const res = await sharedShoppingActions.inviteMember(authContext, email);
+  const publishAfterInvite = (res: InviteShoppingMemberResponse) => {
+    if (!authContext || !currentOwnerId) return;
     if (res.status === "invited" || res.status === "already-shared") {
       // Publish the owner's current snapshot immediately so the invitee has items right upon accepting.
       void sharedShoppingActions.publishSnapshot(authContext, {
@@ -1482,7 +1488,31 @@ export function ShoppingListView({
         snapshot: ownerSnapshot,
       });
     }
+  };
+
+  const handleInviteByEmail = async (email: string) => {
+    if (!authContext || !currentOwnerId) {
+      throw new Error("Sign in required");
+    }
+    const res = await sharedShoppingActions.inviteMember(authContext, email);
+    publishAfterInvite(res);
     return res;
+  };
+
+  const handleInviteFriend = async (friendOwnerId: string) => {
+    if (!authContext || !currentOwnerId) {
+      throw new Error("Sign in required");
+    }
+    try {
+      const res = await sharedShoppingActions.inviteFriend(authContext, friendOwnerId);
+      publishAfterInvite(res);
+      return res;
+    } catch (err) {
+      if (err instanceof SharedShoppingApiError && (err.status === 403 || err.status === 404)) {
+        void friendsActions.refreshFriends();
+      }
+      throw err;
+    }
   };
 
   const handleRespondInvite = async (shareId: string, action: "accept" | "decline", ownerLabel: string) => {
@@ -2587,7 +2617,9 @@ export function ShoppingListView({
         remainingCount={view.summary.toBuyCount}
         totalCount={view.summary.totalItems}
         members={sharedSnap.ownedMembers}
+        friends={friendsState.friends}
         onInviteByEmail={handleInviteByEmail}
+        onInviteFriend={handleInviteFriend}
         onRevokeMember={async (shareId) => {
           if (!authContext) return;
           await sharedShoppingActions.revokeMember(authContext, shareId);

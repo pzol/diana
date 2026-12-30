@@ -1,0 +1,1 @@
+export const INVITE_DECLINE_COOLDOWN_MS = 24 * 60 * 60 * 1000;

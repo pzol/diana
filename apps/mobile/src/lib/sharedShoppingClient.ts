@@ -40,9 +40,8 @@ export type ListSharedShoppingListsOptions = SharedShoppingClientBaseOptions & {
   weekKey?: DateKey;
 };
 
-export type InviteShoppingMemberOptions = SharedShoppingClientBaseOptions & {
-  email: string;
-};
+export type InviteShoppingMemberOptions = SharedShoppingClientBaseOptions &
+  ({ email: string; friendOwnerId?: never } | { friendOwnerId: string; email?: never });
 
 export type RespondShoppingInviteOptions = SharedShoppingClientBaseOptions & {
   shareId: string;
@@ -111,10 +110,14 @@ export async function listSharedShoppingLists(
 export async function inviteShoppingMember(
   options: InviteShoppingMemberOptions,
 ): Promise<InviteShoppingMemberResponse> {
+  const body =
+    options.friendOwnerId !== undefined
+      ? { friendOwnerId: options.friendOwnerId.trim() }
+      : { email: options.email.trim() };
   return requestJson(
     options,
     "/api/shopping-lists/shared/members",
-    { method: "POST", body: { email: options.email.trim() } },
+    { method: "POST", body },
     InviteShoppingMemberResponseSchema,
   );
 }

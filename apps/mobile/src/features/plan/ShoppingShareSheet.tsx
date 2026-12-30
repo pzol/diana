@@ -1,9 +1,17 @@
-import { useState } from "react";
+import { useMemo, useState } from "react";
 import { ScrollView, View } from "react-native";
-import { maskEmailForDisplay, type InviteShoppingMemberResponse, type SharedShoppingMember } from "@diana/contracts";
+import {
+  maskEmailForDisplay,
+  type FriendMember,
+  type InviteShoppingMemberResponse,
+  type SharedShoppingMember,
+} from "@diana/contracts";
 import { confirmDestructiveAction } from "@/features/shared/confirmDestructiveAction";
+import { formatFriendDisplayName } from "@/features/timeline/friendCopyHelpers";
+import { SharedShoppingApiError } from "@/lib/sharedShoppingClient";
 import { deliverShareText } from "@/lib/shareText";
 import { Badge, Button, Card, Sheet, Text, TextField, themedStyles, layout, radius, space } from "@/ui";
+import { filterSuggestedFriendsForShoppingShare } from "./ShoppingShareSheetHelpers";
 
 export type ShoppingShareSheetProps = {
   visible: boolean;
@@ -13,11 +21,15 @@ export type ShoppingShareSheetProps = {
   remainingCount: number;
   totalCount: number;
   members: readonly SharedShoppingMember[];
+  friends: readonly FriendMember[];
   onInviteByEmail: (email: string) => Promise<InviteShoppingMemberResponse>;
+  onInviteFriend: (friendOwnerId: string) => Promise<InviteShoppingMemberResponse>;
   onRevokeMember: (shareId: string) => Promise<void>;
   onExportText: (includeChecked: boolean) => Promise<void> | void;
   onRequestSignIn?: () => void;
 };
+
+type PendingInviteTarget = { kind: "email"; email: string } | { kind: "friend"; friend: FriendMember };
 
 const SIMPLE_EMAIL_PATTERN = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
 
@@ -34,6 +46,9 @@ const useSt = themedStyles((c) => ({
   },
   section: {
     gap: space.sm,
+  },
+  subsection: {
+    gap: space.xs,
   },
   inviteRow: {
     flexDirection: "row",
@@ -121,7 +136,9 @@ function ShoppingShareSheetContent({
   remainingCount,
   totalCount,
   members,
+  friends,
   onInviteByEmail,
+  onInviteFriend,
   onRevokeMember,
   onExportText,
   onRequestSignIn,
@@ -129,11 +146,14 @@ function ShoppingShareSheetContent({
   const st = useSt();
 
   const [emailInput, setEmailInput] = useState("");
-  const [pendingConfirmEmail, setPendingConfirmEmail] = useState<string | null>(null);
+  const [pendingInvite, setPendingInvite] = useState<PendingInviteTarget | null>(null);
   const [inviting, setInviting] = useState(false);
   const [notRegisteredEmail, setNotRegisteredEmail] = useState<string | null>(null);
   const [feedback, setFeedback] = useState<{ tone: "success" | "danger"; text: string } | null>(null);
   const [revokingShareId, setRevokingShareId] = useState<string | null>(null);
+
+  const suggestedFriends = useMemo(() => filterSuggestedFriendsForShoppingShare(friends, members), [friends, members]);
+  const showSuggestedFriends = suggestedFriends.length > 0;
 
   const handleStartInvite = () => {
     const trimmed = emailInput.trim().toLowerCase();
@@ -143,18 +163,44 @@ function ShoppingShareSheetContent({
       setFeedback({ tone: "danger", text: "Enter a valid email address." });
       return;
     }
-    setPendingConfirmEmail(trimmed);
+    setPendingInvite({ kind: "email", email: trimmed });
+  };
+
+  const handleStartFriendInvite = (friend: FriendMember) => {
+    setFeedback(null);
+    setNotRegisteredEmail(null);
+    setPendingInvite({ kind: "friend", friend });
   };
 
   const handleConfirmInvite = async () => {
-    if (!pendingConfirmEmail || inviting) return;
-    const emailToInvite = pendingConfirmEmail;
+    if (!pendingInvite || inviting) return;
+    const target = pendingInvite;
     setInviting(true);
     setFeedback(null);
     setNotRegisteredEmail(null);
     try {
+      if (target.kind === "friend") {
+        const displayLabel = formatFriendDisplayName(target.friend);
+        const res = await onInviteFriend(target.friend.friendOwnerId);
+        setPendingInvite(null);
+        const resolvedLabel = res.member?.memberName ?? displayLabel;
+        if (res.status === "already-shared") {
+          setFeedback({
+            tone: "success",
+            text: `Already shared with ${resolvedLabel}.`,
+          });
+        } else {
+          setFeedback({
+            tone: "success",
+            text: `Invite sent to ${resolvedLabel}. Waiting for them to accept.`,
+          });
+        }
+        return;
+      }
+
+      const emailToInvite = target.email;
       const res = await onInviteByEmail(emailToInvite);
-      setPendingConfirmEmail(null);
+      setPendingInvite(null);
       if (res.status === "not-registered") {
         // Keep typed email in the field so the user can fix a typo or send an OS invite.
         setNotRegisteredEmail(emailToInvite);
@@ -171,13 +217,44 @@ function ShoppingShareSheetContent({
         });
         setEmailInput("");
       }
-    } catch {
-      setPendingConfirmEmail(null);
+    } catch (err) {
+      setPendingInvite(null);
+      const displayLabel =
+        target.kind === "friend" ? formatFriendDisplayName(target.friend) : maskEmailForDisplay(target.email);
+      if (err instanceof SharedShoppingApiError) {
+        if (err.status === 403 && target.kind === "friend") {
+          setFeedback({
+            tone: "danger",
+            text: `You are no longer friends with ${displayLabel}.`,
+          });
+          return;
+        }
+        if (err.status === 404 && target.kind === "friend") {
+          setFeedback({
+            tone: "danger",
+            text: `Could not invite ${displayLabel}. Their account is no longer available.`,
+          });
+          return;
+        }
+        if (err.status === 429) {
+          setFeedback({
+            tone: "danger",
+            text: err.detail ?? `${displayLabel} recently declined an invite. Please try again later.`,
+          });
+          return;
+        }
+      }
       setFeedback({ tone: "danger", text: "Could not send invite right now. Try again." });
     } finally {
       setInviting(false);
     }
   };
+
+  const pendingConfirmLabel = pendingInvite
+    ? pendingInvite.kind === "friend"
+      ? formatFriendDisplayName(pendingInvite.friend)
+      : maskEmailForDisplay(pendingInvite.email)
+    : null;
 
   const handleSendOsInvite = async () => {
     if (!notRegisteredEmail) return;
@@ -239,35 +316,79 @@ function ShoppingShareSheetContent({
             </Card>
           ) : (
             <>
-              <View style={st.inviteRow}>
-                <View style={st.inviteInputWrap}>
-                  <TextField
-                    value={emailInput}
-                    onChangeText={(text) => {
-                      setEmailInput(text);
-                      if (pendingConfirmEmail) setPendingConfirmEmail(null);
-                      if (notRegisteredEmail) setNotRegisteredEmail(null);
-                      if (feedback) setFeedback(null);
-                    }}
-                    placeholder="partner@email.com"
-                    keyboardType="email-address"
-                    returnKeyType="done"
-                    onSubmitEditing={handleStartInvite}
-                    clearable
+              {showSuggestedFriends ? (
+                <View style={st.subsection}>
+                  <Text variant="caption" color="textMuted">
+                    SUGGESTED FRIENDS
+                  </Text>
+                  <Card style={st.memberCard}>
+                    {suggestedFriends.map((friend, idx) => {
+                      const displayName = formatFriendDisplayName(friend);
+                      const hasName = Boolean(friend.friendName?.trim());
+                      const isSelected =
+                        pendingInvite?.kind === "friend" && pendingInvite.friend.friendOwnerId === friend.friendOwnerId;
+                      return (
+                        <View key={friend.friendshipId} style={[st.memberRow, idx > 0 ? st.memberRowBorder : null]}>
+                          <View style={st.memberInfo}>
+                            <Text variant="bodyStrong" numberOfLines={1}>
+                              {displayName}
+                            </Text>
+                            {hasName ? (
+                              <Text variant="caption" color="textMuted" numberOfLines={1}>
+                                {friend.friendEmailMasked}
+                              </Text>
+                            ) : null}
+                          </View>
+                          <Button
+                            title="Invite"
+                            variant={isSelected ? "primary" : "secondary"}
+                            size="sm"
+                            disabled={inviting}
+                            onPress={() => handleStartFriendInvite(friend)}
+                          />
+                        </View>
+                      );
+                    })}
+                  </Card>
+                </View>
+              ) : null}
+
+              <View style={st.subsection}>
+                {showSuggestedFriends ? (
+                  <Text variant="caption" color="textMuted">
+                    Or invite by email
+                  </Text>
+                ) : null}
+                <View style={st.inviteRow}>
+                  <View style={st.inviteInputWrap}>
+                    <TextField
+                      value={emailInput}
+                      onChangeText={(text) => {
+                        setEmailInput(text);
+                        if (pendingInvite) setPendingInvite(null);
+                        if (notRegisteredEmail) setNotRegisteredEmail(null);
+                        if (feedback) setFeedback(null);
+                      }}
+                      placeholder="partner@email.com"
+                      keyboardType="email-address"
+                      returnKeyType="done"
+                      onSubmitEditing={handleStartInvite}
+                      clearable
+                    />
+                  </View>
+                  <Button
+                    title="Invite"
+                    onPress={handleStartInvite}
+                    disabled={emailInput.trim().length === 0 || inviting}
                   />
                 </View>
-                <Button
-                  title="Invite"
-                  onPress={handleStartInvite}
-                  disabled={emailInput.trim().length === 0 || inviting}
-                />
               </View>
 
-              {pendingConfirmEmail ? (
+              {pendingConfirmLabel ? (
                 <Card tone="brand" style={st.confirmCard}>
                   <Text variant="smallStrong" color="text">
-                    Share every week&apos;s list permanently with {maskEmailForDisplay(pendingConfirmEmail)}? They must
-                    accept before seeing your list.
+                    Share every week&apos;s list permanently with {pendingConfirmLabel}? They must accept before seeing
+                    your list.
                   </Text>
                   <View style={st.inlineButtons}>
                     <Button
@@ -275,7 +396,7 @@ function ShoppingShareSheetContent({
                       variant="outline"
                       size="sm"
                       disabled={inviting}
-                      onPress={() => setPendingConfirmEmail(null)}
+                      onPress={() => setPendingInvite(null)}
                       style={{ flex: 1 }}
                     />
                     <Button

@@ -21,7 +21,7 @@ import {
   type UpdateFriendSharingResponse,
 } from "@diana/contracts";
 import { ensureAuthSchema } from "./authDb";
-import { INVITE_DECLINE_COOLDOWN_MS } from "./sharedShoppingDb";
+import { INVITE_DECLINE_COOLDOWN_MS } from "./inviteConstants";
 import { ensureLocalSqlitePragmas, ensureSyncSchema, hashOwnerId } from "./syncDb";
 
 export class SelfFriendError extends Error {
@@ -135,6 +135,33 @@ function generateFriendshipId(): string {
 export function makeFriendshipPairKey(ownerA: string, ownerB: string): string {
   const [a, b] = ownerA <= ownerB ? [ownerA, ownerB] : [ownerB, ownerA];
   return `${encodeURIComponent(a)}|${encodeURIComponent(b)}`;
+}
+
+export async function isActiveFriendPair(client: Client, ownerA: string, ownerB: string): Promise<boolean> {
+  await ensureFriendsSchema(client);
+  const pairKey = makeFriendshipPairKey(ownerA, ownerB);
+  const res = await client.execute({
+    sql: `SELECT 1 FROM friendships WHERE pair_key = ? AND status = 'active' LIMIT 1`,
+    args: [pairKey],
+  });
+  return res.rows.length > 0;
+}
+
+export async function listActiveFriendOwnerIds(client: Client, ownerId: string): Promise<Set<string>> {
+  await ensureFriendsSchema(client);
+  const res = await client.execute({
+    sql: `SELECT requester_owner_id, recipient_owner_id
+          FROM friendships
+          WHERE (requester_owner_id = ? OR recipient_owner_id = ?) AND status = 'active'`,
+    args: [ownerId, ownerId],
+  });
+  const ids = new Set<string>();
+  for (const row of res.rows) {
+    const requesterId = String(row.requester_owner_id);
+    const recipientId = String(row.recipient_owner_id);
+    ids.add(requesterId === ownerId ? recipientId : requesterId);
+  }
+  return ids;
 }
 
 function optionalNonEmptyString(value: unknown): string | undefined {

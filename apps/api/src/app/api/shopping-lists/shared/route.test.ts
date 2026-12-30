@@ -7,8 +7,9 @@ import {
   type SharedShoppingSnapshotPayload,
 } from "@diana/contracts";
 import { bindGoogleAccountAndCreateSession } from "@/lib/authDb";
+import { inviteFriendByEmail, respondToFriendInvite } from "@/lib/friendsDb";
 import { resetRateLimiterForTests } from "@/lib/rateLimit";
-import { closeSyncDbForTests, getDefaultSyncDb } from "@/lib/syncDb";
+import { closeSyncDbForTests, getDefaultSyncDb, hashOwnerId } from "@/lib/syncDb";
 import { GET as sharedGet, OPTIONS as sharedOptions } from "./route";
 import { OPTIONS as membersOptions, POST as membersPost } from "./members/route";
 import { DELETE as memberDelete, OPTIONS as memberOptions, PATCH as memberPatch } from "./members/[shareId]/route";
@@ -396,5 +397,205 @@ describe("/api/shopping-lists/shared routes", () => {
       }),
     );
     expect(limited.status).toBe(429);
+  });
+
+  it("supports inviting active friends by friendOwnerId, rejects non-friends/self/deleted, and preserves non-friend email privacy", async () => {
+    const { client } = getDefaultSyncDb();
+    const piotr = await bindGoogleAccountAndCreateSession(
+      client,
+      { sub: "sub-piotr", email: "piotr@example.com", name: "Piotr" },
+      { currentOwnerId: "owner-piotr" },
+    );
+    const anna = await bindGoogleAccountAndCreateSession(
+      client,
+      { sub: "sub-anna", email: "anna@example.com", name: "Anna" },
+      { currentOwnerId: "owner-anna" },
+    );
+    await bindGoogleAccountAndCreateSession(
+      client,
+      { sub: "sub-marek", email: "marek@example.com", name: "Marek" },
+      { currentOwnerId: "owner-marek" },
+    );
+
+    // Invalid body (neither email nor friendOwnerId, or both) -> 400
+    const emptyBodyRes = await membersPost(
+      new Request("http://localhost:8000/api/shopping-lists/shared/members", {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+          Authorization: `Bearer ${piotr.sessionToken}`,
+        },
+        body: JSON.stringify({}),
+      }),
+    );
+    expect(emptyBodyRes.status).toBe(400);
+
+    const bothBodyRes = await membersPost(
+      new Request("http://localhost:8000/api/shopping-lists/shared/members", {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+          Authorization: `Bearer ${piotr.sessionToken}`,
+        },
+        body: JSON.stringify({ email: "anna@example.com", friendOwnerId: "owner-anna" }),
+      }),
+    );
+    expect(bothBodyRes.status).toBe(400);
+
+    // Self-invite by friendOwnerId -> 400
+    const selfFriendRes = await membersPost(
+      new Request("http://localhost:8000/api/shopping-lists/shared/members", {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+          Authorization: `Bearer ${piotr.sessionToken}`,
+        },
+        body: JSON.stringify({ friendOwnerId: "owner-piotr" }),
+      }),
+    );
+    expect(selfFriendRes.status).toBe(400);
+
+    // Non-friend by friendOwnerId -> 403
+    const nonFriendRes = await membersPost(
+      new Request("http://localhost:8000/api/shopping-lists/shared/members", {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+          Authorization: `Bearer ${piotr.sessionToken}`,
+        },
+        body: JSON.stringify({ friendOwnerId: "owner-anna" }),
+      }),
+    );
+    expect(nonFriendRes.status).toBe(403);
+
+    // Pending friendship -> still 403
+    const friendInvite = await inviteFriendByEmail(client, piotr.user, "anna@example.com");
+    const pendingFriendRes = await membersPost(
+      new Request("http://localhost:8000/api/shopping-lists/shared/members", {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+          Authorization: `Bearer ${piotr.sessionToken}`,
+        },
+        body: JSON.stringify({ friendOwnerId: "owner-anna" }),
+      }),
+    );
+    expect(pendingFriendRes.status).toBe(403);
+
+    // Accept friendship -> active friend
+    await respondToFriendInvite(client, "owner-anna", friendInvite.invite!.friendshipId, "accept");
+
+    // Invite active friend Anna by friendOwnerId -> 200 invited with memberOwnerId & memberName
+    const friendShareRes = await membersPost(
+      new Request("http://localhost:8000/api/shopping-lists/shared/members", {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+          Authorization: `Bearer ${piotr.sessionToken}`,
+        },
+        body: JSON.stringify({ friendOwnerId: "owner-anna" }),
+      }),
+    );
+    expect(friendShareRes.status).toBe(200);
+    const friendShareBody = InviteShoppingMemberResponseSchema.parse(await friendShareRes.json());
+    expect(friendShareBody.status).toBe("invited");
+    expect(friendShareBody.member?.status).toBe("pending");
+    expect(friendShareBody.member?.memberOwnerId).toBe("owner-anna");
+    expect(friendShareBody.member?.memberName).toBe("Anna");
+
+    // Re-inviting Anna -> 200 already-shared with memberOwnerId & memberName
+    const alreadyRes = await membersPost(
+      new Request("http://localhost:8000/api/shopping-lists/shared/members", {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+          Authorization: `Bearer ${piotr.sessionToken}`,
+        },
+        body: JSON.stringify({ friendOwnerId: "owner-anna" }),
+      }),
+    );
+    expect(alreadyRes.status).toBe(200);
+    const alreadyBody = InviteShoppingMemberResponseSchema.parse(await alreadyRes.json());
+    expect(alreadyBody.status).toBe("already-shared");
+    expect(alreadyBody.member?.memberOwnerId).toBe("owner-anna");
+    expect(alreadyBody.member?.memberName).toBe("Anna");
+
+    // Invite non-friend Marek by email -> 200 invited, still omits memberOwnerId & memberName
+    const emailShareRes = await membersPost(
+      new Request("http://localhost:8000/api/shopping-lists/shared/members", {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+          Authorization: `Bearer ${piotr.sessionToken}`,
+        },
+        body: JSON.stringify({ email: "marek@example.com" }),
+      }),
+    );
+    expect(emailShareRes.status).toBe(200);
+    const emailShareBody = InviteShoppingMemberResponseSchema.parse(await emailShareRes.json());
+    expect(emailShareBody.status).toBe("invited");
+    expect(emailShareBody.member?.memberOwnerId).toBeUndefined();
+    expect(emailShareBody.member?.memberName).toBeUndefined();
+
+    // GET /api/shopping-lists/shared returns memberOwnerId & memberName for Anna, omits them for Marek
+    const getRes = await sharedGet(
+      new Request("http://localhost:8000/api/shopping-lists/shared", {
+        headers: { Authorization: `Bearer ${piotr.sessionToken}` },
+      }),
+    );
+    expect(getRes.status).toBe(200);
+    const getBody = ListSharedShoppingListsResponseSchema.parse(await getRes.json());
+    const annaPending = getBody.ownedMembers.find((m) => m.shareId === friendShareBody.member?.shareId);
+    const marekPending = getBody.ownedMembers.find((m) => m.shareId === emailShareBody.member?.shareId);
+    expect(annaPending?.memberOwnerId).toBe("owner-anna");
+    expect(annaPending?.memberName).toBe("Anna");
+    expect(marekPending?.memberOwnerId).toBeUndefined();
+    expect(marekPending?.memberName).toBeUndefined();
+
+    // Reset rate limiter so cooldown + deleted tests aren't blocked by per-owner 10/15m limit
+    resetRateLimiterForTests();
+
+    // Anna declines -> immediate re-invite by friendOwnerId returns 429
+    const declineRes = await memberPatch(
+      new Request(`http://localhost:8000/api/shopping-lists/shared/members/${friendShareBody.member!.shareId}`, {
+        method: "PATCH",
+        headers: {
+          "Content-Type": "application/json",
+          Authorization: `Bearer ${anna.sessionToken}`,
+        },
+        body: JSON.stringify({ action: "decline" }),
+      }),
+      { params: Promise.resolve({ shareId: friendShareBody.member!.shareId }) },
+    );
+    expect(declineRes.status).toBe(200);
+
+    const cooldownRes = await membersPost(
+      new Request("http://localhost:8000/api/shopping-lists/shared/members", {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+          Authorization: `Bearer ${piotr.sessionToken}`,
+        },
+        body: JSON.stringify({ friendOwnerId: "owner-anna" }),
+      }),
+    );
+    expect(cooldownRes.status).toBe(429);
+
+    // Tombstoned deleted friend -> 404
+    await client.execute({
+      sql: `INSERT OR REPLACE INTO deleted_owners (owner_id_hash, deleted_at) VALUES (?, ?)`,
+      args: [hashOwnerId("owner-anna"), "2026-12-31T12:00:00.000Z"],
+    });
+    const deletedFriendRes = await membersPost(
+      new Request("http://localhost:8000/api/shopping-lists/shared/members", {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+          Authorization: `Bearer ${piotr.sessionToken}`,
+        },
+        body: JSON.stringify({ friendOwnerId: "owner-anna" }),
+      }),
+    );
+    expect(deletedFriendRes.status).toBe(404);
   });
 });
