@@ -96,6 +96,19 @@ function makeStubClient(overrides: Partial<FriendsStoreClient> = {}): FriendsSto
       entries: [makeEntry({ date: opts.date })],
       fetchedAt: "2026-12-30T10:00:00.000Z",
     }),
+    createFriendInviteLink: async (opts) => ({
+      ok: true,
+      token: "AbCdEfGhIjKlMnOpQrStUvWx",
+      deepLinkUrl: "diana://friends/invite/AbCdEfGhIjKlMnOpQrStUvWx",
+      shareUrl: "https://sync.example.test/friends/invite/AbCdEfGhIjKlMnOpQrStUvWx",
+      expiresAt: "2027-01-06T12:00:00.000Z",
+      creatorSharesLog: opts.shareMyLog ?? true,
+    }),
+    acceptFriendInviteLink: async () => ({
+      ok: true,
+      status: "accepted",
+      friend: makeFriend(),
+    }),
     ...overrides,
   };
 }
@@ -432,5 +445,64 @@ describe("friendsStoreCore", () => {
     assert.equal(r2.status, "ready");
     assert.equal(r1.entries.length, 1);
     assert.equal(fetchCount, 1);
+  });
+
+  it("creates an invite link and accepts an invite link, upserting the friend and bumping mutationEpoch", async () => {
+    const newFriend = makeFriend({
+      friendshipId: "fr-link",
+      friendOwnerId: "owner-piotr",
+      friendName: "Piotr",
+      canViewMyLog: false,
+    });
+    let resolveStaleRefresh!: () => void;
+
+    const store = createFriendsStore({
+      getSession: makeSession,
+      client: makeStubClient({
+        listFriends: () =>
+          new Promise((resolve) => {
+            resolveStaleRefresh = () =>
+              resolve({
+                ok: true,
+                friends: [],
+                incomingInvites: [],
+                outgoingInvites: [],
+              });
+          }),
+        createFriendInviteLink: async (opts) => ({
+          ok: true,
+          token: "TokEn1234567890abcdef",
+          deepLinkUrl: "diana://friends/invite/TokEn1234567890abcdef",
+          shareUrl: "https://sync.example.test/friends/invite/TokEn1234567890abcdef",
+          expiresAt: "2027-01-06T12:00:00.000Z",
+          creatorSharesLog: opts.shareMyLog ?? true,
+        }),
+        acceptFriendInviteLink: async () => ({
+          ok: true,
+          status: "accepted",
+          friend: newFriend,
+        }),
+      }),
+    });
+
+    const created = await store.createInviteLink(false);
+    assert.equal(created.token, "TokEn1234567890abcdef");
+    assert.equal(created.creatorSharesLog, false);
+
+    // Start a refresh that will resolve late with an empty list.
+    const staleRefresh = store.refreshFriends();
+
+    const accepted = await store.acceptInviteLink("TokEn1234567890abcdef", false);
+    assert.equal(accepted.status, "accepted");
+    assert.equal(store.getSnapshot().friends.length, 1);
+    assert.equal(store.getSnapshot().friends[0]?.friendshipId, "fr-link");
+
+    // Stale refresh resolves after acceptInviteLink: must not wipe out the upserted friend.
+    resolveStaleRefresh();
+    await staleRefresh;
+
+    assert.equal(store.getSnapshot().friends.length, 1);
+    assert.equal(store.getSnapshot().friends[0]?.friendshipId, "fr-link");
+    assert.equal(store.getSnapshot().loading, false);
   });
 });

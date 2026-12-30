@@ -31,6 +31,8 @@ export async function resetFriendsState(): Promise<void> {
 export const friendsActions = {
   refreshFriends: store.refreshFriends,
   inviteFriend: store.inviteFriend,
+  createInviteLink: store.createInviteLink,
+  acceptInviteLink: store.acceptInviteLink,
   respondToInvite: store.respondToInvite,
   toggleShareMyLog: store.toggleShareMyLog,
   removeFriend: store.removeFriend,

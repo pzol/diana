@@ -1,6 +1,6 @@
 import { useCallback, useState } from "react";
 import { Switch, View } from "react-native";
-import { router, useFocusEffect } from "expo-router";
+import { router, useFocusEffect, useLocalSearchParams } from "expo-router";
 import {
   maskEmailForDisplay,
   type FriendInvite,
@@ -10,6 +10,7 @@ import {
 import { confirmDestructiveAction } from "@/features/shared/confirmDestructiveAction";
 import { useAuthSession } from "@/lib/auth/authStore";
 import { FriendsApiError } from "@/lib/friendsClient";
+import { getSyncApiUrl } from "@/lib/runtimeInfo";
 import { deliverShareText } from "@/lib/shareText";
 import { friendsActions, useFriendsStore } from "@/store/friendsStore";
 import { Badge, Button, Card, Heading, Text, TextField, layout, radius, space, themedStyles, useColors } from "@/ui";
@@ -50,6 +51,24 @@ async function shareAppInviteMessage(email: string) {
   return deliverShareText(message, title);
 }
 
+function isLoopbackUrl(rawUrl: string): boolean {
+  try {
+    const parsed = new URL(rawUrl);
+    const host = parsed.hostname.toLowerCase();
+    return host === "localhost" || host === "127.0.0.1" || host === "::1" || host === "[::1]";
+  } catch {
+    return true;
+  }
+}
+
+function resolvePublicInviteShareUrl(shareUrl: string, token: string): string {
+  const trimmed = shareUrl.trim();
+  if (trimmed && !isLoopbackUrl(trimmed)) {
+    return trimmed;
+  }
+  return `${getSyncApiUrl()}/friends/invite/${encodeURIComponent(token)}`;
+}
+
 const useSt = themedStyles((c) => ({
   section: {
     gap: space.sm,
@@ -79,6 +98,12 @@ const useSt = themedStyles((c) => ({
     flex: 1,
     minWidth: 0,
     gap: 2,
+  },
+  shareLinkSection: {
+    borderTopWidth: 1,
+    borderTopColor: c.border,
+    paddingTop: space.md,
+    gap: space.xs,
   },
   confirmCard: {
     gap: space.sm,
@@ -165,6 +190,8 @@ export function FriendsSettingsScreen() {
   const c = useColors();
   const auth = useAuthSession();
   const friendsState = useFriendsStore();
+  const { acceptedFriend } = useLocalSearchParams<{ acceptedFriend?: string | string[] }>();
+  const acceptedFriendName = Array.isArray(acceptedFriend) ? acceptedFriend[0]?.trim() : acceptedFriend?.trim();
 
   const isSignedIn = Boolean(auth.sessionToken?.trim());
 
@@ -172,6 +199,7 @@ export function FriendsSettingsScreen() {
   const [shareMyLogOnInvite, setShareMyLogOnInvite] = useState(true);
   const [pendingConfirmEmail, setPendingConfirmEmail] = useState<string | null>(null);
   const [inviting, setInviting] = useState(false);
+  const [creatingInviteLink, setCreatingInviteLink] = useState(false);
   const [notRegisteredEmail, setNotRegisteredEmail] = useState<string | null>(null);
   const [feedback, setFeedback] = useState<{ tone: "success" | "danger"; text: string } | null>(null);
   const [actionError, setActionError] = useState<string | null>(null);
@@ -280,6 +308,32 @@ export function FriendsSettingsScreen() {
     }
   };
 
+  const handleShareInviteLink = async () => {
+    if (creatingInviteLink) return;
+    setCreatingInviteLink(true);
+    setFeedback(null);
+    setActionError(null);
+    try {
+      const res = await friendsActions.createInviteLink(shareMyLogOnInvite);
+      const publicShareUrl = resolvePublicInviteShareUrl(res.shareUrl, res.token);
+      const message = `Add me as a friend on Diana so we can share food logs and copy meals:\n${publicShareUrl}`;
+      try {
+        const outcome = await deliverShareText(message, "Join me on Diana");
+        if (outcome === "copied") {
+          setFeedback({ tone: "success", text: "Invite link copied to clipboard." });
+        } else if (outcome === "unavailable") {
+          setFeedback({ tone: "danger", text: "Could not open share sheet on this device." });
+        }
+      } catch {
+        setFeedback({ tone: "danger", text: "Could not open share sheet." });
+      }
+    } catch (err) {
+      setFeedback({ tone: "danger", text: formatInviteError(err) });
+    } finally {
+      setCreatingInviteLink(false);
+    }
+  };
+
   const handleRespondToInvite = async (
     invite: FriendInvite,
     action: RespondFriendInviteAction,
@@ -370,6 +424,14 @@ export function FriendsSettingsScreen() {
 
   return (
     <>
+      {acceptedFriendName ? (
+        <View style={[st.noticeBox, st.noticeSuccess]}>
+          <Text variant="smallStrong" color="success">
+            {`You're now friends with ${acceptedFriendName}!`}
+          </Text>
+        </View>
+      ) : null}
+
       {error ? (
         <View style={[st.noticeBox, st.noticeDanger]}>
           <Text variant="smallStrong" color="danger">
@@ -436,6 +498,23 @@ export function FriendsSettingsScreen() {
               trackColor={{ false: c.borderStrong, true: c.primary }}
               accessibilityLabel="Allow this friend to see my food log"
             />
+          </View>
+
+          <View style={st.shareLinkSection}>
+            <Button
+              title="Share friend invite link"
+              variant="secondary"
+              icon="share"
+              loading={creatingInviteLink}
+              disabled={inviting || creatingInviteLink}
+              fullWidth
+              onPress={() => {
+                void handleShareInviteLink();
+              }}
+            />
+            <Text variant="caption" color="textMuted">
+              Creates a single-use link (expires in 7 days) to send via WhatsApp, Messages, or any app.
+            </Text>
           </View>
 
           {pendingConfirmEmail ? (

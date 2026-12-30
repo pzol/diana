@@ -1,7 +1,7 @@
 ---
 id: 0221-api-and-mobile-friend-invite-link
 title: Shareable friend invite link via OS share sheet, deep-link acceptance, and clean HTML error handling
-status: spec
+status: built
 created: 2026-12-30
 updated: 2026-12-30
 owner: pzol
@@ -74,12 +74,24 @@ Add a **Share invite link** flow to **More & Settings → Friends** that creates
 
 ## Requirements
 
-<!-- Filled in Stage 2 (build) before coding. -->
+- **R1 (Create & share friend invite link):** Signed-in users on **More & Settings → Friends** can tap **Share friend invite link** (using the current **Allow this friend to see my food log** switch) to mint a single-use, 7-day invite token via `POST /api/friends/invite-link` (rate-limited, capped at 5 active unused links per user by pruning oldest) and open the native OS share sheet (or clipboard fallback on web) with a friendly message containing the shareable redirect URL (`<apiUrl>/friends/invite/<token>`). `DELETE /api/auth/account` purges all invite links created or redeemed by the deleted user.
+- **R2 (Web landing redirect & deep-link acceptance):** Opening `<apiUrl>/friends/invite/<token>` renders a lightweight landing page that redirects to `diana://friends/invite/<token>` with an **Open in Diana** CTA. Opening `diana://friends/invite/<token>` in Diana loads `/friends/invite/[token]`, previews inviter name, masked email, and log-sharing flag (`GET /api/friends/invite-link/[token]`), prompts signed-out users to sign in and return, and lets signed-in recipients tap **Accept & share my food log**, **Accept (view only)**, or **Cancel**. Acceptance (`POST /api/friends/invite-link/[token]/accept`) atomically claims the single-use link, creates or activates the mutual friendship, rejects self-redemption, expired, and already-used tokens cleanly, refreshes the friends store, and navigates to Friends.
+- **R3 (Clean HTML error handling):** `parseErrorDetail` in `apps/mobile/src/lib/authedJsonClient.ts` detects HTML error bodies (`text/html` content-type or `<!doctype`/`<html` markup) and returns a clean plain-language message (e.g. `"Server endpoint not found (HTTP 404)"` or `"Server returned an unexpected response (HTTP 502)"`) rather than raw HTML markup.
 
 ## Implementation plan
 
-<!-- Filled in Stage 2 (build) before coding. -->
+- [x] **Slice 1 — Contracts: Friend invite link token, create/preview/accept schemas**
+  - *Files:* `packages/contracts/src/friends.ts`, `packages/contracts/src/friends.test.ts`
+  - *Interfaces:* `FriendInviteTokenSchema`, `CreateFriendInviteLinkRequestSchema`, `CreateFriendInviteLinkResponseSchema`, `GetFriendInviteLinkResponseSchema`, `AcceptFriendInviteLinkRequestSchema`, `AcceptFriendInviteLinkResponseSchema`.
+- [x] **Slice 2 — API: `friend_invite_links` DB table, invite-link endpoints, web redirect page, and account-deletion cleanup**
+  - *Files:* `apps/api/src/lib/friendsDb.ts`, `apps/api/src/lib/friendsDb.test.ts`, `apps/api/src/lib/authDb.ts`, `apps/api/src/app/api/friends/invite-link/route.ts`, `apps/api/src/app/api/friends/invite-link/[token]/route.ts`, `apps/api/src/app/api/friends/invite-link/[token]/accept/route.ts`, `apps/api/src/app/api/friends/invite-link/route.test.ts`, `apps/api/src/app/friends/invite/[token]/page.tsx`
+  - *Interfaces:* `createFriendInviteLink`, `getFriendInviteLinkInfo`, `acceptFriendInviteLink`, `deleteAccountByOwnerId` cleanup, REST route handlers, and `/friends/invite/[token]` web redirect page.
+- [x] **Slice 3 — Mobile: Share Invite Link button, deep-link acceptance screen, and HTML-safe `authedJsonClient`**
+  - *Files:* `apps/mobile/src/lib/authedJsonClient.ts`, `apps/mobile/src/lib/authedJsonClient.test.ts`, `apps/mobile/src/lib/friendsClient.ts`, `apps/mobile/src/lib/friendsClient.test.ts`, `apps/mobile/src/store/friendsStoreCore.ts`, `apps/mobile/src/store/friendsStoreCore.test.ts`, `apps/mobile/src/features/settings/FriendsSettingsScreen.tsx`, `apps/mobile/src/features/settings/FriendInviteAcceptScreen.tsx`, `apps/mobile/src/app/friends/invite/[token].tsx`, `apps/mobile/src/app/_layout.tsx`
+  - *Interfaces:* HTML-safe `parseErrorDetail`, `createFriendInviteLink` / `getFriendInviteLink` / `acceptFriendInviteLink` client methods, `Share friend invite link` CTA in `FriendsSettingsScreen`, and `/friends/invite/[token]` acceptance screen.
 
 ## Shipped
 
-<!-- Filled in Stage 4 (built) after review. -->
+- Extended `@diana/contracts` (`packages/contracts/src/friends.ts`, `friends.test.ts`) with `FriendInviteTokenSchema` and Zod 4 schemas for creating, previewing, and accepting shareable friend invite links.
+- Implemented single-use, 7-day friend invite links in `@diana/api` (`apps/api/src/lib/friendsDb.ts`, `friendsDb.test.ts`, `friendsRoute.ts`, `authDb.ts`, `otel.ts`, `otel.test.ts`, `/api/friends/invite-link/*`, and `/friends/invite/[token]/page.tsx`) with a 5-link per-user active cap, atomic write-transaction claim + friendship activation (with rollback on error and idempotent same-user retry), deleted-creator checks, account-deletion cleanup, log/span token redaction (`sanitizeLoggedPath`), and a mobile-friendly web redirect page to `diana://friends/invite/<token>`.
+- Added mobile invite-link sharing, deep-link acceptance, and clean HTML error handling in `@diana/mobile` (`authedJsonClient.ts`, `authedJsonClient.test.ts`, `friendsClient.ts`, `friendsClient.test.ts`, `friendsStoreCore.ts`, `friendsStoreCore.test.ts`, `friendsStore.ts`, `FriendsSettingsScreen.tsx`, `FriendInviteAcceptScreen.tsx`, `/friends/invite/[token]`, `_layout.tsx`) with shared `requestJson`, loopback-origin fallback to `getSyncApiUrl()`, OS share sheet integration, signed-out sign-in prompt, and post-accept confirmation banner.

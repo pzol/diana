@@ -12,6 +12,12 @@ const SEVERITY_NUMBER: Record<OtelSeverity, number> = {
 
 const REDACTED_KEY_PATTERN = /(token|authorization|secret|password|cookie|api[-_]?key)/i;
 
+export function sanitizeLoggedPath(pathname: string): string {
+  return pathname
+    .replace(/^(\/api\/friends\/invite-link\/)[^/]+(?=\/|$)/, "$1[redacted]")
+    .replace(/^(\/friends\/invite\/)[^/]+(?=\/|$)/, "$1[redacted]");
+}
+
 export type OtelTraceContext = {
   traceId: string;
   spanId: string;
@@ -170,9 +176,10 @@ export async function withOtelRoute(
   const trace = startTraceContext(request);
   const startMs = Date.now();
   const url = new URL(request.url);
+  const safePath = sanitizeLoggedPath(url.pathname);
   const extraAttrs: Record<string, unknown> = {
     "http.request.method": request.method,
-    "url.path": url.pathname,
+    "url.path": safePath,
   };
   const addAttrs = (attrs: Record<string, unknown>) => {
     Object.assign(extraAttrs, attrs);
@@ -183,13 +190,13 @@ export async function withOtelRoute(
     extraAttrs["http.response.status_code"] = response.status;
     const isError = response.status >= 500;
     const severity: OtelSeverity = response.status >= 500 ? "ERROR" : response.status >= 400 ? "WARN" : "INFO";
-    emitOtelLog(severity, `${request.method} ${url.pathname} ${response.status}`, extraAttrs, trace);
+    emitOtelLog(severity, `${request.method} ${safePath} ${response.status}`, extraAttrs, trace);
     emitOtelSpan(name, trace, startMs, isError ? "error" : "ok", extraAttrs);
     return response;
   } catch (err) {
     extraAttrs["error.message"] = err instanceof Error ? err.message : "Unhandled route error";
     extraAttrs["http.response.status_code"] = 500;
-    emitOtelLog("ERROR", `${request.method} ${url.pathname} 500`, extraAttrs, trace);
+    emitOtelLog("ERROR", `${request.method} ${safePath} 500`, extraAttrs, trace);
     emitOtelSpan(name, trace, startMs, "error", extraAttrs);
     throw err;
   }

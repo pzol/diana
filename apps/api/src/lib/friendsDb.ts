@@ -1,14 +1,18 @@
 import crypto from "node:crypto";
 import type { Client, Row } from "@libsql/client";
 import {
+  FriendInviteTokenSchema,
   maskEmailForDisplay,
   sanitizeFoodEntryForFriendLog,
+  type AcceptFriendInviteLinkResponse,
   type AuthUser,
+  type CreateFriendInviteLinkResponse,
   type DateKey,
   type FriendFoodLogEntry,
   type FriendFoodLogResponse,
   type FriendInvite,
   type FriendMember,
+  type GetFriendInviteLinkResponse,
   type InviteFriendResponse,
   type ListFriendsResponse,
   type RemoveFriendResponse,
@@ -47,6 +51,18 @@ export class NotFoundFriendError extends Error {
   }
 }
 
+export class InviteLinkUnavailableError extends Error {
+  readonly status = 410 as const;
+
+  constructor(message = "This invite link is no longer available") {
+    super(message);
+    this.name = "InviteLinkUnavailableError";
+  }
+}
+
+export const FRIEND_INVITE_LINK_TTL_MS = 7 * 24 * 60 * 60 * 1000;
+export const MAX_ACTIVE_INVITE_LINKS_PER_USER = 5;
+
 export class FriendInviteCooldownError extends Error {
   readonly status = 429 as const;
   readonly retryAfterSec: number;
@@ -78,6 +94,18 @@ const FRIENDS_SCHEMA_STATEMENTS = [
   )`,
   `CREATE INDEX IF NOT EXISTS idx_friendships_requester ON friendships (requester_owner_id)`,
   `CREATE INDEX IF NOT EXISTS idx_friendships_recipient ON friendships (recipient_owner_id)`,
+  `CREATE TABLE IF NOT EXISTS friend_invite_links (
+    token TEXT PRIMARY KEY,
+    creator_owner_id TEXT NOT NULL,
+    creator_email TEXT NOT NULL,
+    creator_name TEXT,
+    creator_shares_log INTEGER NOT NULL DEFAULT 1,
+    created_at TEXT NOT NULL,
+    expires_at TEXT NOT NULL,
+    used_at TEXT,
+    used_by_owner_id TEXT
+  )`,
+  `CREATE INDEX IF NOT EXISTS idx_friend_invite_links_creator ON friend_invite_links (creator_owner_id)`,
 ] as const;
 
 const initializedFriendsClients = new WeakMap<Client, Promise<void>>();
@@ -861,4 +889,389 @@ export async function getFriendFoodLogForDate(
     entries,
     fetchedAt: nowIso ?? new Date().toISOString(),
   };
+}
+
+// ---------------------------------------------------------------------------
+// Shareable Friend Invite Links
+// ---------------------------------------------------------------------------
+
+function generateFriendInviteToken(): string {
+  return crypto.randomBytes(24).toString("base64url");
+}
+
+const SELECT_INVITE_LINK_COLUMNS = `
+  token, creator_owner_id, creator_email, creator_name,
+  creator_shares_log, created_at, expires_at, used_at, used_by_owner_id
+`;
+
+export async function createFriendInviteLink(
+  client: Client,
+  creator: AuthUser,
+  shareMyLog: boolean,
+  baseShareUrlOrigin: string,
+  nowIso?: string,
+): Promise<CreateFriendInviteLinkResponse> {
+  await ensureFriendsSchema(client);
+
+  const effectiveNowIso = nowIso ?? new Date().toISOString();
+  const nowMs = Date.parse(effectiveNowIso);
+  const expiresAt = new Date(nowMs + FRIEND_INVITE_LINK_TTL_MS).toISOString();
+  const token = generateFriendInviteToken();
+  const creatorEmail = optionalNonEmptyString(creator.email)?.toLowerCase() ?? "";
+  const creatorName = optionalNonEmptyString(creator.name);
+  const creatorSharesFlag = shareMyLog ? 1 : 0;
+
+  await client.batch(
+    [
+      {
+        sql: `DELETE FROM friend_invite_links
+              WHERE creator_owner_id = ? AND used_at IS NULL AND expires_at <= ?`,
+        args: [creator.ownerId, effectiveNowIso],
+      },
+      {
+        sql: `INSERT INTO friend_invite_links (
+                token, creator_owner_id, creator_email, creator_name,
+                creator_shares_log, created_at, expires_at, used_at, used_by_owner_id
+              ) VALUES (?, ?, ?, ?, ?, ?, ?, NULL, NULL)`,
+        args: [
+          token,
+          creator.ownerId,
+          creatorEmail,
+          creatorName ?? null,
+          creatorSharesFlag,
+          effectiveNowIso,
+          expiresAt,
+        ],
+      },
+      {
+        sql: `DELETE FROM friend_invite_links
+              WHERE token IN (
+                SELECT token FROM friend_invite_links
+                WHERE creator_owner_id = ? AND used_at IS NULL AND expires_at > ?
+                ORDER BY created_at DESC, rowid DESC
+                LIMIT -1 OFFSET ?
+              )`,
+        args: [creator.ownerId, effectiveNowIso, MAX_ACTIVE_INVITE_LINKS_PER_USER],
+      },
+    ],
+    "write",
+  );
+
+  const normalizedOrigin = baseShareUrlOrigin.replace(/\/+$/, "");
+  return {
+    ok: true,
+    token,
+    deepLinkUrl: `diana://friends/invite/${token}`,
+    shareUrl: `${normalizedOrigin}/friends/invite/${token}`,
+    expiresAt,
+    creatorSharesLog: shareMyLog,
+  };
+}
+
+export async function getFriendInviteLinkInfo(
+  client: Client,
+  token: string,
+  nowIso?: string,
+): Promise<GetFriendInviteLinkResponse> {
+  const parsedToken = FriendInviteTokenSchema.safeParse(token);
+  if (!parsedToken.success) {
+    throw new NotFoundFriendError("Invite link not found");
+  }
+
+  await Promise.all([ensureFriendsSchema(client), ensureAuthSchema(client)]);
+
+  const result = await client.execute({
+    sql: `SELECT ${SELECT_INVITE_LINK_COLUMNS}
+          FROM friend_invite_links
+          WHERE token = ?
+          LIMIT 1`,
+    args: [parsedToken.data],
+  });
+
+  const row = result.rows[0];
+  if (!row) {
+    throw new NotFoundFriendError("Invite link not found");
+  }
+
+  const creatorOwnerId = String(row.creator_owner_id);
+  const deletedCheck = await client.execute({
+    sql: `SELECT 1 FROM deleted_owners WHERE owner_id_hash = ? LIMIT 1`,
+    args: [hashOwnerId(creatorOwnerId)],
+  });
+  if (deletedCheck.rows.length > 0) {
+    throw new NotFoundFriendError("Invite link not found");
+  }
+
+  if (optionalNonEmptyString(row.used_at) !== undefined) {
+    return { ok: true, status: "used" };
+  }
+
+  const effectiveNowIso = nowIso ?? new Date().toISOString();
+  const expiresAt = String(row.expires_at);
+  if (Date.parse(expiresAt) <= Date.parse(effectiveNowIso)) {
+    return { ok: true, status: "expired" };
+  }
+
+  const inviterName = optionalNonEmptyString(row.creator_name);
+  const inviterEmailMasked = maskOptionalEmail(row.creator_email);
+
+  return {
+    ok: true,
+    status: "active",
+    ...(inviterName !== undefined ? { inviterName } : {}),
+    inviterEmailMasked,
+    creatorSharesLog: Number(row.creator_shares_log) === 1,
+    expiresAt,
+  };
+}
+
+export async function acceptFriendInviteLink(
+  client: Client,
+  accepter: AuthUser,
+  token: string,
+  shareMyLog = true,
+  nowIso?: string,
+): Promise<AcceptFriendInviteLinkResponse> {
+  const parsedToken = FriendInviteTokenSchema.safeParse(token);
+  if (!parsedToken.success) {
+    throw new NotFoundFriendError("Invite link not found");
+  }
+
+  await Promise.all([ensureFriendsSchema(client), ensureAuthSchema(client)]);
+
+  const effectiveNowIso = nowIso ?? new Date().toISOString();
+  const tx = await client.transaction("write");
+  try {
+    const linkRes = await tx.execute({
+      sql: `SELECT ${SELECT_INVITE_LINK_COLUMNS}
+            FROM friend_invite_links
+            WHERE token = ?
+            LIMIT 1`,
+      args: [parsedToken.data],
+    });
+
+    const linkRow = linkRes.rows[0];
+    if (!linkRow) {
+      throw new NotFoundFriendError("Invite link not found");
+    }
+
+    const creatorOwnerId = String(linkRow.creator_owner_id);
+    const deletedCheck = await tx.execute({
+      sql: `SELECT 1 FROM deleted_owners WHERE owner_id_hash = ? LIMIT 1`,
+      args: [hashOwnerId(creatorOwnerId)],
+    });
+    if (deletedCheck.rows.length > 0) {
+      throw new NotFoundFriendError("Invite link not found");
+    }
+
+    if (creatorOwnerId === accepter.ownerId) {
+      throw new SelfFriendError("You cannot accept your own friend invite link");
+    }
+
+    const pairKey = makeFriendshipPairKey(creatorOwnerId, accepter.ownerId);
+
+    if (optionalNonEmptyString(linkRow.used_at) !== undefined) {
+      if (optionalNonEmptyString(linkRow.used_by_owner_id) === accepter.ownerId) {
+        const existingActiveRes = await tx.execute({
+          sql: `SELECT ${SELECT_FRIENDSHIP_COLUMNS}
+                FROM friendships
+                WHERE pair_key = ?
+                LIMIT 1`,
+          args: [pairKey],
+        });
+        const existingActiveRow = existingActiveRes.rows[0];
+        if (existingActiveRow && String(existingActiveRow.status) === "active") {
+          await tx.commit();
+          return {
+            ok: true,
+            status: "already-friends",
+            friend: rowToFriendMember(existingActiveRow, accepter.ownerId),
+          };
+        }
+      }
+      throw new InviteLinkUnavailableError("This invite link has already been used");
+    }
+
+    const expiresAt = String(linkRow.expires_at);
+    if (Date.parse(expiresAt) <= Date.parse(effectiveNowIso)) {
+      throw new InviteLinkUnavailableError("This invite link has expired");
+    }
+
+    // Atomically claim the single-use invite link inside the transaction so a failed
+    // friendship write rolls back the claim and concurrent acceptors cannot both succeed.
+    const claimRes = await tx.execute({
+      sql: `UPDATE friend_invite_links
+            SET used_at = ?, used_by_owner_id = ?
+            WHERE token = ? AND used_at IS NULL AND expires_at > ?`,
+      args: [effectiveNowIso, accepter.ownerId, parsedToken.data, effectiveNowIso],
+    });
+
+    if (claimRes.rowsAffected === 0) {
+      throw new InviteLinkUnavailableError("This invite link is no longer available");
+    }
+
+    const creatorEmail = optionalNonEmptyString(linkRow.creator_email)?.toLowerCase() ?? "";
+    const creatorName = optionalNonEmptyString(linkRow.creator_name);
+    const creatorSharesFlag = Number(linkRow.creator_shares_log) === 1 ? 1 : 0;
+    const accepterEmail = optionalNonEmptyString(accepter.email)?.toLowerCase() ?? "";
+    const accepterName = optionalNonEmptyString(accepter.name);
+    const accepterSharesFlag = shareMyLog ? 1 : 0;
+
+    const existingRes = await tx.execute({
+      sql: `SELECT ${SELECT_FRIENDSHIP_COLUMNS}
+            FROM friendships
+            WHERE pair_key = ?
+            LIMIT 1`,
+      args: [pairKey],
+    });
+
+    const existingRow = existingRes.rows[0];
+    if (existingRow) {
+      const existingStatus = String(existingRow.status);
+      if (existingStatus === "active") {
+        await tx.commit();
+        return {
+          ok: true,
+          status: "already-friends",
+          friend: rowToFriendMember(existingRow, accepter.ownerId),
+        };
+      }
+
+      const upgradeRes = await tx.execute({
+        sql: `UPDATE friendships
+              SET requester_owner_id = ?,
+                  recipient_owner_id = ?,
+                  requester_email = ?,
+                  requester_name = ?,
+                  recipient_email = ?,
+                  recipient_name = ?,
+                  status = 'active',
+                  requester_shares_log = ?,
+                  recipient_shares_log = ?,
+                  accepted_at = ?,
+                  declined_at = NULL,
+                  updated_at = ?
+              WHERE pair_key = ? AND status IN ('pending', 'declined')`,
+        args: [
+          creatorOwnerId,
+          accepter.ownerId,
+          creatorEmail,
+          creatorName ?? null,
+          accepterEmail,
+          accepterName ?? null,
+          creatorSharesFlag,
+          accepterSharesFlag,
+          effectiveNowIso,
+          effectiveNowIso,
+          pairKey,
+        ],
+      });
+
+      if (upgradeRes.rowsAffected > 0) {
+        const updatedRes = await tx.execute({
+          sql: `SELECT ${SELECT_FRIENDSHIP_COLUMNS}
+                FROM friendships
+                WHERE pair_key = ?
+                LIMIT 1`,
+          args: [pairKey],
+        });
+        const updatedRow = updatedRes.rows[0];
+        if (!updatedRow) {
+          throw new Error("Updated friendship row missing");
+        }
+        await tx.commit();
+        return {
+          ok: true,
+          status: "accepted",
+          friend: rowToFriendMember(updatedRow, accepter.ownerId),
+        };
+      }
+
+      const refetched = await tx.execute({
+        sql: `SELECT ${SELECT_FRIENDSHIP_COLUMNS}
+              FROM friendships
+              WHERE pair_key = ?
+              LIMIT 1`,
+        args: [pairKey],
+      });
+      const refetchedRow = refetched.rows[0];
+      if (refetchedRow && String(refetchedRow.status) === "active") {
+        await tx.commit();
+        return {
+          ok: true,
+          status: "already-friends",
+          friend: rowToFriendMember(refetchedRow, accepter.ownerId),
+        };
+      }
+    }
+
+    const friendshipId = generateFriendshipId();
+    try {
+      await tx.execute({
+        sql: `INSERT INTO friendships (
+                friendship_id, pair_key, requester_owner_id, recipient_owner_id,
+                requester_email, requester_name, recipient_email, recipient_name,
+                status, requester_shares_log, recipient_shares_log,
+                created_at, accepted_at, declined_at, updated_at
+              ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, 'active', ?, ?, ?, ?, NULL, ?)`,
+        args: [
+          friendshipId,
+          pairKey,
+          creatorOwnerId,
+          accepter.ownerId,
+          creatorEmail,
+          creatorName ?? null,
+          accepterEmail,
+          accepterName ?? null,
+          creatorSharesFlag,
+          accepterSharesFlag,
+          effectiveNowIso,
+          effectiveNowIso,
+          effectiveNowIso,
+        ],
+      });
+    } catch (error) {
+      if (/unique/i.test(String(error))) {
+        const refetched = await tx.execute({
+          sql: `SELECT ${SELECT_FRIENDSHIP_COLUMNS}
+                FROM friendships
+                WHERE pair_key = ?
+                LIMIT 1`,
+          args: [pairKey],
+        });
+        const refetchedRow = refetched.rows[0];
+        if (refetchedRow && String(refetchedRow.status) === "active") {
+          await tx.commit();
+          return {
+            ok: true,
+            status: "already-friends",
+            friend: rowToFriendMember(refetchedRow, accepter.ownerId),
+          };
+        }
+      }
+      throw error;
+    }
+
+    await tx.commit();
+
+    const friend: FriendMember = {
+      friendshipId,
+      friendOwnerId: creatorOwnerId,
+      friendEmailMasked: maskOptionalEmail(creatorEmail),
+      ...(creatorName !== undefined ? { friendName: creatorName } : {}),
+      canViewMyLog: shareMyLog,
+      canViewTheirLog: creatorSharesFlag === 1,
+      createdAt: effectiveNowIso,
+      acceptedAt: effectiveNowIso,
+    };
+
+    return {
+      ok: true,
+      status: "accepted",
+      friend,
+    };
+  } catch (err) {
+    await tx.rollback().catch(() => {});
+    throw err;
+  }
 }

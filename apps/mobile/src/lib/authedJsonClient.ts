@@ -2,22 +2,39 @@ import type { z } from "zod";
 
 export const DEFAULT_AUTHED_JSON_TIMEOUT_MS = 15_000;
 
-export type AuthedJsonClientBaseOptions = {
+export type PublicJsonClientBaseOptions = {
   apiUrl: string;
-  bearerToken: string;
   fetchImpl?: typeof fetch;
   timeoutMs?: number;
 };
 
-export type AuthedJsonErrorFactory<E extends Error> = {
-  unauthenticated: () => E;
+export type AuthedJsonClientBaseOptions = PublicJsonClientBaseOptions & {
+  bearerToken: string;
+};
+
+export type JsonErrorFactory<E extends Error> = {
   httpError: (params: { status: number; detail: string | undefined; res: Response; bodyText: string }) => E;
   invalidJson: (status: number) => E;
   invalidSchema: (status: number) => E;
 };
 
-export function parseErrorDetail(bodyText: string): string | undefined {
+export type AuthedJsonErrorFactory<E extends Error> = JsonErrorFactory<E> & {
+  unauthenticated: () => E;
+};
+
+export function parseErrorDetail(bodyText: string, contentType?: string | null, status?: number): string | undefined {
   const trimmed = bodyText.trim();
+  const isHtmlContentType = typeof contentType === "string" && contentType.toLowerCase().includes("text/html");
+  const isHtmlBody = /^<!doctype\b|^<html\b/i.test(trimmed);
+  if (isHtmlContentType || isHtmlBody) {
+    if (status === 404) {
+      return "Server endpoint not found (HTTP 404). Make sure the server is up to date.";
+    }
+    if (status !== undefined && status >= 500) {
+      return `Server temporarily unavailable (HTTP ${status}).`;
+    }
+    return `Server returned an unexpected HTML response${status ? ` (HTTP ${status})` : ""}.`;
+  }
   if (!trimmed) return undefined;
   try {
     const parsed: unknown = JSON.parse(trimmed);
@@ -32,18 +49,14 @@ export function parseErrorDetail(bodyText: string): string | undefined {
   return trimmed.slice(0, 200);
 }
 
-export async function requestAuthedJson<T, E extends Error>(
-  options: AuthedJsonClientBaseOptions,
+export async function requestJson<T, E extends Error>(
+  options: PublicJsonClientBaseOptions & { bearerToken?: string },
   path: string,
   init: { method: "GET" | "POST" | "PUT" | "PATCH" | "DELETE"; body?: unknown },
   schema: z.ZodType<T>,
-  errors: AuthedJsonErrorFactory<E>,
+  errors: JsonErrorFactory<E>,
 ): Promise<T> {
-  const token = options.bearerToken.trim();
-  if (!token) {
-    throw errors.unauthenticated();
-  }
-
+  const token = options.bearerToken?.trim();
   const baseUrl = options.apiUrl.replace(/\/+$/, "");
   const fetchFn = options.fetchImpl ?? fetch;
   const timeoutMs = options.timeoutMs ?? DEFAULT_AUTHED_JSON_TIMEOUT_MS;
@@ -55,9 +68,11 @@ export async function requestAuthedJson<T, E extends Error>(
   let bodyText = "";
   try {
     const headers: Record<string, string> = {
-      Authorization: `Bearer ${token}`,
       Accept: "application/json",
     };
+    if (token) {
+      headers.Authorization = `Bearer ${token}`;
+    }
     if (init.body !== undefined) {
       headers["Content-Type"] = "application/json";
     }
@@ -73,7 +88,7 @@ export async function requestAuthedJson<T, E extends Error>(
   }
 
   if (!res.ok) {
-    const detail = parseErrorDetail(bodyText);
+    const detail = parseErrorDetail(bodyText, res.headers?.get?.("content-type"), res.status);
     throw errors.httpError({ status: res.status, detail, res, bodyText });
   }
 
@@ -90,4 +105,18 @@ export async function requestAuthedJson<T, E extends Error>(
   }
 
   return parsed.data;
+}
+
+export async function requestAuthedJson<T, E extends Error>(
+  options: AuthedJsonClientBaseOptions,
+  path: string,
+  init: { method: "GET" | "POST" | "PUT" | "PATCH" | "DELETE"; body?: unknown },
+  schema: z.ZodType<T>,
+  errors: AuthedJsonErrorFactory<E>,
+): Promise<T> {
+  const token = options.bearerToken.trim();
+  if (!token) {
+    throw errors.unauthenticated();
+  }
+  return requestJson({ ...options, bearerToken: token }, path, init, schema, errors);
 }

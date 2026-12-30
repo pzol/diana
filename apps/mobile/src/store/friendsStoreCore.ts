@@ -1,4 +1,6 @@
 import type {
+  AcceptFriendInviteLinkResponse,
+  CreateFriendInviteLinkResponse,
   DateKey,
   FriendFoodLogEntry,
   FriendInvite,
@@ -11,6 +13,8 @@ import type {
 } from "@diana/contracts";
 import {
   FriendsApiError,
+  acceptFriendInviteLink,
+  createFriendInviteLink,
   getFriendFoodLog,
   inviteFriend,
   listFriends,
@@ -55,6 +59,8 @@ export type FriendsStoreClient = {
   updateFriendSharing: typeof updateFriendSharing;
   removeFriend: typeof removeFriend;
   getFriendFoodLog: typeof getFriendFoodLog;
+  createFriendInviteLink: typeof createFriendInviteLink;
+  acceptFriendInviteLink: typeof acceptFriendInviteLink;
 };
 
 export type FriendsStoreDeps = {
@@ -120,6 +126,8 @@ export function createFriendsStore(deps: FriendsStoreDeps) {
     updateFriendSharing: deps.client?.updateFriendSharing ?? updateFriendSharing,
     removeFriend: deps.client?.removeFriend ?? removeFriend,
     getFriendFoodLog: deps.client?.getFriendFoodLog ?? getFriendFoodLog,
+    createFriendInviteLink: deps.client?.createFriendInviteLink ?? createFriendInviteLink,
+    acceptFriendInviteLink: deps.client?.acceptFriendInviteLink ?? acceptFriendInviteLink,
   };
 
   const getNowMs = deps.nowMs ?? (() => Date.now());
@@ -233,6 +241,46 @@ export function createFriendsStore(deps: FriendsStoreDeps) {
         nextIncoming = nextIncoming.filter((inv) => inv.friendshipId !== res.friend!.friendshipId);
         nextOutgoing = nextOutgoing.filter((inv) => inv.friendshipId !== res.friend!.friendshipId);
       }
+
+      setState({
+        ...state,
+        friends: nextFriends,
+        incomingInvites: nextIncoming,
+        outgoingInvites: nextOutgoing,
+        error: null,
+      });
+
+      return res;
+    },
+
+    createInviteLink: async (shareMyLog = true): Promise<CreateFriendInviteLinkResponse> => {
+      const session = requireSession("create a friend invite link");
+      return client.createFriendInviteLink({
+        apiUrl: session.apiUrl,
+        bearerToken: session.bearerToken,
+        fetchImpl: session.fetchImpl,
+        shareMyLog,
+      });
+    },
+
+    acceptInviteLink: async (token: string, shareMyLog = true): Promise<AcceptFriendInviteLinkResponse> => {
+      const session = requireSession("accept a friend invite link");
+      const gen = sessionGeneration;
+
+      const res = await client.acceptFriendInviteLink({
+        apiUrl: session.apiUrl,
+        bearerToken: session.bearerToken,
+        fetchImpl: session.fetchImpl,
+        token,
+        shareMyLog,
+      });
+
+      if (gen !== sessionGeneration) return res;
+
+      mutationEpoch += 1;
+      const nextFriends = upsertByFriendshipId(state.friends, res.friend);
+      const nextIncoming = state.incomingInvites.filter((inv) => inv.friendshipId !== res.friend.friendshipId);
+      const nextOutgoing = state.outgoingInvites.filter((inv) => inv.friendshipId !== res.friend.friendshipId);
 
       setState({
         ...state,

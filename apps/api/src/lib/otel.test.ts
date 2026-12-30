@@ -2,6 +2,7 @@ import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { NextResponse } from "next/server";
 import {
   emitOtelLog,
+  sanitizeLoggedPath,
   setOtelWriterForTests,
   startTraceContext,
   withOtelRoute,
@@ -62,5 +63,40 @@ describe("OpenTelemetry stdout logger & tracer", () => {
     expect(log.span_id).toBe(span.span_id);
     expect(span.status).toBe("ok");
     expect(span.attrs?.["sync.applied"]).toBe(3);
+  });
+
+  it("redacts friend invite tokens from logged paths and span attributes", async () => {
+    const rawToken = "secretToken1234567890";
+    expect(sanitizeLoggedPath(`/friends/invite/${rawToken}`)).toBe("/friends/invite/[redacted]");
+    expect(sanitizeLoggedPath("/api/friends/invite-link")).toBe("/api/friends/invite-link");
+
+    const previewReq = new Request(`http://localhost:8000/api/friends/invite-link/${rawToken}`, { method: "GET" });
+    await withOtelRoute("GET /api/friends/invite-link/[token]", previewReq, async () =>
+      NextResponse.json({ ok: true }, { status: 200 }),
+    );
+
+    const acceptReq = new Request(`http://localhost:8000/api/friends/invite-link/${rawToken}/accept`, {
+      method: "POST",
+    });
+    await withOtelRoute("POST /api/friends/invite-link/[token]/accept", acceptReq, async () =>
+      NextResponse.json({ ok: true }, { status: 200 }),
+    );
+
+    expect(lines).toHaveLength(4);
+    for (const line of lines) {
+      expect(line).not.toContain(rawToken);
+    }
+
+    const previewLog = JSON.parse(lines[0]!) as OtelLogRecord;
+    const previewSpan = JSON.parse(lines[1]!) as OtelSpanRecord;
+    expect(previewLog.body).toBe("GET /api/friends/invite-link/[redacted] 200");
+    expect(previewLog.attrs?.["url.path"]).toBe("/api/friends/invite-link/[redacted]");
+    expect(previewSpan.attrs?.["url.path"]).toBe("/api/friends/invite-link/[redacted]");
+
+    const acceptLog = JSON.parse(lines[2]!) as OtelLogRecord;
+    const acceptSpan = JSON.parse(lines[3]!) as OtelSpanRecord;
+    expect(acceptLog.body).toBe("POST /api/friends/invite-link/[redacted]/accept 200");
+    expect(acceptLog.attrs?.["url.path"]).toBe("/api/friends/invite-link/[redacted]/accept");
+    expect(acceptSpan.attrs?.["url.path"]).toBe("/api/friends/invite-link/[redacted]/accept");
   });
 });

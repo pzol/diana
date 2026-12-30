@@ -1,10 +1,16 @@
 import assert from "node:assert/strict";
 import { describe, test } from "node:test";
 import {
+  AcceptFriendInviteLinkRequestSchema,
+  AcceptFriendInviteLinkResponseSchema,
+  CreateFriendInviteLinkRequestSchema,
+  CreateFriendInviteLinkResponseSchema,
   FriendFoodLogEntrySchema,
   FriendFoodLogResponseSchema,
   FriendInviteSchema,
+  FriendInviteTokenSchema,
   FriendMemberSchema,
+  GetFriendInviteLinkResponseSchema,
   InviteFriendRequestSchema,
   InviteFriendResponseSchema,
   InviteFriendStatusSchema,
@@ -167,6 +173,133 @@ describe("friends schemas", () => {
     });
     assert.equal(parsed.entries.length, 1);
     assert.equal(parsed.entries[0]?.name, "Owsianka z borówkami");
+  });
+
+  test("validates FriendInviteTokenSchema for valid base64url and invalid tokens", () => {
+    const validMin = "a".repeat(16);
+    const validBase64Url = "AbCdEf0123456789_-XyZ";
+    const validMax = "A".repeat(128);
+
+    assert.equal(FriendInviteTokenSchema.parse(validMin), validMin);
+    assert.equal(FriendInviteTokenSchema.parse(validBase64Url), validBase64Url);
+    assert.equal(FriendInviteTokenSchema.parse(validMax), validMax);
+
+    // Too short / too long
+    assert.equal(FriendInviteTokenSchema.safeParse("").success, false);
+    assert.equal(FriendInviteTokenSchema.safeParse("a".repeat(15)).success, false);
+    assert.equal(FriendInviteTokenSchema.safeParse("a".repeat(129)).success, false);
+
+    // Invalid characters (spaces, +, /, =, punctuation, path traversal)
+    assert.equal(FriendInviteTokenSchema.safeParse("abcDEF012345678+").success, false);
+    assert.equal(FriendInviteTokenSchema.safeParse("abcDEF012345678/").success, false);
+    assert.equal(FriendInviteTokenSchema.safeParse("abcDEF012345678=").success, false);
+    assert.equal(FriendInviteTokenSchema.safeParse("abcDEF012345678 ").success, false);
+    assert.equal(FriendInviteTokenSchema.safeParse("../../etc/passwd!").success, false);
+  });
+
+  test("validates friend invite link create, preview, and accept schemas", () => {
+    const createDefault = CreateFriendInviteLinkRequestSchema.parse({});
+    assert.equal(createDefault.shareMyLog, true);
+
+    const createFalse = CreateFriendInviteLinkRequestSchema.parse({ shareMyLog: false });
+    assert.equal(createFalse.shareMyLog, false);
+    assert.equal(CreateFriendInviteLinkRequestSchema.safeParse({ shareMyLog: "yes" }).success, false);
+
+    const token = "AbCdEf0123456789_-XyZ";
+    const createResp = CreateFriendInviteLinkResponseSchema.parse({
+      ok: true,
+      token,
+      deepLinkUrl: `diana://friends/invite/${token}`,
+      shareUrl: `https://api.example.com/friends/invite/${token}`,
+      expiresAt: "2027-01-06T12:00:00.000Z",
+      creatorSharesLog: true,
+    });
+    assert.equal(createResp.token, token);
+    assert.equal(createResp.creatorSharesLog, true);
+    assert.equal(
+      CreateFriendInviteLinkResponseSchema.safeParse({
+        ok: true,
+        token: "too-short",
+        deepLinkUrl: "diana://friends/invite/too-short",
+        shareUrl: "https://api.example.com/friends/invite/too-short",
+        expiresAt: "2027-01-06T12:00:00.000Z",
+        creatorSharesLog: true,
+      }).success,
+      false,
+    );
+
+    const getActive = GetFriendInviteLinkResponseSchema.parse({
+      ok: true,
+      status: "active",
+      inviterName: "Piotr",
+      inviterEmailMasked: "p•••@example.com",
+      creatorSharesLog: true,
+      expiresAt: "2027-01-06T12:00:00.000Z",
+    });
+    assert.equal(getActive.status, "active");
+    assert.equal(getActive.inviterName, "Piotr");
+
+    const getExpired = GetFriendInviteLinkResponseSchema.parse({
+      ok: true,
+      status: "expired",
+    });
+    assert.equal(getExpired.status, "expired");
+    assert.equal(getExpired.inviterName, undefined);
+
+    const getUsed = GetFriendInviteLinkResponseSchema.parse({
+      ok: true,
+      status: "used",
+    });
+    assert.equal(getUsed.status, "used");
+    assert.equal(GetFriendInviteLinkResponseSchema.safeParse({ ok: true, status: "revoked" }).success, false);
+
+    const acceptDefault = AcceptFriendInviteLinkRequestSchema.parse({});
+    assert.equal(acceptDefault.shareMyLog, true);
+
+    const acceptFalse = AcceptFriendInviteLinkRequestSchema.parse({ shareMyLog: false });
+    assert.equal(acceptFalse.shareMyLog, false);
+
+    const sampleFriend = {
+      friendshipId: "fr-link-1",
+      friendOwnerId: "user-piotr",
+      friendEmailMasked: "p•••@example.com",
+      friendName: "Piotr",
+      canViewMyLog: true,
+      canViewTheirLog: true,
+      createdAt: "2026-12-30T12:00:00.000Z",
+      acceptedAt: "2026-12-30T12:01:00.000Z",
+    };
+
+    const acceptResp = AcceptFriendInviteLinkResponseSchema.parse({
+      ok: true,
+      status: "accepted",
+      friend: sampleFriend,
+    });
+    assert.equal(acceptResp.status, "accepted");
+    assert.equal(acceptResp.friend.friendshipId, "fr-link-1");
+
+    const alreadyFriendsResp = AcceptFriendInviteLinkResponseSchema.parse({
+      ok: true,
+      status: "already-friends",
+      friend: sampleFriend,
+    });
+    assert.equal(alreadyFriendsResp.status, "already-friends");
+
+    assert.equal(
+      AcceptFriendInviteLinkResponseSchema.safeParse({
+        ok: true,
+        status: "accepted",
+      }).success,
+      false,
+    );
+    assert.equal(
+      AcceptFriendInviteLinkResponseSchema.safeParse({
+        ok: true,
+        status: "declined",
+        friend: sampleFriend,
+      }).success,
+      false,
+    );
   });
 });
 

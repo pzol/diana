@@ -105,6 +105,47 @@ export const RemoveFriendResponseSchema = z.object({
 export type RemoveFriendResponse = z.infer<typeof RemoveFriendResponseSchema>;
 
 // ---------------------------------------------------------------------------
+// Shareable Friend Invite Link Schemas
+// ---------------------------------------------------------------------------
+
+export const FriendInviteTokenSchema = z.string().regex(/^[A-Za-z0-9_-]{16,128}$/);
+
+export const CreateFriendInviteLinkRequestSchema = z.object({
+  shareMyLog: z.boolean().optional().default(true),
+});
+
+export const CreateFriendInviteLinkResponseSchema = z.object({
+  ok: z.literal(true),
+  token: FriendInviteTokenSchema,
+  deepLinkUrl: z.string().min(1).max(300),
+  shareUrl: z.string().min(1).max(500),
+  expiresAt: z.string().min(1).max(100),
+  creatorSharesLog: z.boolean(),
+});
+export type CreateFriendInviteLinkResponse = z.infer<typeof CreateFriendInviteLinkResponseSchema>;
+
+export const GetFriendInviteLinkResponseSchema = z.object({
+  ok: z.literal(true),
+  status: z.enum(["active", "expired", "used"]),
+  inviterName: z.string().min(1).max(200).optional(),
+  inviterEmailMasked: z.string().min(1).max(200).optional(),
+  creatorSharesLog: z.boolean().optional(),
+  expiresAt: z.string().min(1).max(100).optional(),
+});
+export type GetFriendInviteLinkResponse = z.infer<typeof GetFriendInviteLinkResponseSchema>;
+
+export const AcceptFriendInviteLinkRequestSchema = z.object({
+  shareMyLog: z.boolean().optional().default(true),
+});
+
+export const AcceptFriendInviteLinkResponseSchema = z.object({
+  ok: z.literal(true),
+  status: z.enum(["accepted", "already-friends"]),
+  friend: FriendMemberSchema,
+});
+export type AcceptFriendInviteLinkResponse = z.infer<typeof AcceptFriendInviteLinkResponseSchema>;
+
+// ---------------------------------------------------------------------------
 // Read-Only Friend Food Log Schemas
 // ---------------------------------------------------------------------------
 
