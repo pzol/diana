@@ -17,7 +17,7 @@ import {
   syncHealthConnectWeights,
   type HealthConnectStatusSnapshot,
 } from "@/lib/healthConnectSync";
-import { computeWeightTrend, DEFAULT_HEALTH_CONNECT_SYNC_DAYS } from "@/lib/weightSync";
+import { computeWeightTrend, DEFAULT_HEALTH_CONNECT_SYNC_DAYS, parseManualWeightKg } from "@/lib/weightSync";
 import { useActivityStore } from "@/store/activityStore";
 import { foodLogActions, getFoodLogStateSnapshot } from "@/store/foodLogStore";
 import { Badge, Button, Card, Heading, Text, TextField, themedStyles, useColors, radius, space } from "@/ui";
@@ -254,14 +254,14 @@ export function HealthConnectCard({
 
   const handleLogManual = () => {
     if (busy) return;
-    const parsed = Number(manualWeightText.replace(",", "."));
-    if (!Number.isFinite(parsed) || parsed < 20 || parsed > 400) {
-      setFeedback("Enter a valid weight between 20 and 400 kg.");
+    const parsed = parseManualWeightKg(manualWeightText);
+    if (!parsed.ok) {
+      setFeedback(parsed.error);
       return;
     }
     setBusy(true);
     setFeedback(null);
-    void logManualWeightAndSync(parsed)
+    void logManualWeightAndSync(parsed.weightKg)
       .then(({ entry, syncedToHealthConnect }) => {
         if (!mountedRef.current) return;
         track("weight_log", { source: "manual" });

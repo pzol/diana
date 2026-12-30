@@ -1,9 +1,11 @@
 import { Platform, View } from "react-native";
+import * as Haptics from "expo-haptics";
 import { router } from "expo-router";
 import { Tabs, type BottomTabBarProps } from "expo-router/js-tabs";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 import { openAddFoodModal } from "@/store/addFoodModalStore";
 import { getTabBadgeCounts, useNotificationsStore } from "@/store/notificationsStore";
+import { openQuickAddMenu } from "@/store/quickAddMenuStore";
 import {
   Icon,
   Tappable,
@@ -138,7 +140,18 @@ function DianaTabBar({ state }: BottomTabBarProps) {
         {renderTab("food-log", "/food-log", "Food Log", "timeline")}
 
         <View style={st.addSlot}>
-          <Tappable label="Add food" onPress={() => openAddFoodModal()} style={st.addButton}>
+          <Tappable
+            label="Add food"
+            hint="Hold to open menu for all addable items"
+            onPress={() => openAddFoodModal()}
+            onLongPress={() => {
+              if (Platform.OS !== "web") {
+                void Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light).catch(() => {});
+              }
+              openQuickAddMenu();
+            }}
+            style={st.addButton}
+          >
             <Icon name="plus" size={28} color="onPrimary" />
           </Tappable>
         </View>

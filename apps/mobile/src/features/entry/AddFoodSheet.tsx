@@ -69,7 +69,7 @@ import { hydrateFoodGraphCache, refreshFoodGraph, useFoodGraphSnapshot } from "@
 import { lookupBarcodePolish, searchLocalPolishCatalog, searchRemotePolishFoods } from "@/lib/foodSearch";
 import { buildLoggedFoodCatalog, searchLoggedFoods } from "@/lib/historicFoods";
 import { getSyncApiUrl } from "@/lib/runtimeInfo";
-import { closeAddFoodModal, useAddFoodModal } from "@/store/addFoodModalStore";
+import { closeAddFoodModal, useAddFoodModal, type AddFoodInitialMode } from "@/store/addFoodModalStore";
 import {
   defaultMealTitleForHour,
   extractSimilarTimeMealBundles,
@@ -111,8 +111,6 @@ import {
 } from "./foodPairingPinning";
 import { NutritionLabelScannerSheet } from "./NutritionLabelScannerSheet";
 import { isNutritionOcrSupported } from "../../../modules/diana-ocr";
-
-type EntryMode = "search" | "quick" | "custom";
 
 const useSt = themedStyles((c) => ({
   topBar: {
@@ -645,8 +643,10 @@ function snapshotToStagedItem(
 type AddFoodSheetContentProps = {
   date: DateKey;
   initialHour: Hour;
+  initialMode: AddFoodInitialMode;
   initialOpenScanner?: boolean;
   initialOpenAiPhoto?: boolean;
+  initialOpenLabelScanner?: boolean;
 };
 
 export function AddFoodSheet() {
@@ -657,13 +657,22 @@ export function AddFoodSheet() {
       key={`${modal.date}-${modal.hour}-${modal.requestId}`}
       date={modal.date}
       initialHour={modal.hour}
+      initialMode={modal.initialMode}
       initialOpenScanner={modal.initialOpenScanner}
       initialOpenAiPhoto={modal.initialOpenAiPhoto}
+      initialOpenLabelScanner={modal.initialOpenLabelScanner}
     />
   );
 }
 
-function AddFoodSheetContent({ date, initialHour, initialOpenScanner, initialOpenAiPhoto }: AddFoodSheetContentProps) {
+function AddFoodSheetContent({
+  date,
+  initialHour,
+  initialMode,
+  initialOpenScanner,
+  initialOpenAiPhoto,
+  initialOpenLabelScanner,
+}: AddFoodSheetContentProps) {
   const { state: logState } = useFoodLog();
   const {
     entries,
@@ -692,7 +701,7 @@ function AddFoodSheetContent({ date, initialHour, initialOpenScanner, initialOpe
   const searchInputRef = useRef<ComponentRef<typeof TextInput>>(null);
   const resultsScrollRef = useRef<ComponentRef<typeof ScrollView>>(null);
 
-  const [mode, setMode] = useState<EntryMode>("search");
+  const [mode, setMode] = useState<AddFoodInitialMode>(initialMode);
   const [recipesOnly, setRecipesOnly] = useState(false);
   const [loggingRecipe, setLoggingRecipe] = useState<Recipe | null>(null);
   const [targetHour, setTargetHour] = useState<Hour>(initialHour);
@@ -710,7 +719,9 @@ function AddFoodSheetContent({ date, initialHour, initialOpenScanner, initialOpe
   const [barcodeLoading, setBarcodeLoading] = useState(false);
   const [barcodeError, setBarcodeError] = useState<string | null>(null);
   const [scannerOpen, setScannerOpen] = useState(Boolean(initialOpenScanner));
-  const [labelScannerOpen, setLabelScannerOpen] = useState(false);
+  const [labelScannerOpen, setLabelScannerOpen] = useState(
+    Boolean(initialOpenLabelScanner) && !initialOpenScanner && !initialOpenAiPhoto,
+  );
   const [labelScannerBarcode, setLabelScannerBarcode] = useState<string | undefined>(undefined);
   const [aiPhotoOpen, setAiPhotoOpen] = useState(Boolean(initialOpenAiPhoto) && !initialOpenScanner);
   const authOwnerId = authSession.user?.ownerId ?? null;

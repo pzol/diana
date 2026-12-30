@@ -41,6 +41,7 @@ import { SharedShoppingApiError } from "@/lib/sharedShoppingClient";
 import type { FrequentMealBundle } from "@/store/foodLogEngine";
 import { friendsActions, useFriendsStore } from "@/store/friendsStore";
 import { notificationsActions } from "@/store/notificationsStore";
+import { consumeShoppingAddItemRequest, useQuickAddMenu } from "@/store/quickAddMenuStore";
 import {
   deriveSharedSyncStatus,
   sharedShoppingActions,
@@ -909,6 +910,25 @@ export function ShoppingListView({
   const [addItemSheetOpen, setAddItemSheetOpen] = useState(false);
   const [addMealSheetOpen, setAddMealSheetOpen] = useState(false);
   const [shareSheetOpen, setShareSheetOpen] = useState(false);
+  const quickAddMenu = useQuickAddMenu();
+
+  const [handledShoppingRequestId, setHandledShoppingRequestId] = useState(0);
+  if (
+    isShoppingTabActive &&
+    quickAddMenu.shoppingAddItemRequestId > 0 &&
+    quickAddMenu.shoppingAddItemRequestId !== handledShoppingRequestId
+  ) {
+    setHandledShoppingRequestId(quickAddMenu.shoppingAddItemRequestId);
+    if (!isAccessRemoved) {
+      setAddItemSheetOpen(true);
+    }
+  }
+
+  useEffect(() => {
+    if (isShoppingTabActive && quickAddMenu.shoppingAddItemRequestId > 0) {
+      consumeShoppingAddItemRequest(quickAddMenu.shoppingAddItemRequestId);
+    }
+  }, [isShoppingTabActive, quickAddMenu.shoppingAddItemRequestId]);
 
   useEffect(() => {
     if (!shareSheetOpen || !isSignedIn) return;

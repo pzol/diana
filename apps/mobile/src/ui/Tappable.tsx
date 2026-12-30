@@ -11,6 +11,7 @@ import {
 export function Tappable({
   children,
   label,
+  hint,
   role = "button",
   onPress,
   onLongPress,
@@ -21,6 +22,7 @@ export function Tappable({
 }: {
   children: ReactNode;
   label: string;
+  hint?: string;
   role?: AccessibilityRole;
   onPress?: (event: GestureResponderEvent) => void;
   onLongPress?: (event: GestureResponderEvent) => void;
@@ -33,6 +35,7 @@ export function Tappable({
     <Pressable
       accessibilityRole={role}
       accessibilityLabel={label}
+      accessibilityHint={hint}
       accessibilityState={{ disabled: Boolean(disabled), selected: Boolean(selected) }}
       disabled={disabled}
       hitSlop={hitSlop}
