@@ -1,9 +1,9 @@
 ---
 id: 0144-mobile-weekly-shopping-list
 title: Weekly shopping list from planned meals and recipes with acquired-quantity tracking
-status: spec
+status: built
 created: 2026-12-29
-updated: 2026-12-29
+updated: 2026-12-30
 owner: pzol
 tags: [mobile, contracts, plan, shopping-list, recipes, sync, ux]
 ---
@@ -91,17 +91,30 @@ Add the **`Shopping`** segment to the **Plan** tab (`Week` | `Shopping` | `Libra
 
 ### What it costs
 
-- **Local-first storage & sync:** Adds a `shoppingLists` record keyed by week/range (storing `listStartedAt`, per-item `quantityAcquired`, manual items, batch round-up toggles, and remembered aisle overrides) to `@diana/contracts`, `AsyncStorage`, and the existing record sync queue. No backend endpoints or external grocery APIs required.
+- **Local-first storage (multi-device sync deferred):** Adds a `shoppingLists` record keyed by week (storing `listStartedAt`, per-item `quantityAcquired`, manual items, batch round-up toggles, and remembered aisle overrides) to `@diana/contracts` and local-first `AsyncStorage` (`diana.shoppingLists.v1`, wiped on account deletion). Multi-device cloud sync is deferred to the same follow-up `02xx` sync spec as `weekPlans`. No backend endpoints or external grocery APIs required.
 - **Dependency:** Builds on `WeekPlan` and snapshotted recipe ingredients introduced in [0143](./0143-mobile-weekly-meal-planner-and-fit-to-goal.md).
 
 ## Requirements
 
-_To be written in Stage 2 (`build`)._
+- **R1 (Source of truth & editable date range):** Built from the active `WeekPlan` (using snapshotted meal/recipe ingredients) plus manually planned `FoodEntry` items within `[rangeStart, rangeEnd]`. Defaults to `Mon → Sun` for future weeks and `Today → Sun` for the current week, with an editable range selector for twice-weekly shoppers.
+- **R2 (`quantityAcquired` & post-shopping eaten rule):** Each shopping item tracks `quantityAcquired` (in grams/pieces) alongside `listStartedAt`. Only meals eaten **before `listStartedAt`** are excluded from required totals; meals eaten after `listStartedAt` remain counted so eating Monday's chicken never creates false spare food. Rising need reopens as `Need +X g more`; falling need stays checked with `X g spare`; zero need moves to `No longer needed` (never silently vanishes).
+- **R3 (Deduplication, mixed units, raw vs. cooked & batch rounding):** Merges items by `foodId` (or normalized Polish name fallback) keeping cooked-weight foods explicitly labeled and separate from raw/dry counterparts. Displays shop-friendly units when piece weight is known (`4 pcs (~220 g)`) and `2 pcs + 100 g` without guessing when unknown. Multi-serving recipes with partial/non-multiple total servings surface an inline `Round up to N batch(es) (M)?` toggle persisted per recipe and week.
+- **R4 (Aisles, manual items, Share & account wipe):** Groups items into 8 supermarket aisles (`produce`, `dairy-eggs`, `meat-fish`, `bakery`, `pantry-dry`, `frozen`, `drinks`, `other`) seeded from food metadata/keywords with remembered manual aisle moves per `foodId`. Supports manual household items (untouched by plan edits), 1-tap plain-text OS Share / clipboard export, and full local wipe during account deletion.
 
 ## Implementation plan
 
-_To be written in Stage 2 (`build`)._
+- [x] **Slice 1 — Contracts: `shoppingList.ts` schemas, aggregation, acquired deltas, batch rounding, aisles, and Share export**
+  - *Files:* `packages/contracts/src/shoppingList.ts`, `packages/contracts/src/shoppingList.test.ts`, `packages/contracts/src/index.ts`
+  - *Interfaces:* `ShoppingAisle`, `ShoppingListStateSchema`, `ShoppingListManualItemSchema`, `ShoppingListView`, `ShoppingListViewItem`, `ShoppingRecipeBatchCandidate`, `getDefaultShoppingRange`, `inferShoppingAisle`, `buildWeeklyShoppingList`, `formatShoppingListShareText`.
+- [x] **Slice 2 — Mobile Store: `shoppingListStoreCore` persistence and account-deletion wipe**
+  - *Files:* `apps/mobile/src/store/shoppingListStoreCore.ts`, `apps/mobile/src/store/shoppingListStoreCore.test.ts`, `apps/mobile/src/store/shoppingListStore.ts`, `apps/mobile/src/lib/auth/deleteAccountCore.ts`, `apps/mobile/src/lib/auth/deleteAccountCore.test.ts`, `apps/mobile/src/lib/auth/authStore.ts`
+  - *Interfaces:* `createShoppingListStore` (defensive per-row AsyncStorage persistence with `loadFailed` wipe guard, range-scoped `tripsByRange` carry-over, `setItemAcquired`, `unacquireItem`, `toggleRecipeBatchRoundUp`, `addManualItem`, `toggleManualItem`, `removeManualItem`, `setAisleOverride`, `setDateRange`, `resetWeekList`, `clear`), `useShoppingListStore`, `shoppingListActions`, and `resetShoppingLists` in `AccountDeletionWipeDeps`.
+- [x] **Slice 3 — Mobile UI: `ShoppingListView` and `PlanScreen` Shopping tab wiring**
+  - *Files:* `apps/mobile/src/features/plan/ShoppingListView.tsx`, `apps/mobile/src/features/plan/PlanScreen.tsx`
+  - *Interfaces:* Full Shopping tab UI with date-range presets/editor, progress bar, reopened-delta banner, per-recipe batch round-up pills, aisle-grouped checkable rows (showing `Need +X g more`, `X g spare`, raw vs cooked, mixed units), inline aisle reassignment sheet, `No longer needed` section, manual item composer, and native `Share` button.
 
 ## Shipped
 
-_To be filled when moving to Stage 4 (`built`)._
+- Implemented the weekly shopping list engine in `@diana/contracts` (`packages/contracts/src/shoppingList.ts`, `shoppingList.test.ts`, re-exported via `index.ts`) with range-scoped shopping trips (`tripsByRange`), non-destructive overlapping-range carry-over (`computeRangeCarryOver`), frozen start snapshots (`captureShoppingStartSnapshot`), per-item `coveredDates` and dynamic dropped/uncovered eaten-meal accounting, `quantityAcquired` delta tracking (`to-buy`, `need-more`, `acquired`, `no-longer-needed`), raw vs. cooked separation, mixed-unit / piece-count formatting, per-recipe batch round-up scaling, Polish + English aisle inference, `formatGramsWithUnit`, `Object.hasOwn` lookup hardening, and plain-text Share formatting.
+- Implemented local-first shopping list persistence in `@diana/mobile` (`apps/mobile/src/store/shoppingListStoreCore.ts`, `shoppingListStore.ts`, `shoppingListStoreCore.test.ts`) with per-row defensive AsyncStorage hydration, `loadFailed` wipe guard, automatic `listStartedAt` cleanup when all items are unchecked or removed, and full local wipe on account deletion (`deleteAccountCore.ts`, `authStore.ts`, `deleteAccountCore.test.ts`).
+- Built the **Plan → Shopping** tab UI (`apps/mobile/src/features/plan/ShoppingListView.tsx`, wired in `PlanScreen.tsx` with single-pass list computation, `foodCategoriesById` from Polish staples/recents/custom foods, and a live `Shopping (N)` tab badge) featuring smart date-range defaults and presets, progress bar, mid-week delta banner, per-recipe batch round-up toggles, aisle-grouped checklist with remembered move-to-aisle overrides, `No longer needed` section, manual household items, reset confirmation, and 1-tap Share.

@@ -54,6 +54,9 @@ function makeDeps(overrides: Partial<DeleteAccountDeps> = {}): {
     resetWeekPlans: async () => {
       events.push("resetWeekPlans");
     },
+    resetShoppingLists: async () => {
+      events.push("resetShoppingLists");
+    },
     resetActivity: async () => {
       events.push("resetActivity");
     },
@@ -113,6 +116,7 @@ describe("executeDeleteAccount", () => {
       "resetSync",
       "resetFoodLog",
       "resetWeekPlans",
+      "resetShoppingLists",
       "resetActivity",
       "resetWeeklyCheckIn",
       "resetReminders",
@@ -276,6 +280,7 @@ describe("executeDeleteAccount", () => {
       "resetSync",
       "resetFoodLog",
       "resetWeekPlans",
+      "resetShoppingLists",
       "resetActivity",
       "resetWeeklyCheckIn",
       "resetReminders",
@@ -303,6 +308,7 @@ describe("executeDeleteAccount", () => {
       "resetSync",
       "resetFoodLog",
       "resetWeekPlans",
+      "resetShoppingLists",
       "resetActivity",
     ]);
   });
@@ -325,6 +331,28 @@ describe("executeDeleteAccount", () => {
       "resetSync",
       "resetFoodLog",
       "resetWeekPlans",
+    ]);
+  });
+
+  it("propagates resetShoppingLists errors before clearPendingWipe so shopping list wipe is retried", async () => {
+    const { deps, events, state } = makeDeps({
+      fetchFn: async () => Response.json(makeValidDeleteResponse("owner-shopping-err"), { status: 200 }),
+      resetShoppingLists: async () => {
+        events.push("resetShoppingLists");
+        throw new Error("AsyncStorage removeItem failed for shopping lists");
+      },
+    });
+
+    await assert.rejects(() => executeDeleteAccount(deps), AccountLocalWipeError);
+    assert.equal(state.pendingWipe, true);
+    assert.deepEqual(events, [
+      "markDeleteAttempted",
+      "markPendingWipe",
+      "clearAuthSession",
+      "resetSync",
+      "resetFoodLog",
+      "resetWeekPlans",
+      "resetShoppingLists",
     ]);
   });
 });

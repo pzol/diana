@@ -4,6 +4,7 @@ import { router } from "expo-router";
 import {
   aggregateMealNutriScoreInput,
   BAKERS_RECIPE_TEMPLATES,
+  buildWeeklyShoppingList,
   computeMealGlycemicSummary,
   computeMealNutriScore,
   computeRecipeNutrition,
@@ -14,6 +15,7 @@ import {
   getTargetsForDate,
   getWeekDateKeys,
   getWeekStartDateKey,
+  POLISH_FOOD_STAPLES,
   shiftDateKey,
   type DateKey,
   type FitToGoalScope,
@@ -43,6 +45,7 @@ import { SwipeToDeleteRow } from "@/features/timeline/SwipeToDeleteRow";
 import { shareMealBundle } from "@/lib/mealShare";
 import { extractFrequentMeals, type FrequentMealBundle } from "@/store/foodLogEngine";
 import { foodLogActions, useFoodLog } from "@/store/foodLogStore";
+import { useShoppingListStore } from "@/store/shoppingListStore";
 import { useWeekPlanStore, weekPlanActions } from "@/store/weekPlanStore";
 import {
   Badge,
@@ -64,11 +67,11 @@ import {
 import { EditMealSheet, type EditMealDraft } from "./EditMealSheet";
 import { FitToGoalSheet } from "./FitToGoalSheet";
 import { RepeatMealsSheet } from "./RepeatMealsSheet";
+import { ShoppingListView } from "./ShoppingListView";
 import { StartWeekSheet } from "./StartWeekSheet";
 import { WeekPlanView, type PendingSwapRequest } from "./WeekPlanView";
 import {
   applyLibraryMealToWeekPlan,
-  formatWeekRangeLabel,
   hasLibraryPlanConflict,
   isExternalPlannedEntry,
   resolveLibraryTargetSlot,
@@ -356,6 +359,44 @@ export function PlanScreen() {
   const [activeWeekKey, setActiveWeekKey] = useState<DateKey>(currentWeekKey);
 
   const weekPlanSnap = useWeekPlanStore();
+  const shoppingSnap = useShoppingListStore();
+  const activeWeekPlanForShopping = weekPlanSnap.drafts[activeWeekKey] ?? weekPlanSnap.plans[activeWeekKey] ?? null;
+  const shoppingRecord = shoppingSnap.listsByWeek[activeWeekKey] ?? null;
+  const foodCategoriesById = useMemo(() => {
+    const map: Record<string, string> = {};
+    for (const staple of POLISH_FOOD_STAPLES) {
+      if (staple.category) map[staple.id] = staple.category;
+    }
+    for (const recent of state.recents) {
+      if (recent.food.category) map[recent.food.id] = recent.food.category;
+    }
+    for (const food of state.customFoods) {
+      if (food.category) map[food.id] = food.category;
+    }
+    return map;
+  }, [state.recents, state.customFoods]);
+  const shoppingView = useMemo(
+    () =>
+      buildWeeklyShoppingList({
+        plan: activeWeekPlanForShopping,
+        entries,
+        todayDateKey: todayKey,
+        record: shoppingRecord,
+        aisleOverrides: shoppingSnap.aisleOverridesByKey,
+        weekKey: activeWeekKey,
+        foodCategoriesById,
+      }),
+    [
+      activeWeekPlanForShopping,
+      entries,
+      todayKey,
+      shoppingRecord,
+      shoppingSnap.aisleOverridesByKey,
+      activeWeekKey,
+      foodCategoriesById,
+    ],
+  );
+  const shoppingToBuyCount = shoppingView.summary.toBuyCount;
   const [startSheetOpen, setStartSheetOpen] = useState(false);
   const [repeatSheetState, setRepeatSheetState] = useState<{
     plan: WeekPlan;
@@ -843,7 +884,7 @@ export function PlanScreen() {
             style={[st.segmentBtn, topTab === "shopping" ? st.segmentBtnActive : null]}
           >
             <Text variant="smallStrong" color={topTab === "shopping" ? "primary" : "textMuted"}>
-              Shopping
+              {shoppingToBuyCount > 0 ? `Shopping (${shoppingToBuyCount})` : "Shopping"}
             </Text>
           </Tappable>
           <Tappable
@@ -880,25 +921,16 @@ export function PlanScreen() {
           onOpenFitSheet={(plan, scope) => setFitSheetState({ plan, scope })}
         />
       ) : topTab === "shopping" ? (
-        <ScrollView contentContainerStyle={st.content}>
-          <Card tone="muted" style={{ gap: space.sm }}>
-            <Heading level={3}>Weekly Shopping List</Heading>
-            <Text variant="small" color="textMuted">
-              {weekPlanSnap.plans[activeWeekKey]
-                ? `Weekly shopping list coming soon. Your active week plan (${formatWeekRangeLabel(activeWeekKey)}) will automatically generate an aisle-grouped grocery list.`
-                : "Weekly shopping list coming soon. Plan your week first to generate an aisle-grouped grocery list."}
-            </Text>
-            <View style={{ alignItems: "flex-start", paddingTop: space.xs }}>
-              <Button
-                title="Back to Week"
-                icon="chevronLeft"
-                variant="secondary"
-                size="sm"
-                onPress={() => setTopTab("week")}
-              />
-            </View>
-          </Card>
-        </ScrollView>
+        <ShoppingListView
+          weekKey={activeWeekKey}
+          onChangeWeekKey={setActiveWeekKey}
+          activePlan={activeWeekPlanForShopping}
+          entries={entries}
+          todayDateKey={todayKey}
+          view={shoppingView}
+          record={shoppingRecord}
+          onOpenWeekTab={() => setTopTab("week")}
+        />
       ) : (
         <>
           <View style={st.tabWrap}>
