@@ -2143,20 +2143,23 @@ export function buildMealBundleFromEntries(
   date: DateKey,
   hour: Hour,
   savedMeals: readonly SavedMeal[] = [],
+  options?: { bundleId?: string; titleOverride?: string },
 ): FrequentMealBundle {
   const signature = bundleSignatureForFoodIds(entries.map((e) => e.foodId));
   const matchingSaved = savedMeals.find(
     (m) => m.sourceSignature === signature || bundleSignatureForFoodIds(m.items.map((i) => i.foodId)) === signature,
   );
   const existingLabel = entries.find((e) => e.mealLabel?.trim())?.mealLabel?.trim();
+  const explicitBundleId = options?.bundleId?.trim() || undefined;
+  const explicitTitle = options?.titleOverride?.trim() || undefined;
   const items: FrequentMealItemSnapshot[] = entries.map(toMealItemSnapshot);
 
   return {
-    id: matchingSaved ? `saved-${matchingSaved.id}` : `hour-${date}-${hour}`,
+    id: explicitBundleId ?? (matchingSaved ? `saved-${matchingSaved.id}` : `hour-${date}-${hour}`),
     signature,
     saved: Boolean(matchingSaved),
     ...(matchingSaved ? { savedMealId: matchingSaved.id } : {}),
-    title: matchingSaved?.title ?? existingLabel ?? defaultMealTitleForHour(hour),
+    title: explicitTitle ?? matchingSaved?.title ?? existingLabel ?? defaultMealTitleForHour(hour),
     typicalHour: matchingSaved?.typicalHour ?? hour,
     timesLogged: 1,
     lastLoggedDate: date,

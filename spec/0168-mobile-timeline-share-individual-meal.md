@@ -1,7 +1,7 @@
 ---
 id: 0168-mobile-timeline-share-individual-meal
 title: Share Individual Meals & Swipeable Meal Photo Gallery on Timeline
-status: spec
+status: built
 created: 2026-12-31
 updated: 2026-12-31
 owner: pzol
@@ -81,12 +81,39 @@ No material cost. Pure client-side mobile change in `apps/mobile` (`TimelineScre
 
 ## Requirements
 
-_To be written in Stage 2 (`build`)._
+1. **Share button on every labeled meal group header (`group.mealLabel`):**
+   - Photo-backed labeled meal groups render the photo-gallery `Tappable` (`flex: 1`, `minHeight: 44`) and a trailing sibling share `Tappable` (`miniIconBtn` with `share` icon) inside a horizontal row `View`, with zero nested interactive elements.
+   - Non-photo labeled meal groups render the static `mealGroupLabelPill` on the left and the same trailing share `Tappable` on the right.
+   - Tapping a meal group's share button builds a `FrequentMealBundle` containing only `group.entries`, using `group.mealLabel` as its title and a group-scoped unique `id`, and launches the existing share flow (`ShareMealSheet` when signed in with friends, otherwise `shareMealBundle`).
+   - Meal group share buttons are hidden while `selectionMode` is active.
+2. **No individual photo thumbnail strip above entries; swipeable gallery on meal header tap:**
+   - The Timeline hour block does not render `hourPhotoRow` individual thumbnails above entries.
+   - All distinct `FoodPhoto` records referenced by a labeled meal group's entries (preserving `hourPhotos` order) are collected into that group's photo array (`photosByGroupKey[group.key]`).
+   - The meal header displays the first photo as its `36×36` thumbnail and shows the photo count beside the trailing image icon (`[🖼 N ›]`) when the group has 2+ photos (or `[🖼 ›]` for a single photo).
+   - `FoodPhotoLightbox` supports `photos?: readonly FoodPhoto[]` (and `initialIndex?: number`) while keeping existing single-`photo` callers backwards-compatible. When opened with 2+ photos, users can horizontally swipe/page across photos, view the `1 / N` counter and pagination dots, and navigate with Prev/Next buttons. Single-photo lightboxes render without pagination controls.
+3. **Share action in multi-select mode (`selectionBar`):**
+   - `selectionBar` includes a `Share` `IconButton` (disabled when `selectedDayIds.length === 0`) alongside Move, Copy, and Delete.
+   - Tapping Share builds a bundle from the selected entries (preferring their shared `mealLabel` if all selected entries share one, the single entry's `name` if one entry is selected, or the earliest selected entry's default hour title otherwise), launches the share flow, and exits selection mode.
+4. **Full-hour sharing & in-flight guarding preserved:**
+   - Existing hour-header sharing continues to share all entries in the hour.
+   - In-flight direct share guarding uses a string `sharingKey` (`hour:<h>`, `group:<h>:<key>`, or `selection`) so overlapping direct share calls are prevented across all entry points.
 
 ## Implementation plan
 
-_To be written in Stage 2 (`build`)._
+- [x] **Slice 1 — Meal group photo collection & share-bundle helpers + unit tests.**
+  - Files: `apps/mobile/src/features/timeline/mealGroupHelpers.ts`, `apps/mobile/src/features/timeline/mealGroupHelpers.test.ts`, `apps/mobile/src/store/foodLogEngine.ts`
+  - Interfaces: `groupHourPhotosByMealGroup(groups, hourPhotos)`, `resolveSelectionShareTitle(entries, fallbackHour)`, optional `{ bundleId?: string; titleOverride?: string }` on `buildMealBundleFromEntries`
+- [x] **Slice 2 — Swipeable photo gallery support in `FoodPhotoLightbox` + gallery helper unit tests.**
+  - Files: `apps/mobile/src/features/shared/foodPhotoGalleryHelpers.ts`, `apps/mobile/src/features/shared/foodPhotoGalleryHelpers.test.ts`, `apps/mobile/src/features/shared/FoodPhotoLightbox.tsx`
+  - Interfaces: `resolveLightboxPhotos(photo, photos)`, `clampGalleryIndex(index, length)`, `galleryIndexFromOffset(offsetX, pageWidth, length)`, `FoodPhotoLightboxProps` (`photo?: FoodPhoto | null`, `photos?: readonly FoodPhoto[]`, `initialIndex?: number`)
+- [x] **Slice 3 — Wire meal-group sharing, multi-select sharing, and swipeable gallery in `TimelineScreen`; remove `hourPhotoRow` & obsolete `partitionHourPhotosByMealGroup` + update tests.**
+  - Files: `apps/mobile/src/features/timeline/TimelineScreen.tsx`, `apps/mobile/src/features/timeline/mealGroupHelpers.ts`, `apps/mobile/src/features/timeline/mealGroupHelpers.test.ts`, `apps/mobile/src/features/timeline/nestedButtonInvariant.test.ts`
+  - Interfaces: `TimelineScreen` meal group header row (`st.mealGroupHeaderRow`), unified `handleShareBundle(bundle, shareKey)`, `lightboxGallery` state (`{ photos: FoodPhoto[]; title?: string } | null`), `selectionBar` Share `IconButton`
 
 ## Shipped
 
-_To be recorded in Stage 4 (`built`)._
+- Added a sibling Share button (`miniIconBtn`) to every labeled meal group header on the **Food Log** timeline (both photo-backed AI-snapped meals and non-photo labeled meals), hidden during `selectionMode` and keeping zero nested interactive elements, so users can share an individual meal via `ShareMealSheet` or OS share link without bundling unrelated items in the same hour.
+- Added a Share `IconButton` to the Timeline multi-select `selectionBar` alongside Move, Copy, and Delete, enforcing `SHARE_MAX_ITEMS` (50 items) before exiting selection mode and clamping share titles to 120 characters (`clampShareTitle` / `resolveSelectionShareTitle`).
+- Removed the separate `hourPhotoRow` thumbnail strip above meal entries and replaced `partitionHourPhotosByMealGroup` with `groupHourPhotosByMealGroup`, attaching all distinct photos of a labeled meal to its header (showing a photo count cue like `🖼 4 ›` when 2+ photos exist).
+- Upgraded `FoodPhotoLightbox` to support horizontal swipeable multi-photo galleries (`photos` prop, `1 / N` header counter, Prev/Next buttons, clickable pagination dots, and rotation/resize active-slide preservation) while keeping single-photo callers (`AiFoodPhotoSheet` and `EntryEditSheet`) unchanged.
+- Extended `buildMealBundleFromEntries` with optional `bundleId` and `titleOverride` options and generalized Timeline share in-flight guarding from `sharingHour` to `sharingKey`.

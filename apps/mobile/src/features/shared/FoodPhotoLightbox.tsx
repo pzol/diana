@@ -1,11 +1,25 @@
-import { Image, Modal, Platform, Pressable, View } from "react-native";
+import { useCallback, useEffect, useMemo, useRef, useState, type ComponentRef } from "react";
+import {
+  Image,
+  Modal,
+  Platform,
+  Pressable,
+  ScrollView,
+  View,
+  type LayoutChangeEvent,
+  type NativeScrollEvent,
+  type NativeSyntheticEvent,
+} from "react-native";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 import type { FoodPhoto } from "@diana/contracts";
 import { estimateBase64ByteSize, formatPhotoStorageSize, toJpegDataUri } from "@/features/entry/aiPhotoPrepCore";
 import { Button, IconButton, Text, layout, radius, space, themedStyles } from "@/ui";
+import { clampGalleryIndex, galleryIndexFromOffset, resolveLightboxPhotos } from "./foodPhotoGalleryHelpers";
 
 export type FoodPhotoLightboxProps = {
-  photo: FoodPhoto | null;
+  photo?: FoodPhoto | null;
+  photos?: readonly FoodPhoto[] | null;
+  initialIndex?: number;
   title?: string;
   inline?: boolean;
   onClose: () => void;
@@ -75,6 +89,45 @@ const useSt = themedStyles((c) => ({
     width: "100%",
     height: "100%",
   },
+  carousel: {
+    width: "100%",
+    height: "100%",
+  },
+  slide: {
+    height: "100%",
+    alignItems: "center",
+    justifyContent: "center",
+  },
+  galleryNav: {
+    flexDirection: "row",
+    alignItems: "center",
+    justifyContent: "space-between",
+    gap: space.sm,
+  },
+  dotsRow: {
+    flex: 1,
+    flexDirection: "row",
+    alignItems: "center",
+    justifyContent: "center",
+    flexWrap: "wrap",
+    gap: 4,
+  },
+  dotHitArea: {
+    minWidth: 20,
+    minHeight: 28,
+    alignItems: "center",
+    justifyContent: "center",
+  },
+  dot: {
+    width: 8,
+    height: 8,
+    borderRadius: radius.pill,
+    backgroundColor: c.borderStrong,
+  },
+  dotActive: {
+    width: 16,
+    backgroundColor: c.primary,
+  },
   footer: {
     flexDirection: "row",
     alignItems: "center",
@@ -83,16 +136,81 @@ const useSt = themedStyles((c) => ({
   },
 }));
 
-export function FoodPhotoLightbox({ photo, title, inline = false, onClose, onRemove }: FoodPhotoLightboxProps) {
+export function FoodPhotoLightbox({
+  photo,
+  photos,
+  initialIndex = 0,
+  title,
+  inline = false,
+  onClose,
+  onRemove,
+}: FoodPhotoLightboxProps) {
   const st = useSt();
   const insets = useSafeAreaInsets();
+  const resolvedPhotos = useMemo(() => resolveLightboxPhotos(photo, photos), [photo, photos]);
+  const [activeIndex, setActiveIndex] = useState(() => clampGalleryIndex(initialIndex, resolvedPhotos.length));
+  const [pageWidth, setPageWidth] = useState(0);
+  const scrollViewRef = useRef<ComponentRef<typeof ScrollView> | null>(null);
 
-  if (!photo) return null;
+  const safeIndex = clampGalleryIndex(activeIndex, resolvedPhotos.length);
+  const activeIndexRef = useRef(safeIndex);
 
-  const sizeLabel = formatPhotoStorageSize(estimateBase64ByteSize(photo.imageBase64));
-  const metadataLabel =
-    photo.width > 0 && photo.height > 0 ? `${photo.width}×${photo.height} · ${sizeLabel}` : sizeLabel;
-  const aspectRatio = photo.width > 0 && photo.height > 0 ? photo.width / photo.height : 4 / 3;
+  useEffect(() => {
+    activeIndexRef.current = safeIndex;
+  }, [safeIndex]);
+
+  useEffect(() => {
+    if (pageWidth > 0 && resolvedPhotos.length > 1) {
+      const targetIndex = clampGalleryIndex(activeIndexRef.current, resolvedPhotos.length);
+      scrollViewRef.current?.scrollTo({ x: targetIndex * pageWidth, y: 0, animated: false });
+    }
+  }, [pageWidth, resolvedPhotos.length]);
+
+  const scrollToIndex = useCallback(
+    (nextIndex: number) => {
+      const clamped = clampGalleryIndex(nextIndex, resolvedPhotos.length);
+      activeIndexRef.current = clamped;
+      setActiveIndex(clamped);
+      if (pageWidth > 0) {
+        scrollViewRef.current?.scrollTo({
+          x: clamped * pageWidth,
+          y: 0,
+          animated: Platform.OS !== "web",
+        });
+      }
+    },
+    [pageWidth, resolvedPhotos.length],
+  );
+
+  const syncIndexFromScrollEvent = useCallback(
+    (event: NativeSyntheticEvent<NativeScrollEvent>) => {
+      const nextIndex = galleryIndexFromOffset(event.nativeEvent.contentOffset.x, pageWidth, resolvedPhotos.length);
+      setActiveIndex((current) => (current === nextIndex ? current : nextIndex));
+    },
+    [pageWidth, resolvedPhotos.length],
+  );
+
+  const handleCarouselLayout = useCallback((event: LayoutChangeEvent) => {
+    const nextWidth = Math.round(event.nativeEvent.layout.width);
+    if (nextWidth > 0) {
+      setPageWidth((current) => (current === nextWidth ? current : nextWidth));
+    }
+  }, []);
+
+  if (resolvedPhotos.length === 0) return null;
+
+  const isGallery = resolvedPhotos.length > 1;
+  const activePhoto = resolvedPhotos[safeIndex]!;
+  const framePhoto = resolvedPhotos[0]!;
+  const sizeLabel = formatPhotoStorageSize(estimateBase64ByteSize(activePhoto.imageBase64));
+  const baseMetadataLabel =
+    activePhoto.width > 0 && activePhoto.height > 0
+      ? `${activePhoto.width}×${activePhoto.height} · ${sizeLabel}`
+      : sizeLabel;
+  const metadataLabel = isGallery
+    ? `${safeIndex + 1} / ${resolvedPhotos.length} · ${baseMetadataLabel}`
+    : baseMetadataLabel;
+  const aspectRatio = framePhoto.width > 0 && framePhoto.height > 0 ? framePhoto.width / framePhoto.height : 4 / 3;
 
   const content = (
     <View
@@ -128,17 +246,94 @@ export function FoodPhotoLightbox({ photo, title, inline = false, onClose, onRem
         </View>
 
         <View style={[st.imageFrame, { aspectRatio }]}>
-          <Image
-            source={{ uri: toJpegDataUri(photo.imageBase64) }}
-            style={st.image}
-            resizeMode="contain"
-            accessibilityLabel={title ? `${title} meal photo` : "Saved meal photo"}
-          />
+          {isGallery ? (
+            <ScrollView
+              ref={scrollViewRef}
+              horizontal
+              pagingEnabled
+              showsHorizontalScrollIndicator={false}
+              decelerationRate="fast"
+              scrollEventThrottle={16}
+              style={st.carousel}
+              onLayout={handleCarouselLayout}
+              onMomentumScrollEnd={syncIndexFromScrollEvent}
+              onScrollEndDrag={syncIndexFromScrollEvent}
+              onScroll={Platform.OS === "web" ? syncIndexFromScrollEvent : undefined}
+            >
+              {resolvedPhotos.map((item, idx) => (
+                <View
+                  key={`${item.id}-${idx}`}
+                  style={[st.slide, pageWidth > 0 ? { width: pageWidth } : { width: "100%" }]}
+                >
+                  <Image
+                    source={{ uri: toJpegDataUri(item.imageBase64) }}
+                    style={st.image}
+                    resizeMode="contain"
+                    accessibilityLabel={
+                      title
+                        ? `${title} meal photo ${idx + 1} of ${resolvedPhotos.length}`
+                        : `Saved meal photo ${idx + 1} of ${resolvedPhotos.length}`
+                    }
+                  />
+                </View>
+              ))}
+            </ScrollView>
+          ) : (
+            <Image
+              source={{ uri: toJpegDataUri(activePhoto.imageBase64) }}
+              style={st.image}
+              resizeMode="contain"
+              accessibilityLabel={title ? `${title} meal photo` : "Saved meal photo"}
+            />
+          )}
         </View>
+
+        {isGallery ? (
+          <View style={st.galleryNav}>
+            <Button
+              title="Prev"
+              icon="chevronLeft"
+              variant="outline"
+              size="sm"
+              disabled={safeIndex === 0}
+              accessibilityLabel="Previous photo"
+              onPress={() => scrollToIndex(safeIndex - 1)}
+            />
+            <View style={st.dotsRow}>
+              {resolvedPhotos.map((item, idx) => (
+                <Pressable
+                  key={`${item.id}-${idx}`}
+                  accessibilityRole="button"
+                  accessibilityLabel={`Photo ${idx + 1} of ${resolvedPhotos.length}`}
+                  accessibilityState={{ selected: idx === safeIndex }}
+                  onPress={() => scrollToIndex(idx)}
+                  style={st.dotHitArea}
+                >
+                  <View style={[st.dot, idx === safeIndex ? st.dotActive : null]} />
+                </Pressable>
+              ))}
+            </View>
+            <Button
+              title="Next"
+              icon="chevronRight"
+              variant="outline"
+              size="sm"
+              disabled={safeIndex === resolvedPhotos.length - 1}
+              accessibilityLabel="Next photo"
+              onPress={() => scrollToIndex(safeIndex + 1)}
+            />
+          </View>
+        ) : null}
 
         <View style={st.footer}>
           {onRemove ? (
-            <Button title="Remove photo" icon="trash" variant="outline" size="sm" onPress={() => onRemove(photo)} />
+            <Button
+              title="Remove photo"
+              icon="trash"
+              variant="outline"
+              size="sm"
+              onPress={() => onRemove(activePhoto)}
+            />
           ) : null}
           <Button title="Close" variant="secondary" size="sm" onPress={onClose} />
         </View>

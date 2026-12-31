@@ -16,6 +16,7 @@ const TARGET_FILES = [
   "features/timeline/RepeatDayCard.tsx",
   "features/timeline/CopyPreviousDayMealSheet.tsx",
   "features/timeline/FriendLogView.tsx",
+  "features/shared/FoodPhotoLightbox.tsx",
   "features/shared/NutriScoreBadge.tsx",
   "features/shared/GlycemicPill.tsx",
   "features/shared/MealHealthPill.tsx",
