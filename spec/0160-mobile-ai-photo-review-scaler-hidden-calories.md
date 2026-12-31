@@ -1,7 +1,7 @@
 ---
 id: 0160-mobile-ai-photo-review-scaler-hidden-calories
 title: AI Photo Review — Shared-Plate Scaler, Hidden Calories, Validation & Timeline Photo Header
-status: spec
+status: built
 created: 2026-12-31
 updated: 2026-12-31
 owner: pzol
@@ -71,7 +71,7 @@ Timeline Meal Group Header (390px):
 2. **`+ Add Hidden Calories` quick-chip bar inside AI Review:**
    - Displays a compact chip bar below the recognized items:
      - **`+1 tbsp Olive Oil (119)`** — appends a checked editable item (`Olive oil`, `13.5 g`, `119 kcal`, `P 0g · F 13.5g · C 0g`, `per100g: 884 kcal / 100g fat`).
-     - **`+Butter (102)`** — appends a checked editable item (`Butter`, `14 g`, `102 kcal`, `P 0.1g · F 11.5g · C 0g`, `per100g: 717 kcal / 81.1g fat`).
+     - **`+Butter (102)`** — appends a checked editable item (`Butter`, `14.2 g`, `102 kcal`, `P 0.1g · F 11.5g · C 0g`, `per100g: 717 kcal / 81.1g fat`).
      - **`+Sauce (60)`** — appends a checked editable item (`Sauce / dressing`, `30 g`, `60 kcal`, `P 0.5g · F 4.5g · C 4.5g`, `per100g: 200 kcal / 1.7g P / 15g F / 15g C`).
      - **`+ Search`** — stages the currently valid reviewed items into the Meal Plate and returns focus to `AddFoodSheet` search so the user can add any other food without losing their AI meal or spending a credit.
    - Items added via chips are editable/uncheckable like any AI item, attach to the first meal photo's `batchPhotoId` when available (keeping the meal grouped), and are included in `Log Now` / `Add to Meal Plate` totals immediately.
@@ -104,12 +104,36 @@ No material cost. Pure client-side mobile UX change (`apps/mobile`); zero API, c
 
 ## Requirements
 
-*To be filled in during Stage 2 (`build`).*
+1. **Lossless whole-meal portion scaling in AI Review:**
+   - A compact preset chip row (`¼×`, `½×`, `¾×`, `1× Full`, `1.25×`) renders directly below the Review summary card, defaulting to `1× Full`.
+   - Tapping a multiplier scales all **checked** items' `gramsText` and derived macros proportionally from each item's `1×` `baselineGrams` (round to 0.1 g, min 0.1 g when baseline > 0), so switching `1× → ½× → ¾× → 1×` produces zero rounding drift.
+   - Unchecked items are not modified by whole-meal scaling. Manually editing an item's grams updates its `baselineGrams` (normalized by the active multiplier) and clears the active preset highlight when diverging.
+2. **Inline `+ Add Hidden Calories` chip bar in AI Review:**
+   - Renders below recognized items with 4 chips: `+1 tbsp Olive Oil (119)`, `+Butter (102)`, `+Sauce (60)`, and `+ Search`.
+   - Tapping any of the 3 preset chips appends a checked, editable `EditableAiFoodItem` linked to the first meal photo's `batchPhotoId` (if any), with `baselineGrams` set so it participates in subsequent scaling and live totals.
+   - Tapping `+ Search` (disabled while any checked row has a validation error, matching `Add to Meal Plate`) stages all checked items onto the Meal Plate (preserving meal title & photos) and closes `AiFoodPhotoSheet` back to `AddFoodSheet` search without losing work or spending an AI credit.
+3. **Inline `0g` and empty-name validation (no silent drops):**
+   - Any checked item with `parseEditableGrams(gramsText) <= 0` displays an amber warning border and `"Enter >0g or uncheck item to remove"`.
+   - Any checked item with `!name.trim()` displays an amber warning border and `"Enter a food name or uncheck item to remove"`.
+   - `Log Now` and `Add to Meal Plate` are disabled whenever any checked item has a validation error. Unchecking an invalid item clears its error immediately.
+4. **Confirmation guard on `Retake` and non-destructive `+ Photo` in Review:**
+   - Tapping `Retake` on Review opens a confirmation dialog (`"Discard photos and edits?"` with `Cancel` and `Retake`) via `confirmDestructiveAction` before clearing photos/items and returning to the camera.
+   - When `batchPhotos.length < MAX_AI_BATCH_PHOTOS` and credits allow, a `+ Photo` button in the Review summary card lets the user capture/pick additional photo(s), analyze only the newly added photo(s), and append the new items to the existing Review state without discarding prior photos or manual edits.
+5. **Tappable inline AI photo thumbnail on Timeline meal group header:**
+   - When a Timeline meal group with a `mealLabel` has linked `FoodPhoto` records, its first photo renders inline as a tappable `36×36` rounded thumbnail at the left of the group header (opening `FoodPhotoLightbox` on tap) beside a single-line ellipsized meal title (`numberOfLines={1}`), while any additional photos (2–5) remain reachable in the hour photo strip without duplicating the header thumbnail.
+   - Photos already displayed on a meal group header are not duplicated in the hour-level photo strip; ungrouped photos continue rendering in the hour strip.
 
 ## Implementation plan
 
-*To be filled in during Stage 2 (`build`).*
+- [x] **Slice 1 — Pure AI Review helpers & unit tests** (`Files`: `apps/mobile/src/features/entry/aiFoodHelpers.ts`, `apps/mobile/src/features/entry/aiFoodHelpers.test.ts`; `Interfaces`: `AI_PORTION_SCALE_PRESETS`, `EditableAiFoodItem.baselineGrams`, `applyWholeMealPortionScale`, `HIDDEN_CALORIE_PRESETS`, `buildHiddenCalorieEditableItem`, `getEditableAiItemValidationError`, `countInvalidSelectedAiItems`).
+- [x] **Slice 2 — `AiFoodPhotoSheet` Review UI upgrades** (`Files`: `apps/mobile/src/features/entry/AiFoodPhotoSheet.tsx`; `Interfaces`: whole-meal scale strip, `+ Add Hidden Calories` bar with `+ Search` handoff to Meal Plate, inline amber validation & submit gating, `confirmDestructiveAction` guard on `Retake`, non-destructive `+ Photo` append-analyze mode).
+- [x] **Slice 3 — Timeline meal group photo header & helper tests** (`Files`: `apps/mobile/src/features/timeline/mealGroupHelpers.ts`, `apps/mobile/src/features/timeline/mealGroupHelpers.test.ts`, `apps/mobile/src/features/timeline/TimelineScreen.tsx`; `Interfaces`: `partitionHourPhotosByMealGroup`, inline `36×36` tappable photo thumbnail + ellipsized meal title on `TimelineScreen`).
 
 ## Shipped
 
-*To be filled in during Stage 4 (`built`).*
+- Added lossless whole-meal portion scaling (`¼×`, `½×`, `¾×`, `1× Full`, `1.25×`) to `AiFoodPhotoSheet` Review (`apps/mobile/src/features/entry/AiFoodPhotoSheet.tsx`, `apps/mobile/src/features/entry/aiFoodHelpers.ts`), scaling all checked items from `1×` `baselineGrams`, keeping `appliedScale` across multi-keystroke edits and re-checked rows, and scaling only newly appended items.
+- Added the `+ Add Hidden Calories` chip bar inside AI Review (`+1 tbsp Olive Oil`, `+Butter` at `14.2 g / 102 kcal`, `+Sauce`, with dynamic scaled kcal labels via `formatHiddenCalorieChipLabel`, plus `+ Search` handoff to Meal Plate) attaching manual items to the first succeeded batch photo in `photoMetaById`.
+- Added inline validation for checked items with `<=0g` or blank names (`getEditableAiItemValidationError`, `countInvalidSelectedAiItems`), highlighting invalid rows in amber and blocking `Log Now`, `Add to Meal Plate`, and `+ Search` until fixed or unchecked.
+- Guarded Review `Retake` with `confirmDestructiveAction` and added non-destructive `+ Photo` append-photo mode (including `Back to Review` protection on sheet close and `out_of_credits`).
+- Updated `TimelineScreen` (`apps/mobile/src/features/timeline/TimelineScreen.tsx`, `apps/mobile/src/features/timeline/mealGroupHelpers.ts`) to render a tappable `36×36` inline AI photo thumbnail beside a single-line ellipsized meal title on labeled meal group headers while keeping photos 2–5 reachable in the hour photo strip.
+- Verification screenshots: [0160-timeline-meal-photo-thumb-after.png](./assets/0160-timeline-meal-photo-thumb-after.png), [0160-timeline-meal-header-after.png](./assets/0160-timeline-meal-header-after.png).

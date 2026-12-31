@@ -46,3 +46,44 @@ export function groupHourEntriesByMealLabel<T extends { mealLabel?: string }>(
 
   return groups;
 }
+
+/**
+ * Partitions an hour's photos into a single inline header photo per labeled
+ * meal group (first matching photo in `hourPhotos` order) and `ungroupedPhotos`
+ * (photos not shown on any meal group header, including photos 2–5 of a
+ * multi-photo meal), so every photo remains tappable without duplicating
+ * header thumbnails in the hour strip.
+ */
+export function partitionHourPhotosByMealGroup<
+  P extends { id: string },
+  T extends { photoId?: string } = { photoId?: string },
+>(
+  groups: readonly MealLabelGroup<T>[],
+  hourPhotos: readonly P[],
+): { headerPhotoByGroupKey: Record<string, P>; ungroupedPhotos: P[] } {
+  const headerPhotoByGroupKey: Record<string, P> = {};
+  if (hourPhotos.length === 0) {
+    return { headerPhotoByGroupKey, ungroupedPhotos: [] };
+  }
+
+  const attachedPhotoIds = new Set<string>();
+
+  for (const group of groups) {
+    if (!group.mealLabel?.trim()) continue;
+
+    const groupPhotoIds = new Set<string>();
+    for (const entry of group.entries) {
+      if (entry.photoId) groupPhotoIds.add(entry.photoId);
+    }
+    if (groupPhotoIds.size === 0) continue;
+
+    const firstMatch = hourPhotos.find((photo) => groupPhotoIds.has(photo.id));
+    if (firstMatch) {
+      headerPhotoByGroupKey[group.key] = firstMatch;
+      attachedPhotoIds.add(firstMatch.id);
+    }
+  }
+
+  const ungroupedPhotos = hourPhotos.filter((photo) => !attachedPhotoIds.has(photo.id));
+  return { headerPhotoByGroupKey, ungroupedPhotos };
+}

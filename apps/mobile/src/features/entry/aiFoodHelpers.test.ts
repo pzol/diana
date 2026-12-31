@@ -2,30 +2,41 @@ import assert from "node:assert/strict";
 import { describe, it } from "node:test";
 import type { AiRecognizedFoodItem } from "@diana/contracts";
 import {
+  AI_PORTION_SCALE_PRESETS,
   aiItemsToStagedMealItems,
   appendBatchPhotos,
+  applyScaleToNewItems,
+  applyWholeMealPortionScale,
   buildBatchMealTitle,
   buildEditableAiItems,
+  buildHiddenCalorieEditableItem,
   buildMultiPhotoEditableItems,
   buildSelectedBatchMealTitle,
   collectSelectedBatchStoragePhotos,
   computeDownscaleResize,
   computeEditableItemMacros,
+  countInvalidSelectedAiItems,
   formatCreditsRemainingCaption,
+  formatHiddenCalorieChipLabel,
+  getEditableAiItemValidationError,
   groupEditableItemsByPhoto,
   hasEnoughCreditsForBatch,
+  HIDDEN_CALORIE_PRESETS,
   mapStagedItemsToCanonicalPhotos,
   MAX_AI_BATCH_PHOTOS,
   mergeBatchRecognitionResults,
   pickBoundedPictureSize,
+  pickDefaultBatchPhotoIdForManualItem,
   remainingBatchPhotoSlots,
   removeBatchPhoto,
   resolveAiSheetView,
   resolvePhotoDimensions,
   shouldDeleteSourcePhotoUri,
   summarizeSelectedAiItems,
+  toggleEditableAiItemSelected,
   updateBatchPhotoNote,
   updateEditableItemGrams,
+  updateEditableItemGramsWithBaseline,
   updateEditableItemMacro,
   type AiBatchPhoto,
 } from "./aiFoodHelpers";
@@ -810,6 +821,272 @@ describe("aiFoodHelpers", () => {
       const optedOut = mapStagedItemsToCanonicalPhotos(staged, undefined, () => "never-called");
       assert.equal(optedOut.photos.length, 0);
       assert.ok(optedOut.items.every((item) => item.photoId === undefined));
+    });
+  });
+
+  describe("whole-meal portion scaler (Spec 0160)", () => {
+    it("populates baselineGrams in buildEditableAiItems and exposes all 5 scale presets", () => {
+      assert.deepEqual(
+        AI_PORTION_SCALE_PRESETS.map((p) => p.value),
+        [0.25, 0.5, 0.75, 1, 1.25],
+      );
+      const rows = buildEditableAiItems(SAMPLE_ITEMS);
+      assert.equal(rows[0]?.baselineGrams, 180);
+      assert.equal(rows[1]?.baselineGrams, 150);
+    });
+
+    it("scales checked items losslessly across 1x -> 0.5x -> 0.75x -> 1x with zero rounding drift", () => {
+      const initial = buildEditableAiItems([
+        {
+          name: "Hard-boiled eggs",
+          estimatedGrams: 130,
+          per100g: { kcal: 150, protein: 13.1, fat: 10.8, carbs: 1.5 },
+          confidence: "high",
+        },
+        {
+          name: "Sourdough toast",
+          estimatedGrams: 80,
+          per100g: { kcal: 250, protein: 8.8, fat: 1.3, carbs: 50 },
+          confidence: "high",
+        },
+      ]);
+
+      const half = applyWholeMealPortionScale(initial, 0.5);
+      assert.equal(half[0]?.gramsText, "65");
+      assert.equal(half[0]?.baselineGrams, 130);
+      assert.equal(half[0]?.kcalText, "98");
+      assert.equal(half[1]?.gramsText, "40");
+      assert.equal(half[1]?.baselineGrams, 80);
+      assert.equal(half[1]?.kcalText, "100");
+
+      const threeQuarter = applyWholeMealPortionScale(half, 0.75);
+      assert.equal(threeQuarter[0]?.gramsText, "97.5");
+      assert.equal(threeQuarter[0]?.baselineGrams, 130);
+      assert.equal(threeQuarter[1]?.gramsText, "60");
+      assert.equal(threeQuarter[1]?.baselineGrams, 80);
+
+      const quarter = applyWholeMealPortionScale(threeQuarter, 0.25);
+      assert.equal(quarter[0]?.gramsText, "32.5");
+      assert.equal(quarter[1]?.gramsText, "20");
+
+      const restored = applyWholeMealPortionScale(quarter, 1);
+      assert.equal(restored[0]?.gramsText, "130");
+      assert.equal(restored[0]?.kcalText, initial[0]?.kcalText);
+      assert.equal(restored[1]?.gramsText, "80");
+      assert.equal(restored[1]?.kcalText, initial[1]?.kcalText);
+    });
+
+    it("leaves unchecked items untouched and clamps scaled grams to [0.1, 5000]", () => {
+      const rows = buildEditableAiItems(SAMPLE_ITEMS);
+      const uncheckedRow = { ...rows[1]!, selected: false };
+      const tinyRow = { ...rows[0]!, gramsText: "0.2", baselineGrams: 0.2 };
+      const hugeRow = { ...rows[0]!, id: "huge", gramsText: "4500", baselineGrams: 4500 };
+
+      const scaledDown = applyWholeMealPortionScale([tinyRow, uncheckedRow], 0.25);
+      assert.equal(scaledDown[0]?.gramsText, "0.1");
+      assert.equal(scaledDown[0]?.baselineGrams, 0.2);
+      assert.equal(scaledDown[1], uncheckedRow);
+
+      const scaledUp = applyWholeMealPortionScale([hugeRow], 1.25);
+      assert.equal(scaledUp[0]?.gramsText, "5000");
+      assert.equal(scaledUp[0]?.baselineGrams, 4500);
+    });
+
+    it("falls back to parsed gramsText when baselineGrams is absent and ignores invalid multipliers", () => {
+      const [row] = buildEditableAiItems([SAMPLE_ITEMS[0]!]);
+      const { baselineGrams: _omitted, ...withoutBaseline } = row!;
+      void _omitted;
+
+      const scaled = applyWholeMealPortionScale([withoutBaseline], 0.5);
+      assert.equal(scaled[0]?.gramsText, "90");
+      assert.equal(scaled[0]?.baselineGrams, 180);
+
+      const zeroItem = updateEditableItemGrams(withoutBaseline, "0");
+      assert.equal(applyWholeMealPortionScale([zeroItem], 0.5)[0], zeroItem);
+
+      assert.equal(applyWholeMealPortionScale([row!], 0)[0], row);
+      assert.equal(applyWholeMealPortionScale([row!], -1)[0], row);
+    });
+
+    it("updates baselineGrams normalized by activeScale on manual grams edit and preserves baseline on <=0g", () => {
+      const [chicken] = buildEditableAiItems([SAMPLE_ITEMS[0]!]);
+      assert.ok(chicken);
+
+      // Editing to 100g while at 0.5x sets baseline to 200g
+      const editedAtHalf = updateEditableItemGramsWithBaseline(chicken, "100", 0.5);
+      assert.equal(editedAtHalf.gramsText, "100");
+      assert.equal(editedAtHalf.baselineGrams, 200);
+
+      // Scaling back to 1x produces 200g
+      const atFull = applyWholeMealPortionScale([editedAtHalf], 1);
+      assert.equal(atFull[0]?.gramsText, "200");
+
+      // Null activeScale defaults divisor to 1
+      const editedNoScale = updateEditableItemGramsWithBaseline(chicken, "150", null);
+      assert.equal(editedNoScale.baselineGrams, 150);
+
+      // Clearing grams to 0 keeps previous baselineGrams
+      const cleared = updateEditableItemGramsWithBaseline(editedNoScale, "0", 1);
+      assert.equal(cleared.gramsText, "0");
+      assert.equal(cleared.baselineGrams, 150);
+    });
+
+    it("preserves baselineGrams across multi-keystroke edits while scaled (130g at 0.5x -> 6 -> '' -> 7 -> 70)", () => {
+      const [eggs] = buildEditableAiItems([
+        {
+          name: "Hard-boiled eggs",
+          estimatedGrams: 130,
+          per100g: { kcal: 150, protein: 13.1, fat: 10.8, carbs: 1.5 },
+          confidence: "high",
+        },
+      ]);
+      assert.ok(eggs);
+
+      const appliedScale = 0.5;
+      const half = applyWholeMealPortionScale([eggs], appliedScale)[0]!;
+      assert.equal(half.gramsText, "65");
+      assert.equal(half.baselineGrams, 130);
+
+      // Simulate typing: backspace "5" -> "6", backspace "6" -> "", type "7" -> "7", type "0" -> "70"
+      const step1 = updateEditableItemGramsWithBaseline(half, "6", appliedScale);
+      const step2 = updateEditableItemGramsWithBaseline(step1, "", appliedScale);
+      const step3 = updateEditableItemGramsWithBaseline(step2, "7", appliedScale);
+      const step4 = updateEditableItemGramsWithBaseline(step3, "70", appliedScale);
+
+      assert.equal(step4.gramsText, "70");
+      assert.equal(step4.baselineGrams, 140);
+
+      const atFull = applyWholeMealPortionScale([step4], 1)[0]!;
+      assert.equal(atFull.gramsText, "140");
+
+      const backToHalf = applyWholeMealPortionScale([atFull], 0.5)[0]!;
+      assert.equal(backToHalf.gramsText, "70");
+    });
+
+    it("rescales re-checked items to active appliedScale and scales only newly appended items", () => {
+      const [eggs, rice] = buildEditableAiItems(SAMPLE_ITEMS);
+      assert.ok(eggs && rice);
+
+      const unchecked = toggleEditableAiItemSelected(eggs, 1);
+      assert.equal(unchecked.selected, false);
+      assert.equal(unchecked.gramsText, "180");
+
+      const recheckedAtHalf = toggleEditableAiItemSelected(unchecked, 0.5);
+      assert.equal(recheckedAtHalf.selected, true);
+      assert.equal(recheckedAtHalf.gramsText, "90");
+      assert.equal(recheckedAtHalf.baselineGrams, 180);
+
+      const uncheckedAtHalf = toggleEditableAiItemSelected(recheckedAtHalf, 0.5);
+      const recheckedAtFull = toggleEditableAiItemSelected(uncheckedAtHalf, 1);
+      assert.equal(recheckedAtFull.gramsText, "180");
+
+      const existingAtHalf = applyWholeMealPortionScale([eggs], 0.5);
+      const combined = applyScaleToNewItems([...existingAtHalf, rice], 1, 0.5);
+      assert.equal(combined[0]?.gramsText, "90");
+      assert.equal(combined[1]?.gramsText, "75");
+      assert.equal(combined[1]?.baselineGrams, 150);
+    });
+  });
+
+  describe("hidden calorie presets (Spec 0160)", () => {
+    it("defines olive_oil, butter, and sauce presets with expected nutritional values", () => {
+      assert.deepEqual(
+        HIDDEN_CALORIE_PRESETS.map((p) => p.key),
+        ["olive_oil", "butter", "sauce"],
+      );
+      assert.equal(formatHiddenCalorieChipLabel(HIDDEN_CALORIE_PRESETS[0], 1), "+1 tbsp Olive Oil (119)");
+      assert.equal(formatHiddenCalorieChipLabel(HIDDEN_CALORIE_PRESETS[0], 0.5), "+1 tbsp Olive Oil (60)");
+      assert.equal(formatHiddenCalorieChipLabel(HIDDEN_CALORIE_PRESETS[1], 1), "+Butter (102)");
+      assert.equal(formatHiddenCalorieChipLabel(HIDDEN_CALORIE_PRESETS[2], 1), "+Sauce (60)");
+
+      const oil = buildHiddenCalorieEditableItem("olive_oil", { id: "hc-1", batchPhotoId: "p1" });
+      assert.equal(oil.id, "hc-1");
+      assert.equal(oil.batchPhotoId, "p1");
+      assert.equal(oil.selected, true);
+      assert.equal(oil.name, "Olive oil");
+      assert.equal(oil.gramsText, "13.5");
+      assert.equal(oil.baselineGrams, 13.5);
+      assert.equal(oil.kcalText, "119");
+      assert.equal(oil.fatText, "13.5");
+      assert.equal(oil.proteinText, "0");
+      assert.equal(oil.carbsText, "0");
+      assert.equal(oil.atwaterWarning, undefined);
+
+      const butter = buildHiddenCalorieEditableItem("butter", { id: "hc-2" });
+      assert.equal(butter.name, "Butter");
+      assert.equal(butter.gramsText, "14.2");
+      assert.equal(butter.baselineGrams, 14.2);
+      assert.equal(butter.kcalText, "102");
+      assert.equal(butter.fatText, "11.5");
+      assert.equal(butter.batchPhotoId, undefined);
+      assert.equal(butter.atwaterWarning, undefined);
+
+      const sauce = buildHiddenCalorieEditableItem("sauce", { id: "hc-3" });
+      assert.equal(sauce.name, "Sauce / dressing");
+      assert.equal(sauce.gramsText, "30");
+      assert.equal(sauce.baselineGrams, 30);
+      assert.equal(sauce.kcalText, "60");
+      assert.equal(sauce.proteinText, "0.5");
+      assert.equal(sauce.fatText, "4.5");
+      assert.equal(sauce.carbsText, "4.5");
+      assert.equal(sauce.atwaterWarning, undefined);
+    });
+
+    it("applies optional initial scale while keeping unscaled baselineGrams for lossless re-scaling", () => {
+      const halfSauce = buildHiddenCalorieEditableItem("sauce", { id: "hc-half", scale: 0.5 });
+      assert.equal(halfSauce.gramsText, "15");
+      assert.equal(halfSauce.baselineGrams, 30);
+      assert.equal(halfSauce.kcalText, "30");
+
+      const fullSauce = applyWholeMealPortionScale([halfSauce], 1)[0]!;
+      assert.equal(fullSauce.gramsText, "30");
+      assert.equal(fullSauce.kcalText, "60");
+    });
+
+    it("picks the first batch photo that has review metadata, skipping failed photos", () => {
+      const photos: AiBatchPhoto[] = [
+        { id: "p1", imageBase64: "img1", note: "" },
+        { id: "p2", imageBase64: "img2", note: "" },
+      ];
+      const photoMetaById = {
+        p2: { photoNumber: 2, mealTitle: "Grilled salmon", imageBase64: "img2" },
+      };
+      assert.equal(pickDefaultBatchPhotoIdForManualItem(photos, photoMetaById), "p2");
+      assert.equal(pickDefaultBatchPhotoIdForManualItem(photos, {}), undefined);
+    });
+  });
+
+  describe("inline item validation (Spec 0160)", () => {
+    it("flags checked items with empty name or <=0g and clears errors when unchecked", () => {
+      const rows = buildEditableAiItems(SAMPLE_ITEMS);
+      const valid = rows[0]!;
+      assert.equal(getEditableAiItemValidationError(valid), null);
+
+      const emptyName = { ...valid, name: "   " };
+      assert.equal(getEditableAiItemValidationError(emptyName), "Enter a food name or uncheck item to remove");
+      assert.equal(getEditableAiItemValidationError({ ...emptyName, selected: false }), null);
+
+      const zeroGrams = updateEditableItemGrams(valid, "0");
+      assert.equal(getEditableAiItemValidationError(zeroGrams), "Enter >0g or uncheck item to remove");
+      assert.equal(getEditableAiItemValidationError({ ...zeroGrams, selected: false }), null);
+
+      const negativeGrams = updateEditableItemGrams(valid, "-10");
+      assert.equal(getEditableAiItemValidationError(negativeGrams), "Enter >0g or uncheck item to remove");
+
+      const blankGrams = updateEditableItemGrams(valid, "");
+      assert.equal(getEditableAiItemValidationError(blankGrams), "Enter >0g or uncheck item to remove");
+
+      assert.equal(
+        countInvalidSelectedAiItems([
+          valid,
+          emptyName,
+          zeroGrams,
+          { ...zeroGrams, selected: false },
+          { ...emptyName, selected: false },
+        ]),
+        2,
+      );
+      assert.equal(countInvalidSelectedAiItems([valid]), 0);
     });
   });
 });

@@ -20,6 +20,7 @@ import {
 } from "@diana/contracts";
 import { track } from "@/features/analytics";
 import { AiCreditsRequestCard } from "@/features/shared/AiCreditsRequestCard";
+import { confirmDestructiveAction } from "@/features/shared/confirmDestructiveAction";
 import { DictationButton, DictationStatusLine } from "@/features/shared/DictationButton";
 import { GlycemicPill } from "@/features/shared/GlycemicPill";
 import { useVoiceDictation } from "@/features/shared/useVoiceDictation";
@@ -42,26 +43,36 @@ import {
   space,
 } from "@/ui";
 import {
+  AI_PORTION_SCALE_PRESETS,
+  HIDDEN_CALORIE_PRESETS,
   MAX_AI_BATCH_PHOTOS,
   aiItemsToStagedMealItems,
   appendBatchPhotos,
+  applyScaleToNewItems,
+  applyWholeMealPortionScale,
+  buildHiddenCalorieEditableItem,
   buildSelectedBatchMealTitle,
   collectSelectedBatchStoragePhotos,
   computeEditableItemMacros,
+  countInvalidSelectedAiItems,
   detectAiLocale,
   formatCreditsRemainingCaption,
+  formatHiddenCalorieChipLabel,
+  getEditableAiItemValidationError,
   groupEditableItemsByPhoto,
   hasEnoughCreditsForBatch,
   mergeBatchRecognitionResults,
   parseEditableGrams,
   pickBoundedPictureSize,
+  pickDefaultBatchPhotoIdForManualItem,
   remainingBatchPhotoSlots,
   removeBatchPhoto,
   resolveAiSheetView,
   shouldDeleteSourcePhotoUri,
   summarizeSelectedAiItems,
+  toggleEditableAiItemSelected,
   updateBatchPhotoNote,
-  updateEditableItemGrams,
+  updateEditableItemGramsWithBaseline,
   updateEditableItemMacro,
   type AiBatchFailedPhoto,
   type AiBatchFailureReason,
@@ -69,7 +80,9 @@ import {
   type AiBatchPhotoRecognitionResult,
   type AiPhotoReviewMeta,
   type AiPhotoSource,
+  type AiPortionScale,
   type EditableAiFoodItem,
+  type HiddenCaloriePresetKey,
 } from "./aiFoodHelpers";
 import { preparePhotoForAiUpload, preparePhotoForStorage, type PreparedStoragePhoto } from "./aiPhotoPrep";
 import { toJpegDataUri } from "./aiPhotoPrepCore";
@@ -281,6 +294,56 @@ const useSt = themedStyles((c) => ({
   itemCardUnselected: {
     opacity: 0.55,
   },
+  itemCardWarning: {
+    borderColor: c.warning,
+  },
+  compactCard: {
+    gap: space.sm,
+  },
+  sectionHeaderRow: {
+    flexDirection: "row",
+    alignItems: "center",
+    justifyContent: "space-between",
+    gap: space.sm,
+  },
+  sectionHeaderLabel: {
+    letterSpacing: 0.4,
+  },
+  chipRow: {
+    flexDirection: "row",
+    flexWrap: "wrap",
+    gap: space.xs,
+  },
+  scaleChip: {
+    paddingHorizontal: space.md,
+    paddingVertical: 6,
+    borderRadius: radius.pill,
+    borderWidth: 1,
+    borderColor: c.borderStrong,
+    backgroundColor: c.surface,
+  },
+  scaleChipActive: {
+    backgroundColor: c.primary,
+    borderColor: c.primary,
+  },
+  hiddenCalorieChip: {
+    flexDirection: "row",
+    alignItems: "center",
+    gap: space.xs,
+    paddingHorizontal: space.md,
+    paddingVertical: 7,
+    borderRadius: radius.pill,
+    borderWidth: 1,
+    borderColor: c.borderStrong,
+    backgroundColor: c.surfaceMuted,
+  },
+  hiddenCalorieSearchChip: {
+    borderColor: c.primaryTint,
+    backgroundColor: c.primarySoft,
+  },
+  chipDisabled: {
+    opacity: 0.45,
+  },
   itemTopRow: {
     flexDirection: "row",
     alignItems: "center",
@@ -327,6 +390,8 @@ type ViewState =
       failedPhotos: AiBatchFailedPhoto[];
       batchPhotos: AiBatchPhoto[];
     };
+
+type ReviewSnapshot = Extract<ViewState, { kind: "review" }>;
 
 export type AiFoodPhotoSheetProps = {
   visible: boolean;
@@ -384,6 +449,9 @@ function AiFoodPhotoSheetContent({
   const [creditsFetchDoneKey, setCreditsFetchDoneKey] = useState<string | null>(null);
   const creditsLoading = Boolean(creditsFetchKey) && creditsFetchDoneKey !== creditsFetchKey;
   const [requestCardOpen, setRequestCardOpen] = useState(false);
+  const [appliedScale, setAppliedScale] = useState<AiPortionScale>(1);
+  const [portionScale, setPortionScale] = useState<AiPortionScale | null>(1);
+  const [appendReviewSnapshot, setAppendReviewSnapshot] = useState<ReviewSnapshot | null>(null);
   const [viewState, setViewState] = useState<ViewState>(() =>
     creditsRemaining === 0 ? { kind: "out_of_credits" } : { kind: "camera" },
   );
@@ -394,12 +462,22 @@ function AiFoodPhotoSheetContent({
   const submittingRef = useRef(false);
   const batchSeqRef = useRef(0);
   const batchPhotosRef = useRef<AiBatchPhoto[]>(batchPhotos);
+  const appliedScaleRef = useRef<AiPortionScale>(appliedScale);
+  const appendReviewSnapshotRef = useRef<ReviewSnapshot | null>(appendReviewSnapshot);
   const dictationPhotoIdRef = useRef<string | null>(null);
   const pendingDictationStartRef = useRef<string | null>(null);
 
   useEffect(() => {
     batchPhotosRef.current = batchPhotos;
   }, [batchPhotos]);
+
+  useEffect(() => {
+    appliedScaleRef.current = appliedScale;
+  }, [appliedScale]);
+
+  useEffect(() => {
+    appendReviewSnapshotRef.current = appendReviewSnapshot;
+  }, [appendReviewSnapshot]);
 
   const nextBatchPhotoId = () => {
     batchSeqRef.current += 1;
@@ -606,6 +684,7 @@ function AiFoodPhotoSheetContent({
       items: EditableAiFoodItem[];
       warnings: string[];
       photoMetaById: Record<string, AiPhotoReviewMeta>;
+      priorFailedPhotos?: AiBatchFailedPhoto[];
       batchPhotos: AiBatchPhoto[];
     },
   ) => {
@@ -711,10 +790,11 @@ function AiFoodPhotoSheetContent({
 
       if (!activeRef.current) return;
 
+      const combinedFailedPhotos = [...(existingReview?.priorFailedPhotos ?? []), ...failedPhotos];
       const merged = mergeBatchRecognitionResults({
         batchPhotos: allBatchPhotos,
         newlyRecognized,
-        failedPhotos,
+        failedPhotos: combinedFailedPhotos,
         ...(existingReview ? { existing: existingReview } : {}),
       });
 
@@ -735,11 +815,20 @@ function AiFoodPhotoSheetContent({
         } else {
           track("ai_photo_scan", { result: "error" });
         }
+        const finalItems = existingReview
+          ? applyScaleToNewItems(merged.items, merged.newItemCount, appliedScaleRef.current)
+          : merged.items;
+        if (!existingReview) {
+          setAppliedScale(1);
+          setPortionScale(1);
+        }
+        setAppendReviewSnapshot(null);
+        setBatchPhotos(merged.batchPhotos);
         setViewState({
           kind: "review",
           mealTitle: merged.mealTitle,
           warnings: merged.warnings,
-          items: merged.items,
+          items: finalItems,
           photoMetaById: merged.photoMetaById,
           failedPhotos: merged.failedPhotos,
           batchPhotos: merged.batchPhotos,
@@ -787,7 +876,8 @@ function AiFoodPhotoSheetContent({
       setViewState({ kind: "out_of_credits" });
       return;
     }
-    if (remainingBatchPhotoSlots(batchPhotosRef.current.length) <= 0) return;
+    const existingCount = appendReviewSnapshotRef.current?.batchPhotos.length ?? 0;
+    if (remainingBatchPhotoSlots(existingCount + batchPhotosRef.current.length) <= 0) return;
 
     setCapturing(true);
     setBatchNotice(null);
@@ -825,7 +915,8 @@ function AiFoodPhotoSheetContent({
         return;
       }
 
-      setBatchPhotos((prev) => appendBatchPhotos(prev, [prep.photo]));
+      const maxForNewBatch = remainingBatchPhotoSlots(appendReviewSnapshotRef.current?.batchPhotos.length ?? 0);
+      setBatchPhotos((prev) => appendBatchPhotos(prev, [prep.photo], maxForNewBatch));
       if (viewState.kind !== "camera") {
         setViewState({ kind: "camera" });
       }
@@ -845,7 +936,8 @@ function AiFoodPhotoSheetContent({
       return;
     }
 
-    const slots = remainingBatchPhotoSlots(batchPhotosRef.current.length);
+    const existingCount = appendReviewSnapshotRef.current?.batchPhotos.length ?? 0;
+    const slots = remainingBatchPhotoSlots(existingCount + batchPhotosRef.current.length);
     if (slots <= 0) return;
 
     setCapturing(true);
@@ -916,7 +1008,8 @@ function AiFoodPhotoSheetContent({
         return;
       }
 
-      setBatchPhotos((prev) => appendBatchPhotos(prev, preparedPhotos));
+      const maxForNewBatch = remainingBatchPhotoSlots(appendReviewSnapshotRef.current?.batchPhotos.length ?? 0);
+      setBatchPhotos((prev) => appendBatchPhotos(prev, preparedPhotos, maxForNewBatch));
       if (skippedNotice) {
         setBatchNotice(skippedNotice);
       }
@@ -933,6 +1026,18 @@ function AiFoodPhotoSheetContent({
     [viewState],
   );
 
+  const invalidSelectedCount = useMemo(
+    () => countInvalidSelectedAiItems(viewState.kind === "review" ? viewState.items : []),
+    [viewState],
+  );
+
+  const checkedItemCount = useMemo(
+    () => (viewState.kind === "review" ? viewState.items.filter((item) => item.selected).length : 0),
+    [viewState],
+  );
+
+  const canSubmitReview = reviewSummary.selectedCount > 0 && invalidSelectedCount === 0;
+
   const reviewPhotoGroups = useMemo(
     () => (viewState.kind === "review" ? groupEditableItemsByPhoto(viewState.items, viewState.photoMetaById) : []),
     [viewState],
@@ -948,25 +1053,109 @@ function AiFoodPhotoSheetContent({
     });
   };
 
-  const handleRetake = () => {
+  const resetInteractionState = () => {
     stopDictation();
     dictationPhotoIdRef.current = null;
     setDictationPhotoId(null);
+    setBatchNotice(null);
+  };
+
+  const handleSelectPortionScale = (scale: AiPortionScale) => {
+    setAppliedScale(scale);
+    setPortionScale(scale);
+    setViewState((prev) => {
+      if (prev.kind !== "review") return prev;
+      return {
+        ...prev,
+        items: applyWholeMealPortionScale(prev.items, scale),
+      };
+    });
+  };
+
+  const handleAddHiddenCalorie = (presetKey: HiddenCaloriePresetKey) => {
+    setViewState((prev) => {
+      if (prev.kind !== "review") return prev;
+      const defaultBatchPhotoId = pickDefaultBatchPhotoIdForManualItem(prev.batchPhotos, prev.photoMetaById);
+      const newItem = buildHiddenCalorieEditableItem(presetKey, {
+        ...(defaultBatchPhotoId ? { batchPhotoId: defaultBatchPhotoId } : {}),
+        scale: appliedScaleRef.current,
+      });
+      return {
+        ...prev,
+        items: [...prev.items, newItem],
+      };
+    });
+  };
+
+  const handleRetake = () => {
+    resetInteractionState();
     if (creditsRemaining === 0) {
-      if (viewState.kind === "review") return;
       track("ai_photo_scan", { result: "insufficient_credits" });
       setViewState({ kind: "out_of_credits" });
       return;
     }
-    setBatchNotice(null);
-    if (viewState.kind === "review") {
-      setBatchPhotos([]);
-    }
     setViewState({ kind: "camera" });
+  };
+
+  const handleReviewRetake = () => {
+    if (creditsRemaining === 0) return;
+    confirmDestructiveAction({
+      title: "Discard photos and edits?",
+      message: "Retaking will clear all captured photos and your portion edits.",
+      confirmLabel: "Retake",
+      onConfirm: () => {
+        resetInteractionState();
+        setAppendReviewSnapshot(null);
+        setAppliedScale(1);
+        setPortionScale(1);
+        setBatchPhotos([]);
+        setViewState({ kind: "camera" });
+      },
+    });
+  };
+
+  const handleStartAppendPhoto = () => {
+    if (viewState.kind !== "review") return;
+    if (remainingBatchPhotoSlots(viewState.batchPhotos.length) <= 0) return;
+    if (creditsRemaining === 0) return;
+    resetInteractionState();
+    setAppendReviewSnapshot(viewState);
+    setBatchPhotos([]);
+    setViewState({ kind: "camera" });
+  };
+
+  const handleCancelAppendPhoto = () => {
+    const snapshot = appendReviewSnapshotRef.current;
+    if (!snapshot) return;
+    resetInteractionState();
+    setAppendReviewSnapshot(null);
+    setBatchPhotos(snapshot.batchPhotos);
+    setViewState(snapshot);
+  };
+
+  const handleAskAi = () => {
+    const snapshot = appendReviewSnapshotRef.current;
+    if (snapshot) {
+      const existingCount = snapshot.batchPhotos.length;
+      const combinedBatchPhotos = [...snapshot.batchPhotos, ...batchPhotos];
+      void runBatchAnalysis(
+        batchPhotos.map((photo, offset) => ({ photo, index: existingCount + offset })),
+        {
+          items: snapshot.items,
+          warnings: snapshot.warnings,
+          photoMetaById: snapshot.photoMetaById,
+          priorFailedPhotos: snapshot.failedPhotos,
+          batchPhotos: combinedBatchPhotos,
+        },
+      );
+      return;
+    }
+    void runBatchAnalysis(batchPhotos.map((photo, index) => ({ photo, index })));
   };
 
   const handleConfirm = (mode: "stage" | "log") => {
     if (viewState.kind !== "review") return;
+    if (countInvalidSelectedAiItems(viewState.items) > 0) return;
     const staged = aiItemsToStagedMealItems(viewState.items);
     if (staged.length === 0) return;
     const confirmMealTitle = buildSelectedBatchMealTitle(viewState.items, viewState.photoMetaById);
@@ -980,6 +1169,14 @@ function AiFoodPhotoSheetContent({
       storagePhotosById && Object.keys(storagePhotosById).length > 0 ? storagePhotosById : undefined,
     );
   };
+
+  const existingPhotoCount = appendReviewSnapshot?.batchPhotos.length ?? 0;
+  const totalPhotoCount = existingPhotoCount + batchPhotos.length;
+  const batchFull = totalPhotoCount >= MAX_AI_BATCH_PHOTOS;
+  const canAppendPhoto =
+    viewState.kind === "review" &&
+    remainingBatchPhotoSlots(viewState.batchPhotos.length) > 0 &&
+    (creditsRemaining === null || creditsRemaining > 0);
 
   const creditsCaption = formatCreditsRemainingCaption(creditsRemaining, {
     loading: creditsLoading,
@@ -1016,6 +1213,11 @@ function AiFoodPhotoSheetContent({
   const reviewFooter =
     Platform.OS !== "web" && resolvedView === "review" && viewState.kind === "review" ? (
       <View style={st.footerStack}>
+        {invalidSelectedCount > 0 ? (
+          <Text variant="caption" color="warning" align="center">
+            Fix or uncheck {invalidSelectedCount} invalid {invalidSelectedCount === 1 ? "item" : "items"} before logging
+          </Text>
+        ) : null}
         {hasStagedItems ? (
           <>
             <View style={st.footerRow}>
@@ -1025,14 +1227,14 @@ function AiFoodPhotoSheetContent({
                 variant="outline"
                 size="sm"
                 disabled={creditsRemaining === 0}
-                onPress={handleRetake}
+                onPress={handleReviewRetake}
               />
               <Button
                 title={`Add to Meal Plate (${reviewSummary.selectedCount} · ${formatKcal(reviewSummary.macros.kcal)} kcal)`}
                 icon="plus"
                 size="sm"
                 style={{ flex: 1 }}
-                disabled={reviewSummary.selectedCount === 0}
+                disabled={!canSubmitReview}
                 onPress={() => handleConfirm("stage")}
               />
             </View>
@@ -1049,7 +1251,7 @@ function AiFoodPhotoSheetContent({
                 variant="outline"
                 size="sm"
                 disabled={creditsRemaining === 0}
-                onPress={handleRetake}
+                onPress={handleReviewRetake}
               />
               <Button
                 title="Add to Meal Plate"
@@ -1057,7 +1259,7 @@ function AiFoodPhotoSheetContent({
                 variant="secondary"
                 size="sm"
                 style={{ flex: 1 }}
-                disabled={reviewSummary.selectedCount === 0}
+                disabled={!canSubmitReview}
                 onPress={() => handleConfirm("stage")}
               />
             </View>
@@ -1065,7 +1267,7 @@ function AiFoodPhotoSheetContent({
               title={`Log Now (${reviewSummary.selectedCount} · ${formatKcal(reviewSummary.macros.kcal)} kcal)`}
               icon="check"
               fullWidth
-              disabled={reviewSummary.selectedCount === 0}
+              disabled={!canSubmitReview}
               onPress={() => handleConfirm("log")}
             />
           </>
@@ -1086,14 +1288,16 @@ function AiFoodPhotoSheetContent({
     <Sheet
       visible={visible}
       variant="full"
-      onClose={onClose}
+      onClose={appendReviewSnapshot ? handleCancelAppendPhoto : onClose}
       title="AI Food Photo"
       subtitle={
         resolvedView === "review"
-          ? "Review & adjust portions before logging"
-          : showPreviewView
-            ? "Add optional context for each photo before asking AI"
-            : `Snap up to ${MAX_AI_BATCH_PHOTOS} plates or pick from gallery`
+          ? "Adjust portions or add hidden oils/sauces"
+          : appendReviewSnapshot
+            ? "Add another photo to your current review"
+            : showPreviewView
+              ? "Add optional context for each photo before asking AI"
+              : `Snap up to ${MAX_AI_BATCH_PHOTOS} plates or pick from gallery`
       }
       headerRight={headerRight}
       footer={reviewFooter}
@@ -1161,6 +1365,10 @@ function AiFoodPhotoSheetContent({
             />
           ) : null}
 
+          {appendReviewSnapshot ? (
+            <Button title="Back to Review" icon="chevronLeft" fullWidth onPress={handleCancelAppendPhoto} />
+          ) : null}
+
           <Button title="Back to Food Search" variant="outline" fullWidth onPress={onClose} />
         </ScrollView>
       ) : resolvedView === "analyzing" ? (
@@ -1186,14 +1394,19 @@ function AiFoodPhotoSheetContent({
               <Text variant="h2" style={{ flex: 1 }} numberOfLines={2}>
                 {viewState.mealTitle}
               </Text>
-              <Badge label={`${reviewSummary.selectedCount} selected`} tone="primary" />
+              {canAppendPhoto ? (
+                <Button title="+ Photo" icon="camera" variant="secondary" size="sm" onPress={handleStartAppendPhoto} />
+              ) : (
+                <Badge label={`${reviewSummary.selectedCount} selected`} tone="primary" />
+              )}
             </View>
             <View style={{ flexDirection: "row", justifyContent: "space-between", alignItems: "baseline" }}>
               <Text variant="display" tabular>
                 {formatKcal(reviewSummary.macros.kcal)} kcal
               </Text>
               <Text variant="smallStrong" color="textMuted" tabular>
-                {formatGrams(reviewSummary.totalGrams)} g total
+                {formatGrams(reviewSummary.totalGrams)} g · {reviewSummary.selectedCount}{" "}
+                {reviewSummary.selectedCount === 1 ? "item" : "items"}
               </Text>
             </View>
             <View style={st.macroRow}>
@@ -1209,6 +1422,35 @@ function AiFoodPhotoSheetContent({
                   tone="alcohol"
                 />
               ) : null}
+            </View>
+          </Card>
+
+          <Card style={st.compactCard}>
+            <View style={st.sectionHeaderRow}>
+              <Text variant="caption" color="textMuted" style={st.sectionHeaderLabel}>
+                SHARED PLATE / WHOLE MEAL SCALE
+              </Text>
+              <Text variant="caption" color="textSubtle" tabular>
+                Scales all {checkedItemCount}
+              </Text>
+            </View>
+            <View style={st.chipRow}>
+              {AI_PORTION_SCALE_PRESETS.map((preset) => {
+                const active = portionScale === preset.value;
+                return (
+                  <Tappable
+                    key={preset.label}
+                    label={`Scale meal to ${preset.label}`}
+                    selected={active}
+                    onPress={() => handleSelectPortionScale(preset.value)}
+                    style={[st.scaleChip, active ? st.scaleChipActive : null]}
+                  >
+                    <Text variant="smallStrong" color={active ? "onPrimary" : "text"} tabular>
+                      {preset.label}
+                    </Text>
+                  </Tappable>
+                );
+              })}
             </View>
           </Card>
 
@@ -1330,6 +1572,7 @@ function AiFoodPhotoSheetContent({
 
               {group.items.map((item) => {
                 const macros = computeEditableItemMacros(item);
+                const validationError = getEditableAiItemValidationError(item);
                 const showWarningBadge = Boolean(item.atwaterWarning) || item.confidence === "low";
                 const itemGlycemic = (() => {
                   if (!showGlycemicIndex) return null;
@@ -1362,11 +1605,22 @@ function AiFoodPhotoSheetContent({
                   };
                 })();
                 return (
-                  <Card key={item.id} style={[st.itemCard, !item.selected ? st.itemCardUnselected : null]}>
+                  <Card
+                    key={item.id}
+                    style={[
+                      st.itemCard,
+                      !item.selected ? st.itemCardUnselected : null,
+                      validationError ? st.itemCardWarning : null,
+                    ]}
+                  >
                     <View style={st.itemTopRow}>
                       <Tappable
                         label={item.selected ? `Uncheck ${item.name}` : `Check ${item.name}`}
-                        onPress={() => transformReviewItem(item.id, (cur) => ({ ...cur, selected: !cur.selected }))}
+                        onPress={() =>
+                          transformReviewItem(item.id, (cur) =>
+                            toggleEditableAiItemSelected(cur, appliedScaleRef.current),
+                          )
+                        }
                       >
                         <Icon
                           name={item.selected ? "checkCircle" : "circleOutline"}
@@ -1426,14 +1680,25 @@ function AiFoodPhotoSheetContent({
                       <TextField
                         label="Weight"
                         value={item.gramsText}
-                        onChangeText={(next) =>
-                          transformReviewItem(item.id, (cur) => updateEditableItemGrams(cur, next))
-                        }
+                        onChangeText={(next) => {
+                          transformReviewItem(item.id, (cur) =>
+                            updateEditableItemGramsWithBaseline(cur, next, appliedScaleRef.current),
+                          );
+                          if (portionScale !== null) {
+                            setPortionScale(null);
+                          }
+                        }}
                         keyboardType="decimal-pad"
                         suffix="g"
                         style={{ flex: 1 }}
                       />
                     </View>
+
+                    {validationError ? (
+                      <Text variant="caption" color="warning">
+                        {validationError}
+                      </Text>
+                    ) : null}
 
                     <View style={st.itemMacroEditRow}>
                       <TextField
@@ -1515,9 +1780,50 @@ function AiFoodPhotoSheetContent({
               })}
             </View>
           ))}
+
+          <Card style={st.compactCard}>
+            <Text variant="caption" color="textMuted" style={st.sectionHeaderLabel}>
+              + ADD HIDDEN CALORIES TO THIS MEAL
+            </Text>
+            <View style={st.chipRow}>
+              {HIDDEN_CALORIE_PRESETS.map((preset) => (
+                <Tappable
+                  key={preset.key}
+                  label={`Add ${preset.name}`}
+                  onPress={() => handleAddHiddenCalorie(preset.key)}
+                  style={st.hiddenCalorieChip}
+                >
+                  <Text variant="smallStrong" color="text">
+                    {formatHiddenCalorieChipLabel(preset, appliedScale)}
+                  </Text>
+                </Tappable>
+              ))}
+              <Tappable
+                label="Stage items to Meal Plate and search more foods"
+                disabled={!canSubmitReview}
+                onPress={() => handleConfirm("stage")}
+                style={[st.hiddenCalorieChip, st.hiddenCalorieSearchChip, !canSubmitReview ? st.chipDisabled : null]}
+              >
+                <Icon name="search" size={14} color="primary" />
+                <Text variant="smallStrong" color="primary">
+                  + Search
+                </Text>
+              </Tappable>
+            </View>
+          </Card>
         </ScrollView>
       ) : showPreviewView ? (
         <ScrollView contentContainerStyle={st.scrollContent} keyboardShouldPersistTaps="handled">
+          {appendReviewSnapshot ? (
+            <Button
+              title="Back to Review"
+              icon="chevronLeft"
+              variant="outline"
+              size="sm"
+              disabled={capturing}
+              onPress={handleCancelAppendPhoto}
+            />
+          ) : null}
           {batchPhotos.map((photo, index) => {
             const isDictationTarget = dictationPhotoId === photo.id;
             const isPhotoListening = noteDictation.isListening && isDictationTarget;
@@ -1525,7 +1831,11 @@ function AiFoodPhotoSheetContent({
               <Card key={photo.id} style={st.previewCard}>
                 <View style={st.previewCardHeader}>
                   <Text variant="smallStrong" color="textMuted" tabular>
-                    {batchPhotos.length === 1 ? "Photo ready" : `Photo ${index + 1} of ${batchPhotos.length}`}
+                    {appendReviewSnapshot
+                      ? `Photo ${existingPhotoCount + index + 1} of ${totalPhotoCount}`
+                      : batchPhotos.length === 1
+                        ? "Photo ready"
+                        : `Photo ${index + 1} of ${batchPhotos.length}`}
                   </Text>
                   <Button
                     title="Remove"
@@ -1614,7 +1924,7 @@ function AiFoodPhotoSheetContent({
               icon="camera"
               variant="outline"
               style={{ flex: 1 }}
-              disabled={capturing || batchPhotos.length >= MAX_AI_BATCH_PHOTOS}
+              disabled={capturing || batchFull}
               onPress={() => {
                 stopDictation();
                 setBatchNotice(null);
@@ -1626,7 +1936,7 @@ function AiFoodPhotoSheetContent({
               icon="image"
               variant="outline"
               style={{ flex: 1 }}
-              disabled={capturing || creditsRemaining === 0 || batchPhotos.length >= MAX_AI_BATCH_PHOTOS}
+              disabled={capturing || creditsRemaining === 0 || batchFull}
               onPress={() => void handlePickFromGallery()}
             />
           </View>
@@ -1646,7 +1956,7 @@ function AiFoodPhotoSheetContent({
             icon="sparkle"
             fullWidth
             disabled={capturing || creditsRemaining === 0 || !enoughCreditsForBatch}
-            onPress={() => void runBatchAnalysis(batchPhotos.map((photo, index) => ({ photo, index })))}
+            onPress={handleAskAi}
           />
 
           <View style={st.creditsCaptionRow}>
@@ -1697,6 +2007,16 @@ function AiFoodPhotoSheetContent({
         </ScrollView>
       ) : (
         <View style={st.body}>
+          {appendReviewSnapshot ? (
+            <Button
+              title="Back to Review"
+              icon="chevronLeft"
+              variant="outline"
+              size="sm"
+              disabled={capturing}
+              onPress={handleCancelAppendPhoto}
+            />
+          ) : null}
           {!permission ? (
             <View style={st.cameraBox}>
               <ActivityIndicator color={c.primary} />
@@ -1716,7 +2036,7 @@ function AiFoodPhotoSheetContent({
                   title="Pick from Gallery"
                   icon="image"
                   variant="secondary"
-                  disabled={capturing || creditsRemaining === 0 || batchPhotos.length >= MAX_AI_BATCH_PHOTOS}
+                  disabled={capturing || creditsRemaining === 0 || batchFull}
                   onPress={() => void handlePickFromGallery()}
                 />
               </View>
@@ -1733,10 +2053,10 @@ function AiFoodPhotoSheetContent({
                 onCameraReady={handleCameraReady}
               />
               <View style={st.guideFrame} />
-              {batchPhotos.length > 0 ? (
+              {totalPhotoCount > 0 ? (
                 <View style={st.cameraCountBadge}>
                   <Text variant="caption" color="onPrimary" tabular>
-                    {batchPhotos.length} / {MAX_AI_BATCH_PHOTOS}
+                    {totalPhotoCount} / {MAX_AI_BATCH_PHOTOS}
                   </Text>
                 </View>
               ) : null}
@@ -1814,7 +2134,7 @@ function AiFoodPhotoSheetContent({
                   title="Gallery"
                   icon="image"
                   variant="outline"
-                  disabled={capturing || creditsRemaining === 0 || batchPhotos.length >= MAX_AI_BATCH_PHOTOS}
+                  disabled={capturing || creditsRemaining === 0 || batchFull}
                   onPress={() => void handlePickFromGallery()}
                 />
                 <Button
@@ -1833,12 +2153,12 @@ function AiFoodPhotoSheetContent({
                   title="Gallery"
                   icon="image"
                   variant="outline"
-                  disabled={capturing || creditsRemaining === 0 || batchPhotos.length >= MAX_AI_BATCH_PHOTOS}
+                  disabled={capturing || creditsRemaining === 0 || batchFull}
                   onPress={() => void handlePickFromGallery()}
                 />
                 <Button
                   title={
-                    batchPhotos.length >= MAX_AI_BATCH_PHOTOS
+                    batchFull
                       ? `${MAX_AI_BATCH_PHOTOS} / ${MAX_AI_BATCH_PHOTOS} Max`
                       : capturing
                         ? "Processing..."
@@ -1846,12 +2166,12 @@ function AiFoodPhotoSheetContent({
                   }
                   icon="camera"
                   style={{ flex: 1 }}
-                  disabled={capturing || creditsRemaining === 0 || batchPhotos.length >= MAX_AI_BATCH_PHOTOS}
+                  disabled={capturing || creditsRemaining === 0 || batchFull}
                   onPress={() => void handleCapture()}
                 />
               </View>
               <Text variant="caption" color="textMuted" align="center">
-                {batchPhotos.length >= MAX_AI_BATCH_PHOTOS
+                {batchFull
                   ? "Batch full — tap Describe to add notes and ask AI."
                   : "Snap multiple plates or pick from gallery, then add optional notes."}
               </Text>
