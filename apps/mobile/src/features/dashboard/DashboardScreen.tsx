@@ -184,6 +184,7 @@ export function DashboardScreen() {
         activityEntries: activity.entries,
         goalPlan: state.goalPlan,
         showAlcohol: state.showAlcohol,
+        nutriScoreSystem: state.nutriScoreSystem,
         lockedFocus: state.weeklyReviewFocuses?.[latestCompletedWeek.weekKey] ?? null,
       }),
     [
@@ -196,6 +197,7 @@ export function DashboardScreen() {
       activity.entries,
       state.goalPlan,
       state.showAlcohol,
+      state.nutriScoreSystem,
       state.weeklyReviewFocuses,
     ],
   );
@@ -215,9 +217,10 @@ export function DashboardScreen() {
             baseTargets: state.targets,
             dayFlags: state.dayFlags,
             activityEntries: activity.entries,
+            nutriScoreSystem: state.nutriScoreSystem,
           })
         : null,
-    [activeWeekFocus, todayKey, state.entries, state.targets, state.dayFlags, activity.entries],
+    [activeWeekFocus, todayKey, state.entries, state.targets, state.dayFlags, activity.entries, state.nutriScoreSystem],
   );
   const latestWeekClaim = state.weeklyReviewClaims?.[latestCompletedWeek.weekKey] ?? null;
   const weekTrend = useMemo(
@@ -821,6 +824,7 @@ export function DashboardScreen() {
           activityEntries={activity.entries}
           showAlcohol={state.showAlcohol}
           standardDrinkGrams={state.standardDrinkGrams}
+          nutriScoreSystem={state.nutriScoreSystem}
           goalPlan={state.goalPlan}
           weeklyReviewClaims={state.weeklyReviewClaims}
           weeklyReviewFocuses={state.weeklyReviewFocuses}

@@ -54,6 +54,7 @@ async function runReconciliation(state: FoodLogState): Promise<void> {
       activityEntries,
       goalPlan: state.goalPlan,
       showAlcohol: state.showAlcohol,
+      nutriScoreSystem: state.nutriScoreSystem,
       weeklyReviewFocuses: state.weeklyReviewFocuses,
       weeklyReviewClaims: state.weeklyReviewClaims,
       lastDismissedReviewWeekKey: state.lastDismissedReviewWeekKey,

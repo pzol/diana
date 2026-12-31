@@ -5,6 +5,7 @@ import {
   alcoholGramsToStandardDrinks,
   buildWeeklyReviewSummary,
   DEFAULT_STANDARD_DRINK_GRAMS,
+  DEFAULT_WEEKLY_FOCUS_NUTRI_MIN_GRADE,
   formatKcal,
   getCompletedWeekRange,
   LeaderboardAliasSchema,
@@ -18,6 +19,8 @@ import {
   type DayLogFlag,
   type FoodEntry,
   type GoalPlan,
+  type NutriScoreGrade,
+  type NutriScoreSystem,
   type StandardDrinkGrams,
   type WeeklyReviewClaimRecord,
   type WeeklyReviewFocusKind,
@@ -305,6 +308,12 @@ function iconForStamp(id: WeeklyReviewStampId): IconName {
   }
 }
 
+function focusOptionKey(opt: { kind: WeeklyReviewFocusKind; minGrade?: NutriScoreGrade }): string {
+  return opt.kind === "nutri-grade-days"
+    ? `${opt.kind}:${opt.minGrade ?? DEFAULT_WEEKLY_FOCUS_NUTRI_MIN_GRADE}`
+    : opt.kind;
+}
+
 function formatSignedDelta(value: number, suffix: string): string {
   if (value > 0) return `+${value}${suffix}`;
   if (value < 0) return `−${Math.abs(value)}${suffix}`;
@@ -322,6 +331,7 @@ export function WeeklyReviewSheet({
   activityEntries,
   showAlcohol = true,
   standardDrinkGrams = DEFAULT_STANDARD_DRINK_GRAMS,
+  nutriScoreSystem,
   goalPlan = null,
   weeklyReviewClaims,
   weeklyReviewFocuses,
@@ -341,6 +351,7 @@ export function WeeklyReviewSheet({
   activityEntries: readonly DailyActivityEntry[];
   showAlcohol?: boolean;
   standardDrinkGrams?: StandardDrinkGrams;
+  nutriScoreSystem?: NutriScoreSystem;
   goalPlan?: GoalPlan | null;
   weeklyReviewClaims?: Readonly<Record<DateKey, WeeklyReviewClaimRecord>>;
   weeklyReviewFocuses?: Readonly<Record<DateKey, WeeklyReviewFocusRecord>>;
@@ -361,7 +372,7 @@ export function WeeklyReviewSheet({
   const currentOwnerId = authSession.user?.ownerId ?? null;
   const [weekOffset, setWeekOffset] = useState(0);
   const [selectedDayKey, setSelectedDayKey] = useState<DateKey | null>(null);
-  const [selectedFocusKind, setSelectedFocusKind] = useState<WeeklyReviewFocusKind | null>(null);
+  const [selectedFocusKey, setSelectedFocusKey] = useState<string | null>(null);
 
   const range = useMemo(() => getCompletedWeekRange(todayKey, weekOffset), [todayKey, weekOffset]);
   const lockedFocus = weeklyReviewFocuses?.[range.weekKey] ?? null;
@@ -376,6 +387,7 @@ export function WeeklyReviewSheet({
         activityEntries,
         goalPlan,
         showAlcohol,
+        nutriScoreSystem,
         lockedFocus,
       }),
     [
@@ -387,6 +399,7 @@ export function WeeklyReviewSheet({
       activityEntries,
       goalPlan,
       showAlcohol,
+      nutriScoreSystem,
       lockedFocus,
     ],
   );
@@ -394,7 +407,7 @@ export function WeeklyReviewSheet({
   const handleChangeWeek = (nextOffset: number) => {
     setWeekOffset(Math.max(0, nextOffset));
     setSelectedDayKey(null);
-    setSelectedFocusKind(null);
+    setSelectedFocusKey(null);
   };
 
   const rangeTitle = formatWeekDateRange(summary.startDate, summary.endDate, true);
@@ -435,13 +448,17 @@ export function WeeklyReviewSheet({
   const existingNextWeekFocus = weeklyReviewFocuses?.[nextWeekKey] ?? null;
 
   const focusOptions = useMemo<readonly WeeklyReviewFocusOption[]>(() => {
-    if (existingNextWeekFocus && !summary.suggestedFocuses.some((opt) => opt.kind === existingNextWeekFocus.kind)) {
+    if (
+      existingNextWeekFocus &&
+      !summary.suggestedFocuses.some((opt) => focusOptionKey(opt) === focusOptionKey(existingNextWeekFocus))
+    ) {
       return [
         {
           kind: existingNextWeekFocus.kind,
           title: existingNextWeekFocus.title,
           subtitle: "Currently locked focus for next week",
           targetValue: existingNextWeekFocus.targetValue,
+          ...(existingNextWeekFocus.minGrade ? { minGrade: existingNextWeekFocus.minGrade } : {}),
           recommended: false,
         },
         ...summary.suggestedFocuses,
@@ -450,14 +467,15 @@ export function WeeklyReviewSheet({
     return summary.suggestedFocuses;
   }, [existingNextWeekFocus, summary.suggestedFocuses]);
 
-  const effectiveFocusKind: WeeklyReviewFocusKind | null =
-    selectedFocusKind ??
-    existingNextWeekFocus?.kind ??
-    focusOptions.find((opt) => opt.recommended)?.kind ??
-    focusOptions[0]?.kind ??
-    null;
+  const effectiveFocusKey: string | null =
+    selectedFocusKey ??
+    (existingNextWeekFocus ? focusOptionKey(existingNextWeekFocus) : null) ??
+    (() => {
+      const rec = focusOptions.find((opt) => opt.recommended) ?? focusOptions[0];
+      return rec ? focusOptionKey(rec) : null;
+    })();
 
-  const selectedFocusOption = focusOptions.find((opt) => opt.kind === effectiveFocusKind) ?? null;
+  const selectedFocusOption = focusOptions.find((opt) => focusOptionKey(opt) === effectiveFocusKey) ?? null;
 
   const handleClaim = () => {
     if (!onClaimWeeklyReview) return;
@@ -467,6 +485,7 @@ export function WeeklyReviewSheet({
           weekKey: nextWeekKey,
           kind: selectedFocusOption.kind,
           targetValue: selectedFocusOption.targetValue,
+          ...(selectedFocusOption.minGrade ? { minGrade: selectedFocusOption.minGrade } : {}),
           title: selectedFocusOption.title,
           lockedAt: nowIso,
         }
@@ -1016,14 +1035,15 @@ export function WeeklyReviewSheet({
             </View>
 
             {focusOptions.map((opt) => {
-              const isSelected = effectiveFocusKind === opt.kind;
+              const optKey = focusOptionKey(opt);
+              const isSelected = effectiveFocusKey === optKey;
               return (
                 <Tappable
-                  key={opt.kind}
+                  key={optKey}
                   label={opt.title}
                   role="radio"
                   selected={isSelected}
-                  onPress={() => setSelectedFocusKind(opt.kind)}
+                  onPress={() => setSelectedFocusKey(optKey)}
                   style={[st.focusOption, isSelected ? st.focusOptionSelected : null]}
                 >
                   <Icon
@@ -1057,7 +1077,9 @@ export function WeeklyReviewSheet({
                       : ""}
                   </Text>
                 </View>
-                {selectedFocusOption && existingNextWeekFocus?.kind !== selectedFocusOption.kind ? (
+                {selectedFocusOption &&
+                (!existingNextWeekFocus ||
+                  focusOptionKey(existingNextWeekFocus) !== focusOptionKey(selectedFocusOption)) ? (
                   <Button title="Update Next Week's Focus" variant="secondary" fullWidth onPress={handleClaim} />
                 ) : null}
               </View>

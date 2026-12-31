@@ -8,6 +8,7 @@ import {
   type DayLogFlag,
   type FoodEntry,
   type GoalPlan,
+  type NutriScoreSystem,
   type WeeklyReviewClaimRecord,
   type WeeklyReviewFocusRecord,
   type WeeklyReviewSummary,
@@ -23,6 +24,7 @@ export type BuildWeeklyReviewSummariesForRemindersInput = {
   activityEntries: readonly DailyActivityEntry[];
   goalPlan?: GoalPlan | null;
   showAlcohol?: boolean;
+  nutriScoreSystem?: NutriScoreSystem;
   weeklyReviewFocuses?: Readonly<Record<DateKey, WeeklyReviewFocusRecord>>;
   weeklyReviewClaims?: Readonly<Record<DateKey, WeeklyReviewClaimRecord>>;
   lastDismissedReviewWeekKey?: DateKey;
@@ -58,6 +60,7 @@ export function buildWeeklyReviewSummariesForReminders(
       activityEntries: input.activityEntries,
       goalPlan: input.goalPlan,
       showAlcohol: input.showAlcohol,
+      nutriScoreSystem: input.nutriScoreSystem,
       lockedFocus: input.weeklyReviewFocuses?.[weekStartDate] ?? null,
     });
   }
