@@ -39,7 +39,6 @@ import { FoodPhotoLightbox } from "@/features/shared/FoodPhotoLightbox";
 import { toGlycemicMealItems } from "@/features/shared/glycemicHelpers";
 import { GlycemicPill } from "@/features/shared/GlycemicPill";
 import { evaluateMealHealthForItems, hasActiveHealthPreferences } from "@/features/shared/healthHelpers";
-import { MealHealthPill } from "@/features/shared/MealHealthPill";
 import {
   MealInsightsSheet,
   type DailyGlycemicMealRow,
@@ -86,7 +85,9 @@ import {
   radius,
   space,
   useColors,
+  type IconName,
 } from "@/ui";
+import { useModalHandoff } from "@/ui/useModalHandoff";
 import { CopyMoveSheet, type CopyMoveMode } from "./CopyMoveSheet";
 import { CopyPreviousDayMealSheet, InferredMealCopyPrompt } from "./CopyPreviousDayMealSheet";
 import { buildDayActionItems, canSwitchFromFriendLog, type DayActionItem } from "./dayActionsHelpers";
@@ -97,6 +98,7 @@ import { FriendCopySheet, type FriendCopyRequest } from "./FriendCopySheet";
 import { FriendLogView } from "./FriendLogView";
 import { formatFriendCopyToast, formatFriendLogLabel } from "./friendCopyHelpers";
 import { FrequentMealsCard } from "./FrequentMealsCard";
+import { buildHourActionItems, type HourActionItem } from "./hourActionsHelpers";
 import { MacroGapSheet } from "./MacroGapSheet";
 import { MacroSummaryCard } from "./MacroSummaryCard";
 import { buildDeleteMealConfirmation, formatDeleteUndoLabel, prepareDeleteSnapshot } from "./mealDeleteHelpers";
@@ -155,6 +157,9 @@ const useSt = themedStyles((c) => ({
     alignItems: "center",
     justifyContent: "center",
     flexShrink: 0,
+  },
+  dayActionIconWrapDanger: {
+    backgroundColor: c.dangerBg,
   },
   undoActions: {
     flexDirection: "row",
@@ -616,6 +621,7 @@ export function TimelineScreen() {
   const [selectionMode, setSelectionMode] = useState(false);
   const [selectedIds, setSelectedIds] = useState<Set<string>>(() => new Set());
   const [dayActionsOpen, setDayActionsOpen] = useState(false);
+  const [hourActionsHour, setHourActionsHour] = useState<Hour | null>(null);
   const [prevDayPickerHour, setPrevDayPickerHour] = useState<Hour | null>(null);
   const [prevSelectedDate, setPrevSelectedDate] = useState(selectedDate);
   if (selectedDate !== prevSelectedDate) {
@@ -625,6 +631,7 @@ export function TimelineScreen() {
     if (selectionMode) setSelectionMode(false);
     if (selectedIds.size > 0) setSelectedIds(new Set());
     if (dayActionsOpen) setDayActionsOpen(false);
+    if (hourActionsHour !== null) setHourActionsHour(null);
     if (prevDayPickerHour !== null) setPrevDayPickerHour(null);
     if (bowelSheet !== null) setBowelSheet(null);
   }
@@ -634,6 +641,7 @@ export function TimelineScreen() {
   const [showEarlyHours, setShowEarlyHours] = useState(false);
   const [showFloatingSummary, setShowFloatingSummary] = useState(false);
   const { undoItem: undoBanner, scheduleUndo: showUndoBanner, clearUndo } = useTimedUndo<UndoBanner>();
+  const scheduleModalHandoff = useModalHandoff();
   const timelineScrollRef = useRef<ComponentRef<typeof ScrollView>>(null);
   const summaryHeightRef = useRef(120);
 
@@ -942,6 +950,7 @@ export function TimelineScreen() {
   const selectFriendLog = (friendOwnerId: string | null) => {
     if (friendOwnerId === selectedFriendOwnerId) return;
     exitSelection();
+    setHourActionsHour(null);
     setShowFloatingSummary(false);
     setSelectedFriendOwnerId(friendOwnerId);
     if (friendOwnerId !== null) {
@@ -951,6 +960,114 @@ export function TimelineScreen() {
     } else {
       setLastSelectedFriend(null);
     }
+  };
+
+  const computeHourMetrics = useCallback(
+    (hour: Hour, items: FoodEntry[]) => {
+      const hourTotals = sumMacros(items);
+      const hourNutriScore =
+        state.nutriScoreSystem !== "off"
+          ? computeMealNutriScore(aggregateMealNutriScoreInput(items), state.nutriScoreSystem)
+          : null;
+      const hasHealthProfilesActive = hasActiveHealthPreferences(state.healthPreferences);
+      const computedHourGlycemic =
+        state.showGlycemicIndex || hasHealthProfilesActive
+          ? computeMealGlycemicSummary(toGlycemicMealItems(items, state.recents, state.customFoods))
+          : null;
+      const hourGlycemic = state.showGlycemicIndex ? computedHourGlycemic : null;
+      const hourHealthSummary = hasHealthProfilesActive
+        ? evaluateMealHealthForItems({
+            items,
+            preferences: state.healthPreferences,
+            mealGlycemic: computedHourGlycemic,
+            recents: state.recents,
+            customFoods: state.customFoods,
+          })
+        : null;
+      const hourMealLabel = items.find((e) => e.mealLabel)?.mealLabel;
+      const hourScoreTitle = hourMealLabel ? `${hourMealLabel} · ${formatHour(hour)}` : `${formatHour(hour)} meal`;
+      return {
+        hourTotals,
+        hourNutriScore,
+        hourGlycemic,
+        hourHealthSummary,
+        hourMealLabel,
+        hourScoreTitle,
+      };
+    },
+    [state.nutriScoreSystem, state.healthPreferences, state.showGlycemicIndex, state.recents, state.customFoods],
+  );
+
+  const openMealInsightsForHour = (metrics: ReturnType<typeof computeHourMetrics>, initialTab: HealthTabKey) =>
+    setMealInsightsSheet({
+      mode: "meal",
+      title: metrics.hourScoreTitle,
+      macros: {
+        kcal: metrics.hourTotals.kcal,
+        protein: metrics.hourTotals.protein,
+        fat: metrics.hourTotals.fat,
+        carbs: metrics.hourTotals.carbs,
+        ...(metrics.hourTotals.fiber !== undefined ? { fiber: metrics.hourTotals.fiber } : {}),
+      },
+      nutriScore: metrics.hourNutriScore,
+      glycemic: metrics.hourGlycemic,
+      healthSummary: metrics.hourHealthSummary,
+      initialTab,
+    });
+
+  const hourActionsItems = useMemo(
+    () => (hourActionsHour !== null ? (byHour.get(hourActionsHour) ?? []) : []),
+    [byHour, hourActionsHour],
+  );
+  if (hourActionsHour !== null && hourActionsItems.length === 0) {
+    setHourActionsHour(null);
+  }
+
+  const hourActionsData = useMemo(() => {
+    if (hourActionsHour === null || hourActionsItems.length === 0) return null;
+    const bundle = buildMealBundleFromEntries(hourActionsItems, selectedDate, hourActionsHour, state.savedMeals);
+    const metrics = computeHourMetrics(hourActionsHour, hourActionsItems);
+    const hasInsights = Boolean(metrics.hourNutriScore || metrics.hourGlycemic || metrics.hourHealthSummary);
+    const insightsTab: "primary" | "health" = metrics.hourNutriScore || metrics.hourGlycemic ? "primary" : "health";
+    const actions = buildHourActionItems({
+      hour: hourActionsHour,
+      itemCount: hourActionsItems.length,
+      isSavedMeal: bundle.saved,
+      hasInsights,
+      insightsTab,
+    });
+    return { hour: hourActionsHour, items: hourActionsItems, bundle, metrics, actions };
+  }, [hourActionsHour, hourActionsItems, selectedDate, state.savedMeals, computeHourMetrics]);
+
+  const handleHourAction = (item: HourActionItem) => {
+    if (!hourActionsData) return;
+    const { hour, items, bundle, metrics } = hourActionsData;
+    setHourActionsHour(null);
+    scheduleModalHandoff(() => {
+      switch (item.id) {
+        case "share":
+          void handleShareBundle(bundle, `hour:${hour}`);
+          return;
+        case "save-meal":
+          setMealDraft({ kind: "bundle", bundle });
+          return;
+        case "copy-move":
+          setCopyMoveReq({
+            kind: "hour",
+            mode: "copy",
+            sourceDate: selectedDate,
+            sourceHour: hour,
+            label: `${formatHour(hour)} (${items.length} ${items.length === 1 ? "item" : "items"})`,
+          });
+          return;
+        case "insights":
+          openMealInsightsForHour(metrics, item.initialTab);
+          return;
+        case "delete":
+          handleDeleteHour(hour, items, metrics.hourTotals.kcal, metrics.hourMealLabel);
+          return;
+      }
+    });
   };
 
   const dayActionItems = useMemo(
@@ -1140,51 +1257,15 @@ export function TimelineScreen() {
               {visibleHours.map((hour) => {
                 const items = byHour.get(hour) ?? [];
                 const bowelItems = bowelByHour.get(hour) ?? [];
-                const hourTotals = items.length > 0 ? sumMacros(items) : null;
-                const hourNutriScore =
-                  items.length > 0 && state.nutriScoreSystem !== "off"
-                    ? computeMealNutriScore(aggregateMealNutriScoreInput(items), state.nutriScoreSystem)
-                    : null;
-                const hasHealthProfilesActive = hasActiveHealthPreferences(state.healthPreferences);
-                const computedHourGlycemic =
-                  items.length > 0 && (state.showGlycemicIndex || hasHealthProfilesActive)
-                    ? computeMealGlycemicSummary(toGlycemicMealItems(items, state.recents, state.customFoods))
-                    : null;
-                const hourGlycemic = state.showGlycemicIndex ? computedHourGlycemic : null;
-                const hourHealthSummary =
-                  items.length > 0 && hasHealthProfilesActive
-                    ? evaluateMealHealthForItems({
-                        items,
-                        preferences: state.healthPreferences,
-                        mealGlycemic: computedHourGlycemic,
-                        recents: state.recents,
-                        customFoods: state.customFoods,
-                      })
-                    : null;
-                const hourMealLabel = items.find((e) => e.mealLabel)?.mealLabel;
-                const hourScoreTitle = hourMealLabel
-                  ? `${hourMealLabel} · ${formatHour(hour)}`
-                  : `${formatHour(hour)} meal`;
-                const openHourInsights = (initialTab: HealthTabKey) =>
-                  setMealInsightsSheet({
-                    mode: "meal",
-                    title: hourScoreTitle,
-                    ...(hourTotals
-                      ? {
-                          macros: {
-                            kcal: hourTotals.kcal,
-                            protein: hourTotals.protein,
-                            fat: hourTotals.fat,
-                            carbs: hourTotals.carbs,
-                            ...(hourTotals.fiber !== undefined ? { fiber: hourTotals.fiber } : {}),
-                          },
-                        }
-                      : {}),
-                    nutriScore: hourNutriScore,
-                    glycemic: hourGlycemic,
-                    healthSummary: hourHealthSummary,
-                    initialTab,
-                  });
+                const hourMetrics = items.length > 0 ? computeHourMetrics(hour, items) : null;
+                const hourTotals = hourMetrics?.hourTotals ?? null;
+                const hourNutriScore = hourMetrics?.hourNutriScore ?? null;
+                const hourGlycemic = hourMetrics?.hourGlycemic ?? null;
+                const hourMealLabel = hourMetrics?.hourMealLabel;
+                const hourScoreTitle = hourMetrics?.hourScoreTitle ?? `${formatHour(hour)} meal`;
+                const openHourInsights = (initialTab: HealthTabKey) => {
+                  if (hourMetrics) openMealInsightsForHour(hourMetrics, initialTab);
+                };
                 const plannedInHour = items.filter((e) => e.status === "planned");
                 const hourPhotos: FoodPhoto[] = [];
                 if (items.length > 0 && foodPhotosById.size > 0) {
@@ -1283,12 +1364,6 @@ export function TimelineScreen() {
                                     onPress={selectionMode ? undefined : () => openHourInsights("primary")}
                                   />
                                 ) : null}
-                                {hourHealthSummary ? (
-                                  <MealHealthPill
-                                    badge={hourHealthSummary.badge}
-                                    onPress={selectionMode ? undefined : () => openHourInsights("health")}
-                                  />
-                                ) : null}
                                 <Text variant="caption" color="textMuted" tabular>
                                   P {formatGrams(hourTotals?.protein ?? 0)} · F {formatGrams(hourTotals?.fat ?? 0)} · C{" "}
                                   {formatGrams(hourTotals?.carbs ?? 0)}
@@ -1313,62 +1388,12 @@ export function TimelineScreen() {
                                       </Text>
                                     </Tappable>
                                   ) : null}
-                                  {(() => {
-                                    const hourBundle = buildMealBundleFromEntries(
-                                      items,
-                                      selectedDate,
-                                      hour,
-                                      state.savedMeals,
-                                    );
-                                    return (
-                                      <>
-                                        <Tappable
-                                          label={`Share ${hourBundle.title} from ${formatHour(hour)}`}
-                                          disabled={sharingKey !== null}
-                                          onPress={() => void handleShareBundle(hourBundle, `hour:${hour}`)}
-                                          style={st.miniIconBtn}
-                                        >
-                                          <Icon name="share" size={16} color="textMuted" />
-                                        </Tappable>
-                                        <Tappable
-                                          label={
-                                            hourBundle.saved
-                                              ? `Edit saved meal for ${formatHour(hour)}`
-                                              : `Save ${formatHour(hour)} as meal`
-                                          }
-                                          onPress={() => setMealDraft({ kind: "bundle", bundle: hourBundle })}
-                                          style={st.miniIconBtn}
-                                        >
-                                          <Icon
-                                            name={hourBundle.saved ? "bookmarkCheck" : "bookmark"}
-                                            size={16}
-                                            color={hourBundle.saved ? "primary" : "textMuted"}
-                                          />
-                                        </Tappable>
-                                      </>
-                                    );
-                                  })()}
                                   <Tappable
-                                    label={`Copy or move all items from ${formatHour(hour)}`}
-                                    onPress={() =>
-                                      setCopyMoveReq({
-                                        kind: "hour",
-                                        mode: "copy",
-                                        sourceDate: selectedDate,
-                                        sourceHour: hour,
-                                        label: `${formatHour(hour)} (${items.length} items)`,
-                                      })
-                                    }
+                                    label={`More actions for ${formatHour(hour)}`}
+                                    onPress={() => setHourActionsHour(hour)}
                                     style={st.miniIconBtn}
                                   >
-                                    <Icon name="copy" size={15} color="textMuted" />
-                                  </Tappable>
-                                  <Tappable
-                                    label={`Delete all items from ${formatHour(hour)}`}
-                                    onPress={() => handleDeleteHour(hour, items, hourTotals?.kcal ?? 0, hourMealLabel)}
-                                    style={st.miniIconBtn}
-                                  >
-                                    <Icon name="trash" size={16} color="danger" />
+                                    <Icon name="dots" size={16} color="textMuted" />
                                   </Tappable>
                                   <Tappable
                                     label={`Add food to ${formatHour(hour)}`}
@@ -1844,35 +1869,80 @@ export function TimelineScreen() {
         </View>
       ) : null}
 
-      <Sheet
-        visible={dayActionsOpen && !isViewingFriend && !selectionMode}
-        onClose={() => setDayActionsOpen(false)}
-        title="Day actions"
-      >
-        <ScrollView contentContainerStyle={st.pickerSheetBody}>
-          {dayActionItems.map((item) => (
-            <Tappable
-              key={item.id}
-              label={`${item.title}. ${item.subtitle}`}
-              onPress={() => handleDayAction(item)}
-              style={[st.pickerRow, st.dayActionRow]}
+      {(() => {
+        const renderActionRow = (opts: {
+          key: string;
+          icon: IconName;
+          title: string;
+          subtitle: string;
+          danger?: boolean;
+          disabled?: boolean;
+          onPress: () => void;
+        }) => (
+          <Tappable
+            key={opts.key}
+            label={`${opts.title}. ${opts.subtitle}`}
+            disabled={opts.disabled}
+            onPress={opts.onPress}
+            style={[st.pickerRow, st.dayActionRow]}
+          >
+            <View style={[st.dayActionIconWrap, opts.danger ? st.dayActionIconWrapDanger : null]}>
+              <Icon name={opts.icon} size={18} color={opts.danger ? "danger" : "primary"} />
+            </View>
+            <View style={{ flex: 1, minWidth: 0, gap: 2 }}>
+              <Text variant="bodyStrong" color={opts.danger ? "danger" : "text"} numberOfLines={1}>
+                {opts.title}
+              </Text>
+              <Text variant="caption" color="textMuted" numberOfLines={1}>
+                {opts.subtitle}
+              </Text>
+            </View>
+            <Icon name="chevronRight" size={18} color="textSubtle" />
+          </Tappable>
+        );
+
+        return (
+          <>
+            <Sheet
+              visible={dayActionsOpen && !isViewingFriend && !selectionMode}
+              onClose={() => setDayActionsOpen(false)}
+              title="Day actions"
             >
-              <View style={st.dayActionIconWrap}>
-                <Icon name={item.icon} size={18} color="primary" />
-              </View>
-              <View style={{ flex: 1, minWidth: 0, gap: 2 }}>
-                <Text variant="bodyStrong" color="text" numberOfLines={1}>
-                  {item.title}
-                </Text>
-                <Text variant="caption" color="textMuted" numberOfLines={1}>
-                  {item.subtitle}
-                </Text>
-              </View>
-              <Icon name="chevronRight" size={18} color="textSubtle" />
-            </Tappable>
-          ))}
-        </ScrollView>
-      </Sheet>
+              <ScrollView contentContainerStyle={st.pickerSheetBody}>
+                {dayActionItems.map((item) =>
+                  renderActionRow({
+                    key: item.id,
+                    icon: item.icon,
+                    title: item.title,
+                    subtitle: item.subtitle,
+                    onPress: () => handleDayAction(item),
+                  }),
+                )}
+              </ScrollView>
+            </Sheet>
+
+            <Sheet
+              visible={hourActionsHour !== null && hourActionsItems.length > 0 && !isViewingFriend && !selectionMode}
+              onClose={() => setHourActionsHour(null)}
+              title={hourActionsHour !== null ? `${formatHour(hourActionsHour)} actions` : "Meal actions"}
+            >
+              <ScrollView contentContainerStyle={st.pickerSheetBody}>
+                {(hourActionsData?.actions ?? []).map((item) =>
+                  renderActionRow({
+                    key: item.id,
+                    icon: item.icon,
+                    title: item.title,
+                    subtitle: item.subtitle,
+                    danger: item.tone === "danger",
+                    disabled: item.id === "share" && sharingKey !== null,
+                    onPress: () => handleHourAction(item),
+                  }),
+                )}
+              </ScrollView>
+            </Sheet>
+          </>
+        );
+      })()}
 
       <Sheet
         visible={logPickerOpen && showLogSwitcher}

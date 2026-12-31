@@ -66,8 +66,9 @@
 0165-mobile-ai-photo-review-compact-rows-and-polish	AI Photo Review — Compact Collapsible Item Rows, Above-the-Fold Hidden Calories & Review Polish	[mobile, ai-photo, review, food-log, ux]	0165-mobile-ai-photo-review-compact-rows-and-polish.md
 0166-mobile-ai-photo-review-thumbnail-and-edge-states	AI Photo Review — Summary Photo Thumbnail & Edge-State Polish	[mobile, ai-photo, review, food-log, ux]	0166-mobile-ai-photo-review-thumbnail-and-edge-states.md
 0167-mobile-timeline-nested-button-fix	Fix Nested Button Web Warning on Timeline Summary Card	[mobile, timeline, web, accessibility, ux]	0167-mobile-timeline-nested-button-fix.md
-0168-mobile-timeline-share-individual-meal	Share Individual Meals & Swipeable Meal Photo Gallery on Timeline	[mobile, timeline, meal-share, sharing, ai-photo, gallery, ux]	0168-mobile-timeline-share-individual-meal.md
+0168-mobile-timeline-hour-header-cleanup	Hide Timeline health check pills and collapse hour actions into overflow menu	[mobile, timeline, ux, health]	0168-mobile-timeline-hour-header-cleanup.md
 0169-mobile-individual-food-nutri-score	Individual Food Nutri-Score Badges on Entry Edit Sheet & Food Log Cards	[mobile, timeline, food-log, nutri-score, entry-edit, ux]	0169-mobile-individual-food-nutri-score.md
+0170-mobile-timeline-share-individual-meal	Share Individual Meals & Swipeable Meal Photo Gallery on Timeline	[mobile, timeline, meal-share, sharing, ai-photo, gallery, ux]	0170-mobile-timeline-share-individual-meal.md
 0201-api-and-mobile-record-sync	Idempotent record-level sync backend (Turso / SQLite) and Xenia-style mobile sync queue	[api, mobile, contracts, sync, turso, sqlite, tailscale]	0201-api-and-mobile-record-sync.md
 0202-google-auth-and-owner-binding	Google Sign-In authentication and binding ownerId to Google accounts	[api, mobile, contracts, auth, google, sync]	0202-google-auth-and-owner-binding.md
 0203-apple-auth-and-owner-binding	Sign in with Apple authentication and ownerId binding alongside Google Sign-In	[api, mobile, contracts, auth, apple, ios, sync]	0203-apple-auth-and-owner-binding.md
