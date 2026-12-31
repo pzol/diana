@@ -1,5 +1,9 @@
 # Changelog
 
+## Build 73 — unpushed
+
+- Added a **Top 10 User Session Patterns** section to the internal `/diagnostics` dashboard (and `/api/diagnostics/summary`) showing the most common multi-step user journeys across the selected `24h` / `30d` / `90d` window, with distinct user counts, session counts and shares, median total duration, and per-step median/average time with the slowest step highlighted.
+
 ## Build 72 — 2026-12-31
 
 - Fixed the meal photo lightbox on wide screens and mixed portrait/landscape galleries so every photo is centered, landscape photos expand to use the full modal width, and swiping left or right works across the entire image area.

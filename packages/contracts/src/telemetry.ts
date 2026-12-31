@@ -544,6 +544,25 @@ export const DiagnosticsUnrecognisedBarcodesSummarySchema = z.object({
 });
 export type DiagnosticsUnrecognisedBarcodesSummary = z.infer<typeof DiagnosticsUnrecognisedBarcodesSummarySchema>;
 
+export const DiagnosticsSessionPatternStepSchema = z.object({
+  key: z.string().min(1),
+  label: z.string().min(1),
+  kind: z.enum(["screen", "action"]),
+  medianDurationMs: z.number().nonnegative().nullable(),
+  avgDurationMs: z.number().nonnegative().nullable(),
+});
+export type DiagnosticsSessionPatternStep = z.infer<typeof DiagnosticsSessionPatternStepSchema>;
+
+export const DiagnosticsSessionPatternRowSchema = z.object({
+  patternKey: z.string().min(1),
+  uniqueUsers: z.number().int().min(1),
+  sessionCount: z.number().int().min(1),
+  pctOfSessions: z.number().min(0).max(100),
+  medianTotalDurationMs: z.number().nonnegative(),
+  steps: z.array(DiagnosticsSessionPatternStepSchema).min(1).max(8),
+});
+export type DiagnosticsSessionPatternRow = z.infer<typeof DiagnosticsSessionPatternRowSchema>;
+
 export const DiagnosticsSummaryResponseSchema = z.object({
   ok: z.literal(true),
   window: DiagnosticsSummaryWindowSchema,
@@ -577,6 +596,7 @@ export const DiagnosticsSummaryResponseSchema = z.object({
   recentErrors: z.array(DiagnosticsErrorLogRowSchema),
   slowSpans: z.array(DiagnosticsSlowSpanRowSchema),
   unrecognisedBarcodes: DiagnosticsUnrecognisedBarcodesSummarySchema,
+  topSessionPatterns: z.array(DiagnosticsSessionPatternRowSchema).max(10).optional(),
   aiUsage: AiUsageSummarySchema.optional(),
 });
 export type DiagnosticsSummaryResponse = z.infer<typeof DiagnosticsSummaryResponseSchema>;

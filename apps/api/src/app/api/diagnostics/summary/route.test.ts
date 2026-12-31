@@ -157,6 +157,24 @@ describe("GET /api/diagnostics/summary", () => {
         },
       ],
     });
+    expect(body.topSessionPatterns).toEqual([
+      {
+        patternKey: JSON.stringify(["barcode_scan"]),
+        uniqueUsers: 2,
+        sessionCount: 2,
+        pctOfSessions: 100,
+        medianTotalDurationMs: 0,
+        steps: [
+          {
+            key: "barcode_scan",
+            label: "Barcode Scanner",
+            kind: "action",
+            medianDurationMs: null,
+            avgDurationMs: null,
+          },
+        ],
+      },
+    ]);
 
     const externalDenied = await GET(
       new Request("http://localhost:8000/api/diagnostics/summary", {

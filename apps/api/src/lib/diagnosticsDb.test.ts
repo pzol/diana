@@ -684,6 +684,7 @@ describe("diagnosticsDb", () => {
           seenInWindowCount: 0,
           items: [],
         });
+        expect(summary.topSessionPatterns).toEqual([]);
       } finally {
         freshClient.close();
       }
@@ -1332,6 +1333,629 @@ describe("diagnosticsDb", () => {
       expect(cappedSummary.unrecognisedBarcodes.items[0]?.barcode).toBe("5900000000101");
       expect(cappedSummary.unrecognisedBarcodes.items[1]?.barcode).toBe("5900000000102");
       expect(cappedSummary.unrecognisedBarcodes.items[2]?.barcode).toBe("5900000000103");
+    });
+  });
+
+  describe("topSessionPatterns", () => {
+    const insertEvent = async (params: {
+      installId: string;
+      sessionId: number;
+      sequenceIndex?: number | null;
+      eventName: string;
+      featureKey?: string;
+      screen?: string | null;
+      paramsJson?: string;
+      eventTsMs: number;
+    }) => {
+      await client.execute({
+        sql: `INSERT INTO analytics_events (
+                event_id, install_id, session_id, sequence_index, event_name, feature_key, screen,
+                engagement_time_msec, event_ts_ms, platform, app_version, build_number,
+                logged_in, params_json, received_at
+              ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+        args: [
+          crypto.randomUUID(),
+          params.installId,
+          params.sessionId,
+          params.sequenceIndex ?? null,
+          params.eventName,
+          params.featureKey ?? params.eventName,
+          params.screen ?? null,
+          500,
+          params.eventTsMs,
+          "ios",
+          "1.2.0",
+          42,
+          1,
+          params.paramsJson ?? "{}",
+          new Date(params.eventTsMs).toISOString(),
+        ],
+      });
+    };
+
+    it("reconstructs the worked example: excludes noise, collapses consecutive steps, and computes per-step & terminal durations", async () => {
+      const baseTs = BASE_NOW_MS - HOUR_MS;
+
+      // Session 1 (Install A): worked example from spec
+      // 0s app_open -> 1s screen_view(dashboard) -> 6s screen_view(timeline) -> 10s food_search -> 14s food_search -> 22s food_entry_add(search) -> 23s sync_complete
+      await insertEvent({
+        installId: "inst-a",
+        sessionId: 1001,
+        sequenceIndex: 0,
+        eventName: "app_open",
+        eventTsMs: baseTs,
+      });
+      await insertEvent({
+        installId: "inst-a",
+        sessionId: 1001,
+        sequenceIndex: 1,
+        eventName: "screen_view",
+        screen: "dashboard",
+        paramsJson: JSON.stringify({ screen_id: "dashboard" }),
+        eventTsMs: baseTs + 1_000,
+      });
+      await insertEvent({
+        installId: "inst-a",
+        sessionId: 1001,
+        sequenceIndex: 2,
+        eventName: "screen_view",
+        screen: "timeline",
+        paramsJson: JSON.stringify({ screen_id: "timeline" }),
+        eventTsMs: baseTs + 6_000,
+      });
+      await insertEvent({
+        installId: "inst-a",
+        sessionId: 1001,
+        sequenceIndex: 3,
+        eventName: "food_search",
+        eventTsMs: baseTs + 10_000,
+      });
+      await insertEvent({
+        installId: "inst-a",
+        sessionId: 1001,
+        sequenceIndex: 4,
+        eventName: "food_search",
+        eventTsMs: baseTs + 14_000,
+      });
+      await insertEvent({
+        installId: "inst-a",
+        sessionId: 1001,
+        sequenceIndex: 5,
+        eventName: "food_entry_add",
+        featureKey: "food_entry_add:search",
+        paramsJson: JSON.stringify({ source: "search" }),
+        eventTsMs: baseTs + 22_000,
+      });
+      await insertEvent({
+        installId: "inst-a",
+        sessionId: 1001,
+        sequenceIndex: 6,
+        eventName: "sync_complete",
+        eventTsMs: baseTs + 23_000,
+      });
+
+      // Session 2 (Install B): multi-event terminal run (food_entry_add:recents x2 spanning 7s) + sync_error noise
+      await insertEvent({
+        installId: "inst-b",
+        sessionId: 2001,
+        sequenceIndex: 0,
+        eventName: "screen_view",
+        paramsJson: JSON.stringify({ screen_id: "settings_sync" }),
+        eventTsMs: baseTs + 1_000,
+      });
+      await insertEvent({
+        installId: "inst-b",
+        sessionId: 2001,
+        sequenceIndex: 1,
+        eventName: "sync_error",
+        eventTsMs: baseTs + 2_000,
+      });
+      await insertEvent({
+        installId: "inst-b",
+        sessionId: 2001,
+        sequenceIndex: 2,
+        eventName: "food_entry_add",
+        featureKey: "food_entry_add:recents",
+        eventTsMs: baseTs + 5_000,
+      });
+      await insertEvent({
+        installId: "inst-b",
+        sessionId: 2001,
+        sequenceIndex: 3,
+        eventName: "food_entry_add",
+        featureKey: "food_entry_add:recents",
+        eventTsMs: baseTs + 12_000,
+      });
+
+      const summary = await getDiagnosticsSummary(client, "24h", BASE_NOW_MS);
+      expect(() => DiagnosticsSummaryResponseSchema.parse(summary)).not.toThrow();
+
+      const patterns = summary.topSessionPatterns ?? [];
+      expect(patterns).toHaveLength(2);
+
+      const workedKey = JSON.stringify(["screen:dashboard", "screen:timeline", "food_search", "food_entry_add:search"]);
+      const worked = patterns.find((p) => p.patternKey === workedKey);
+      expect(worked).toEqual({
+        patternKey: workedKey,
+        uniqueUsers: 1,
+        sessionCount: 1,
+        pctOfSessions: 50,
+        medianTotalDurationMs: 21_000,
+        steps: [
+          {
+            key: "screen:dashboard",
+            label: "Dashboard",
+            kind: "screen",
+            medianDurationMs: 5_000,
+            avgDurationMs: 5_000,
+          },
+          {
+            key: "screen:timeline",
+            label: "Timeline",
+            kind: "screen",
+            medianDurationMs: 4_000,
+            avgDurationMs: 4_000,
+          },
+          {
+            key: "food_search",
+            label: "Polish Food Search",
+            kind: "action",
+            medianDurationMs: 12_000,
+            avgDurationMs: 12_000,
+          },
+          {
+            key: "food_entry_add:search",
+            label: "Add Food (Search)",
+            kind: "action",
+            medianDurationMs: null,
+            avgDurationMs: null,
+          },
+        ],
+      });
+
+      const multiTerminalKey = JSON.stringify(["screen:settings_sync", "food_entry_add:recents"]);
+      const multiTerminal = patterns.find((p) => p.patternKey === multiTerminalKey);
+      expect(multiTerminal).toEqual({
+        patternKey: multiTerminalKey,
+        uniqueUsers: 1,
+        sessionCount: 1,
+        pctOfSessions: 50,
+        medianTotalDurationMs: 11_000,
+        steps: [
+          {
+            key: "screen:settings_sync",
+            label: "Settings: Sync",
+            kind: "screen",
+            medianDurationMs: 4_000,
+            avgDurationMs: 4_000,
+          },
+          {
+            key: "food_entry_add:recents",
+            label: "Add Food (Recents)",
+            kind: "action",
+            medianDurationMs: 7_000,
+            avgDurationMs: 7_000,
+          },
+        ],
+      });
+    });
+
+    it("ranks patterns by uniqueUsers DESC, sessionCount DESC, patternKey ASC and caps at top 10", async () => {
+      const baseTs = BASE_NOW_MS - HOUR_MS;
+
+      // Pattern A: 3 distinct users, 3 sessions
+      for (let u = 1; u <= 3; u++) {
+        await insertEvent({
+          installId: `user-a-${u}`,
+          sessionId: 100 + u,
+          sequenceIndex: 0,
+          eventName: "screen_view",
+          paramsJson: JSON.stringify({ screen_id: "dashboard" }),
+          eventTsMs: baseTs + u * 1_000,
+        });
+      }
+
+      // Pattern B: 2 distinct users, 4 sessions (ranks ahead of Pattern C which has 2 users, 2 sessions)
+      for (const [u, s] of [
+        [1, 1],
+        [1, 2],
+        [1, 3],
+        [2, 1],
+      ] as const) {
+        await insertEvent({
+          installId: `user-b-${u}`,
+          sessionId: 200 + s,
+          sequenceIndex: 0,
+          eventName: "screen_view",
+          paramsJson: JSON.stringify({ screen_id: "timeline" }),
+          eventTsMs: baseTs + s * 1_000,
+        });
+      }
+
+      // Pattern C & D: both 2 distinct users, 2 sessions -> tie-broken by patternKey ASC ("barcode_scan" < "weight_log")
+      for (let u = 1; u <= 2; u++) {
+        await insertEvent({
+          installId: `user-c-${u}`,
+          sessionId: 300 + u,
+          sequenceIndex: 0,
+          eventName: "weight_log",
+          eventTsMs: baseTs + u * 1_000,
+        });
+        await insertEvent({
+          installId: `user-d-${u}`,
+          sessionId: 400 + u,
+          sequenceIndex: 0,
+          eventName: "barcode_scan",
+          eventTsMs: baseTs + u * 1_000,
+        });
+      }
+
+      // Add 8 more distinct 1-user patterns (total 12 patterns -> must cap at 10)
+      for (let i = 1; i <= 8; i++) {
+        await insertEvent({
+          installId: `user-extra-${i}`,
+          sessionId: 500 + i,
+          sequenceIndex: 0,
+          eventName: "screen_view",
+          paramsJson: JSON.stringify({ screen_id: `custom_screen_${String(i).padStart(2, "0")}` }),
+          eventTsMs: baseTs + i * 1_000,
+        });
+      }
+
+      const summary = await getDiagnosticsSummary(client, "24h", BASE_NOW_MS);
+      expect(() => DiagnosticsSummaryResponseSchema.parse(summary)).not.toThrow();
+
+      const patterns = summary.topSessionPatterns ?? [];
+      expect(patterns).toHaveLength(10);
+      expect(patterns.slice(0, 4).map((p) => [p.patternKey, p.uniqueUsers, p.sessionCount])).toEqual([
+        [JSON.stringify(["screen:dashboard"]), 3, 3],
+        [JSON.stringify(["screen:timeline"]), 2, 4],
+        [JSON.stringify(["barcode_scan"]), 2, 2],
+        [JSON.stringify(["weight_log"]), 2, 2],
+      ]);
+      // Remaining 6 slots are the alphabetically first 6 of custom_screen_01..08
+      expect(patterns.slice(4).map((p) => p.patternKey)).toEqual([
+        JSON.stringify(["screen:custom_screen_01"]),
+        JSON.stringify(["screen:custom_screen_02"]),
+        JSON.stringify(["screen:custom_screen_03"]),
+        JSON.stringify(["screen:custom_screen_04"]),
+        JSON.stringify(["screen:custom_screen_05"]),
+        JSON.stringify(["screen:custom_screen_06"]),
+      ]);
+      expect(patterns[4]?.steps[0]?.label).toBe("Custom Screen 01");
+    });
+
+    it("caps journey length at 8 collapsed steps", async () => {
+      const baseTs = BASE_NOW_MS - HOUR_MS;
+      const events: Array<{ eventName: string; featureKey?: string; screenId?: string }> = [
+        { eventName: "screen_view", screenId: "dashboard" },
+        { eventName: "screen_view", screenId: "timeline" },
+        { eventName: "food_search" },
+        { eventName: "food_entry_add", featureKey: "food_entry_add:search" },
+        { eventName: "food_entry_edit" },
+        { eventName: "screen_view", screenId: "plan" },
+        { eventName: "goal_plan_save" },
+        { eventName: "weight_log" },
+        { eventName: "csv_export" }, // 9th step -> truncated
+        { eventName: "auth_sign_out" }, // 10th step -> truncated
+      ];
+
+      for (const [idx, ev] of events.entries()) {
+        await insertEvent({
+          installId: "inst-long",
+          sessionId: 9001,
+          sequenceIndex: idx,
+          eventName: ev.eventName,
+          featureKey: ev.featureKey ?? ev.eventName,
+          paramsJson: ev.screenId ? JSON.stringify({ screen_id: ev.screenId }) : "{}",
+          eventTsMs: baseTs + idx * 2_000,
+        });
+      }
+
+      const summary = await getDiagnosticsSummary(client, "24h", BASE_NOW_MS);
+      expect(() => DiagnosticsSummaryResponseSchema.parse(summary)).not.toThrow();
+      expect(summary.topSessionPatterns).toHaveLength(1);
+      const pattern = summary.topSessionPatterns![0]!;
+      expect(pattern.steps).toHaveLength(8);
+      expect(pattern.steps.map((s) => s.key)).toEqual([
+        "screen:dashboard",
+        "screen:timeline",
+        "food_search",
+        "food_entry_add:search",
+        "food_entry_edit",
+        "screen:plan",
+        "goal_plan_save",
+        "weight_log",
+      ]);
+      // Total duration covers only the 8 kept steps (0s to 14s = 14_000ms), while the 8th step keeps its real duration to step 9 (2_000ms).
+      expect(pattern.medianTotalDurationMs).toBe(14_000);
+      expect(pattern.steps[7]?.medianDurationMs).toBe(2_000);
+      expect(pattern.steps[7]?.avgDurationMs).toBe(2_000);
+    });
+
+    it("clamps outlier step and total session durations at 30 minutes (1_800_000 ms)", async () => {
+      const baseTs = BASE_NOW_MS - 3 * HOUR_MS;
+      await insertEvent({
+        installId: "inst-outlier",
+        sessionId: 7001,
+        sequenceIndex: 0,
+        eventName: "screen_view",
+        paramsJson: JSON.stringify({ screen_id: "dashboard" }),
+        eventTsMs: baseTs,
+      });
+      await insertEvent({
+        installId: "inst-outlier",
+        sessionId: 7001,
+        sequenceIndex: 1,
+        eventName: "barcode_scan",
+        eventTsMs: baseTs + 2 * HOUR_MS, // 2 hours later -> clamped to 30m
+      });
+
+      const summary = await getDiagnosticsSummary(client, "24h", BASE_NOW_MS);
+      expect(summary.topSessionPatterns).toHaveLength(1);
+      const pattern = summary.topSessionPatterns![0]!;
+      expect(pattern.medianTotalDurationMs).toBe(1_800_000);
+      expect(pattern.steps[0]?.medianDurationMs).toBe(1_800_000);
+      expect(pattern.steps[0]?.avgDurationMs).toBe(1_800_000);
+      expect(pattern.steps[1]?.medianDurationMs).toBeNull();
+    });
+
+    it("respects the selected window (24h vs 30d vs 90d) and returns [] for noise-only sessions", async () => {
+      // Noise-only session in 24h (should be excluded completely)
+      await insertEvent({
+        installId: "inst-noise",
+        sessionId: 1,
+        sequenceIndex: 0,
+        eventName: "app_open",
+        eventTsMs: BASE_NOW_MS - HOUR_MS,
+      });
+      await insertEvent({
+        installId: "inst-noise",
+        sessionId: 1,
+        sequenceIndex: 1,
+        eventName: "sync_complete",
+        eventTsMs: BASE_NOW_MS - HOUR_MS + 500,
+      });
+
+      // Empty in 24h because only noise exists
+      const summary24hEmpty = await getDiagnosticsSummary(client, "24h", BASE_NOW_MS);
+      expect(summary24hEmpty.topSessionPatterns).toEqual([]);
+
+      // Session 10 days ago (in 30d & 90d, not 24h)
+      await insertEvent({
+        installId: "inst-30d",
+        sessionId: 2,
+        sequenceIndex: 0,
+        eventName: "weight_log",
+        eventTsMs: BASE_NOW_MS - 10 * DAY_MS,
+      });
+
+      // Session 60 days ago (only in 90d)
+      await insertEvent({
+        installId: "inst-90d",
+        sessionId: 3,
+        sequenceIndex: 0,
+        eventName: "csv_export",
+        eventTsMs: BASE_NOW_MS - 60 * DAY_MS,
+      });
+
+      const summary24h = await getDiagnosticsSummary(client, "24h", BASE_NOW_MS);
+      expect(summary24h.topSessionPatterns).toEqual([]);
+
+      const summary30d = await getDiagnosticsSummary(client, "30d", BASE_NOW_MS);
+      expect(summary30d.topSessionPatterns?.map((p) => p.patternKey)).toEqual([JSON.stringify(["weight_log"])]);
+
+      const summary90d = await getDiagnosticsSummary(client, "90d", BASE_NOW_MS);
+      expect(summary90d.topSessionPatterns?.map((p) => p.patternKey)).toEqual([
+        JSON.stringify(["csv_export"]),
+        JSON.stringify(["weight_log"]),
+      ]);
+    });
+
+    it("orders legacy rows with null sequence_index by event_ts_ms ASC", async () => {
+      const baseTs = BASE_NOW_MS - HOUR_MS;
+      // Insert out of timestamp order with sequence_index = null
+      await insertEvent({
+        installId: "inst-legacy",
+        sessionId: 4001,
+        sequenceIndex: null,
+        eventName: "food_search",
+        eventTsMs: baseTs + 10_000,
+      });
+      await insertEvent({
+        installId: "inst-legacy",
+        sessionId: 4001,
+        sequenceIndex: null,
+        eventName: "screen_view",
+        screen: "timeline",
+        paramsJson: "not-valid-json",
+        eventTsMs: baseTs + 2_000,
+      });
+
+      const summary = await getDiagnosticsSummary(client, "24h", BASE_NOW_MS);
+      expect(summary.topSessionPatterns).toHaveLength(1);
+      const pattern = summary.topSessionPatterns![0]!;
+      expect(pattern.patternKey).toBe(JSON.stringify(["screen:timeline", "food_search"]));
+      expect(pattern.medianTotalDurationMs).toBe(8_000);
+      expect(pattern.steps[0]).toMatchObject({
+        key: "screen:timeline",
+        label: "Timeline",
+        kind: "screen",
+        medianDurationMs: 8_000,
+      });
+      expect(pattern.steps[1]).toMatchObject({
+        key: "food_search",
+        label: "Polish Food Search",
+        kind: "action",
+        medianDurationMs: null,
+      });
+    });
+
+    it("handles prototype-property screen_ids and delimiter characters without crashing or colliding", async () => {
+      const baseTs = BASE_NOW_MS - HOUR_MS;
+      const installA = "11111111-1111-4111-8111-111111111111";
+      const installB = "22222222-2222-4222-8222-222222222222";
+      const installC = "33333333-3333-4333-8333-333333333333";
+
+      await ingestAnalyticsBatch(
+        client,
+        {
+          schemaVersion: 1,
+          install_id: installA,
+          consent: { analytics: true, version: 1 },
+          user_properties: { platform: "ios", app_version: "1.0.0", build: 1, logged_in: true },
+          events: [
+            {
+              id: "screen_view",
+              event_id: "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaa1",
+              timestamp: baseTs,
+              session_id: 5001,
+              sequence_index: 0,
+              engagement_time_msec: 100,
+              params: { screen_id: "constructor" },
+            },
+          ],
+        },
+        BASE_NOW_MS,
+      );
+
+      // Session B has a single screen_id containing ">screen:"; Session C has two separate screens "a" then "b".
+      await ingestAnalyticsBatch(
+        client,
+        {
+          schemaVersion: 1,
+          install_id: installB,
+          consent: { analytics: true, version: 1 },
+          user_properties: { platform: "android", app_version: "1.0.0", build: 1, logged_in: true },
+          events: [
+            {
+              id: "screen_view",
+              event_id: "bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbb1",
+              timestamp: baseTs,
+              session_id: 5002,
+              sequence_index: 0,
+              engagement_time_msec: 100,
+              params: { screen_id: "a>screen:b" },
+            },
+          ],
+        },
+        BASE_NOW_MS,
+      );
+
+      await ingestAnalyticsBatch(
+        client,
+        {
+          schemaVersion: 1,
+          install_id: installC,
+          consent: { analytics: true, version: 1 },
+          user_properties: { platform: "android", app_version: "1.0.0", build: 1, logged_in: true },
+          events: [
+            {
+              id: "screen_view",
+              event_id: "cccccccc-cccc-4ccc-8ccc-ccccccccccc1",
+              timestamp: baseTs,
+              session_id: 5003,
+              sequence_index: 0,
+              engagement_time_msec: 100,
+              params: { screen_id: "a" },
+            },
+            {
+              id: "screen_view",
+              event_id: "cccccccc-cccc-4ccc-8ccc-ccccccccccc2",
+              timestamp: baseTs + 4_000,
+              session_id: 5003,
+              sequence_index: 1,
+              engagement_time_msec: 200,
+              params: { screen_id: "b" },
+            },
+          ],
+        },
+        BASE_NOW_MS,
+      );
+
+      const summary = await getDiagnosticsSummary(client, "24h", BASE_NOW_MS);
+      expect(() => DiagnosticsSummaryResponseSchema.parse(summary)).not.toThrow();
+
+      const patterns = summary.topSessionPatterns ?? [];
+      expect(patterns).toHaveLength(3);
+
+      const ctorPattern = patterns.find((p) => p.patternKey === JSON.stringify(["screen:constructor"]));
+      expect(ctorPattern?.steps[0]?.label).toBe("Constructor");
+
+      const singleWeird = patterns.find((p) => p.patternKey === JSON.stringify(["screen:a>screen:b"]));
+      const twoStep = patterns.find((p) => p.patternKey === JSON.stringify(["screen:a", "screen:b"]));
+      expect(singleWeird?.steps).toHaveLength(1);
+      expect(twoStep?.steps).toHaveLength(2);
+      expect(twoStep?.steps[0]?.medianDurationMs).toBe(4_000);
+    });
+
+    it("computes distinct median and mean durations across multiple sessions (even session count)", async () => {
+      const baseTs = BASE_NOW_MS - HOUR_MS;
+      // 4 sessions with step 0 durations [2s, 4s, 6s, 28s] -> median = (4s+6s)/2 = 5_000ms, avg = 40s/4 = 10_000ms
+      const step0Durations = [2_000, 4_000, 6_000, 28_000];
+      for (const [idx, durMs] of step0Durations.entries()) {
+        await insertEvent({
+          installId: `inst-med-${idx}`,
+          sessionId: 6000 + idx,
+          sequenceIndex: 0,
+          eventName: "screen_view",
+          paramsJson: JSON.stringify({ screen_id: "dashboard" }),
+          eventTsMs: baseTs,
+        });
+        await insertEvent({
+          installId: `inst-med-${idx}`,
+          sessionId: 6000 + idx,
+          sequenceIndex: 1,
+          eventName: "weight_log",
+          eventTsMs: baseTs + durMs,
+        });
+      }
+
+      const summary = await getDiagnosticsSummary(client, "24h", BASE_NOW_MS);
+      expect(summary.topSessionPatterns).toHaveLength(1);
+      const pattern = summary.topSessionPatterns![0]!;
+      expect(pattern.uniqueUsers).toBe(4);
+      expect(pattern.sessionCount).toBe(4);
+      expect(pattern.medianTotalDurationMs).toBe(5_000);
+      expect(pattern.steps[0]?.medianDurationMs).toBe(5_000);
+      expect(pattern.steps[0]?.avgDurationMs).toBe(10_000);
+      expect(pattern.steps[1]?.medianDurationMs).toBeNull();
+      expect(pattern.steps[1]?.avgDurationMs).toBeNull();
+    });
+
+    it("orders by sequence_index ASC before event_ts_ms and places null sequence_index last", async () => {
+      const baseTs = BASE_NOW_MS - HOUR_MS;
+      // sequence_index 0 has a LATER timestamp than sequence_index 1, and null sequence_index has the EARLIEST timestamp
+      await insertEvent({
+        installId: "inst-seq",
+        sessionId: 8001,
+        sequenceIndex: null,
+        eventName: "weight_log",
+        eventTsMs: baseTs + 1_000,
+      });
+      await insertEvent({
+        installId: "inst-seq",
+        sessionId: 8001,
+        sequenceIndex: 1,
+        eventName: "food_search",
+        eventTsMs: baseTs + 5_000,
+      });
+      await insertEvent({
+        installId: "inst-seq",
+        sessionId: 8001,
+        sequenceIndex: 0,
+        eventName: "screen_view",
+        paramsJson: JSON.stringify({ screen_id: "timeline" }),
+        eventTsMs: baseTs + 8_000,
+      });
+
+      const summary = await getDiagnosticsSummary(client, "24h", BASE_NOW_MS);
+      expect(summary.topSessionPatterns).toHaveLength(1);
+      expect(summary.topSessionPatterns![0]!.steps.map((s) => s.key)).toEqual([
+        "screen:timeline",
+        "food_search",
+        "weight_log",
+      ]);
     });
   });
 });
