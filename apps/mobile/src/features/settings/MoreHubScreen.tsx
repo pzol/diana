@@ -13,9 +13,11 @@ import { searchSettings, shouldRevealSettingsSearch } from "@/features/settings/
 import { formatOnlineFoodSources } from "@/features/shared/mealFormHelpers";
 import { fetchAndCacheAiCredits, getCachedAiCredits, subscribeAiCreditsCache } from "@/lib/aiFoodClient";
 import { getAuthDisplayLabel, useAuthSession } from "@/lib/auth/authStore";
+import { useNetworkState } from "@/lib/networkState";
 import { usePrivacyPrefs } from "@/lib/privacyClient";
 import { getSyncApiUrl } from "@/lib/runtimeInfo";
-import { useSyncStatus } from "@/lib/sync/syncClient";
+import { hasConfiguredSyncToken, useSyncStatus } from "@/lib/sync/syncClient";
+import { resolveSyncDisplayState } from "@/lib/sync/syncStatusCore";
 import { computeWeightTrend } from "@/lib/weightSync";
 import { useFoodLog } from "@/store/foodLogStore";
 import { friendsActions, useFriendsStore } from "@/store/friendsStore";
@@ -36,6 +38,7 @@ import {
   space,
   themedStyles,
   useAppearance,
+  type BadgeTone,
   type IconName,
 } from "@/ui";
 
@@ -137,6 +140,20 @@ const useSt = themedStyles((c) => ({
   emptyText: {
     textAlign: "center",
   },
+  syncBanner: {
+    flexDirection: "row",
+    alignItems: "center",
+    justifyContent: "space-between",
+    gap: space.md,
+  },
+  syncBannerWarning: {
+    backgroundColor: c.warningBg,
+    borderColor: c.warning,
+  },
+  syncBannerText: {
+    flex: 1,
+    gap: 2,
+  },
 }));
 
 function resolveAppVersionLabel(): string {
@@ -156,6 +173,7 @@ function HubRow({
   title,
   subtitle,
   badge,
+  badgeTone = "primary",
   highlighted,
   onPress,
 }: {
@@ -163,6 +181,7 @@ function HubRow({
   title: string;
   subtitle: string;
   badge?: string;
+  badgeTone?: BadgeTone;
   highlighted?: boolean;
   onPress: () => void;
 }) {
@@ -182,7 +201,7 @@ function HubRow({
           <Text variant="bodyStrong" numberOfLines={1} style={st.rowTitle}>
             {title}
           </Text>
-          {badge ? <Badge label={badge} tone="primary" /> : null}
+          {badge ? <Badge label={badge} tone={badgeTone} /> : null}
         </View>
         <Text variant="small" color="textMuted" numberOfLines={1}>
           {subtitle}
@@ -201,6 +220,7 @@ export function MoreHubScreen() {
   const privacy = usePrivacyPrefs();
   const syncStatus = useSyncStatus();
   const auth = useAuthSession();
+  const { isOnline } = useNetworkState();
   const friendsState = useFriendsStore();
   const authOwnerId = auth.user?.ownerId ?? null;
   const cachedAiCredits = useSyncExternalStore(
@@ -314,24 +334,18 @@ export function MoreHubScreen() {
     return parts.length > 0 ? parts.join(" · ") : "Add friends & share food logs";
   })();
 
-  const syncSubtitle = (() => {
-    const accountLabel = auth.user ? getAuthDisplayLabel(auth.user) : null;
-    if (syncStatus.flushing || syncStatus.pulling) {
-      return accountLabel ? `Syncing… · ${accountLabel}` : "Syncing…";
-    }
-    if (syncStatus.lastError) {
-      return syncStatus.queueSize > 0 ? `Offline · ${syncStatus.queueSize} queued` : "Sync error";
-    }
-    if (syncStatus.queueSize > 0) {
-      return accountLabel
-        ? `${syncStatus.queueSize} queued · ${accountLabel}`
-        : `${syncStatus.queueSize} queued · Not signed in`;
-    }
-    if (accountLabel) {
-      return syncStatus.lastSyncAt ? `Synced · ${accountLabel}` : `Signed in · ${accountLabel}`;
-    }
-    return auth.loading ? "Checking account…" : "Not signed in";
-  })();
+  const syncDisplay = useMemo(
+    () =>
+      resolveSyncDisplayState({
+        authLoading: auth.loading,
+        hasSessionToken: Boolean(auth.sessionToken?.trim()) || hasConfiguredSyncToken(),
+        accountLabel: auth.user ? getAuthDisplayLabel(auth.user) : null,
+        isOnline,
+        syncStatus,
+      }),
+    [auth.loading, auth.sessionToken, auth.user, isOnline, syncStatus],
+  );
+  const syncSubtitle = syncDisplay.moreSubtitle;
 
   const weightSubtitle = (() => {
     const latestKg = weightTrend.latestTrendKg ?? weightTrend.latestScaleKg;
@@ -482,6 +496,31 @@ export function MoreHubScreen() {
             )
           ) : (
             <>
+              {syncDisplay.banner?.showSignInCta ? (
+                <Card style={[st.syncBanner, syncDisplay.banner.tone === "warning" ? st.syncBannerWarning : null]}>
+                  <View style={st.syncBannerText}>
+                    <Text
+                      variant="smallStrong"
+                      color={syncDisplay.banner.tone === "warning" ? "warning" : "text"}
+                      numberOfLines={1}
+                    >
+                      {syncDisplay.banner.title}
+                    </Text>
+                    {syncDisplay.banner.detail ? (
+                      <Text variant="caption" color="textMuted" numberOfLines={2}>
+                        {syncDisplay.banner.detail}
+                      </Text>
+                    ) : null}
+                  </View>
+                  <Button
+                    title="Sign In"
+                    size="sm"
+                    variant={syncDisplay.banner.tone === "warning" ? "primary" : "secondary"}
+                    onPress={() => router.push("/settings/sync")}
+                  />
+                </Card>
+              ) : null}
+
               <View style={st.section}>
                 <Text variant="caption" color="textMuted" style={st.sectionLabel}>
                   ACCOUNT & SYNC
@@ -491,6 +530,8 @@ export function MoreHubScreen() {
                     icon="cloud"
                     title="Account & Server Sync"
                     subtitle={syncSubtitle}
+                    badge={syncDisplay.moreBadge?.label}
+                    badgeTone={syncDisplay.moreBadge?.tone}
                     onPress={() => router.push("/settings/sync")}
                   />
                   <View style={st.divider} />

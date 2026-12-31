@@ -558,8 +558,12 @@ function mapHttpError(status: number, bodyText: string): AiFoodClientError {
   const payload = parseJsonSafe(bodyText);
   const serverMessage = extractServerMessage(payload);
 
-  if (status === 401) {
-    return new AiFoodClientError("AUTH_REQUIRED", 401, serverMessage ?? "Please sign in to use AI food recognition.");
+  if (status === 401 || status === 403) {
+    return new AiFoodClientError(
+      "AUTH_REQUIRED",
+      status,
+      serverMessage ?? "Please sign in to use AI food recognition.",
+    );
   }
 
   if (status === 402) {

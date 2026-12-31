@@ -3,7 +3,7 @@ import { SyncStatusCard } from "@/features/settings/SyncStatusCard";
 
 export default function SyncSettingsRoute() {
   return (
-    <SettingsSubscreen title="Account & Server Sync">
+    <SettingsSubscreen title="Account & Sync">
       <SyncStatusCard />
     </SettingsSubscreen>
   );

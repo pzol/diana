@@ -11,6 +11,7 @@ import {
   type SyncServerRecord,
 } from "@diana/contracts";
 import { SyncOutboxQueue, utf8ByteLength, type KeyValueStorage } from "./syncQueue";
+import { isAuthExpiredStatus } from "./syncStatusCore";
 
 export { utf8ByteLength };
 
@@ -49,6 +50,7 @@ export type SyncEngineOptions = {
   fetchFn: typeof fetch;
   serverUrl: () => string;
   syncToken?: () => string | undefined;
+  requireAuth?: boolean;
   platform: SyncPlatform;
   appVersion?: string;
   build?: number;
@@ -178,6 +180,14 @@ export class SyncEngine {
     return this.authToken ?? this.opts.syncToken?.();
   }
 
+  private hasActiveAuth(): boolean {
+    return !this.opts.requireAuth || Boolean(this.resolveAuthToken());
+  }
+
+  private canAutoSync(): boolean {
+    return this.hasActiveAuth() && !isAuthExpiredStatus(this.lastStatus);
+  }
+
   setAuthToken(token: string | null): void {
     const normalized = token?.trim() ?? "";
     this.authToken = normalized.length > 0 ? normalized : null;
@@ -262,12 +272,17 @@ export class SyncEngine {
 
     this.consecutiveFailures = 0;
     this.lastError = null;
+    this.lastStatus = null;
     this.emitStatus();
     return { switchedOwner };
   }
 
   clearAuthToken(): void {
+    this.detachInflight();
     this.authToken = null;
+    this.consecutiveFailures = 0;
+    this.lastError = null;
+    this.lastStatus = null;
     this.emitStatus();
   }
 
@@ -359,7 +374,7 @@ export class SyncEngine {
       this.initialized = true;
       this.emitStatus();
 
-      if (this.queue.size > 0 && !this.flushing && this.backoffTimer === null) {
+      if (this.canAutoSync() && this.queue.size > 0 && !this.flushing && this.backoffTimer === null) {
         this.scheduleFlush();
       }
     })();
@@ -377,7 +392,7 @@ export class SyncEngine {
       : records;
     this.queue.enqueueMany(toQueue);
     this.emitStatus();
-    if (this.backoffTimer === null) {
+    if (this.canAutoSync() && this.backoffTimer === null) {
       this.scheduleFlush();
     }
   }
@@ -400,6 +415,10 @@ export class SyncEngine {
   }
 
   onAppStateChange(state: "active" | "background" | "inactive"): void {
+    if (!this.canAutoSync()) {
+      this.clearAllTimers();
+      return;
+    }
     if (state === "background") {
       this.clearAllTimers();
       void this.flush();
@@ -412,6 +431,10 @@ export class SyncEngine {
 
   onWebVisibilityChange(hidden: boolean): void {
     this.webHidden = hidden;
+    if (!this.canAutoSync()) {
+      this.clearAllTimers();
+      return;
+    }
     if (hidden) {
       this.clearAllTimers();
       void this.flush({ keepalive: true });
@@ -518,13 +541,17 @@ export class SyncEngine {
     }
   }
 
-  async flush(opts: { keepalive?: boolean; drainAll?: boolean } = {}): Promise<void> {
+  async flush(opts: { keepalive?: boolean; drainAll?: boolean; manual?: boolean } = {}): Promise<void> {
     if (!opts.keepalive && !this.initialized) {
       await this.init();
     }
     if (this.ownerReadFailed) {
       this.lastError = "Storage error reading ownerId; sync paused to protect identity";
       this.emitStatus();
+      return;
+    }
+    if (!this.hasActiveAuth() || (!opts.manual && isAuthExpiredStatus(this.lastStatus))) {
+      this.clearAllTimers();
       return;
     }
     if (!this.isOnline()) {
@@ -687,8 +714,14 @@ export class SyncEngine {
               this.consecutiveFailures = 0;
               shouldScheduleNext = true;
             }
+          } else if (isAuthExpiredStatus(res.status)) {
+            // Session expired or unauthorized: keep all unsent records, surface status, and stop
+            // automatic retry loops until auth is refreshed or the user manually retries.
+            this.lastError = `HTTP ${res.status}`;
+            this.opts.onSyncError?.({ direction: "push", statusCode: res.status });
+            break;
           } else {
-            // 401, 403, 404, 408, 429, 5xx: keep all unsent records and back off!
+            // 404, 408, 429, 5xx: keep all unsent records and back off!
             this.lastError = `HTTP ${res.status}`;
             this.opts.onSyncError?.({ direction: "push", statusCode: res.status });
             if (res.status === 429) {
@@ -783,6 +816,12 @@ export class SyncEngine {
     if (this.ownerReadFailed) {
       return { pulled: 0, serverSeq: this.lastServerSeq };
     }
+    if (!this.hasActiveAuth()) {
+      return { pulled: 0, serverSeq: this.lastServerSeq };
+    }
+    if (!opts.force && !forceFullPull && isAuthExpiredStatus(this.lastStatus)) {
+      return { pulled: 0, serverSeq: this.lastServerSeq };
+    }
     if (this.pullInflightPromise) {
       return this.pullInflightPromise;
     }
@@ -835,6 +874,9 @@ export class SyncEngine {
             if (!entityRes.ok) {
               this.lastStatus = entityRes.status;
               this.lastError = `Pull HTTP ${entityRes.status}`;
+              if (isAuthExpiredStatus(entityRes.status)) {
+                this.pullNeedsRetry = false;
+              }
               this.opts.onSyncError?.({ direction: "pull", statusCode: entityRes.status });
               return { pulled: 0, serverSeq: this.lastServerSeq };
             }
@@ -877,6 +919,9 @@ export class SyncEngine {
           if (!pullRes.ok) {
             this.lastStatus = pullRes.status;
             this.lastError = `Pull HTTP ${pullRes.status}`;
+            if (isAuthExpiredStatus(pullRes.status)) {
+              this.pullNeedsRetry = false;
+            }
             this.opts.onSyncError?.({ direction: "pull", statusCode: pullRes.status });
             return { pulled: 0, serverSeq: this.lastServerSeq };
           }
@@ -975,7 +1020,7 @@ export class SyncEngine {
   ): Promise<void> {
     if (!this.isOnline()) return;
     await this.init();
-    if (!this.isOnline()) return;
+    if (!this.isOnline() || !this.canAutoSync()) return;
 
     this.clearAllTimers();
     this.consecutiveFailures = 0;
@@ -987,11 +1032,11 @@ export class SyncEngine {
     if (this.queue.size > 0) {
       await this.flush({ drainAll: true });
     }
-    if (applyRecords && this.isOnline()) {
+    if (applyRecords && this.isOnline() && this.canAutoSync()) {
       if (this.pullInflightPromise) {
         await this.pullInflightPromise.catch(() => {});
       }
-      if (this.isOnline()) {
+      if (this.isOnline() && this.canAutoSync()) {
         await this.pullIfNewer(applyRecords, { force: true });
       }
     }
