@@ -1,5 +1,9 @@
 # Changelog
 
+## Build 71 — unpushed
+
+- Fixed the `/diagnostics` AI Gateway Cost & Profit card to show **Avg Cost / Snap** (`$0.00432`) as the primary figure with total API cost underneath, and added the per-snap average to the **AI Cost** KPI card subtitle.
+
 ## Build 70 — 2026-12-30
 
 - Added remote **push notifications** (direct APNs on iOS and FCM HTTP v1 on Android) whenever someone sends you a friend invite, shares their live shopping list, or shares a meal directly in-app, so recipients get notified even when Diana is closed and tapping the notification opens Friends, Prep → Shopping, or the shared meal import screen directly.
