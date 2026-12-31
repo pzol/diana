@@ -1,7 +1,7 @@
 ---
 id: 0162-mobile-entry-edit-unlocked-macros-and-date-picker
 title: Post-Save Entry Edit Sheet — Unlocked Name/Macros, Inline Date Picker & Clean Hero
-status: spec
+status: built
 created: 2026-12-31
 updated: 2026-12-31
 owner: pzol
@@ -100,12 +100,38 @@ No material cost. Pure client-side mobile UX change in `apps/mobile` (`EntryEdit
 
 ## Requirements
 
-_To be written in Stage 2 (`build`)._
+1. **Collapsible `Edit Name & Macros` on non-quick-add entries (`@diana/mobile`):**
+   - `EntryEditSheet` renders a collapsible `✎ Edit Name & Macros` card (collapsed by default) on standard and AI-recognized food entries (`entry.source !== "quick-add"`), showing a `Keeps AI photo` badge whenever `entry.photoId` is present.
+   - Expanding the card unlocks `Name`, `kcal`, `P (g)`, `F (g)`, and `C (g)` inputs pre-filled with the current live values.
+   - Saving edited name/macros calls `onSave` with `name`, `kcal`, `protein`, `fat`, and `carbs`, updating the entry in place while preserving `photoId`, `mealLabel`, `source`, and serving metadata.
+   - Before manual macro edits, changing `Amount` or `Serving` scales macros proportionally from the original entry. After any manual macro edit, edited macros drive the live hero summary and `Health & Allergies` preview, and subsequent `Amount` changes scale from the edited macros' implied per-gram rate.
+   - Empty/whitespace-only name or negative/non-numeric macro inputs display an inline error and disable `Save Changes`.
+2. **Inline Date & Hour pickers (`@diana/mobile`):**
+   - `EntryEditSheet` renders inline `Date` (`Today`, `Yesterday`, `Tomorrow`, or `Tue 29 Dec`) and `Hour` (`HH:00`) picker triggers inside `Edit Entry`.
+   - The date selector offers quick presets (`Today`, `Yesterday`, `−2d`) plus a `‹` / `›` day stepper; the hour selector covers all 24 hours (`00:00`–`23:00`).
+   - Saving with a modified date or hour passes `date` and `hour` in `EntryUpdatePatch` (preserving `photoId` and `mealLabel`), eliminating the need for a separate `Move` button detour; the secondary action row shows `Copy` and `Delete`.
+3. **De-cluttered hero header & allergen warnings moved to Tab 2 (`@diana/mobile`):**
+   - Hero `kcal` metric stays on a single line (`numberOfLines={1}` / `adjustsFontSizeToFit`) on 390px viewports.
+   - When `entry.photoId` resolves to a saved `FoodPhoto`, the hero displays a tappable `44×44` rounded photo thumbnail with an `AI` badge (opening `FoodPhotoLightbox`, with `Remove photo` accessible from the photo modal/controls) instead of a tall `140px` card above the form.
+   - When the hero macro cluster renders `Fi Xg`, `formatExtendedNutrientsSummary` omits `Fiber` so `Fiber 0g` is never duplicated.
+   - The stacked `CompactHealthStrip` warning chips (including unverified `Check label: ...` allergen chips) are removed from the pinned hero card; all allergen and health profile warnings live in the `Health & Allergies` segmented tab with its attention count badge intact.
+4. **Natural portion chips & `Scale whole meal (N) ▸` (`@diana/mobile`):**
+   - When natural serving options exist for the food (e.g., `1 egg (50g)`), the Amount card surfaces natural portion quick-chips (e.g., `1 egg (50g)`, `2 eggs (100g)`) alongside gram presets without duplicates.
+   - When `N >= 2` entries belong to the same meal group (`date`, `hour`, and matching `mealLabel` or `photoId`), the Amount card header displays `Scale whole meal (N) ▸`, opening a compact multiplier selector (`¼×`, `½×`, `¾×`, `1×`, `1.25×`, `1.5×`, `2×`) with live before → after meal kcal preview and atomic `scaleMealEntries` batch scaling that preserves `photoId` and `mealLabel`.
+5. **Quality gates:** `@diana/mobile` typecheck, lint, format check, and unit tests pass cleanly.
 
 ## Implementation plan
 
-_To be written in Stage 2 (`build`)._
+- [x] **Slice 1 — Pure `EntryEditSheet` helpers, extended-nutrient fiber dedupe, and atomic `scaleMealEntries` store action (`@diana/mobile`)**
+  - **Files**: `apps/mobile/src/features/timeline/entryEditHelpers.ts`, `apps/mobile/src/features/timeline/entryEditHelpers.test.ts`, `apps/mobile/src/features/shared/extendedNutrientsHelpers.ts`, `apps/mobile/src/features/shared/extendedNutrientsHelpers.test.ts`, `apps/mobile/src/store/foodLogEngine.ts`, `apps/mobile/src/store/foodLogStore.ts`, `apps/mobile/src/store/foodLogEngine.test.ts`.
+  - **Interfaces**: `ENTRY_EDIT_MEAL_SCALE_PRESETS`, `NaturalPortionChip`, `buildEntryPortionChips`, `findMealGroupSiblings`, `formatEntryDateLabel`, `validateManualEntryEdits`, `FormatExtendedNutrientsOptions.omitFiber`, `scaleMealEntries` (engine + `foodLogActions.scaleMealEntries`).
+- [x] **Slice 2 — `EntryEditSheet` Screen 1B redesign & `TimelineScreen` wiring (`@diana/mobile`)**
+  - **Files**: `apps/mobile/src/features/timeline/EntryEditSheet.tsx`, `apps/mobile/src/features/timeline/TimelineScreen.tsx`.
+  - **Interfaces**: `EntryEditSheet` with single-line hero `kcal`, inline tappable `44×44` AI photo thumbnail, deduped fiber summary, allergens moved into Tab 2, natural portion chips, `Scale whole meal (N) ▸` modal/panel, collapsible `Edit Name & Macros` accordion, inline Date & Hour pickers, simplified `Copy`/`Delete` row, and `TimelineScreen` `onScaleMeal` handler.
 
 ## Shipped
 
-_To be written in Stage 4 (`built`)._
+- Added pure post-save editing helpers in `apps/mobile/src/features/timeline/entryEditHelpers.ts` (with unit tests in `apps/mobile/src/features/timeline/entryEditHelpers.test.ts`): `ENTRY_EDIT_MEAL_SCALE_PRESETS`, `buildEntryPortionChips` (surfacing natural serving chips plus current amount and deduplicated gram presets), `findMealGroupSiblings` (scoped to matching `date`, `hour`, `status`, and `mealLabel` or `photoId`), `formatEntryDateLabel`, bounded `validateManualEntryEdits`, and `scaleMacroValueFromRate`.
+- Added `omitFiber?: boolean` to `formatExtendedNutrientsSummary` (`apps/mobile/src/features/shared/extendedNutrientsHelpers.ts` and tests) so `Fiber 0g` is not duplicated when the hero already shows a `Fi` badge.
+- Added atomic `scaleMealEntries` in `apps/mobile/src/store/foodLogEngine.ts` (wired via `foodLogActions.scaleMealEntries` in `apps/mobile/src/store/foodLogStore.ts` with tests in `apps/mobile/src/store/foodLogEngine.test.ts`) keeping grams, extended nutrients, and macros in exact step while preserving `photoId` and `mealLabel`; updated `updateEntry` to also scale extended nutrients when both portion and explicit macros change.
+- Redesigned `EntryEditSheet` (`apps/mobile/src/features/timeline/EntryEditSheet.tsx`) and wired `TimelineScreen` (`apps/mobile/src/features/timeline/TimelineScreen.tsx`) with a de-cluttered single-line `kcal` hero, inline tappable `44×44` AI photo thumbnail with `AI` badge, allergen/health warnings moved into the `Health & Allergies` tab, natural portion chips and `Scale whole meal (N) ▸` inline scaler (guarded against unsaved edits), collapsible `Edit Name & Macros` accordion preserving linked AI photos, inline Date (`Today`/`Yesterday`/`−2d` + stepper) and 24-hour pickers, and simplified `Copy`/`Delete` actions.

@@ -111,6 +111,19 @@ describe("formatExtendedNutrientsSummary", () => {
       "Fiber 3g · Sugars 2g",
     );
   });
+
+  it("omits fiber when omitFiber is true while preserving other extended nutrients", () => {
+    assert.equal(
+      formatExtendedNutrientsSummary({ fiber: 0, sugars: 0.4, saturatedFat: 3.1, salt: 0.36 }, { omitFiber: true }),
+      "Sugars 1g · Sat. fat 4g · Salt 0.36g",
+    );
+    assert.equal(formatExtendedNutrientsSummary({ fiber: 5 }, { omitFiber: true }), null);
+    assert.equal(
+      formatExtendedNutrientsSummary({ fiber: 5, alcohol: 10 }, { showAlcohol: true, omitFiber: true }),
+      "Alcohol 10g",
+    );
+    assert.equal(formatExtendedNutrientsSummary({ fiber: 5, sugars: 2 }, { omitFiber: false }), "Fiber 5g · Sugars 2g");
+  });
 });
 
 describe("resolveEntryExtendedNutrients", () => {

@@ -89,6 +89,7 @@ import {
   saveMeal,
   saveRecipe,
   saveRecipes,
+  scaleMealEntries,
   setDashboardCardVisible,
   setDashboardLayout,
   setDayFlag,
@@ -2920,5 +2921,140 @@ describe("foodLogEngine", () => {
 
     // Calling restoreEntries again is a no-op
     assert.equal(restoreEntries(state, [entry], [capturedPhoto]), state);
+  });
+
+  test("scaleMealEntries scales matching entries proportionally while preserving photoId, mealLabel, and metadata", () => {
+    const photo: FoodPhoto = {
+      id: "photo-meal-scale",
+      date: "2026-12-30",
+      mimeType: "image/jpeg",
+      width: 480,
+      height: 360,
+      imageBase64: "/9j/4AAQSkZJRg==",
+      createdAt: "2026-12-30T08:00:00.000Z",
+    };
+
+    const { state: logged, entries } = logMealBatch(createInitialFoodLogState(), {
+      date: "2026-12-30",
+      hour: 8,
+      mealLabel: "Breakfast Plate",
+      photoId: photo.id,
+      photos: [photo],
+      items: [
+        { kind: "food", key: "1", food: jajko, servingId: "g", amount: 120 },
+        { kind: "food", key: "2", food: skyr, servingId: "opak", amount: 1 },
+      ],
+    });
+    const untouched = logFoodItem(logged, {
+      food: skyr,
+      date: "2026-12-30",
+      hour: 13,
+      servingId: "opak",
+      amount: 1,
+    });
+    const state = untouched.state;
+    const [e1, e2] = entries;
+    assert.ok(e1 && e2);
+
+    // No-op on invalid, 1x, or empty entryIds
+    assert.equal(scaleMealEntries(state, [e1.id, e2.id], 1), state);
+    assert.equal(scaleMealEntries(state, [e1.id, e2.id], 1 + 1e-9), state);
+    assert.equal(scaleMealEntries(state, [e1.id, e2.id], 0), state);
+    assert.equal(scaleMealEntries(state, [e1.id, e2.id], -0.5), state);
+    assert.equal(scaleMealEntries(state, [e1.id, e2.id], Number.NaN), state);
+    assert.equal(scaleMealEntries(state, [], 0.5), state);
+    assert.equal(scaleMealEntries(state, ["non-existent"], 0.5), state);
+
+    // Scale the 2-item meal by 0.5x
+    const scaled = scaleMealEntries(state, [e1.id, e2.id], 0.5);
+    const s1 = scaled.entries.find((e) => e.id === e1.id)!;
+    const s2 = scaled.entries.find((e) => e.id === e2.id)!;
+    const sOther = scaled.entries.find((e) => e.id === untouched.entry.id)!;
+
+    assert.equal(s1.amount, 60);
+    assert.equal(s1.totalGrams, 60);
+    assert.equal(s1.kcal, Math.round(e1.kcal * 0.5));
+    assert.equal(s1.protein, Math.round(e1.protein * 0.5 * 10) / 10);
+    assert.equal(s1.fat, Math.round(e1.fat * 0.5 * 10) / 10);
+    assert.equal(s1.carbs, Math.round(e1.carbs * 0.5 * 10) / 10);
+    if (e1.saturatedFat !== undefined) {
+      assert.equal(s1.saturatedFat, Math.round(e1.saturatedFat * 0.5 * 10) / 10);
+    }
+    assert.equal(s1.photoId, photo.id);
+    assert.equal(s1.mealLabel, "Breakfast Plate");
+    assert.equal(s1.date, "2026-12-30");
+    assert.equal(s1.hour, 8);
+    assert.equal(s1.source, e1.source);
+
+    assert.equal(s2.amount, 0.5);
+    assert.equal(s2.totalGrams, Math.round(e2.servingGrams * 0.5 * 10) / 10);
+    assert.equal(s2.kcal, Math.round(e2.kcal * 0.5));
+    assert.equal(s2.photoId, photo.id);
+    assert.equal(s2.mealLabel, "Breakfast Plate");
+
+    // Non-matching entry is untouched
+    assert.equal(sOther, untouched.entry);
+  });
+
+  test("updateEntry scales extended nutrients when both portion and explicit macros change (M1)", () => {
+    const initial = logFoodItem(createInitialFoodLogState(), {
+      food: jajko,
+      date: "2026-12-30",
+      hour: 8,
+      servingId: "g",
+      amount: 130,
+    });
+    const seededState: FoodLogState = {
+      ...initial.state,
+      entries: initial.state.entries.map((e) =>
+        e.id === initial.entry.id ? { ...e, fiber: 3, sugars: 2, saturatedFat: 4, salt: 1, alcohol: 5 } : e,
+      ),
+    };
+    const updated = updateEntry(seededState, initial.entry.id, {
+      amount: 260,
+      servingId: "g",
+      servingLabel: "g",
+      servingGrams: 1,
+      name: "Scrambled eggs with butter",
+      kcal: 520,
+      protein: 32,
+      fat: 40,
+      carbs: 4,
+    });
+    const next = updated.entries.find((e) => e.id === initial.entry.id)!;
+    assert.equal(next.totalGrams, 260);
+    assert.equal(next.kcal, 520);
+    assert.equal(next.fiber, 6);
+    assert.equal(next.sugars, 4);
+    assert.equal(next.saturatedFat, 8);
+    assert.equal(next.salt, 2);
+    assert.equal(next.alcohol, 10);
+  });
+
+  test("scaleMealEntries keeps grams and macros exact at 0.25x and 1.25x on 1-unit servings (M2)", () => {
+    const eggServing = jajko.servings.find((s) => s.id !== "g")!;
+    const { state: logged, entries } = logMealBatch(createInitialFoodLogState(), {
+      date: "2026-12-30",
+      hour: 8,
+      mealLabel: "Egg Meal",
+      items: [
+        { kind: "food", key: "1", food: jajko, servingId: eggServing.id, amount: 1 },
+        { kind: "food", key: "2", food: skyr, servingId: "opak", amount: 1 },
+      ],
+    });
+    const e1 = entries[0]!;
+    const ids = entries.map((e) => e.id);
+
+    const quarter = scaleMealEntries(logged, ids, 0.25);
+    const q1 = quarter.entries.find((e) => e.id === e1.id)!;
+    assert.equal(q1.amount, 0.25);
+    assert.equal(q1.totalGrams, Math.round(eggServing.grams * 0.25 * 10) / 10);
+    assert.equal(q1.kcal, Math.round(e1.kcal * (q1.totalGrams / e1.totalGrams)));
+
+    const plusQuarter = scaleMealEntries(logged, ids, 1.25);
+    const p1 = plusQuarter.entries.find((e) => e.id === e1.id)!;
+    assert.equal(p1.amount, 1.25);
+    assert.equal(p1.totalGrams, Math.round(eggServing.grams * 1.25 * 10) / 10);
+    assert.equal(p1.kcal, Math.round(e1.kcal * (p1.totalGrams / e1.totalGrams)));
   });
 });

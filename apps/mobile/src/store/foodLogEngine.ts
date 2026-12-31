@@ -595,7 +595,7 @@ export function updateEntry(state: FoodLogState, entryId: string, patch: EntryUp
         ? Math.max(0.1, computeTotalGrams(nextServingGrams, nextAmount))
         : entry.totalGrams;
 
-      if (hasPortionChange && entry.totalGrams > 0 && patch.kcal === undefined) {
+      if (hasPortionChange && entry.totalGrams > 0) {
         const ratio = nextTotalGrams / entry.totalGrams;
         return applyGlycemicIndexPatch(
           applyAlcoholPatch(
@@ -610,7 +610,7 @@ export function updateEntry(state: FoodLogState, entryId: string, patch: EntryUp
                 servingGrams: nextServingGrams,
                 amount: nextAmount,
                 totalGrams: nextTotalGrams,
-                kcal: roundKcal(entry.kcal * ratio),
+                kcal: patch.kcal !== undefined ? roundKcal(patch.kcal) : roundKcal(entry.kcal * ratio),
                 protein: patch.protein !== undefined ? roundMacro(patch.protein) : roundMacro(entry.protein * ratio),
                 fat: patch.fat !== undefined ? roundMacro(patch.fat) : roundMacro(entry.fat * ratio),
                 carbs: patch.carbs !== undefined ? roundMacro(patch.carbs) : roundMacro(entry.carbs * ratio),
@@ -887,6 +887,39 @@ export function moveEntries(
         hour: targetHour === "keep" ? entry.hour : targetHour,
       };
     }),
+  };
+}
+
+export function scaleMealEntries(state: FoodLogState, entryIds: readonly string[], multiplier: number): FoodLogState {
+  if (!Number.isFinite(multiplier) || multiplier <= 0 || Math.abs(multiplier - 1) < 1e-6 || entryIds.length === 0) {
+    return state;
+  }
+  const toScale = new Set(entryIds);
+  let changed = false;
+  const nextEntries = state.entries.map((entry) => {
+    if (!toScale.has(entry.id)) return entry;
+    changed = true;
+    const nextAmount = Math.max(0.01, Math.round(entry.amount * multiplier * 100) / 100);
+    const nextTotalGrams =
+      entry.servingGrams > 0
+        ? Math.max(0.1, computeTotalGrams(entry.servingGrams, nextAmount))
+        : Math.max(0.1, roundMacro(entry.totalGrams * multiplier));
+    const effectiveRatio = entry.totalGrams > 0 ? nextTotalGrams / entry.totalGrams : multiplier;
+    return {
+      ...stripExtendedNutrients(entry),
+      amount: nextAmount,
+      totalGrams: nextTotalGrams,
+      kcal: roundKcal(entry.kcal * effectiveRatio),
+      protein: roundMacro(entry.protein * effectiveRatio),
+      fat: roundMacro(entry.fat * effectiveRatio),
+      carbs: roundMacro(entry.carbs * effectiveRatio),
+      ...scaleExtendedNutrients(entry, effectiveRatio),
+    };
+  });
+  if (!changed) return state;
+  return {
+    ...state,
+    entries: nextEntries,
   };
 }
 

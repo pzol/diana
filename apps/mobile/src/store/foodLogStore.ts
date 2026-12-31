@@ -117,6 +117,7 @@ import {
   saveMeal as engineSaveMeal,
   saveRecipe as engineSaveRecipe,
   saveRecipes as engineSaveRecipes,
+  scaleMealEntries as engineScaleMealEntries,
   setDashboardCardVisible as engineSetDashboardCardVisible,
   setDashboardLayout as engineSetDashboardLayout,
   setDayFlag as engineSetDayFlag,
@@ -583,6 +584,9 @@ export const foodLogActions = {
   },
   updateEntry(entryId: string, patch: Parameters<typeof engineUpdateEntry>[2]) {
     commit((prev) => engineUpdateEntry(prev, entryId, patch));
+  },
+  scaleMealEntries(entryIds: readonly string[], multiplier: number) {
+    commit((prev) => engineScaleMealEntries(prev, entryIds, multiplier));
   },
   deleteEntries(entryIds: readonly string[]) {
     commit((prev) => engineDeleteEntries(prev, entryIds));

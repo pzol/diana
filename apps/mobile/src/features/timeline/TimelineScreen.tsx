@@ -1828,19 +1828,11 @@ export function TimelineScreen() {
         showGlycemicIndex={state.showGlycemicIndex}
         onClose={() => setEditingEntry(null)}
         onSave={(entryId, patch) => foodLogActions.updateEntry(entryId, patch)}
+        onScaleMeal={(entryIds, multiplier) => foodLogActions.scaleMealEntries(entryIds, multiplier)}
         onCopy={(entry) =>
           setCopyMoveReq({
             kind: "entries",
             mode: "copy",
-            entryIds: [entry.id],
-            defaultHour: entry.hour,
-            label: entry.name,
-          })
-        }
-        onMove={(entry) =>
-          setCopyMoveReq({
-            kind: "entries",
-            mode: "move",
             entryIds: [entry.id],
             defaultHour: entry.hour,
             label: entry.name,
