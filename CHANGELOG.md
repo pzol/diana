@@ -1,6 +1,6 @@
 # Changelog
 
-## Build 75 — unpushed
+## Build 75 — 2026-12-31
 
 - Upgraded **Food Log** location controls: added an inline **Log place** card and toggle inside the **Add Food** portion view (showing the detected or chosen venue with a quick picker before logging and per-item opt-out), added bulk **Change location** and **Remove location** actions to each hour's `•••` actions sheet, and made venue location pills on the timeline open directly in **Google Maps**.
 - Added a **New Permission Available** next-launch onboarding sheet for upgrading users (and an opt-in **Log Food Location** card in Guided Onboarding **Set Once**) whenever a new OS permission is introduced—starting with **Location (When In Use)**, which activates **Log Food Location** immediately on grant and remembers dismissal so it never nags twice.

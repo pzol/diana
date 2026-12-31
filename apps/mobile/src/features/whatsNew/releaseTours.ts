@@ -106,6 +106,30 @@ export const RELEASE_TOURS: Readonly<Record<number, readonly WhatsNewTourSlide[]
       },
     },
   ],
+  75: [
+    {
+      id: "build-75-food-location",
+      badge: "Food Log",
+      title: "Tag Meals with Places & Maps",
+      body: "Automatically tag today's meals with the restaurant, cafe, or shop name, toggle or pick places right inside Add Food, change or remove locations for a whole hour, and tap any venue pill to open Google Maps.",
+      icon: "location",
+      action: {
+        label: "Open Food Log",
+        target: "food-log",
+      },
+    },
+    {
+      id: "build-75-activity-today",
+      badge: "Dashboard",
+      title: "Today's Activity Hero & Log",
+      body: "See Today's steps and active burn front and center on your Dashboard, and tap the card for 7D, 30D, and 90D averages plus a scrollable daily log.",
+      icon: "dashboard",
+      action: {
+        label: "View Dashboard",
+        target: "dashboard",
+      },
+    },
+  ],
 };
 
 function extractSlideTitle(body: string, build: number): string {

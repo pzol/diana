@@ -1,7 +1,8 @@
 ---
 id: 0228-api-and-mobile-food-log-location-places
 title: Food log location tagging with Google Places lookup
-status: built
+status: release
+build: 75
 created: 2026-12-31
 updated: 2026-12-31
 owner: pzol

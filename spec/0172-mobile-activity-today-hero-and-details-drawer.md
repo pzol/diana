@@ -1,7 +1,8 @@
 ---
 id: 0172-mobile-activity-today-hero-and-details-drawer
 title: Dashboard Activity Today hero tile and averages/daily-log details drawer
-status: built
+status: release
+build: 75
 created: 2026-12-31
 updated: 2026-12-31
 owner: pzol

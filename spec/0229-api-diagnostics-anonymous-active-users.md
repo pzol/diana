@@ -1,7 +1,8 @@
 ---
 id: 0229-api-diagnostics-anonymous-active-users
 title: Count not-logged-in users in active users and show their user ID in the diagnostics user list
-status: built
+status: release
+build: 75
 created: 2026-12-31
 updated: 2026-12-31
 owner: pzol

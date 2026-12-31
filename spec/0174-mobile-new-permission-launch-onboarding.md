@@ -1,7 +1,8 @@
 ---
 id: 0174-mobile-new-permission-launch-onboarding
 title: Next-Launch Permission Onboarding Prompt & New-Permission Rule
-status: built
+status: release
+build: 75
 created: 2026-12-31
 updated: 2026-12-31
 owner: pzol

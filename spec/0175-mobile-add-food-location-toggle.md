@@ -1,7 +1,8 @@
 ---
 id: 0175-mobile-add-food-location-toggle
 title: Food Log Location UX — Add-Food Toggle, Hour Actions & Open in Google Maps
-status: built
+status: release
+build: 75
 created: 2026-12-31
 updated: 2026-12-31
 owner: pzol
