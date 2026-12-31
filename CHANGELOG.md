@@ -1,6 +1,6 @@
 # Changelog
 
-## Build 73 — unpushed
+## Build 73 — 2026-12-31
 
 - Added a **Top 10 User Session Patterns** section to the internal `/diagnostics` dashboard (and `/api/diagnostics/summary`) showing the most common multi-step user journeys across the selected `24h` / `30d` / `90d` window, with distinct user counts, session counts and shares, median total duration, and per-step median/average time with the slowest step highlighted.
 

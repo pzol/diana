@@ -1,7 +1,8 @@
 ---
 id: 0227-api-diagnostics-top-session-patterns
 title: Show top 10 user session journey patterns with user counts and per-step time on diagnostics
-status: built
+status: release
+build: 73
 created: 2026-12-31
 updated: 2026-12-31
 owner: pzol
