@@ -54,6 +54,7 @@
 0152-mobile-shopping-list-manual-only	Stop auto-importing planned Food Log meals into Shopping List	[mobile, contracts, plan, shopping-list, ux]	0152-mobile-shopping-list-manual-only.md
 0153-mobile-library-meal-calendar-picker	Calendar day picker when adding a meal from Plan Library or Recipes	[mobile, plan, library, recipes, calendar, ux]	0153-mobile-library-meal-calendar-picker.md
 0154-mobile-plus-hold-add-menu	Long-press Plus button menu for all addable items	[mobile, navigation, ux, food-log, weight, bowel, plan, recipes, shopping-list]	0154-mobile-plus-hold-add-menu.md
+0155-mobile-weekly-focus-nutri-score	Nutri-Score Daily Rating Option in Weekly Review Focus	[mobile, contracts, dashboard, weekly-review, focus, nutri-score, ux]	0155-mobile-weekly-focus-nutri-score.md
 0201-api-and-mobile-record-sync	Idempotent record-level sync backend (Turso / SQLite) and Xenia-style mobile sync queue	[api, mobile, contracts, sync, turso, sqlite, tailscale]	0201-api-and-mobile-record-sync.md
 0202-google-auth-and-owner-binding	Google Sign-In authentication and binding ownerId to Google accounts	[api, mobile, contracts, auth, google, sync]	0202-google-auth-and-owner-binding.md
 0203-apple-auth-and-owner-binding	Sign in with Apple authentication and ownerId binding alongside Google Sign-In	[api, mobile, contracts, auth, apple, ios, sync]	0203-apple-auth-and-owner-binding.md
