@@ -62,10 +62,10 @@
 0160-mobile-ai-photo-review-scaler-hidden-calories	AI Photo Review — Shared-Plate Scaler, Hidden Calories, Validation & Timeline Photo Header	[mobile, ai-photo, review, food-log, timeline, ux]	0160-mobile-ai-photo-review-scaler-hidden-calories.md
 0161-mobile-daily-nutri-score-board	Daily & Per-Meal Nutri-Score Board on Dashboard and Weekly Focus	[mobile, contracts, dashboard, weekly-review, nutri-score, ux]	0161-mobile-daily-nutri-score-board.md
 0162-mobile-entry-edit-unlocked-macros-and-date-picker	Post-Save Entry Edit Sheet — Unlocked Name/Macros, Inline Date Picker & Clean Hero	[mobile, food-log, timeline, ai-photo, ux]	0162-mobile-entry-edit-unlocked-macros-and-date-picker.md
-0163-mobile-timeline-nested-button-fix	Fix Nested Button Web Warning on Timeline Summary Card	[mobile, timeline, web, accessibility, ux]	0163-mobile-timeline-nested-button-fix.md
-0164-mobile-ai-photo-review-thumbnail-and-edge-states	AI Photo Review — Summary Photo Thumbnail & Edge-State Polish	[mobile, ai-photo, review, food-log, ux]	0164-mobile-ai-photo-review-thumbnail-and-edge-states.md
 0164-mobile-timeline-ai-meal-header-full-row-tap	Full-Row Tap Target on Timeline AI Meal Group Header	[mobile, timeline, ai-photo, ux]	0164-mobile-timeline-ai-meal-header-full-row-tap.md
 0165-mobile-ai-photo-review-compact-rows-and-polish	AI Photo Review — Compact Collapsible Item Rows, Above-the-Fold Hidden Calories & Review Polish	[mobile, ai-photo, review, food-log, ux]	0165-mobile-ai-photo-review-compact-rows-and-polish.md
+0166-mobile-ai-photo-review-thumbnail-and-edge-states	AI Photo Review — Summary Photo Thumbnail & Edge-State Polish	[mobile, ai-photo, review, food-log, ux]	0166-mobile-ai-photo-review-thumbnail-and-edge-states.md
+0166-mobile-timeline-nested-button-fix	Fix Nested Button Web Warning on Timeline Summary Card	[mobile, timeline, web, accessibility, ux]	0166-mobile-timeline-nested-button-fix.md
 0201-api-and-mobile-record-sync	Idempotent record-level sync backend (Turso / SQLite) and Xenia-style mobile sync queue	[api, mobile, contracts, sync, turso, sqlite, tailscale]	0201-api-and-mobile-record-sync.md
 0202-google-auth-and-owner-binding	Google Sign-In authentication and binding ownerId to Google accounts	[api, mobile, contracts, auth, google, sync]	0202-google-auth-and-owner-binding.md
 0203-apple-auth-and-owner-binding	Sign in with Apple authentication and ownerId binding alongside Google Sign-In	[api, mobile, contracts, auth, apple, ios, sync]	0203-apple-auth-and-owner-binding.md
