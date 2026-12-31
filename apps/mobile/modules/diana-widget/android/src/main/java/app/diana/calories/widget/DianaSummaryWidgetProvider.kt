@@ -22,7 +22,7 @@ class DianaSummaryWidgetProvider : AppWidgetProvider() {
   }
 
   companion object {
-    private const val DONUT_SIZE_DP = 56f
+    private const val DONUT_SIZE_DP = 84f
     private const val COLOR_SKY_LIGHT = 0xFF7DD3FC.toInt()
     private const val COLOR_AMBER_LIGHT = 0xFFFCD34D.toInt()
     private const val COLOR_MUTED = 0xFF64748B.toInt()
@@ -55,7 +55,7 @@ class DianaSummaryWidgetProvider : AppWidgetProvider() {
           DianaWidgetProvider.RingSpec(
             progress = data.kcalProgress,
             color = DianaWidgetProvider.RING_ACCENT_COLOR,
-            strokeDp = 6.5f,
+            strokeDp = 8.0f,
           ),
         ),
       )
@@ -81,13 +81,13 @@ class DianaSummaryWidgetProvider : AppWidgetProvider() {
           DianaWidgetProvider.RingSpec(
             progress = data.stepsProgress,
             color = DianaWidgetProvider.RING_STEPS_COLOR,
-            strokeDp = 4.8f,
-            gapAfterDp = 1.8f,
+            strokeDp = 6.5f,
+            gapAfterDp = 2.4f,
           ),
           DianaWidgetProvider.RingSpec(
             progress = data.activeKcalProgress,
             color = DianaWidgetProvider.RING_ACTIVE_KCAL_COLOR,
-            strokeDp = 3.8f,
+            strokeDp = 5.5f,
           ),
         ),
       )
@@ -126,19 +126,19 @@ class DianaSummaryWidgetProvider : AppWidgetProvider() {
           DianaWidgetProvider.RingSpec(
             progress = proteinProgress,
             color = DianaWidgetProvider.RING_PROTEIN_COLOR,
-            strokeDp = 4.2f,
-            gapAfterDp = 1.6f,
+            strokeDp = 5.8f,
+            gapAfterDp = 2.2f,
           ),
           DianaWidgetProvider.RingSpec(
             progress = carbsProgress,
             color = DianaWidgetProvider.RING_CARBS_COLOR,
-            strokeDp = 4.2f,
-            gapAfterDp = 1.6f,
+            strokeDp = 5.8f,
+            gapAfterDp = 2.2f,
           ),
           DianaWidgetProvider.RingSpec(
             progress = fatProgress,
             color = DianaWidgetProvider.RING_FAT_COLOR,
-            strokeDp = 4.2f,
+            strokeDp = 5.8f,
           ),
         ),
       )

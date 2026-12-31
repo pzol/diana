@@ -678,9 +678,6 @@ private struct DianaSummaryWidgetView: View {
   private let foodLogUrl = URL(string: "diana://food-log")!
   private let dashboardUrl = URL(string: "diana://")!
 
-  // 70pt with inset strokes fits 3 columns + 44pt action column cleanly even on 321pt narrow iPhones.
-  private let donutSize: CGFloat = 70
-
   private var caloriesSubcaptionText: String {
     if entry.kcalTarget <= 0 {
       return "No target"
@@ -721,135 +718,139 @@ private struct DianaSummaryWidgetView: View {
 
   var body: some View {
     HStack(spacing: 10) {
-      HStack(spacing: 6) {
-        // Column 1: Steps & Activity (concentric dual ring)
-        Link(destination: dashboardUrl) {
-          VStack(spacing: 5) {
-            ZStack {
-              DianaRingArcView(progress: entry.stepsProgress, color: skyAccent, lineWidth: 6.0)
-              DianaRingArcView(progress: entry.activeKcalProgress, color: amberAccent, lineWidth: 5.0, inset: 7.5)
+      GeometryReader { geo in
+        let donutSize = min(84, max(68, floor((geo.size.width - 12) / 3)))
+        HStack(spacing: 6) {
+          // Column 1: Steps & Activity (concentric dual ring)
+          Link(destination: dashboardUrl) {
+            VStack(spacing: 5) {
+              ZStack {
+                DianaRingArcView(progress: entry.stepsProgress, color: skyAccent, lineWidth: 6.5)
+                DianaRingArcView(progress: entry.activeKcalProgress, color: amberAccent, lineWidth: 5.5, inset: 8.0)
 
-              VStack(spacing: 0) {
-                Text(entry.todaySteps.map { formatCompactSteps($0) } ?? "\u{2014}")
+                VStack(spacing: 0) {
+                  Text(entry.todaySteps.map { formatCompactSteps($0) } ?? "\u{2014}")
+                    .font(.system(size: 14, weight: .bold))
+                    .foregroundColor(primaryText)
+                    .monospacedDigit()
+                    .lineLimit(1)
+                    .minimumScaleFactor(0.65)
+                  if let active = entry.todayActiveKcal {
+                    Text("\(active) cal")
+                      .font(.system(size: 8.5, weight: .semibold))
+                      .foregroundColor(amberAccent)
+                      .monospacedDigit()
+                      .lineLimit(1)
+                      .minimumScaleFactor(0.7)
+                  } else {
+                    Text("steps")
+                      .font(.system(size: 8.5, weight: .medium))
+                      .foregroundColor(mutedColor)
+                      .lineLimit(1)
+                  }
+                }
+                .padding(.horizontal, 12)
+              }
+              .frame(width: donutSize, height: donutSize)
+
+              VStack(spacing: 1) {
+                Text("Activity")
+                  .font(.system(size: 10.5, weight: .semibold))
+                  .foregroundColor(primaryText)
+                  .lineLimit(1)
+                Text(activitySubcaptionText)
+                  .font(.system(size: 9.5, weight: .semibold))
+                  .foregroundColor(activitySubcaptionColor)
+                  .monospacedDigit()
+                  .lineLimit(1)
+                  .minimumScaleFactor(0.75)
+              }
+            }
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
+          }
+
+          // Column 2: Total Calories
+          Link(destination: foodLogUrl) {
+            VStack(spacing: 5) {
+              ZStack {
+                DianaRingArcView(progress: entry.kcalProgress, color: emeraldAccent, lineWidth: 7.5)
+
+                VStack(spacing: 0) {
+                  Text("\(entry.kcal)")
+                    .font(.system(size: 16, weight: .bold))
+                    .foregroundColor(primaryText)
+                    .monospacedDigit()
+                    .lineLimit(1)
+                    .minimumScaleFactor(0.65)
+                  Text("/ \(entry.kcalTarget)")
+                    .font(.system(size: 9, weight: .medium))
+                    .foregroundColor(mutedColor)
+                    .monospacedDigit()
+                    .lineLimit(1)
+                    .minimumScaleFactor(0.7)
+                }
+                .padding(.horizontal, 8)
+              }
+              .frame(width: donutSize, height: donutSize)
+
+              VStack(spacing: 1) {
+                Text("Calories")
+                  .font(.system(size: 10.5, weight: .semibold))
+                  .foregroundColor(primaryText)
+                  .lineLimit(1)
+                Text(caloriesSubcaptionText)
+                  .font(.system(size: 9.5, weight: .semibold))
+                  .foregroundColor(caloriesSubcaptionColor)
+                  .monospacedDigit()
+                  .lineLimit(1)
+                  .minimumScaleFactor(0.75)
+              }
+            }
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
+          }
+
+          // Column 3: Macros (3 concentric rings: outer Protein, middle Carbs, inner Fat)
+          Link(destination: foodLogUrl) {
+            VStack(spacing: 5) {
+              ZStack {
+                DianaRingArcView(progress: Double(entry.proteinPct) / 100.0, color: roseAccent, lineWidth: 5.5)
+                DianaRingArcView(progress: Double(entry.carbsPct) / 100.0, color: skyAccent, lineWidth: 5.5, inset: 7.0)
+                DianaRingArcView(progress: Double(entry.fatPct) / 100.0, color: amberAccent, lineWidth: 5.5, inset: 14.0)
+
+                Text("\(entry.meanMacroPct)%")
                   .font(.system(size: 13, weight: .bold))
                   .foregroundColor(primaryText)
                   .monospacedDigit()
                   .lineLimit(1)
-                  .minimumScaleFactor(0.65)
-                if let active = entry.todayActiveKcal {
-                  Text("\(active) cal")
-                    .font(.system(size: 8, weight: .semibold))
-                    .foregroundColor(amberAccent)
-                    .monospacedDigit()
-                    .lineLimit(1)
-                    .minimumScaleFactor(0.7)
-                } else {
-                  Text("steps")
-                    .font(.system(size: 8, weight: .medium))
-                    .foregroundColor(mutedColor)
-                    .lineLimit(1)
-                }
-              }
-              .padding(.horizontal, 12)
-            }
-            .frame(width: donutSize, height: donutSize)
-
-            VStack(spacing: 1) {
-              Text("Activity")
-                .font(.system(size: 10, weight: .semibold))
-                .foregroundColor(primaryText)
-                .lineLimit(1)
-              Text(activitySubcaptionText)
-                .font(.system(size: 9, weight: .semibold))
-                .foregroundColor(activitySubcaptionColor)
-                .monospacedDigit()
-                .lineLimit(1)
-                .minimumScaleFactor(0.75)
-            }
-          }
-          .frame(maxWidth: .infinity)
-        }
-
-        // Column 2: Total Calories
-        Link(destination: foodLogUrl) {
-          VStack(spacing: 5) {
-            ZStack {
-              DianaRingArcView(progress: entry.kcalProgress, color: emeraldAccent, lineWidth: 7.0)
-
-              VStack(spacing: 0) {
-                Text("\(entry.kcal)")
-                  .font(.system(size: 15, weight: .bold))
-                  .foregroundColor(primaryText)
-                  .monospacedDigit()
-                  .lineLimit(1)
-                  .minimumScaleFactor(0.65)
-                Text("/ \(entry.kcalTarget)")
-                  .font(.system(size: 8.5, weight: .medium))
-                  .foregroundColor(mutedColor)
-                  .monospacedDigit()
-                  .lineLimit(1)
                   .minimumScaleFactor(0.7)
               }
-              .padding(.horizontal, 8)
-            }
-            .frame(width: donutSize, height: donutSize)
+              .frame(width: donutSize, height: donutSize)
 
-            VStack(spacing: 1) {
-              Text("Calories")
-                .font(.system(size: 10, weight: .semibold))
-                .foregroundColor(primaryText)
-                .lineLimit(1)
-              Text(caloriesSubcaptionText)
+              VStack(spacing: 1) {
+                Text("Macros")
+                  .font(.system(size: 10.5, weight: .semibold))
+                  .foregroundColor(primaryText)
+                  .lineLimit(1)
+                HStack(spacing: 3) {
+                  Text("P\(entry.protein)")
+                    .foregroundColor(Color(hex: 0xFDA4AF))
+                  Text("F\(entry.fat)")
+                    .foregroundColor(Color(hex: 0xFCD34D))
+                  Text("C\(entry.carbs)")
+                    .foregroundColor(Color(hex: 0x7DD3FC))
+                }
                 .font(.system(size: 9, weight: .semibold))
-                .foregroundColor(caloriesSubcaptionColor)
-                .monospacedDigit()
-                .lineLimit(1)
-                .minimumScaleFactor(0.75)
-            }
-          }
-          .frame(maxWidth: .infinity)
-        }
-
-        // Column 3: Macros (3 concentric rings: outer Protein, middle Carbs, inner Fat)
-        Link(destination: foodLogUrl) {
-          VStack(spacing: 5) {
-            ZStack {
-              DianaRingArcView(progress: Double(entry.proteinPct) / 100.0, color: roseAccent, lineWidth: 5.0)
-              DianaRingArcView(progress: Double(entry.carbsPct) / 100.0, color: skyAccent, lineWidth: 5.0, inset: 6.5)
-              DianaRingArcView(progress: Double(entry.fatPct) / 100.0, color: amberAccent, lineWidth: 5.0, inset: 13.0)
-
-              Text("\(entry.meanMacroPct)%")
-                .font(.system(size: 12, weight: .bold))
-                .foregroundColor(primaryText)
                 .monospacedDigit()
                 .lineLimit(1)
                 .minimumScaleFactor(0.7)
-            }
-            .frame(width: donutSize, height: donutSize)
-
-            VStack(spacing: 1) {
-              Text("Macros")
-                .font(.system(size: 10, weight: .semibold))
-                .foregroundColor(primaryText)
-                .lineLimit(1)
-              HStack(spacing: 3) {
-                Text("P\(entry.protein)")
-                  .foregroundColor(Color(hex: 0xFDA4AF))
-                Text("F\(entry.fat)")
-                  .foregroundColor(Color(hex: 0xFCD34D))
-                Text("C\(entry.carbs)")
-                  .foregroundColor(Color(hex: 0x7DD3FC))
               }
-              .font(.system(size: 8.5, weight: .semibold))
-              .monospacedDigit()
-              .lineLimit(1)
-              .minimumScaleFactor(0.7)
             }
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
           }
-          .frame(maxWidth: .infinity)
         }
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
       }
-      .frame(maxWidth: .infinity)
+      .frame(maxWidth: .infinity, maxHeight: .infinity)
 
       DianaActionColumnView()
     }

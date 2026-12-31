@@ -83,7 +83,7 @@ class DianaWidgetProvider : AppWidgetProvider() {
 
     private const val RING_SIZE_DP = 90f
     private const val RING_STROKE_DP = 9.5f
-    private const val MAX_RING_BITMAP_PX = 280
+    private const val MAX_RING_BITMAP_PX = 360
 
     private const val REQ_SUMMARY = 1001
     private const val REQ_AI_SNAP = 1002

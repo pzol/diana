@@ -30,8 +30,10 @@
       android:orientation="vertical">
 
       <FrameLayout
-        android:layout_width="56dp"
-        android:layout_height="56dp">
+        android:layout_width="match_parent"
+        android:layout_height="84dp"
+        android:paddingStart="2dp"
+        android:paddingEnd="2dp">
 
         <ImageView
           android:id="@+id/widget_summary_act_ring"
@@ -56,7 +58,7 @@
             android:maxLines="1"
             android:text="—"
             android:textColor="#F8FAFC"
-            android:textSize="11.5sp"
+            android:textSize="14sp"
             android:textStyle="bold" />
 
           <TextView
@@ -68,19 +70,19 @@
             android:maxLines="1"
             android:text="steps"
             android:textColor="#94A3B8"
-            android:textSize="7.5sp" />
+            android:textSize="9.5sp" />
         </LinearLayout>
       </FrameLayout>
 
       <TextView
         android:layout_width="wrap_content"
         android:layout_height="wrap_content"
-        android:layout_marginTop="3dp"
+        android:layout_marginTop="4dp"
         android:includeFontPadding="false"
         android:maxLines="1"
         android:text="@string/diana_summary_widget_activity"
         android:textColor="#E2E8F0"
-        android:textSize="10sp"
+        android:textSize="11sp"
         android:textStyle="bold" />
 
       <TextView
@@ -93,7 +95,7 @@
         android:maxLines="1"
         android:text="—"
         android:textColor="#64748B"
-        android:textSize="9sp"
+        android:textSize="10sp"
         android:textStyle="bold" />
     </LinearLayout>
 
@@ -107,8 +109,10 @@
       android:orientation="vertical">
 
       <FrameLayout
-        android:layout_width="56dp"
-        android:layout_height="56dp">
+        android:layout_width="match_parent"
+        android:layout_height="84dp"
+        android:paddingStart="2dp"
+        android:paddingEnd="2dp">
 
         <ImageView
           android:id="@+id/widget_summary_cal_ring"
@@ -133,7 +137,7 @@
             android:maxLines="1"
             android:text="0"
             android:textColor="#F8FAFC"
-            android:textSize="12.5sp"
+            android:textSize="16sp"
             android:textStyle="bold" />
 
           <TextView
@@ -145,19 +149,19 @@
             android:maxLines="1"
             android:text="/ 2000"
             android:textColor="#64748B"
-            android:textSize="8sp" />
+            android:textSize="9.5sp" />
         </LinearLayout>
       </FrameLayout>
 
       <TextView
         android:layout_width="wrap_content"
         android:layout_height="wrap_content"
-        android:layout_marginTop="3dp"
+        android:layout_marginTop="4dp"
         android:includeFontPadding="false"
         android:maxLines="1"
         android:text="@string/diana_summary_widget_calories"
         android:textColor="#E2E8F0"
-        android:textSize="10sp"
+        android:textSize="11sp"
         android:textStyle="bold" />
 
       <TextView
@@ -170,7 +174,7 @@
         android:maxLines="1"
         android:text="2000 left"
         android:textColor="#10B981"
-        android:textSize="9sp"
+        android:textSize="10sp"
         android:textStyle="bold" />
     </LinearLayout>
 
@@ -184,8 +188,10 @@
       android:orientation="vertical">
 
       <FrameLayout
-        android:layout_width="56dp"
-        android:layout_height="56dp">
+        android:layout_width="match_parent"
+        android:layout_height="84dp"
+        android:paddingStart="2dp"
+        android:paddingEnd="2dp">
 
         <ImageView
           android:id="@+id/widget_summary_macro_ring"
@@ -204,19 +210,19 @@
           android:maxLines="1"
           android:text="0%"
           android:textColor="#F8FAFC"
-          android:textSize="10.5sp"
+          android:textSize="13sp"
           android:textStyle="bold" />
       </FrameLayout>
 
       <TextView
         android:layout_width="wrap_content"
         android:layout_height="wrap_content"
-        android:layout_marginTop="3dp"
+        android:layout_marginTop="4dp"
         android:includeFontPadding="false"
         android:maxLines="1"
         android:text="@string/diana_summary_widget_macros"
         android:textColor="#E2E8F0"
-        android:textSize="10sp"
+        android:textSize="11sp"
         android:textStyle="bold" />
 
       <LinearLayout
@@ -235,33 +241,33 @@
           android:maxLines="1"
           android:text="P0"
           android:textColor="#FDA4AF"
-          android:textSize="8sp"
+          android:textSize="9.5sp"
           android:textStyle="bold" />
 
         <TextView
           android:id="@+id/widget_summary_macro_f"
           android:layout_width="wrap_content"
           android:layout_height="wrap_content"
-          android:layout_marginStart="2dp"
+          android:layout_marginStart="3dp"
           android:ellipsize="end"
           android:includeFontPadding="false"
           android:maxLines="1"
           android:text="F0"
           android:textColor="#FCD34D"
-          android:textSize="8sp"
+          android:textSize="9.5sp"
           android:textStyle="bold" />
 
         <TextView
           android:id="@+id/widget_summary_macro_c"
           android:layout_width="wrap_content"
           android:layout_height="wrap_content"
-          android:layout_marginStart="2dp"
+          android:layout_marginStart="3dp"
           android:ellipsize="end"
           android:includeFontPadding="false"
           android:maxLines="1"
           android:text="C0"
           android:textColor="#7DD3FC"
-          android:textSize="8sp"
+          android:textSize="9.5sp"
           android:textStyle="bold" />
       </LinearLayout>
     </LinearLayout>
