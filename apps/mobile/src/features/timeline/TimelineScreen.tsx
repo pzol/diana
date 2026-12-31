@@ -91,6 +91,7 @@ import { CopyPreviousDayMealSheet, InferredMealCopyPrompt } from "./CopyPrevious
 import { buildDayActionItems, canSwitchFromFriendLog, type DayActionItem } from "./dayActionsHelpers";
 import { DayScrollbar } from "./DayScrollbar";
 import { EntryEditSheet } from "./EntryEditSheet";
+import { computeEntryNutriScore } from "./entryNutriScoreHelpers";
 import { FriendCopySheet, type FriendCopyRequest } from "./FriendCopySheet";
 import { FriendLogView } from "./FriendLogView";
 import { formatFriendCopyToast, formatFriendLogLabel } from "./friendCopyHelpers";
@@ -1458,6 +1459,12 @@ export function TimelineScreen() {
                                 {group.entries.map((entry) => {
                                   const isChecked = selectedIds.has(entry.id);
                                   const isPlanned = entry.status === "planned";
+                                  const entryNutriScore = computeEntryNutriScore(
+                                    entry,
+                                    state.nutriScoreSystem,
+                                    state.recents,
+                                    state.customFoods,
+                                  );
                                   return (
                                     <SwipeToDeleteRow
                                       key={entry.id}
@@ -1473,7 +1480,7 @@ export function TimelineScreen() {
                                         ]}
                                       >
                                         <Tappable
-                                          label={`${entry.name}, ${entry.kcal} calories${isPlanned ? ", planned" : ""}`}
+                                          label={`${entry.name}, ${entry.kcal} calories${entryNutriScore ? `, Nutri-Score ${entryNutriScore.grade}${entryNutriScore.isEstimated ? " (estimated)" : ""}` : ""}${isPlanned ? ", planned" : ""}`}
                                           selected={isChecked}
                                           onPress={() => {
                                             if (selectionMode) toggleSelectId(entry.id);
@@ -1520,6 +1527,14 @@ export function TimelineScreen() {
                                               >
                                                 {entry.name}
                                               </Text>
+                                              {entryNutriScore ? (
+                                                <NutriScoreBadge
+                                                  grade={entryNutriScore.grade}
+                                                  isEstimated={entryNutriScore.isEstimated}
+                                                  size="sm"
+                                                  accessibilityLabel={`Food Nutri-Score ${entryNutriScore.grade}${entryNutriScore.isEstimated ? " (estimated)" : ""}`}
+                                                />
+                                              ) : null}
                                               {isPlanned ? <Badge label="Planned" tone="warning" /> : null}
                                             </View>
                                             <Text variant="caption" color="textMuted" numberOfLines={1} tabular>

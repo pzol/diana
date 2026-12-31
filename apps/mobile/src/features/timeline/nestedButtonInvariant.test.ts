@@ -10,6 +10,7 @@ const MOBILE_SRC_DIR = fileURLToPath(new URL("../..", import.meta.url));
 const TARGET_FILES = [
   "features/timeline/MacroSummaryCard.tsx",
   "features/timeline/TimelineScreen.tsx",
+  "features/timeline/EntryEditSheet.tsx",
   "features/timeline/SwipeToDeleteRow.tsx",
   "features/timeline/DayScrollbar.tsx",
   "features/timeline/FrequentMealsCard.tsx",

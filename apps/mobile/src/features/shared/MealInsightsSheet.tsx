@@ -64,6 +64,7 @@ export type MealInsightsSheetProps = {
   visible: boolean;
   data: MealInsightsData | null;
   onClose: () => void;
+  onBeforeNavigate?: () => void;
 };
 
 const NUTRIENT_LABELS: Record<OptionalNutriScoreNutrient, string> = {
@@ -315,12 +316,20 @@ const useSt = themedStyles((c) => ({
   },
 }));
 
-export function MealInsightsSheet({ visible, data, onClose }: MealInsightsSheetProps) {
+export function MealInsightsSheet({ visible, data, onClose, onBeforeNavigate }: MealInsightsSheetProps) {
   if (!visible || !data) return null;
-  return <MealInsightsSheetContent data={data} onClose={onClose} />;
+  return <MealInsightsSheetContent data={data} onClose={onClose} onBeforeNavigate={onBeforeNavigate} />;
 }
 
-function MealInsightsSheetContent({ data, onClose }: { data: MealInsightsData; onClose: () => void }) {
+function MealInsightsSheetContent({
+  data,
+  onClose,
+  onBeforeNavigate,
+}: {
+  data: MealInsightsData;
+  onClose: () => void;
+  onBeforeNavigate?: () => void;
+}) {
   const st = useSt();
   const c = useColors();
 
@@ -380,11 +389,13 @@ function MealInsightsSheetContent({ data, onClose }: { data: MealInsightsData; o
 
   const handleOpenSettings = () => {
     onClose();
+    onBeforeNavigate?.();
     router.push("/settings/food-database");
   };
 
   const handleOpenHealthSettings = () => {
     onClose();
+    onBeforeNavigate?.();
     router.push("/settings/health-profiles");
   };
 
