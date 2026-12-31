@@ -2,15 +2,20 @@ import { z } from "zod";
 import { computeMacroGramAdherence, computePfcOverallGramCompliancePct, MACRO_COMPLIANCE_BOUNDS } from "./analytics";
 import { getTargetsForDate, WEEKDAY_SHORT_LABELS, weekdayIndexFromDateKey } from "./dayBudgets";
 import { daysBetweenDateKeys } from "./goalPlanner";
+import { aggregateMealNutriScoreInput, computeMealNutriScore, NUTRI_SCORE_GRADE_RANK } from "./nutriScore";
 import { formatKcal, roundKcal, roundMacro, shiftDateKey, sumMacros } from "./nutrition";
 import {
   DateKeySchema,
+  DEFAULT_NUTRI_SCORE_SYSTEM,
+  NutriScoreGradeSchema,
   type DailyActivityEntry,
   type DailyTargets,
   type DateKey,
   type DayLogFlag,
   type FoodEntry,
   type GoalPlan,
+  type NutriScoreGrade,
+  type NutriScoreSystem,
   type WeightEntry,
 } from "./schemas";
 import { computeLoggingStreak } from "./streak";
@@ -171,7 +176,13 @@ export type WeeklyReviewStamp = {
   tone: "gold" | "primary" | "success";
 };
 
-export const WeeklyReviewFocusKindSchema = z.enum(["protein-days", "steps-avg", "log-all-days", "fat-cap-days"]);
+export const WeeklyReviewFocusKindSchema = z.enum([
+  "protein-days",
+  "steps-avg",
+  "log-all-days",
+  "fat-cap-days",
+  "nutri-grade-days",
+]);
 export type WeeklyReviewFocusKind = z.infer<typeof WeeklyReviewFocusKindSchema>;
 
 export type WeeklyReviewFocusOption = {
@@ -180,6 +191,7 @@ export type WeeklyReviewFocusOption = {
   subtitle: string;
   targetValue: number;
   recommended: boolean;
+  minGrade?: NutriScoreGrade;
 };
 
 export const WeeklyReviewFocusRecordSchema = z.object({
@@ -188,6 +200,7 @@ export const WeeklyReviewFocusRecordSchema = z.object({
   targetValue: z.number(),
   title: z.string().min(1),
   lockedAt: z.string().min(1),
+  minGrade: NutriScoreGradeSchema.optional(),
 });
 export type WeeklyReviewFocusRecord = z.infer<typeof WeeklyReviewFocusRecordSchema>;
 
@@ -316,7 +329,7 @@ export type WeeklyReviewSummary = {
   lever: WeeklyReviewLever | null;
   /** Grading result for the focus locked for this week, if any. */
   focusResult: WeeklyReviewFocusResult | null;
-  /** 2 tailored, winnable focus options proposed for next week. */
+  /** Up to 3 tailored, winnable focus options proposed for next week (2 core + Nutri-Score when enabled). */
   suggestedFocuses: WeeklyReviewFocusOption[];
 };
 
@@ -331,6 +344,7 @@ export type WeeklyReviewInput = {
   goalPlan?: GoalPlan | null;
   showAlcohol?: boolean;
   lockedFocus?: WeeklyReviewFocusRecord | null;
+  nutriScoreSystem?: NutriScoreSystem;
 };
 
 type LightweightWeekStats = {
@@ -802,6 +816,26 @@ function isFatCapHit(fat: number, targetFat: number): boolean {
   return targetFat <= 0 || fat <= targetFat * 1.05 + 1e-9;
 }
 
+export const DEFAULT_WEEKLY_FOCUS_NUTRI_MIN_GRADE: NutriScoreGrade = "B";
+
+function resolveGradingNutriSystem(system: NutriScoreSystem): Exclude<NutriScoreSystem, "off"> {
+  return system === "off" ? DEFAULT_NUTRI_SCORE_SYSTEM : system;
+}
+
+function formatNutriMinGradeLabel(minGrade: NutriScoreGrade): string {
+  return minGrade === "A" ? "A" : `${minGrade}+`;
+}
+
+function isNutriGradeHit(
+  dayEntries: readonly FoodEntry[],
+  minGrade: NutriScoreGrade,
+  system: Exclude<NutriScoreSystem, "off">,
+): boolean {
+  const result = computeMealNutriScore(aggregateMealNutriScoreInput(dayEntries), system);
+  if (!result) return false;
+  return NUTRI_SCORE_GRADE_RANK[result.grade] >= NUTRI_SCORE_GRADE_RANK[minGrade];
+}
+
 function gradeFocus(input: {
   lockedFocus: WeeklyReviewFocusRecord | null | undefined;
   proteinHitDays: number;
@@ -809,8 +843,9 @@ function gradeFocus(input: {
   stepsDays: number;
   countedDays: number;
   fatCapHitDays: number;
+  nutriGradeHitDays: number;
 }): WeeklyReviewFocusResult | null {
-  const { lockedFocus, proteinHitDays, avgSteps, stepsDays, countedDays, fatCapHitDays } = input;
+  const { lockedFocus, proteinHitDays, avgSteps, stepsDays, countedDays, fatCapHitDays, nutriGradeHitDays } = input;
   if (!lockedFocus) return null;
 
   switch (lockedFocus.kind) {
@@ -862,6 +897,20 @@ function gradeFocus(input: {
           : `Focus: ${actualValue}/${lockedFocus.targetValue} fat-cap days`,
       };
     }
+    case "nutri-grade-days": {
+      const minGrade = lockedFocus.minGrade ?? DEFAULT_WEEKLY_FOCUS_NUTRI_MIN_GRADE;
+      const gradeLabel = formatNutriMinGradeLabel(minGrade);
+      const actualValue = nutriGradeHitDays;
+      const achieved = actualValue >= lockedFocus.targetValue;
+      return {
+        focus: lockedFocus,
+        achieved,
+        actualValue,
+        summaryText: achieved
+          ? `Hit Nutri-Score ${gradeLabel} on ${actualValue}/7 days`
+          : `Focus: ${actualValue}/${lockedFocus.targetValue} ${gradeLabel} days`,
+      };
+    }
   }
 }
 
@@ -872,8 +921,11 @@ function buildSuggestedFocuses(input: {
   fatCapHitDays: number;
   countedDays: number;
   avgSteps: number | null;
+  nutriScoreSystem: NutriScoreSystem;
+  nutriBHitDays: number;
 }): WeeklyReviewFocusOption[] {
-  const { proteinPct, proteinHitDays, fatPct, fatCapHitDays, countedDays, avgSteps } = input;
+  const { proteinPct, proteinHitDays, fatPct, fatCapHitDays, countedDays, avgSteps, nutriScoreSystem, nutriBHitDays } =
+    input;
   const options: WeeklyReviewFocusOption[] = [];
   const seen = new Set<WeeklyReviewFocusKind>();
 
@@ -941,6 +993,25 @@ function buildSuggestedFocuses(input: {
 
   const selected = options.slice(0, 2);
   if (selected[0]) selected[0].recommended = true;
+
+  if (nutriScoreSystem !== "off") {
+    const target = Math.max(4, Math.min(6, nutriBHitDays + 1));
+    const subtitle =
+      nutriBHitDays === 0
+        ? "Aim for daily grade B or better"
+        : nutriBHitDays < target
+          ? `Up from ${nutriBHitDays} ${nutriBHitDays === 1 ? "day" : "days"} this week`
+          : `Keep your ${nutriBHitDays}/7 B+ streak going`;
+    selected.push({
+      kind: "nutri-grade-days",
+      title: `Hit Nutri-Score B+ on ${target}+ days`,
+      subtitle,
+      targetValue: target,
+      recommended: false,
+      minGrade: "B",
+    });
+  }
+
   return selected;
 }
 
@@ -961,7 +1032,11 @@ export function buildWeeklyReviewSummary(input: WeeklyReviewInput): WeeklyReview
     goalPlan = null,
     showAlcohol = true,
     lockedFocus = null,
+    nutriScoreSystem = DEFAULT_NUTRI_SCORE_SYSTEM,
   } = input;
+
+  const effectiveGradingNutriSystem = resolveGradingNutriSystem(nutriScoreSystem);
+  const lockedMinGrade: NutriScoreGrade = lockedFocus?.minGrade ?? DEFAULT_WEEKLY_FOCUS_NUTRI_MIN_GRADE;
 
   const dates: DateKey[] = [];
   for (let i = 0; i < 7; i += 1) {
@@ -1048,6 +1123,8 @@ export function buildWeeklyReviewSummary(input: WeeklyReviewInput): WeeklyReview
   let sumTargetC = 0;
   let proteinHitDays = 0;
   let fatCapHitDays = 0;
+  let nutriBHitDays = 0;
+  let lockedNutriHitDays = 0;
   let bestDay: WeeklyReviewBestDay | null = null;
   let totalAlcoholRaw = 0;
   let alcoholDays = 0;
@@ -1106,6 +1183,17 @@ export function buildWeeklyReviewSummary(input: WeeklyReviewInput): WeeklyReview
 
       if (isFatCapHit(macros.fat, dayTargets.fat)) {
         fatCapHitDays += 1;
+      }
+
+      if (nutriScoreSystem !== "off" && isNutriGradeHit(dayEntries, "B", nutriScoreSystem)) {
+        nutriBHitDays += 1;
+      }
+
+      if (
+        lockedFocus?.kind === "nutri-grade-days" &&
+        isNutriGradeHit(dayEntries, lockedMinGrade, effectiveGradingNutriSystem)
+      ) {
+        lockedNutriHitDays += 1;
       }
 
       completeDayStats.push({
@@ -1387,6 +1475,7 @@ export function buildWeeklyReviewSummary(input: WeeklyReviewInput): WeeklyReview
     stepsDays,
     countedDays,
     fatCapHitDays,
+    nutriGradeHitDays: lockedNutriHitDays,
   });
 
   const suggestedFocuses = buildSuggestedFocuses({
@@ -1396,6 +1485,8 @@ export function buildWeeklyReviewSummary(input: WeeklyReviewInput): WeeklyReview
     fatCapHitDays,
     countedDays,
     avgSteps,
+    nutriScoreSystem,
+    nutriBHitDays,
   });
 
   return {
@@ -1454,6 +1545,7 @@ export type CurrentWeekFocusProgressInput = {
   baseTargets: DailyTargets;
   dayFlags?: Readonly<Record<string, DayLogFlag>>;
   activityEntries?: readonly DailyActivityEntry[];
+  nutriScoreSystem?: NutriScoreSystem;
 };
 
 export type CurrentWeekFocusProgress = {
@@ -1476,7 +1568,17 @@ export type CurrentWeekFocusProgress = {
  * shifted day-budget, macro, and step definitions as `buildWeeklyReviewSummary` and `gradeFocus`.
  */
 export function computeCurrentWeekFocusProgress(input: CurrentWeekFocusProgressInput): CurrentWeekFocusProgress {
-  const { focus, todayKey, entries, baseTargets, dayFlags, activityEntries = [] } = input;
+  const {
+    focus,
+    todayKey,
+    entries,
+    baseTargets,
+    dayFlags,
+    activityEntries = [],
+    nutriScoreSystem = DEFAULT_NUTRI_SCORE_SYSTEM,
+  } = input;
+  const effectiveGradingNutriSystem = resolveGradingNutriSystem(nutriScoreSystem);
+  const lockedMinGrade: NutriScoreGrade = focus.minGrade ?? DEFAULT_WEEKLY_FOCUS_NUTRI_MIN_GRADE;
   const weekStartDate = focus.weekKey;
   const weekEndDate = shiftDateKey(weekStartDate, 6);
   const targetValue = focus.targetValue;
@@ -1518,6 +1620,7 @@ export function computeCurrentWeekFocusProgress(input: CurrentWeekFocusProgressI
   let countedDays = 0;
   let proteinHitDays = 0;
   let fatCapHitDays = 0;
+  let nutriGradeHitDays = 0;
   let stepsSum = 0;
   let stepsDays = 0;
 
@@ -1542,6 +1645,13 @@ export function computeCurrentWeekFocusProgress(input: CurrentWeekFocusProgressI
       if (isFatCapHit(macros.fat, dayTargets.fat)) {
         fatCapHitDays += 1;
       }
+
+      if (
+        focus.kind === "nutri-grade-days" &&
+        isNutriGradeHit(dayEntries, lockedMinGrade, effectiveGradingNutriSystem)
+      ) {
+        nutriGradeHitDays += 1;
+      }
     }
 
     const act = activityByDate.get(dateKey);
@@ -1560,6 +1670,7 @@ export function computeCurrentWeekFocusProgress(input: CurrentWeekFocusProgressI
           stepsDays,
           countedDays,
           fatCapHitDays,
+          nutriGradeHitDays,
         })
       : null;
 
@@ -1572,7 +1683,9 @@ export function computeCurrentWeekFocusProgress(input: CurrentWeekFocusProgressI
         : 100
       : 0;
 
-  const canRegressBeforeWeekEnd = daysRemaining > 0 && (focus.kind === "fat-cap-days" || focus.kind === "steps-avg");
+  const canRegressBeforeWeekEnd =
+    daysRemaining > 0 &&
+    (focus.kind === "fat-cap-days" || focus.kind === "steps-avg" || focus.kind === "nutri-grade-days");
 
   const badgeLabel = achieved
     ? canRegressBeforeWeekEnd

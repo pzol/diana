@@ -175,4 +175,60 @@ describe("reminderReconcilerCore", () => {
     });
     assert.equal(dismissed.weeklyReviewCompletedWeekKey, "2026-12-21");
   });
+
+  it("forwards nutriScoreSystem so locked nutri-grade-days focuses are graded accurately in reminder summaries", () => {
+    const todayKey: DateKey = "2026-12-27"; // Sunday evening of week 2026-12-21 .. 2026-12-27
+    // High protein & fiber (satiety grade A/B) but very high saturated fat & salt (nutriscore-2023 grade D/E)
+    const entries: FoodEntry[] = Array.from({ length: 5 }, (_, i) => {
+      const date = shiftDateKey("2026-12-21", i);
+      return {
+        ...makeEntry(date, 1200, 140, 45, 70),
+        totalGrams: 1000,
+        fiber: 35,
+        sugars: 5,
+        saturatedFat: 40,
+        salt: 30,
+      };
+    });
+    const focuses = {
+      "2026-12-21": {
+        weekKey: "2026-12-21" as DateKey,
+        kind: "nutri-grade-days" as const,
+        targetValue: 5,
+        minGrade: "B" as const,
+        title: "Hit Nutri-Score B+ on 5+ days",
+        lockedAt: "2026-12-21T08:00:00.000Z",
+      },
+    };
+
+    const satietyCtx = buildWeeklyReviewSummariesForReminders({
+      todayKey,
+      entries,
+      baseTargets: DEFAULT_DAILY_TARGETS,
+      dayFlags: {},
+      weightEntries: [],
+      activityEntries: [],
+      goalPlan: null,
+      showAlcohol: true,
+      nutriScoreSystem: "satiety",
+      weeklyReviewFocuses: focuses,
+    });
+    assert.equal(satietyCtx.weeklyReviewSummaries["2026-12-21"]?.focusResult?.achieved, true);
+    assert.equal(satietyCtx.weeklyReviewSummaries["2026-12-21"]?.focusResult?.actualValue, 5);
+
+    const nutri2023Ctx = buildWeeklyReviewSummariesForReminders({
+      todayKey,
+      entries,
+      baseTargets: DEFAULT_DAILY_TARGETS,
+      dayFlags: {},
+      weightEntries: [],
+      activityEntries: [],
+      goalPlan: null,
+      showAlcohol: true,
+      nutriScoreSystem: "nutriscore-2023",
+      weeklyReviewFocuses: focuses,
+    });
+    assert.equal(nutri2023Ctx.weeklyReviewSummaries["2026-12-21"]?.focusResult?.achieved, false);
+    assert.equal(nutri2023Ctx.weeklyReviewSummaries["2026-12-21"]?.focusResult?.actualValue, 0);
+  });
 });

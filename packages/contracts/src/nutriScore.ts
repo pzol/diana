@@ -1,6 +1,15 @@
 import { LABEL_EXTENDED_NUTRIENT_KEYS } from "./nutrition";
 import { DEFAULT_NUTRI_SCORE_SYSTEM, type NutriScoreGrade, type NutriScoreSystem } from "./schemas";
 
+/** Numeric quality rank for Nutri-Score grades (`E = 0` lowest through `A = 4` highest). */
+export const NUTRI_SCORE_GRADE_RANK: Readonly<Record<NutriScoreGrade, number>> = {
+  E: 0,
+  D: 1,
+  C: 2,
+  B: 3,
+  A: 4,
+};
+
 export type OptionalNutriScoreNutrient = (typeof LABEL_EXTENDED_NUTRIENT_KEYS)[number];
 
 export type MealNutriScoreInput = {

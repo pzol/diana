@@ -786,6 +786,54 @@ describe("applyServerSyncRecords", () => {
     assert.deepEqual(malformedPull.state.weeklyReviewFocuses, { "2026-12-28": focus });
   });
 
+  it("diffs and pulls nutri-grade-days weeklyReviewFocuses including minGrade", () => {
+    const base = createInitialFoodLogState();
+    const nutriFocus: WeeklyReviewFocusRecord = {
+      weekKey: "2026-12-28",
+      kind: "nutri-grade-days",
+      targetValue: 5,
+      minGrade: "B",
+      title: "Hit Nutri-Score B+ on 5+ days",
+      lockedAt: "2026-12-28T08:05:00.000Z",
+    };
+    const claimed = claimWeeklyReview(base, {
+      weekKey: "2026-12-21",
+      stampIds: ["perfect-week"],
+      claimedAt: "2026-12-28T08:05:00.000Z",
+      nextWeekFocus: nutriFocus,
+    });
+
+    const diff = diffFoodLogState(base, claimed, "owner-1", "2026-12-28T08:05:00.000Z", makeCounterId());
+    assert.equal(diff.length, 1);
+    assert.equal(diff[0]?.entityType, "preferences");
+    assert.equal(SyncRecordEnvelopeSchema.safeParse(diff[0]).success, true);
+    assert.deepEqual(diff[0]?.payload?.weeklyReviewFocuses, { "2026-12-28": nutriFocus });
+
+    const pulled = applyServerSyncRecords(base, [serverUpsert("preferences", diff[0]!.payload!, "singleton")]);
+    assert.equal(pulled.appliedCount, 1);
+    assert.deepEqual(pulled.state.weeklyReviewFocuses, { "2026-12-28": nutriFocus });
+
+    // Invalid minGrade on a remote record is safely filtered out while preserving valid records
+    const mixedPull = applyServerSyncRecords(base, [
+      serverUpsert(
+        "preferences",
+        {
+          weeklyReviewFocuses: {
+            "2026-12-21": {
+              ...nutriFocus,
+              weekKey: "2026-12-21",
+              minGrade: "Z",
+            },
+            "2026-12-28": nutriFocus,
+          },
+        },
+        "singleton",
+      ),
+    ]);
+    assert.equal(mixedPull.appliedCount, 1);
+    assert.deepEqual(mixedPull.state.weeklyReviewFocuses, { "2026-12-28": nutriFocus });
+  });
+
   it("merges weeklyReviewClaims and weeklyReviewFocuses monotonically and rejects mismatched map keys", () => {
     const localClaim = {
       weekKey: "2026-12-21" as const,

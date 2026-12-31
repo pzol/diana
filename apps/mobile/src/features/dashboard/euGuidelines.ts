@@ -75,3 +75,37 @@ export function evaluateFiberEfsaBadge(avgFiberGrams: number, loggedDays: number
   }
   return { label: "EU ≥25g", tone: "warning" };
 }
+
+/**
+ * Picks whether an in-chart EU reference label should sit on the right or left edge of the plot
+ * so it avoids colliding with bars that rise above `minThresholdGrams`.
+ */
+export function pickEuReferenceLabelSide(
+  values: readonly number[],
+  plotWidth: number,
+  barWidth: number,
+  labelWidth: number,
+  minThresholdGrams: number,
+): "left" | "right" {
+  const count = values.length;
+  if (count === 0 || plotWidth <= 0 || labelWidth <= 0) return "right";
+  const step = plotWidth / count;
+  const leftZoneEnd = labelWidth + 1;
+  const rightZoneStart = plotWidth - labelWidth - 1;
+  let leftHits = 0;
+  let rightHits = 0;
+
+  for (let idx = 0; idx < count; idx += 1) {
+    const val = values[idx] ?? 0;
+    if (val <= minThresholdGrams) continue;
+    const cx = step * idx + step / 2;
+    const x0 = cx - barWidth / 2;
+    const x1 = cx + barWidth / 2;
+    if (x0 < leftZoneEnd) leftHits += 1;
+    if (x1 > rightZoneStart) rightHits += 1;
+  }
+
+  if (rightHits === 0) return "right";
+  if (leftHits === 0) return "left";
+  return leftHits <= rightHits ? "left" : "right";
+}

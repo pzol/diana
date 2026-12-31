@@ -4,6 +4,7 @@ import { inferFoodHealthMetadata, resolveActiveAllergenSet } from "./healthProfi
 import {
   aggregateMealNutriScoreInput,
   computeMealNutriScore,
+  NUTRI_SCORE_GRADE_RANK,
   type MealNutriScoreInput,
   type MealNutriScoreResult,
 } from "./nutriScore";
@@ -2219,14 +2220,6 @@ export interface SuggestFoodPairingsResult {
   currentMealNutriScore: MealNutriScoreResult | null;
 }
 
-const GRADE_RANK: Readonly<Record<NutriScoreGrade, number>> = {
-  E: 0,
-  D: 1,
-  C: 2,
-  B: 3,
-  A: 4,
-};
-
 const DEFAULT_MAX_OFTEN_WITH = 4;
 const DEFAULT_MAX_BOOSTERS = 4;
 const INHERITED_EDGE_FACTOR = 0.9;
@@ -2320,7 +2313,7 @@ function isStrictNutriScoreImprovement(
   current: MealNutriScoreResult,
   projected: MealNutriScoreResult,
 ): { improved: boolean; gradeDelta: number; scoreImprovement: number } {
-  const gradeDelta = GRADE_RANK[projected.grade] - GRADE_RANK[current.grade];
+  const gradeDelta = NUTRI_SCORE_GRADE_RANK[projected.grade] - NUTRI_SCORE_GRADE_RANK[current.grade];
   const scoreImprovement =
     current.system === "nutriscore-2023" ? current.score - projected.score : projected.score - current.score;
   const improved = gradeDelta > 0 || (gradeDelta === 0 && scoreImprovement > 0);

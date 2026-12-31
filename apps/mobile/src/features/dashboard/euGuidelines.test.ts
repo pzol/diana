@@ -5,6 +5,7 @@ import {
   evaluateAlcoholFreeDaysEuBadge,
   evaluateCarbsEfsaBadge,
   evaluateFiberEfsaBadge,
+  pickEuReferenceLabelSide,
 } from "./euGuidelines";
 
 describe("evaluateAlcoholAvgEuBadge", () => {
@@ -104,5 +105,39 @@ describe("evaluateFiberEfsaBadge", () => {
     assert.deepEqual(evaluateFiberEfsaBadge(24.9, 7), { label: "EU ≥25g", tone: "warning" });
     assert.deepEqual(evaluateFiberEfsaBadge(25, 30), { label: "EU ≥25g ✓", tone: "success" });
     assert.deepEqual(evaluateFiberEfsaBadge(27, 90), { label: "EU ≥25g ✓", tone: "success" });
+  });
+});
+
+describe("pickEuReferenceLabelSide", () => {
+  it("defaults to right when no bars cross the threshold on the right edge", () => {
+    const values = Array.from({ length: 30 }, () => 0);
+    values[10] = 155.8;
+    assert.equal(pickEuReferenceLabelSide(values, 260, 5.5, 44, 20), "right");
+  });
+
+  it("flips to left when a recent bar on the right crosses the threshold (e.g. 28g on day 29 of 30)", () => {
+    const values = Array.from({ length: 30 }, () => 0);
+    values[8] = 155.8;
+    values[28] = 28;
+    assert.equal(pickEuReferenceLabelSide(values, 260, 5.5, 44, 20), "left");
+  });
+
+  it("stays right when a recent bar is at or below the threshold", () => {
+    const values = Array.from({ length: 30 }, () => 0);
+    values[28] = 20;
+    assert.equal(pickEuReferenceLabelSide(values, 260, 5.5, 44, 20), "right");
+  });
+
+  it("chooses the side with fewer colliding bars, preferring left on a tie", () => {
+    const tied = Array.from({ length: 30 }, () => 0);
+    tied[1] = 28;
+    tied[28] = 28;
+    assert.equal(pickEuReferenceLabelSide(tied, 260, 5.5, 44, 20), "left");
+
+    const moreLeft = Array.from({ length: 30 }, () => 0);
+    moreLeft[0] = 30;
+    moreLeft[1] = 35;
+    moreLeft[28] = 28;
+    assert.equal(pickEuReferenceLabelSide(moreLeft, 260, 5.5, 44, 20), "right");
   });
 });
