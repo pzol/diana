@@ -20,6 +20,9 @@ export const TELEMETRY_MAX_LOGS_PER_REQUEST = 50;
 export const AppAnalyticsPlatformSchema = z.enum(["ios", "android", "web"]);
 export type AppAnalyticsPlatform = z.infer<typeof AppAnalyticsPlatformSchema>;
 
+export const AppAnalyticsNetworkStateSchema = z.enum(["wifi", "cellular", "offline"]);
+export type AppAnalyticsNetworkState = z.infer<typeof AppAnalyticsNetworkStateSchema>;
+
 export const AppAnalyticsCountBucketSchema = z.enum(["0", "1", "2-5", "6-10", "11+"]);
 export type AppAnalyticsCountBucket = z.infer<typeof AppAnalyticsCountBucketSchema>;
 
@@ -210,6 +213,14 @@ export const AppAnalyticsEventEnvelopeSchema = z.object({
   timestamp: z.number().int().positive(),
   /** Session start in epoch seconds (integer). */
   session_id: z.number().int().positive(),
+  /** Monotonic 0-based sequence index within the current session (optional for backwards compatibility). */
+  sequence_index: z.number().int().nonnegative().optional(),
+  /** Exact event id of the immediately preceding event in the session, or "session_start". */
+  predecessor_event: z.string().min(1).max(64).optional(),
+  /** Milliseconds elapsed since the predecessor event (or session start for sequence_index 0). */
+  elapsed_ms_since_prev: z.number().int().nonnegative().optional(),
+  /** Coarse network connectivity state when the event fired. */
+  network_state: AppAnalyticsNetworkStateSchema.optional(),
   /** Foreground engagement time in milliseconds. */
   engagement_time_msec: z.number().int().nonnegative(),
   /** Stable screen id active when the event fired. */

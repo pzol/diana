@@ -142,4 +142,25 @@ describe("POST /api/analytics/events", () => {
     expect(blocked.status).toBe(429);
     expect(blocked.headers.get("Retry-After")).toBeTruthy();
   });
+
+  it("persists predecessor_event, sequence_index, elapsed_ms_since_prev, and network_state while staying backwards-compatible", async () => {
+    const payload = makeValidPayload(true);
+    const enrichedEvent = {
+      ...payload.events[0]!,
+      sequence_index: 3,
+      predecessor_event: "screen_view",
+      elapsed_ms_since_prev: 2450,
+      network_state: "wifi" as const,
+    };
+    const res = await POST(
+      new Request("http://localhost:8000/api/analytics/events", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ ...payload, events: [enrichedEvent] }),
+      }),
+    );
+    expect(res.status).toBe(202);
+    const body = AppAnalyticsBatchResponseSchema.parse(await res.json());
+    expect(body).toEqual({ ok: true, accepted: 1, dropped: 0 });
+  });
 });

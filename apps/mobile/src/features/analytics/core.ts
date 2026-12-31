@@ -10,6 +10,7 @@ import {
   type AppAnalyticsEventEnvelope,
   type AppAnalyticsEventId,
   type AppAnalyticsEventParamsMap,
+  type AppAnalyticsNetworkState,
   type AppAnalyticsPlatform,
   type AppAnalyticsUserProperties,
 } from "@diana/contracts";
@@ -46,6 +47,7 @@ export type AnalyticsEngineOptions = {
   onDevViolation?: (message: string) => void;
   initialEnabled?: boolean;
   initialReady?: boolean;
+  initialNetworkState?: AppAnalyticsNetworkState;
   idleDebounceMs?: number;
   maxWaitMs?: number;
   sessionTimeoutMs?: number;
@@ -93,6 +95,10 @@ export class AnalyticsEngine {
   private installId: string;
   private installIdRotated = false;
   private sessionId: number;
+  private sequenceIndex = 0;
+  private lastEventName = "session_start";
+  private lastEventTsMs: number;
+  private networkState: AppAnalyticsNetworkState | undefined;
   private foregroundStartMs: number | null;
   private backgroundedAtMs: number | null = null;
   private engagementTimeMs = 0;
@@ -132,6 +138,10 @@ export class AnalyticsEngine {
 
     const startMs = this.now();
     this.sessionId = Math.max(1, Math.floor(startMs / 1000));
+    this.sequenceIndex = 0;
+    this.lastEventName = "session_start";
+    this.lastEventTsMs = startMs;
+    this.networkState = opts.initialNetworkState;
     this.foregroundStartMs = startMs;
 
     this.queue = new AnalyticsQueue(opts.storage, {
@@ -163,6 +173,18 @@ export class AnalyticsEngine {
 
   setLoggedIn(loggedIn: boolean): void {
     this.loggedIn = loggedIn;
+  }
+
+  setNetworkState(state: AppAnalyticsNetworkState | undefined): void {
+    this.networkState = state;
+  }
+
+  private resetSession(nowMs: number): void {
+    this.sessionId = Math.max(1, Math.floor(nowMs / 1000));
+    this.sequenceIndex = 0;
+    this.lastEventName = "session_start";
+    this.lastEventTsMs = nowMs;
+    this.engagementTimeMs = 0;
   }
 
   async init(): Promise<void> {
@@ -258,11 +280,22 @@ export class AnalyticsEngine {
 
     const nowMs = this.now();
     const engagementMs = this.captureEngagementMs(nowMs);
+    const sequenceIndex = this.sequenceIndex;
+    const predecessorEvent = this.lastEventName;
+    const elapsedMsSincePrev = Math.max(0, Math.round(nowMs - this.lastEventTsMs));
+    this.sequenceIndex += 1;
+    this.lastEventName = id;
+    this.lastEventTsMs = nowMs;
+
     const envelope: AppAnalyticsEventEnvelope = {
       id,
       event_id: this.opts.randomUUID(),
       timestamp: Math.max(1, Math.round(nowMs)),
       session_id: this.sessionId,
+      sequence_index: sequenceIndex,
+      predecessor_event: predecessorEvent,
+      elapsed_ms_since_prev: elapsedMsSincePrev,
+      ...(this.networkState ? { network_state: this.networkState } : {}),
       engagement_time_msec: engagementMs,
       ...(this.currentScreen ? { screen: this.currentScreen } : {}),
       params: sanitizedParams,
@@ -325,10 +358,9 @@ export class AnalyticsEngine {
     }
 
     const nowMs = this.now();
-    this.sessionId = Math.max(1, Math.floor(nowMs / 1000));
+    this.resetSession(nowMs);
     this.foregroundStartMs = nowMs;
     this.backgroundedAtMs = null;
-    this.engagementTimeMs = 0;
     void this.queue.hydrate();
     this.emitSnapshot();
   }
@@ -345,8 +377,7 @@ export class AnalyticsEngine {
 
     if (nextState === "active") {
       if (this.backgroundedAtMs !== null && nowMs - this.backgroundedAtMs >= this.sessionTimeoutMs) {
-        this.sessionId = Math.max(1, Math.floor(nowMs / 1000));
-        this.engagementTimeMs = 0;
+        this.resetSession(nowMs);
       }
       this.backgroundedAtMs = null;
       this.foregroundStartMs = nowMs;
@@ -364,8 +395,7 @@ export class AnalyticsEngine {
     }
 
     if (this.backgroundedAtMs !== null && nowMs - this.backgroundedAtMs >= this.sessionTimeoutMs) {
-      this.sessionId = Math.max(1, Math.floor(nowMs / 1000));
-      this.engagementTimeMs = 0;
+      this.resetSession(nowMs);
     }
     this.backgroundedAtMs = null;
     this.foregroundStartMs = nowMs;

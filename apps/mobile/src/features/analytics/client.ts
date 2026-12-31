@@ -1,6 +1,7 @@
 import { useSyncExternalStore } from "react";
 import AsyncStorage from "@react-native-async-storage/async-storage";
-import type { AppAnalyticsEventId, AppAnalyticsEventParamsMap } from "@diana/contracts";
+import * as Network from "expo-network";
+import type { AppAnalyticsEventId, AppAnalyticsEventParamsMap, AppAnalyticsNetworkState } from "@diana/contracts";
 import { dianaApiFetch } from "@/lib/dianaApiFetch";
 import { getPrivacySnapshot, hydratePrivacyPrefs, subscribePrivacyPrefs } from "@/lib/privacyClient";
 import {
@@ -17,6 +18,37 @@ export type { AnalyticsDebugSnapshot };
 
 let engineInstance: AnalyticsEngine | null = null;
 let privacySubscribed = false;
+let networkSubscribed = false;
+
+function mapExpoNetworkState(state: Network.NetworkState): AppAnalyticsNetworkState {
+  if (state.isConnected === false || state.isInternetReachable === false) {
+    return "offline";
+  }
+  if (state.type === Network.NetworkStateType.CELLULAR) {
+    return "cellular";
+  }
+  if (state.type === Network.NetworkStateType.NONE) {
+    return "offline";
+  }
+  return "wifi";
+}
+
+function subscribeNetworkState(engine: AnalyticsEngine): void {
+  if (networkSubscribed) return;
+  networkSubscribed = true;
+  void Network.getNetworkStateAsync()
+    .then((state) => {
+      engine.setNetworkState(mapExpoNetworkState(state));
+    })
+    .catch(() => {});
+  try {
+    Network.addNetworkStateListener((state) => {
+      engine.setNetworkState(mapExpoNetworkState(state));
+    });
+  } catch {
+    // Non-fatal on environments without native network state listeners.
+  }
+}
 
 function getEngine(): AnalyticsEngine {
   if (!engineInstance) {
@@ -44,6 +76,7 @@ function getEngine(): AnalyticsEngine {
       }
     });
   }
+  subscribeNetworkState(engineInstance);
   return engineInstance;
 }
 

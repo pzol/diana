@@ -57,6 +57,10 @@ const DIAGNOSTICS_SCHEMA_STATEMENTS = [
     event_id TEXT PRIMARY KEY,
     install_id TEXT NOT NULL,
     session_id INTEGER NOT NULL,
+    sequence_index INTEGER,
+    predecessor_event TEXT,
+    elapsed_ms_since_prev INTEGER,
+    network_state TEXT,
     event_name TEXT NOT NULL,
     feature_key TEXT NOT NULL,
     screen TEXT,
@@ -137,6 +141,13 @@ const initializedDiagnosticsClients = new WeakMap<Client, Promise<void>>();
 const lastPrunedAtByClient = new WeakMap<Client, number>();
 const insertedRowsSincePruneByClient = new WeakMap<Client, number>();
 
+const ANALYTICS_MIGRATION_COLUMNS = [
+  { name: "sequence_index", ddl: "ALTER TABLE analytics_events ADD COLUMN sequence_index INTEGER" },
+  { name: "predecessor_event", ddl: "ALTER TABLE analytics_events ADD COLUMN predecessor_event TEXT" },
+  { name: "elapsed_ms_since_prev", ddl: "ALTER TABLE analytics_events ADD COLUMN elapsed_ms_since_prev INTEGER" },
+  { name: "network_state", ddl: "ALTER TABLE analytics_events ADD COLUMN network_state TEXT" },
+] as const;
+
 export async function ensureDiagnosticsSchema(client: Client): Promise<void> {
   let initPromise = initializedDiagnosticsClients.get(client);
   if (!initPromise) {
@@ -146,6 +157,19 @@ export async function ensureDiagnosticsSchema(client: Client): Promise<void> {
         DIAGNOSTICS_SCHEMA_STATEMENTS.map((sql) => ({ sql, args: [] })),
         "write",
       );
+      const colInfo = await client.execute(`SELECT name FROM pragma_table_info('analytics_events')`);
+      const existingCols = new Set(colInfo.rows.map((r) => String(r.name ?? "")));
+      for (const col of ANALYTICS_MIGRATION_COLUMNS) {
+        if (!existingCols.has(col.name)) {
+          try {
+            await client.execute(col.ddl);
+          } catch (error) {
+            if (!/duplicate column/i.test(String(error))) {
+              throw error;
+            }
+          }
+        }
+      }
     })();
     initializedDiagnosticsClients.set(client, initPromise);
     initPromise.catch(() => {
@@ -296,6 +320,11 @@ export async function ingestAnalyticsBatch(
       continue;
     }
 
+    if (ev.predecessor_event !== undefined && looksLikePii(ev.predecessor_event)) {
+      dropped += 1;
+      continue;
+    }
+
     const allowedParams = APP_ANALYTICS_ALLOWED_PARAMS[ev.id];
     const strippedParams: Record<string, unknown> = {};
     for (const [key, value] of Object.entries(ev.params ?? {})) {
@@ -320,14 +349,19 @@ export async function ingestAnalyticsBatch(
 
     statements.push({
       sql: `INSERT OR IGNORE INTO analytics_events (
-              event_id, install_id, session_id, event_name, feature_key, screen,
+              event_id, install_id, session_id, sequence_index, predecessor_event,
+              elapsed_ms_since_prev, network_state, event_name, feature_key, screen,
               engagement_time_msec, event_ts_ms, platform, app_version, build_number,
               logged_in, params_json, received_at
-            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
       args: [
         ev.event_id,
         batch.install_id,
         ev.session_id,
+        ev.sequence_index ?? null,
+        ev.predecessor_event ?? null,
+        ev.elapsed_ms_since_prev ?? null,
+        ev.network_state ?? null,
         ev.id,
         featureKey,
         ev.screen ?? null,

@@ -592,4 +592,83 @@ describe("AnalyticsEngine", () => {
     assert.equal(engine.getQueueSize(), 0);
     engine.dispose();
   });
+
+  it("tracks sequence_index, predecessor_event, elapsed_ms_since_prev, and network_state across session resets", async () => {
+    const storage = createMemoryStorage();
+    let nowMs = 1_700_000_000_000;
+    const sentBodies: AppAnalyticsBatchRequest[] = [];
+    const engine = new AnalyticsEngine({
+      storage,
+      serverUrl: () => "http://localhost:8000",
+      platform: "ios",
+      appVersion: "1.0.0",
+      build: 100,
+      randomUUID: makeUuidGenerator(),
+      now: () => nowMs,
+      initialReady: true,
+      initialNetworkState: "wifi",
+      idleDebounceMs: 60_000,
+      maxWaitMs: 120_000,
+      sessionTimeoutMs: 30 * 60 * 1000,
+      fetchFn: (async (_url, init) => {
+        const body = JSON.parse(String(init?.body)) as AppAnalyticsBatchRequest;
+        sentBodies.push(body);
+        return new Response(JSON.stringify({ ok: true, accepted: body.events.length, dropped: 0 }), { status: 202 });
+      }) as typeof fetch,
+    });
+
+    try {
+      await engine.init();
+      nowMs += 250;
+      engine.track("app_open", { source: "icon" });
+
+      nowMs += 1_500;
+      engine.setNetworkState("cellular");
+      engine.setScreen("timeline");
+      engine.track("screen_view", { screen_id: "timeline" });
+
+      nowMs += 4_200;
+      engine.setNetworkState("offline");
+      engine.track("food_entry_add", { source: "recents", item_count: 1 });
+
+      await engine.flush({ drainAll: true });
+
+      // Background > 30 min triggers a fresh session
+      engine.onAppStateChange("background");
+      nowMs += 31 * 60 * 1000;
+      engine.onAppStateChange("active");
+
+      nowMs += 500;
+      engine.setNetworkState("wifi");
+      engine.track("screen_view", { screen_id: "dashboard" });
+
+      await engine.flush({ drainAll: true });
+
+      const allEvents = sentBodies.flatMap((b) => b.events);
+      assert.equal(allEvents.length, 4);
+      assert.equal(allEvents[0]?.sequence_index, 0);
+      assert.equal(allEvents[0]?.predecessor_event, "session_start");
+      assert.equal(allEvents[0]?.elapsed_ms_since_prev, 250);
+      assert.equal(allEvents[0]?.network_state, "wifi");
+
+      assert.equal(allEvents[1]?.sequence_index, 1);
+      assert.equal(allEvents[1]?.predecessor_event, "app_open");
+      assert.equal(allEvents[1]?.elapsed_ms_since_prev, 1_500);
+      assert.equal(allEvents[1]?.network_state, "cellular");
+
+      assert.equal(allEvents[2]?.sequence_index, 2);
+      assert.equal(allEvents[2]?.predecessor_event, "screen_view");
+      assert.equal(allEvents[2]?.elapsed_ms_since_prev, 4_200);
+      assert.equal(allEvents[2]?.network_state, "offline");
+
+      // New session resets sequence_index and predecessor_event
+      assert.notEqual(allEvents[3]?.session_id, allEvents[2]?.session_id);
+      assert.equal(allEvents[3]?.sequence_index, 0);
+      assert.equal(allEvents[3]?.predecessor_event, "session_start");
+      assert.equal(allEvents[3]?.elapsed_ms_since_prev, 500);
+      assert.equal(allEvents[3]?.network_state, "wifi");
+    } finally {
+      engine.dispose();
+    }
+  });
 });
