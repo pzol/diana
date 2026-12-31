@@ -1,5 +1,6 @@
 import { Camera } from "expo-camera";
 import * as ImagePicker from "expo-image-picker";
+import * as Location from "expo-location";
 import { Linking, Platform } from "react-native";
 import { getMissingHealthPermissionLabels } from "@/lib/healthConnectState";
 import {
@@ -96,6 +97,31 @@ async function probeMicrophonePermission(): Promise<SystemPermissionItem> {
   try {
     const perm = await getSpeechPermissions();
     const mapped = mapExpoPermissionStatus(undefined, perm.granted, perm.canAskAgain);
+    return {
+      ...base,
+      status: mapped.status,
+      canAskAgain: mapped.canAskAgain,
+      action: resolvePermissionAction(mapped.status, mapped.canAskAgain, canOpenSettings),
+    };
+  } catch {
+    return {
+      ...base,
+      status: "unavailable",
+      canAskAgain: false,
+      action: null,
+    };
+  }
+}
+
+async function probeLocationPermission(): Promise<SystemPermissionItem> {
+  const base = {
+    id: "location" as const,
+    title: "Location (When In Use)",
+    description: "Tagging restaurants and places when logging food",
+  };
+  try {
+    const perm = await Location.getForegroundPermissionsAsync();
+    const mapped = mapExpoPermissionStatus(perm.status, perm.granted, perm.canAskAgain);
     return {
       ...base,
       status: mapped.status,
@@ -269,6 +295,7 @@ export async function loadAllSystemPermissions(): Promise<SystemPermissionItem[]
     probeCameraPermission(),
     probePhotoLibraryPermission(),
     probeMicrophonePermission(),
+    probeLocationPermission(),
     probeNotificationsPermission(),
   ];
 
@@ -313,6 +340,9 @@ export async function handleSystemPermissionAction(item: SystemPermissionItem): 
         return;
       case "microphone":
         await requestSpeechPermissions();
+        return;
+      case "location":
+        await Location.requestForegroundPermissionsAsync();
         return;
       case "notifications":
         await requestNotificationPermission();

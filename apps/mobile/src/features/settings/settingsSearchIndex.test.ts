@@ -120,6 +120,8 @@ describe("settingsSearchIndex", () => {
     assert.equal(searchSettings("friends")[0]?.route, "/settings/friends");
     assert.equal(searchSettings("copy meals")[0]?.route, "/settings/friends");
     assert.equal(searchSettings("reorder dashboard")[0]?.route, "/settings/dashboard");
+    assert.equal(searchSettings("log food location")[0]?.id, "privacy-log-food-location");
+    assert.equal(searchSettings("log food location")[0]?.route, "/settings/privacy");
     assert.deepEqual(searchSettings("Żółć"), searchSettings("zolc"));
   });
 

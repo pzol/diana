@@ -1,7 +1,7 @@
 ---
 id: 0228-api-and-mobile-food-log-location-places
 title: Food log location tagging with Google Places lookup
-status: spec
+status: built
 created: 2026-12-31
 updated: 2026-12-31
 owner: pzol
@@ -91,12 +91,35 @@ Add opt-in **automatic location capture and Google Places lookup** when logging 
 
 ## Requirements
 
-<!-- Filled in Stage 2 (build). -->
+- **R1 (Contracts, additive schema & API version bump):** `@diana/contracts` bumps `DIANA_API_VERSION` to `3` (`PLACES_REQUIRED_API_VERSION = 3`), exports `DEFAULT_LOG_FOOD_LOCATION = false`, `FoodEntryLocationSourceSchema` (`"google-places" | "manual" | "reverse-geocode"`), `FoodEntryLocationSchema` (`placeId?`, `name`, `address?`, `category?`, `lat?`, `lng?`, `source`, `resolvedAt?`), adds optional `location: FoodEntryLocationSchema.optional()` to `FoodEntrySchema`, and exports Places API request/response schemas (`NearbyPlacesRequestSchema`, `NearbyPlacesResponseSchema`, `SearchPlacesRequestSchema`, `SearchPlacesResponseSchema`, `PlaceCandidateSchema`). Existing legacy `food_entry` payloads without `location` remain valid.
+- **R2 (Google Places BFF proxy & privacy):** `apps/api` exposes authenticated, rate-limited (`places` bucket) `POST /api/places/nearby` and `POST /api/places/search` backed by Google Places API (New) (`places.googleapis.com/v1/places:searchNearby` and `places:searchText`) using server-side `GOOGLE_PLACES_API_KEY`, minimal `X-Goog-FieldMask`, an in-memory ~50 m spatial TTL cache (15 min) + inflight coalescing, and non-fatal `status: "unavailable" | "degraded"` degradation when unconfigured or upstream fails. Raw coordinates are never logged or persisted in analytics/diagnostics, and `sanitizeFriendEntry` / meal shares never expose `location`.
+- **R3 (Mobile opt-in, permissions & non-blocking capture):** `apps/mobile` installs `expo-location` with foreground-only iOS/Android permissions in `app.json`, persists and syncs `logFoodLocation` (default `false`) in `foodLogEngine` / `foodLogSqliteCore` / `syncDiff` / `syncPull`, exposes the **Log Food Location** toggle in `PrivacyDiagnosticsCard` and **Location (When In Use)** in `SystemPermissionsCard`, and asynchronously attaches a resolved `location` via `POST /api/places/nearby` (with `requiredApiVersion: PLACES_REQUIRED_API_VERSION`) only when `logFoodLocation` is enabled, foreground permission is granted, and `status: "eaten"` entries are logged for today (reusing recent nearby meal places, never delaying save, and silently degrading offline or against older servers).
+- **R4 (Food Log timeline display & EntryEditSheet place picker):** `TimelineScreen` renders a compact `📍 <Place Name>` pill on the hour/meal header when entries in that group share a place, or a subtle per-row `📍 <Place Name>` tag when entries in the same hour have different places. `EntryEditSheet` displays the entry's place and lets the user pick from nearby Google Places candidates, search Google Places (showing clean `API_VERSION_UNSUPPORTED_MESSAGE` if server < v3), pick quick custom labels (`Home`, `Office`) or type a custom label, or remove the location.
 
 ## Implementation plan
 
-<!-- Filled in Stage 2 (build). -->
+### Task 1: Contracts (`@diana/contracts`) — location schema, Places API contracts & API v3
+- [x] Add `FoodEntryLocationSchema`, `DEFAULT_LOG_FOOD_LOCATION`, optional `FoodEntrySchema.location`, Places API Zod schemas (`packages/contracts/src/places.ts`), and bump `DIANA_API_VERSION = 3` (`PLACES_REQUIRED_API_VERSION = 3`) with unit tests.
+  - **Files:** `packages/contracts/src/apiVersion.ts`, `packages/contracts/src/apiVersion.test.ts`, `packages/contracts/src/schemas.ts`, `packages/contracts/src/places.ts`, `packages/contracts/src/places.test.ts`, `packages/contracts/src/index.ts`
+  - **Interfaces:** `FoodEntryLocation`, `FoodEntryLocationSchema`, `DEFAULT_LOG_FOOD_LOCATION`, `PLACES_REQUIRED_API_VERSION`, `PlaceCandidate`, `NearbyPlacesRequest`, `NearbyPlacesResponse`, `SearchPlacesRequest`, `SearchPlacesResponse`
+
+### Task 2: API (`apps/api`) — Google Places BFF proxy, spatial cache & privacy invariants
+- [x] Add `places` rate-limit bucket, Google Places API (New) client with ~50 m spatial TTL cache + inflight coalescing (`apps/api/src/lib/googlePlaces.ts`), `POST /api/places/nearby` and `POST /api/places/search` routes, and verify friend-log/share sanitization omits `location` and legacy sync compat tests stay green.
+  - **Files:** `apps/api/src/lib/rateLimit.ts`, `apps/api/src/lib/googlePlaces.ts`, `apps/api/src/lib/googlePlaces.test.ts`, `apps/api/src/app/api/places/nearby/route.ts`, `apps/api/src/app/api/places/search/route.ts`, `apps/api/src/lib/friendsDb.test.ts`
+  - **Interfaces:** `lookupNearbyPlaces`, `searchPlacesByText`, `POST /api/places/nearby`, `POST /api/places/search`
+
+### Task 3: Mobile core — `expo-location`, store/sync persistence, non-blocking capture & Settings/Permissions
+- [x] Install `expo-location` and configure foreground permissions in `apps/mobile/app.json`; wire `logFoodLocation` and `setEntryLocation` / `setEntriesLocation` through `foodLogEngine`, `foodLogStore`, `foodLogSqliteCore`, `foodLogWebPersistence`, `syncDiff`, and `syncPull`; add `placesClient.ts` (using `requestAuthedJson` with `PLACES_REQUIRED_API_VERSION`) and `foodLocationCapture.ts` (non-blocking today-eaten capture + meal reuse); add Settings toggle in `PrivacyDiagnosticsCard`, search entry in `settingsSearchIndex`, and Location row in `SystemPermissionsCard`.
+  - **Files:** `apps/mobile/package.json`, `apps/mobile/app.json`, `apps/mobile/src/store/foodLogEngine.ts`, `apps/mobile/src/store/foodLogStore.ts`, `apps/mobile/src/store/foodLogSqliteCore.ts`, `apps/mobile/src/lib/sync/syncDiff.ts`, `apps/mobile/src/lib/sync/syncPull.ts`, `apps/mobile/src/lib/placesClient.ts`, `apps/mobile/src/lib/placesClient.test.ts`, `apps/mobile/src/lib/foodLocationCapture.ts`, `apps/mobile/src/lib/foodLocationCapture.test.ts`, `apps/mobile/src/features/settings/PrivacyDiagnosticsCard.tsx`, `apps/mobile/src/features/settings/systemPermissionsCore.ts`, `apps/mobile/src/features/settings/systemPermissions.ts`, `apps/mobile/src/features/settings/settingsSearchIndex.ts`
+  - **Interfaces:** `fetchNearbyPlaces`, `searchPlaces`, `captureAndAttachFoodLocation`, `foodLogActions.setLogFoodLocation`, `foodLogActions.setEntriesLocation`
+
+### Task 4: Mobile UI — Timeline location display & EntryEditSheet place picker
+- [x] Add pure timeline location-grouping helper (`locationDisplayHelpers.ts` + tests) and render compact `📍 <Place Name>` pills on hour headers (shared place) or individual rows (mixed places) in `TimelineScreen`; add Location section + interactive Place Picker (nearby candidates, Google Places search with v3 unsupported fallback, quick `Home`/`Office` & custom label, remove) in `EntryEditSheet`.
+  - **Files:** `apps/mobile/src/features/timeline/locationDisplayHelpers.ts`, `apps/mobile/src/features/timeline/locationDisplayHelpers.test.ts`, `apps/mobile/src/features/timeline/TimelineScreen.tsx`, `apps/mobile/src/features/timeline/EntryEditSheet.tsx`, `apps/mobile/src/features/timeline/PlacePickerModal.tsx`
+  - **Interfaces:** `resolveHourLocationDisplay`, `PlacePickerModal`
 
 ## Shipped
 
-<!-- Filled in Stage 4 (built). -->
+- Added additive, tolerant `FoodEntryLocationSchema` (`location` on `FoodEntrySchema`), `DEFAULT_LOG_FOOD_LOCATION = false`, Places API Zod schemas, and bumped `DIANA_API_VERSION = 3` (`PLACES_REQUIRED_API_VERSION = 3`) in `@diana/contracts`.
+- Added server-side Google Places API (New) proxy (`POST /api/places/nearby` and `POST /api/places/search`) with `GOOGLE_PLACES_API_KEY`, minimal `X-Goog-FieldMask`, ~50 m / 15-minute in-memory spatial TTL caching, inflight coalescing, rate limiting, legacy `logFoodLocation` sync preference preservation, and verified friend-log/share location stripping in `apps/api`.
+- Installed `expo-location` with foreground-only iOS/Android permissions, persisted and synced `logFoodLocation` and `entry.location`, added non-blocking today-eaten location capture with meal reuse and stale-edit guards, added the **Log Food Location** Settings toggle and **Location (When In Use)** permission row, hoisted shared meal locations onto **Food Log** hour headers (or per-row when mixed), and added an inline **Location** place picker (nearby candidates, Google Places search with v3 fallback, `Home`/`Office`/custom labels, and remove) in `EntryEditSheet`.

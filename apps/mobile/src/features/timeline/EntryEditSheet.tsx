@@ -17,6 +17,7 @@ import {
   shiftDateKey,
   type DateKey,
   type FoodEntry,
+  type FoodEntryLocation,
   type FoodItem,
   type Hour,
   type RecentFood,
@@ -66,6 +67,7 @@ import {
   type NaturalPortionChip,
 } from "./entryEditHelpers";
 import { computePreviewNutriScore } from "./entryNutriScoreHelpers";
+import { PlacePickerModal } from "./PlacePickerModal";
 
 const ALL_HOURS: readonly Hour[] = [
   0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23,
@@ -340,6 +342,39 @@ const useSt = themedStyles((c) => ({
     flexDirection: "row",
     gap: space.sm,
   },
+  locationCard: {
+    borderRadius: radius.md,
+    borderWidth: 1,
+    borderColor: c.border,
+    backgroundColor: c.surface,
+    paddingHorizontal: space.md,
+    paddingVertical: space.sm,
+    gap: space.sm,
+  },
+  locationRow: {
+    flexDirection: "row",
+    alignItems: "center",
+    justifyContent: "space-between",
+    gap: space.sm,
+  },
+  locationLeft: {
+    flexDirection: "row",
+    alignItems: "center",
+    gap: space.xs,
+    flex: 1,
+    minWidth: 0,
+  },
+  locationTextCol: {
+    flex: 1,
+    minWidth: 0,
+    gap: 1,
+  },
+  locationActions: {
+    flexDirection: "row",
+    alignItems: "center",
+    gap: space.xs,
+    flexShrink: 0,
+  },
 }));
 
 type EntryEditProps = {
@@ -387,6 +422,13 @@ function EntryEditSheetContent({
   }, [entryPhoto, foodLogState.entries]);
   const [lightboxOpen, setLightboxOpen] = useState(false);
   const [insightsOpen, setInsightsOpen] = useState(false);
+  const [placePickerOpen, setPlacePickerOpen] = useState(false);
+  const [location, setLocation] = useState<FoodEntryLocation | undefined>(entry.location);
+
+  const handleSelectLocation = (nextLocation: FoodEntryLocation | undefined) => {
+    setLocation(nextLocation);
+    foodLogActions.setEntriesLocation([entry.id], nextLocation);
+  };
 
   const confirmRemovePhoto = () => {
     if (!entryPhoto) return;
@@ -822,6 +864,25 @@ function EntryEditSheetContent({
     : entryPhoto
       ? "Tap photo to zoom"
       : null;
+
+  if (placePickerOpen) {
+    return (
+      <Sheet
+        visible
+        onClose={() => setPlacePickerOpen(false)}
+        onBack={() => setPlacePickerOpen(false)}
+        title="Location"
+        subtitle={liveName}
+      >
+        <PlacePickerModal
+          currentLocation={location}
+          allowDeviceLocation={foodLogState.logFoodLocation}
+          onSelect={handleSelectLocation}
+          onClose={() => setPlacePickerOpen(false)}
+        />
+      </Sheet>
+    );
+  }
 
   return (
     <Sheet
@@ -1362,6 +1423,39 @@ function EntryEditSheetContent({
                   </View>
                 </View>
               ) : null}
+            </View>
+
+            <View style={st.locationCard}>
+              <View style={st.locationRow}>
+                <View style={st.locationLeft}>
+                  <Icon name="location" size={16} color={location ? "primary" : "textMuted"} />
+                  <View style={st.locationTextCol}>
+                    <Text variant="smallStrong" color={location ? "text" : "textMuted"} numberOfLines={1}>
+                      {location ? location.name : "No location"}
+                    </Text>
+                    {location?.address ? (
+                      <Text variant="caption" color="textMuted" numberOfLines={1}>
+                        {location.address}
+                      </Text>
+                    ) : null}
+                  </View>
+                </View>
+                <View style={st.locationActions}>
+                  {location ? (
+                    <>
+                      <Button title="Change" variant="outline" size="sm" onPress={() => setPlacePickerOpen(true)} />
+                      <Button
+                        title="Remove"
+                        variant="ghost"
+                        size="sm"
+                        onPress={() => handleSelectLocation(undefined)}
+                      />
+                    </>
+                  ) : (
+                    <Button title="Add location" variant="outline" size="sm" onPress={() => setPlacePickerOpen(true)} />
+                  )}
+                </View>
+              </View>
             </View>
 
             <View style={st.actionRow}>

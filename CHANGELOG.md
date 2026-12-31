@@ -1,5 +1,9 @@
 # Changelog
 
+## Build 75 — unpushed
+
+- Added opt-in **Food Log location tagging** powered by **Google Places**: enable **Log Food Location** in **More & Settings → Privacy & Diagnostics** to automatically tag today's eaten meals with the restaurant, cafe, or shop name on the **Food Log** timeline (hoisted onto the hour header when all items share a place, or shown per row when places differ), with an inline **Location** picker in the **Entry Edit Sheet** to switch nearby venues, search Google Places, pick quick **Home** / **Office** or custom labels, or remove a place (foreground-only, never shared with friends).
+
 ## Build 74 — 2026-12-31
 
 - Added two new Home Screen widgets on iOS and Android alongside the existing widgets: **Diana Daily Summary** (three donuts side by side for **Activity** steps & active burn, **Calories**, and **Macros**, plus quick AI Snap, Barcode Scan, and Search shortcuts) and **Diana Calories & Steps** (a variation of **Diana Calories** with an inner steps progress ring inside the calorie donut), both refreshing automatically whenever Apple Health or Health Connect syncs.

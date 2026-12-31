@@ -403,7 +403,8 @@ export const SETTINGS_SEARCH_ITEMS: readonly SettingsSearchItem[] = [
     id: "privacy-system-permissions",
     title: "System Permissions",
     section: "Privacy & Diagnostics",
-    description: "Audit and re-request Camera, Photos, Microphone, Notifications, Exact Alarms & Health access",
+    description:
+      "Audit and re-request Camera, Photos, Microphone, Location, Notifications, Exact Alarms & Health access",
     route: "/settings/privacy",
     icon: "settings",
     keywords: [
@@ -414,6 +415,8 @@ export const SETTINGS_SEARCH_ITEMS: readonly SettingsSearchItem[] = [
       "photo library",
       "microphone",
       "speech",
+      "location",
+      "gps",
       "notifications",
       "exact alarms",
       "health connect",
@@ -448,6 +451,15 @@ export const SETTINGS_SEARCH_ITEMS: readonly SettingsSearchItem[] = [
     route: "/settings/privacy",
     icon: "settings",
     keywords: ["privacy", "ai", "food", "photos", "meal", "camera", "store", "save", "sync", "images"],
+  },
+  {
+    id: "privacy-log-food-location",
+    title: "Log Food Location",
+    section: "Privacy & Diagnostics",
+    description: "Tag today's eaten foods with nearby restaurants or places using foreground location",
+    route: "/settings/privacy",
+    icon: "settings",
+    keywords: ["privacy", "location", "gps", "places", "google places", "restaurant", "cafe", "map", "tag", "food log"],
   },
   {
     id: "privacy-delete-ai-photos",

@@ -19,7 +19,8 @@
         "NSCameraUsageDescription": "Allow Diana to use the camera to scan barcodes, nutrition labels, and food photos.",
         "NSPhotoLibraryUsageDescription": "Allow Diana to select food photos from your photo library for AI macro estimation.",
         "NSMicrophoneUsageDescription": "Allow Diana to use the microphone for voice dictation when searching foods or adding AI meal notes.",
-        "NSSpeechRecognitionUsageDescription": "Allow Diana to transcribe your voice when searching foods or adding AI meal notes."
+        "NSSpeechRecognitionUsageDescription": "Allow Diana to transcribe your voice when searching foods or adding AI meal notes.",
+        "NSLocationWhenInUseUsageDescription": "Allow Diana to use your location when logging food to tag the restaurant or place in your food log."
       }
     },
     "android": {
@@ -28,7 +29,9 @@
       "permissions": [
         "android.permission.SCHEDULE_EXACT_ALARM",
         "android.permission.RECORD_AUDIO",
-        "android.permission.POST_NOTIFICATIONS"
+        "android.permission.POST_NOTIFICATIONS",
+        "android.permission.ACCESS_COARSE_LOCATION",
+        "android.permission.ACCESS_FINE_LOCATION"
       ],
       "adaptiveIcon": {
         "foregroundImage": "./assets/icon.png",
@@ -59,6 +62,14 @@
         "expo-image-picker",
         {
           "photosPermission": "Allow Diana to select food photos from your photo library for AI macro estimation."
+        }
+      ],
+      [
+        "expo-location",
+        {
+          "locationWhenInUsePermission": "Allow Diana to use your location when logging food to tag the restaurant or place in your food log.",
+          "locationAlwaysAndWhenInUsePermission": false,
+          "locationAlwaysPermission": false
         }
       ],
       "expo-sqlite",
