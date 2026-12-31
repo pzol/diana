@@ -79,7 +79,7 @@ describe("GET /api/diagnostics/summary", () => {
   it("allows Tailscale CGNAT and loopback requests, validates window param, and returns summary without CORS", async () => {
     const { client } = getDefaultSyncDb();
     const sessionNow = new Date(Date.now() - 60_000);
-    await bindProviderAccountAndCreateSession(
+    const bound = await bindProviderAccountAndCreateSession(
       client,
       {
         provider: "google",
@@ -88,16 +88,18 @@ describe("GET /api/diagnostics/summary", () => {
       },
       { now: sessionNow },
     );
+    const anonInstallId = crypto.randomUUID();
+    const anonEventTs = Date.now() - 10_000;
     await ingestAnalyticsBatch(client, {
       schemaVersion: APP_ANALYTICS_SCHEMA_VERSION,
-      install_id: crypto.randomUUID(),
+      install_id: anonInstallId,
       consent: { analytics: true, version: 1 },
-      user_properties: { platform: "android", app_version: "1.2.0", build: 42, logged_in: true },
+      user_properties: { platform: "android", app_version: "1.2.0", build: 42, logged_in: false },
       events: [
         {
           id: "barcode_scan",
           event_id: crypto.randomUUID(),
-          timestamp: Date.now() - 1_000,
+          timestamp: anonEventTs,
           session_id: Math.floor(Date.now() / 1000),
           engagement_time_msec: 400,
           params: { result: "hit" },
@@ -133,13 +135,21 @@ describe("GET /api/diagnostics/summary", () => {
     expect(tailscaleRes.headers.get("Access-Control-Allow-Origin")).toBeNull();
     const body = DiagnosticsSummaryResponseSchema.parse(await tailscaleRes.json());
     expect(body.window).toBe("24h");
-    expect(body.activeUsers.last24h).toBe(1);
+    expect(body.activeUsers.last24h).toBe(2);
+    expect(body.anonymousUsers).toEqual({ last24h: 1, last30d: 1, last90d: 1 });
     expect(body.activeInstalls.last24h).toBe(2);
     expect(body.mostUsedFeatures[0]?.key).toBe("barcode_scan");
     expect(body.mostUsedFeatures[0]?.pctOfActiveInstalls).toBe(100);
     expect(body.recentActiveUsers).toEqual([
       {
+        email: null,
+        userId: anonInstallId,
+        provider: "anonymous",
+        lastActiveAt: new Date(anonEventTs).toISOString(),
+      },
+      {
         email: "alice@example.com",
+        userId: bound.user.ownerId,
         provider: "google",
         lastActiveAt: sessionNow.toISOString(),
       },

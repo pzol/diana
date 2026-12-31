@@ -1067,7 +1067,9 @@ export async function getDiagnosticsSummary(
 
   const [
     activeInstallsResult,
-    activeUsersResult,
+    signedInUsersResult,
+    anonymousInstallsResult,
+    anonymousSyncOwnersResult,
     windowTotalsResult,
     errors24hResult,
     spans24hResult,
@@ -1075,7 +1077,8 @@ export async function getDiagnosticsSummary(
     featureUsageResult,
     recentErrorsResult,
     slowSpansResult,
-    recentActiveUsersResult,
+    recentOwnerUsersResult,
+    recentAnonymousInstallsResult,
     aiUsageByModelResult,
     aiUsageByFeatureResult,
     aiInsufficientResult,
@@ -1108,6 +1111,33 @@ export async function getDiagnosticsSummary(
               )
               WHERE activity_at >= ?
                 AND owner_id IN (SELECT owner_id FROM owner_identities)`,
+        args: [cutoff24hIso, cutoff30dIso, cutoff90dIso, cutoff90dIso],
+      },
+      {
+        sql: `SELECT
+                COALESCE(SUM(CASE WHEN max_logged_in_24h = 0 THEN 1 ELSE 0 END), 0) AS anon_24h,
+                COALESCE(SUM(CASE WHEN max_logged_in_30d = 0 THEN 1 ELSE 0 END), 0) AS anon_30d,
+                COALESCE(SUM(CASE WHEN max_logged_in_90d = 0 THEN 1 ELSE 0 END), 0) AS anon_90d
+              FROM (
+                SELECT
+                  install_id,
+                  MAX(CASE WHEN event_ts_ms >= ? THEN logged_in END) AS max_logged_in_24h,
+                  MAX(CASE WHEN event_ts_ms >= ? THEN logged_in END) AS max_logged_in_30d,
+                  MAX(CASE WHEN event_ts_ms >= ? THEN logged_in END) AS max_logged_in_90d
+                FROM analytics_events
+                WHERE event_ts_ms >= ?
+                GROUP BY install_id
+              )`,
+        args: [cutoff24hMs, cutoff30dMs, cutoff90dMs, cutoff90dMs],
+      },
+      {
+        sql: `SELECT
+                COUNT(DISTINCT CASE WHEN sd.last_sync_at >= ? THEN sd.owner_id END) AS anon_24h,
+                COUNT(DISTINCT CASE WHEN sd.last_sync_at >= ? THEN sd.owner_id END) AS anon_30d,
+                COUNT(DISTINCT CASE WHEN sd.last_sync_at >= ? THEN sd.owner_id END) AS anon_90d
+              FROM sync_devices sd
+              WHERE sd.last_sync_at >= ?
+                AND NOT EXISTS (SELECT 1 FROM owner_identities oi WHERE oi.owner_id = sd.owner_id)`,
         args: [cutoff24hIso, cutoff30dIso, cutoff90dIso, cutoff90dIso],
       },
       {
@@ -1194,23 +1224,40 @@ export async function getDiagnosticsSummary(
               ranked_identities AS (
                 SELECT
                   owner_id,
-                  TRIM(email) AS email,
+                  CASE WHEN email IS NOT NULL AND TRIM(email) != '' THEN TRIM(email) ELSE NULL END AS email,
                   provider,
                   ROW_NUMBER() OVER (
                     PARTITION BY owner_id
-                    ORDER BY updated_at DESC, created_at DESC, provider ASC
+                    ORDER BY
+                      CASE WHEN email IS NOT NULL AND TRIM(email) != '' THEN 0 ELSE 1 END ASC,
+                      updated_at DESC,
+                      created_at DESC,
+                      provider ASC
                   ) AS rn
                 FROM owner_identities
-                WHERE email IS NOT NULL AND TRIM(email) != ''
               )
               SELECT
+                oa.owner_id AS user_id,
                 ri.email AS email,
-                ri.provider AS provider,
+                COALESCE(ri.provider, 'anonymous') AS provider,
                 oa.last_active_at AS last_active_at
               FROM owner_activity oa
-              INNER JOIN ranked_identities ri
+              LEFT JOIN ranked_identities ri
                 ON ri.owner_id = oa.owner_id AND ri.rn = 1
+              WHERE ri.owner_id IS NOT NULL
+                 OR EXISTS (SELECT 1 FROM sync_devices sd WHERE sd.owner_id = oa.owner_id)
               ORDER BY oa.last_active_at DESC, oa.owner_id ASC
+              LIMIT 10`,
+        args: [],
+      },
+      {
+        sql: `SELECT
+                install_id AS user_id,
+                MAX(event_ts_ms) AS last_active_ts_ms
+              FROM analytics_events
+              GROUP BY install_id
+              HAVING MAX(logged_in) = 0
+              ORDER BY last_active_ts_ms DESC, install_id ASC
               LIMIT 10`,
         args: [],
       },
@@ -1316,10 +1363,20 @@ export async function getDiagnosticsSummary(
   const activeInstallsInWindow =
     window === "24h" ? activeInstalls24h : window === "90d" ? activeInstalls90d : activeInstalls30d;
 
-  const activeUsersRow = activeUsersResult?.rows[0];
-  const activeUsers24h = Number(activeUsersRow?.active_24h ?? 0);
-  const activeUsers30d = Number(activeUsersRow?.active_30d ?? 0);
-  const activeUsers90d = Number(activeUsersRow?.active_90d ?? 0);
+  const signedInUsersRow = signedInUsersResult?.rows[0];
+  const signedInUsers24h = Number(signedInUsersRow?.active_24h ?? 0);
+  const signedInUsers30d = Number(signedInUsersRow?.active_30d ?? 0);
+  const signedInUsers90d = Number(signedInUsersRow?.active_90d ?? 0);
+
+  const anonymousInstallsRow = anonymousInstallsResult?.rows[0];
+  const anonymousSyncOwnersRow = anonymousSyncOwnersResult?.rows[0];
+  const anonymousUsers24h = Number(anonymousInstallsRow?.anon_24h ?? 0) + Number(anonymousSyncOwnersRow?.anon_24h ?? 0);
+  const anonymousUsers30d = Number(anonymousInstallsRow?.anon_30d ?? 0) + Number(anonymousSyncOwnersRow?.anon_30d ?? 0);
+  const anonymousUsers90d = Number(anonymousInstallsRow?.anon_90d ?? 0) + Number(anonymousSyncOwnersRow?.anon_90d ?? 0);
+
+  const activeUsers24h = signedInUsers24h + anonymousUsers24h;
+  const activeUsers30d = signedInUsers30d + anonymousUsers30d;
+  const activeUsers90d = signedInUsers90d + anonymousUsers90d;
 
   const totalsRow = windowTotalsResult?.rows[0];
   const eventsInWindow = Number(totalsRow?.events_in_window ?? 0);
@@ -1437,16 +1494,54 @@ export async function getDiagnosticsSummary(
     return a.name.localeCompare(b.name);
   });
 
-  const recentActiveUsers: DiagnosticsRecentActiveUserRow[] = [];
-  for (const row of recentActiveUsersResult?.rows ?? []) {
-    const parsedProvider = AuthProviderSchema.safeParse(String(row.provider));
-    if (!parsedProvider.success) continue;
-    recentActiveUsers.push({
-      email: String(row.email),
-      lastActiveAt: String(row.last_active_at),
-      provider: parsedProvider.data,
+  const recentActiveCandidates: DiagnosticsRecentActiveUserRow[] = [];
+
+  for (const row of recentOwnerUsersResult?.rows ?? []) {
+    const rawProvider = String(row.provider ?? "");
+    const provider = rawProvider === "anonymous" ? "anonymous" : AuthProviderSchema.safeParse(rawProvider).data;
+    if (!provider) continue;
+
+    const userId = String(row.user_id ?? "").trim();
+    const email = row.email == null ? null : String(row.email);
+    const lastActiveAt = String(row.last_active_at ?? "");
+    if (!userId || !lastActiveAt) continue;
+
+    recentActiveCandidates.push({
+      email,
+      userId,
+      lastActiveAt,
+      provider,
     });
   }
+
+  for (const row of recentAnonymousInstallsResult?.rows ?? []) {
+    const userId = String(row.user_id ?? "").trim();
+    const tsMs = Number(row.last_active_ts_ms);
+    if (!userId || !Number.isFinite(tsMs)) continue;
+
+    recentActiveCandidates.push({
+      email: null,
+      userId,
+      lastActiveAt: new Date(tsMs).toISOString(),
+      provider: "anonymous",
+    });
+  }
+
+  const recentActiveUsers = recentActiveCandidates
+    .sort((a, b) => {
+      const aTs = Date.parse(a.lastActiveAt);
+      const bTs = Date.parse(b.lastActiveAt);
+      if (Number.isFinite(aTs) && Number.isFinite(bTs) && bTs !== aTs) {
+        return bTs - aTs;
+      }
+      if (b.lastActiveAt !== a.lastActiveAt) {
+        return b.lastActiveAt > a.lastActiveAt ? 1 : -1;
+      }
+      const aId = a.userId ?? a.email ?? "";
+      const bId = b.userId ?? b.email ?? "";
+      return aId.localeCompare(bId);
+    })
+    .slice(0, 10);
 
   let aiRequests = 0;
   let aiSuccessCount = 0;
@@ -1609,6 +1704,11 @@ export async function getDiagnosticsSummary(
       last24h: activeUsers24h,
       last30d: activeUsers30d,
       last90d: activeUsers90d,
+    },
+    anonymousUsers: {
+      last24h: anonymousUsers24h,
+      last30d: anonymousUsers30d,
+      last90d: anonymousUsers90d,
     },
     activeInstalls: {
       last24h: activeInstalls24h,

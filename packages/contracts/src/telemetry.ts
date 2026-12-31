@@ -521,11 +521,16 @@ export const DiagnosticsSlowSpanRowSchema = z.object({
 });
 export type DiagnosticsSlowSpanRow = z.infer<typeof DiagnosticsSlowSpanRowSchema>;
 
-export const DiagnosticsRecentActiveUserRowSchema = z.object({
-  email: z.string().min(1),
-  lastActiveAt: z.string(),
-  provider: AuthProviderSchema,
-});
+export const DiagnosticsRecentActiveUserRowSchema = z
+  .object({
+    email: z.string().min(1).nullable(),
+    userId: z.string().min(1).optional(),
+    lastActiveAt: z.string(),
+    provider: z.union([AuthProviderSchema, z.literal("anonymous")]),
+  })
+  .refine((row) => row.email !== null || row.userId !== undefined, {
+    message: "At least one of email or userId must be provided",
+  });
 export type DiagnosticsRecentActiveUserRow = z.infer<typeof DiagnosticsRecentActiveUserRowSchema>;
 
 export const DiagnosticsUnrecognisedBarcodeRowSchema = z.object({
@@ -572,6 +577,13 @@ export const DiagnosticsSummaryResponseSchema = z.object({
     last30d: z.number().int().nonnegative(),
     last90d: z.number().int().nonnegative(),
   }),
+  anonymousUsers: z
+    .object({
+      last24h: z.number().int().nonnegative(),
+      last30d: z.number().int().nonnegative(),
+      last90d: z.number().int().nonnegative(),
+    })
+    .optional(),
   activeInstalls: z.object({
     last24h: z.number().int().nonnegative(),
     last30d: z.number().int().nonnegative(),

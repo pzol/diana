@@ -159,8 +159,24 @@ describe("app analytics & telemetry contracts", () => {
     const validWithRows = DiagnosticsSummaryResponseSchema.safeParse({
       ...baseSummary,
       recentActiveUsers: [
-        { email: "alice@example.com", lastActiveAt: "2026-12-27T14:32:10.000Z", provider: "google" },
-        { email: "bob@privaterelay.appleid.com", lastActiveAt: "2026-12-27T11:05:44.000Z", provider: "apple" },
+        {
+          email: "alice@example.com",
+          userId: "owner-alice-1",
+          lastActiveAt: "2026-12-27T14:32:10.000Z",
+          provider: "google",
+        },
+        {
+          email: null,
+          userId: "9f8b2c1a-4d3e-4a7b-9c2d-1e0f3a5b7c8d",
+          lastActiveAt: "2026-12-27T14:18:05.000Z",
+          provider: "anonymous",
+        },
+        {
+          email: "bob@privaterelay.appleid.com",
+          userId: "owner-bob-2",
+          lastActiveAt: "2026-12-27T11:05:44.000Z",
+          provider: "apple",
+        },
       ],
     });
     assert.equal(validWithRows.success, true);
@@ -192,6 +208,23 @@ describe("app analytics & telemetry contracts", () => {
     );
     assert.equal(
       DiagnosticsRecentActiveUserRowSchema.safeParse({
+        email: null,
+        lastActiveAt: "2026-12-27T14:00:00.000Z",
+        provider: "anonymous",
+      }).success,
+      false,
+    );
+    assert.equal(
+      DiagnosticsRecentActiveUserRowSchema.safeParse({
+        email: null,
+        userId: "",
+        lastActiveAt: "2026-12-27T14:00:00.000Z",
+        provider: "anonymous",
+      }).success,
+      false,
+    );
+    assert.equal(
+      DiagnosticsRecentActiveUserRowSchema.safeParse({
         email: "alice@example.com",
         lastActiveAt: "2026-12-27T14:00:00.000Z",
         provider: "github",
@@ -200,7 +233,7 @@ describe("app analytics & telemetry contracts", () => {
     );
   });
 
-  it("validates activeUsers and activeInstalls in DiagnosticsSummaryResponseSchema and rejects missing or negative counts", () => {
+  it("validates activeUsers, anonymousUsers, and activeInstalls in DiagnosticsSummaryResponseSchema and rejects missing or negative counts", () => {
     const validSummary = {
       ok: true as const,
       window: "24h" as const,
@@ -218,6 +251,22 @@ describe("app analytics & telemetry contracts", () => {
     };
 
     assert.equal(DiagnosticsSummaryResponseSchema.safeParse(validSummary).success, true);
+
+    assert.equal(
+      DiagnosticsSummaryResponseSchema.safeParse({
+        ...validSummary,
+        anonymousUsers: { last24h: 1, last30d: 2, last90d: 3 },
+      }).success,
+      true,
+    );
+
+    assert.equal(
+      DiagnosticsSummaryResponseSchema.safeParse({
+        ...validSummary,
+        anonymousUsers: { last24h: -1, last30d: 2, last90d: 3 },
+      }).success,
+      false,
+    );
 
     const { activeInstalls: _omitted, ...missingInstalls } = validSummary;
     assert.equal(DiagnosticsSummaryResponseSchema.safeParse(missingInstalls).success, false);

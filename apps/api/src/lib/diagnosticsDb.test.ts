@@ -600,6 +600,11 @@ describe("diagnosticsDb", () => {
         last30d: 0,
         last90d: 0,
       });
+      expect(summary30d.anonymousUsers).toEqual({
+        last24h: 0,
+        last30d: 0,
+        last90d: 0,
+      });
       expect(summary30d.activeInstalls).toEqual({
         last24h: 1,
         last30d: 2,
@@ -676,6 +681,7 @@ describe("diagnosticsDb", () => {
         const summary = await getDiagnosticsSummary(freshClient, "30d", BASE_NOW_MS);
         expect(() => DiagnosticsSummaryResponseSchema.parse(summary)).not.toThrow();
         expect(summary.activeUsers).toEqual({ last24h: 0, last30d: 0, last90d: 0 });
+        expect(summary.anonymousUsers).toEqual({ last24h: 0, last30d: 0, last90d: 0 });
         expect(summary.activeInstalls).toEqual({ last24h: 0, last30d: 0, last90d: 0 });
         expect(summary.recentActiveUsers).toEqual([]);
         expect(summary.unrecognisedBarcodes).toEqual({
@@ -690,7 +696,7 @@ describe("diagnosticsDb", () => {
       }
     });
 
-    it("deduplicates multiple devices/sessions per signed-in owner_id for activeUsers across 24h/30d/90d, excludes anonymous sync owners, and separates activeInstalls", async () => {
+    it("deduplicates multiple devices/sessions per signed-in owner_id for activeUsers across 24h/30d/90d, includes legacy anonymous sync owners, and separates activeInstalls", async () => {
       await ensureAuthSchema(client);
       await ensureSyncSchema(client);
 
@@ -762,7 +768,7 @@ describe("diagnosticsDb", () => {
       // owner-old: active 95d ago — excluded from all windows
       await insertSyncDevice("owner-old", "dev-old", new Date(BASE_NOW_MS - 95 * DAY_MS).toISOString());
 
-      // owner-anon: anonymous sync-only owner with no owner_identities row — excluded from activeUsers
+      // owner-anon: anonymous sync-only owner with no owner_identities row — counted in anonymousUsers & activeUsers
       await insertSyncDevice("owner-anon", "dev-anon", new Date(BASE_NOW_MS - HOUR_MS).toISOString());
 
       // 4 distinct installs in 24h (e.g. simulator/reinstalls), 1 extra in 30d (total 5), 1 extra in 90d (total 6)
@@ -775,7 +781,8 @@ describe("diagnosticsDb", () => {
 
       const summary24h = await getDiagnosticsSummary(client, "24h", BASE_NOW_MS);
       expect(() => DiagnosticsSummaryResponseSchema.parse(summary24h)).not.toThrow();
-      expect(summary24h.activeUsers).toEqual({ last24h: 1, last30d: 2, last90d: 3 });
+      expect(summary24h.activeUsers).toEqual({ last24h: 2, last30d: 3, last90d: 4 });
+      expect(summary24h.anonymousUsers).toEqual({ last24h: 1, last30d: 1, last90d: 1 });
       expect(summary24h.activeInstalls).toEqual({ last24h: 4, last30d: 5, last90d: 6 });
       // food_search used by 2 of 4 active installs in 24h = 50% (NOT 2/1 = 100%)
       const search24h = summary24h.mostUsedFeatures.find((f) => f.key === "food_search");
@@ -875,7 +882,7 @@ describe("diagnosticsDb", () => {
       await insertSession("owner-2", "google", "g-2", "2026-12-27T11:50:00.000Z");
       await insertSyncDevice("owner-2", "dev-2", "2026-12-27T09:00:00.000Z");
 
-      // Excluded: null email with recent activity
+      // Included with email: null and userId fallback: null email with recent activity
       await insertIdentity({
         provider: "apple",
         sub: "a-null",
@@ -886,7 +893,7 @@ describe("diagnosticsDb", () => {
       });
       await insertSession("owner-null-email", "apple", "a-null", "2026-12-27T11:59:00.000Z");
 
-      // Excluded: blank whitespace email with recent activity
+      // Included with email: null and userId fallback: blank whitespace email with recent activity
       await insertIdentity({
         provider: "google",
         sub: "g-blank",
@@ -907,7 +914,7 @@ describe("diagnosticsDb", () => {
         updatedAt: "2026-12-27T00:00:00.000Z",
       });
 
-      // Add 10 more active users (owners 3..12) so total eligible active users = 12 -> should cap at 10.
+      // Add 10 more active users (owners 3..12) so total eligible active users = 14 -> should cap at 10.
       for (let i = 3; i <= 12; i++) {
         const ownerId = `owner-${String(i).padStart(2, "0")}`;
         const sub = `g-${i}`;
@@ -932,28 +939,159 @@ describe("diagnosticsDb", () => {
 
       expect(summary.recentActiveUsers).toHaveLength(10);
       expect(summary.recentActiveUsers[0]).toEqual({
+        email: null,
+        userId: "owner-null-email",
+        provider: "apple",
+        lastActiveAt: "2026-12-27T11:59:00.000Z",
+      });
+      expect(summary.recentActiveUsers[1]).toEqual({
+        email: null,
+        userId: "owner-blank-email",
+        provider: "google",
+        lastActiveAt: "2026-12-27T11:58:00.000Z",
+      });
+      expect(summary.recentActiveUsers[2]).toEqual({
         email: "alice@privaterelay.appleid.com",
+        userId: "owner-1",
         provider: "apple",
         lastActiveAt: "2026-12-27T11:55:00.000Z",
       });
-      expect(summary.recentActiveUsers[1]).toEqual({
+      expect(summary.recentActiveUsers[3]).toEqual({
         email: "bob@example.com",
+        userId: "owner-2",
         provider: "google",
         lastActiveAt: "2026-12-27T11:50:00.000Z",
       });
 
-      // Remaining 8 rows are user3..user10 in descending activity order (user11 and user12 are truncated)
-      expect(summary.recentActiveUsers.slice(2).map((u) => u.email)).toEqual([
+      // Remaining 6 rows are user3..user8 in descending activity order (user9..user12 are truncated)
+      expect(summary.recentActiveUsers.slice(4).map((u) => u.email)).toEqual([
         "user3@example.com",
         "user4@example.com",
         "user5@example.com",
         "user6@example.com",
         "user7@example.com",
         "user8@example.com",
-        "user9@example.com",
-        "user10@example.com",
       ]);
       expect(summary.recentActiveUsers.some((u) => u.email === "inactive@example.com")).toBe(false);
+    });
+
+    it("counts not-logged-in analytics installs and legacy anonymous sync owners without double-counting signed-in installs, and merges them into recentActiveUsers", async () => {
+      await ensureAuthSchema(client);
+      await ensureSyncSchema(client);
+
+      const insertAnalytics = async (installId: string, loggedIn: 0 | 1, ageMs: number) => {
+        const ts = BASE_NOW_MS - ageMs;
+        await client.execute({
+          sql: `INSERT INTO analytics_events (
+                  event_id, install_id, session_id, event_name, feature_key, screen,
+                  engagement_time_msec, event_ts_ms, platform, app_version, build_number,
+                  logged_in, params_json, received_at
+                ) VALUES (?, ?, 1, 'app_open', 'app_open', 'timeline', 500, ?, 'ios', '1.2.0', 42, ?, '{}', ?)`,
+          args: [crypto.randomUUID(), installId, ts, loggedIn, new Date(ts).toISOString()],
+        });
+      };
+
+      // Signed-in user active 20m ago
+      await client.execute({
+        sql: `INSERT INTO owner_identities (
+                provider, provider_sub, owner_id, email, name, picture, created_at, updated_at
+              ) VALUES ('google', 'sub-signed', 'owner-signed', 'signed@example.com', NULL, NULL, '2026-12-01T00:00:00.000Z', '2026-12-01T00:00:00.000Z')`,
+        args: [],
+      });
+      await client.execute({
+        sql: `INSERT INTO auth_sessions (
+                token_hash, owner_id, provider, google_sub, device_id, expires_at, created_at, last_used_at
+              ) VALUES (?, 'owner-signed', 'google', 'sub-signed', NULL, '2027-03-01T00:00:00.000Z', '2026-12-01T00:00:00.000Z', ?)`,
+        args: [crypto.randomUUID(), new Date(BASE_NOW_MS - 20 * 60 * 1000).toISOString()],
+      });
+
+      // Legacy anonymous sync owner active 10m ago (in 24h, 30d, 90d)
+      await client.execute({
+        sql: `INSERT INTO sync_devices (
+                owner_id, device_id, platform, app_version, build_number, last_sync_at, last_server_seq
+              ) VALUES ('legacy-anon-owner', 'dev-legacy', 'ios', '1.2.0', 42, ?, 1)`,
+        args: [new Date(BASE_NOW_MS - 10 * 60 * 1000).toISOString()],
+      });
+
+      // Anonymous analytics install active 5m ago (only logged_in = 0) -> in 24h, 30d, 90d
+      await insertAnalytics("anon-install-24h", 0, 5 * 60 * 1000);
+      // Anonymous analytics install active 12d ago (only logged_in = 0) -> in 30d, 90d
+      await insertAnalytics("anon-install-30d", 0, 12 * DAY_MS);
+      // Anonymous analytics install active 65d ago (only logged_in = 0) -> only in 90d
+      await insertAnalytics("anon-install-90d", 0, 65 * DAY_MS);
+
+      // Install that started anonymous (logged_in = 0) and then signed in (logged_in = 1) in 24h -> must NOT be counted as anonymous
+      await insertAnalytics("install-converted", 0, 3 * HOUR_MS);
+      await insertAnalytics("install-converted", 1, 2 * HOUR_MS);
+
+      // Install that was signed in 40d ago (logged_in = 1) and active signed out 1h ago (logged_in = 0)
+      // -> counts as anonymous in 24h and 30d (window-scoped MAX(logged_in) = 0), but NOT in 90d or all-time recentActiveUsers
+      await insertAnalytics("install-signed-out-later", 1, 40 * DAY_MS);
+      await insertAnalytics("install-signed-out-later", 0, 1 * HOUR_MS);
+
+      const summary = await getDiagnosticsSummary(client, "30d", BASE_NOW_MS);
+      expect(() => DiagnosticsSummaryResponseSchema.parse(summary)).not.toThrow();
+
+      // 24h: 1 signed-in + 1 legacy anon sync + 2 anon installs (anon-install-24h, install-signed-out-later) = 4 (anon = 3)
+      // 30d: 1 signed-in + 1 legacy anon sync + 3 anon installs = 5 (anon = 4)
+      // 90d: 1 signed-in + 1 legacy anon sync + 3 anon installs (install-signed-out-later excluded in 90d) = 5 (anon = 4)
+      expect(summary.anonymousUsers).toEqual({ last24h: 3, last30d: 4, last90d: 4 });
+      expect(summary.activeUsers).toEqual({ last24h: 4, last30d: 5, last90d: 5 });
+      expect(summary.activeInstalls).toEqual({ last24h: 3, last30d: 4, last90d: 5 });
+
+      // recentActiveUsers merges signed-in, legacy anon sync, and anon installs in descending lastActiveAt order,
+      // excluding install-converted and install-signed-out-later because both recorded logged_in = 1.
+      expect(summary.recentActiveUsers).toEqual([
+        {
+          email: null,
+          userId: "anon-install-24h",
+          provider: "anonymous",
+          lastActiveAt: new Date(BASE_NOW_MS - 5 * 60 * 1000).toISOString(),
+        },
+        {
+          email: null,
+          userId: "legacy-anon-owner",
+          provider: "anonymous",
+          lastActiveAt: new Date(BASE_NOW_MS - 10 * 60 * 1000).toISOString(),
+        },
+        {
+          email: "signed@example.com",
+          userId: "owner-signed",
+          provider: "google",
+          lastActiveAt: new Date(BASE_NOW_MS - 20 * 60 * 1000).toISOString(),
+        },
+        {
+          email: null,
+          userId: "anon-install-30d",
+          provider: "anonymous",
+          lastActiveAt: new Date(BASE_NOW_MS - 12 * DAY_MS).toISOString(),
+        },
+        {
+          email: null,
+          userId: "anon-install-90d",
+          provider: "anonymous",
+          lastActiveAt: new Date(BASE_NOW_MS - 65 * DAY_MS).toISOString(),
+        },
+      ]);
+
+      // Add 7 more anonymous installs (12 total eligible mixed rows) to verify the merged list caps at 10
+      for (let i = 1; i <= 7; i++) {
+        await insertAnalytics(`anon-extra-${i}`, 0, (25 + i) * 60 * 1000);
+      }
+      const cappedSummary = await getDiagnosticsSummary(client, "30d", BASE_NOW_MS);
+      expect(cappedSummary.recentActiveUsers).toHaveLength(10);
+      expect(cappedSummary.recentActiveUsers.map((u) => u.userId)).toEqual([
+        "anon-install-24h",
+        "legacy-anon-owner",
+        "owner-signed",
+        "anon-extra-1",
+        "anon-extra-2",
+        "anon-extra-3",
+        "anon-extra-4",
+        "anon-extra-5",
+        "anon-extra-6",
+        "anon-extra-7",
+      ]);
     });
 
     it("aggregates ai_usage_events and ai_credit_ledger into aiUsage cost & profit math", async () => {

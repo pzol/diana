@@ -173,6 +173,10 @@ export default async function DiagnosticsPage({
   const aiUsage = summary.aiUsage;
   const imagesPerUsd =
     aiUsage && aiUsage.avgCostPerRequestUsd > 0 ? Math.floor(1 / aiUsage.avgCostPerRequestUsd) : null;
+  const formatActiveUsersSubLabel = (key: "last24h" | "last30d" | "last90d") =>
+    summary.anonymousUsers !== undefined
+      ? `${summary.anonymousUsers[key]} not logged in · ${summary.activeInstalls[key]} installs`
+      : `${summary.activeInstalls[key]} installs`;
 
   return (
     <main
@@ -239,17 +243,17 @@ export default async function DiagnosticsPage({
         <div style={cardStyle}>
           <div style={{ fontSize: 12, opacity: 0.65 }}>Active Users (24h)</div>
           <div style={{ fontSize: 30, fontWeight: 700, marginTop: 6 }}>{summary.activeUsers.last24h}</div>
-          <div style={{ fontSize: 11, opacity: 0.6, marginTop: 4 }}>{summary.activeInstalls.last24h} installs</div>
+          <div style={{ fontSize: 11, opacity: 0.6, marginTop: 4 }}>{formatActiveUsersSubLabel("last24h")}</div>
         </div>
         <div style={cardStyle}>
           <div style={{ fontSize: 12, opacity: 0.65 }}>Active Users (30d)</div>
           <div style={{ fontSize: 30, fontWeight: 700, marginTop: 6 }}>{summary.activeUsers.last30d}</div>
-          <div style={{ fontSize: 11, opacity: 0.6, marginTop: 4 }}>{summary.activeInstalls.last30d} installs</div>
+          <div style={{ fontSize: 11, opacity: 0.6, marginTop: 4 }}>{formatActiveUsersSubLabel("last30d")}</div>
         </div>
         <div style={cardStyle}>
           <div style={{ fontSize: 12, opacity: 0.65 }}>Active Users (90d)</div>
           <div style={{ fontSize: 30, fontWeight: 700, marginTop: 6 }}>{summary.activeUsers.last90d}</div>
-          <div style={{ fontSize: 11, opacity: 0.6, marginTop: 4 }}>{summary.activeInstalls.last90d} installs</div>
+          <div style={{ fontSize: 11, opacity: 0.6, marginTop: 4 }}>{formatActiveUsersSubLabel("last90d")}</div>
         </div>
         <div style={cardStyle}>
           <div style={{ fontSize: 12, opacity: 0.65 }}>Events ({window})</div>
@@ -509,13 +513,13 @@ export default async function DiagnosticsPage({
       <section style={{ ...cardStyle, marginBottom: 24 }}>
         <h2 style={{ margin: "0 0 12px", fontSize: 16, fontWeight: 600 }}>Recent Active Users (Last 10)</h2>
         {summary.recentActiveUsers.length === 0 ? (
-          <p style={{ margin: 0, fontSize: 13, opacity: 0.65 }}>No active signed-in users recorded yet.</p>
+          <p style={{ margin: 0, fontSize: 13, opacity: 0.65 }}>No active users recorded yet.</p>
         ) : (
           <div style={{ overflowX: "auto" }}>
             <table style={{ width: "100%", borderCollapse: "collapse", fontSize: 13 }}>
               <thead>
                 <tr style={{ textAlign: "left", borderBottom: "1px solid rgba(128,128,128,0.22)", opacity: 0.7 }}>
-                  <th style={{ padding: "6px 6px" }}>Email</th>
+                  <th style={{ padding: "6px 6px" }}>User / ID</th>
                   <th style={{ padding: "6px 6px" }}>Provider</th>
                   <th style={{ padding: "6px 6px" }}>Last Active (UTC)</th>
                 </tr>
@@ -523,12 +527,24 @@ export default async function DiagnosticsPage({
               <tbody>
                 {summary.recentActiveUsers.map((user) => (
                   <tr
-                    key={`${user.provider}:${user.email}:${user.lastActiveAt}`}
+                    key={`${user.provider}:${user.userId ?? user.email ?? ""}:${user.lastActiveAt}`}
                     style={{ borderBottom: "1px solid rgba(128,128,128,0.12)" }}
                   >
-                    <td style={{ padding: "7px 6px", fontWeight: 500, wordBreak: "break-word" }}>{user.email}</td>
+                    <td
+                      title={user.email !== null && user.userId ? user.userId : undefined}
+                      style={{
+                        padding: "7px 6px",
+                        fontWeight: 500,
+                        wordBreak: "break-word",
+                        ...(user.email === null
+                          ? { fontFamily: "ui-monospace, SFMono-Regular, Menlo, monospace", fontSize: 12 }
+                          : {}),
+                      }}
+                    >
+                      {user.email ?? user.userId}
+                    </td>
                     <td style={{ padding: "7px 6px", whiteSpace: "nowrap", fontSize: 12, opacity: 0.8 }}>
-                      {user.provider}
+                      {user.provider === "anonymous" ? "not logged in" : user.provider}
                     </td>
                     <td
                       style={{
