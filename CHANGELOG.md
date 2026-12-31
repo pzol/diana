@@ -2,7 +2,8 @@
 
 ## Build 71 — unpushed
 
-- Fixed the `/diagnostics` AI Gateway Cost & Profit card to show **Avg Cost / Snap** (`$0.00432`) as the primary figure with total API cost underneath, and added the per-snap average to the **AI Cost** KPI card subtitle.
+- Fixed the Dashboard **Alcohol** chart so the `EU ≤20g` / `20g (M)` / `10g (F)` reference labels render behind the bars and automatically flip to the unobstructed side of the chart instead of masking recent bars (e.g. a 28g bar appearing clipped below the 20g line).
+- Fixed the `/diagnostics` AI Gateway Cost & Profit card to show **Avg Cost / Snap** (`$0.00432`) as the primary figure with total API cost underneath, added an **Images / $1 USD** tile showing how many snaps fit in $1 at the current average cost, and added the per-snap average to the **AI Cost** KPI card subtitle.
 
 ## Build 70 — 2026-12-30
 

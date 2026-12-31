@@ -157,6 +157,8 @@ export default async function DiagnosticsPage({
   };
 
   const aiUsage = summary.aiUsage;
+  const imagesPerUsd =
+    aiUsage && aiUsage.avgCostPerRequestUsd > 0 ? Math.floor(1 / aiUsage.avgCostPerRequestUsd) : null;
 
   return (
     <main
@@ -340,6 +342,17 @@ export default async function DiagnosticsPage({
                 {formatUsd(aiUsage.avgCostPerRequestUsd, 5)}
               </div>
               <div style={{ fontSize: 11, opacity: 0.6 }}>Total {formatUsd(aiUsage.estimatedCostUsd, 4)}</div>
+            </div>
+            <div>
+              <div style={{ fontSize: 11, opacity: 0.65 }}>Images / $1 USD</div>
+              <div style={{ fontWeight: 600, marginTop: 2, fontVariantNumeric: "tabular-nums" }}>
+                {imagesPerUsd !== null ? imagesPerUsd.toLocaleString() : "—"}
+              </div>
+              <div style={{ fontSize: 11, opacity: 0.6 }}>
+                {imagesPerUsd !== null
+                  ? `At ${formatUsd(aiUsage.avgCostPerRequestUsd, 5)}/snap`
+                  : `No snaps in ${window}`}
+              </div>
             </div>
             <div>
               <div style={{ fontSize: 11, opacity: 0.65 }}>Gross / Net Revenue</div>
