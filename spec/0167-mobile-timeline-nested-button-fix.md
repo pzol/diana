@@ -1,7 +1,7 @@
 ---
 id: 0167-mobile-timeline-nested-button-fix
 title: Fix Nested Button Web Warning on Timeline Summary Card
-status: spec
+status: built
 created: 2026-12-31
 updated: 2026-12-31
 owner: pzol
@@ -76,12 +76,24 @@ No material cost. Pure client-side layout refactor in `apps/mobile` (`MacroSumma
 
 ## Requirements
 
-_Populated in Stage 2 (`build`)._
+- `MacroSummaryCard` in `compact` mode renders `<Card>` as a non-button container with `<NutriScoreBadge>` (when present) and the `onPress` summary `<Tappable>` as siblings — never nesting one `accessibilityRole="button"` element inside another.
+- `MacroSummaryCard` in expanded mode (`compact = false`) renders interactive `<NutriScoreBadge>` and `<GlycemicPill>` as siblings outside any `onPress` `<Tappable>` — never nesting one `accessibilityRole="button"` element inside another.
+- Visual layout, spacing, typography, progress bar, and colors of `MacroSummaryCard` (both inline and floating compact) remain unchanged on iOS, Android, and Web.
+- Tapping `NutriScoreBadge` / `GlycemicPill` still opens Day Insights, and tapping the compact floating summary readout still scrolls the timeline to top.
+- Automated regression test in `apps/mobile` asserts zero nested interactive button trees across same-file, known interactive tags (including `MacroSummaryCard` with `onPress` and variable-bound JSX wrappers) in `MacroSummaryCard`, `TimelineScreen`, and Timeline child components.
+- Expo Web (`390×844`) verification confirms zero React DOM nested-`<button>` warnings/errors and an unobstructed bottom tab bar when scrolled down on Timeline ([verification screenshot](./assets/0167-timeline-nested-button-after.png)).
 
 ## Implementation plan
 
-_Populated in Stage 2 (`build`)._
+- [x] Refactor `MacroSummaryCard` compact and expanded layouts to use sibling interactive controls inside `<Card>`.
+  - Files: `apps/mobile/src/features/timeline/MacroSummaryCard.tsx`
+  - Interfaces: Existing `MacroSummaryCard` props (`totals`, `planned`, `targets`, `dynamicTargetKcal`, `nutriScore`, `onNutriScorePress`, `dailyGlycemic`, `onPressDailyGlycemic`, `compact`, `onPress`) preserved with no signature change.
+- [x] Add JSX AST nested-button regression test covering `MacroSummaryCard`, `TimelineScreen`, and Timeline child components, and verify tests, typecheck, and lint.
+  - Files: `apps/mobile/src/features/timeline/nestedButtonInvariant.test.ts`
+  - Interfaces: Pure `node:test` suite executed via `npm run test --workspace @diana/mobile`.
 
 ## Shipped
 
-_Populated in Stage 4 (`built`)._
+- Refactored `MacroSummaryCard` (`apps/mobile/src/features/timeline/MacroSummaryCard.tsx`) in both compact and expanded modes so interactive `<NutriScoreBadge>` and `<GlycemicPill>` controls render as siblings of the summary card's `<Tappable>` inside a non-button `<Card>`, eliminating React DOM's `<button> cannot contain a nested <button>` error on Expo Web while preserving exact visual layout and full-height compact tap targets.
+- Added the TypeScript TSX AST regression suite (`apps/mobile/src/features/timeline/nestedButtonInvariant.test.ts`, 16 tests) enforcing zero nested interactive button trees across `MacroSummaryCard`, `TimelineScreen`, Timeline child components, shared score pills, and `DianaTabBar`.
+- Verified live on Expo Web (`390×844`) with scrolled Food Log + Day Nutri-Score `B` showing zero nested buttons, zero React error toasts, unobstructed bottom tab bar, working Day Insights tap, and working scroll-to-top tap ([verification screenshot](./assets/0167-timeline-nested-button-after.png)).

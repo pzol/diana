@@ -19,7 +19,6 @@ import { Card, Tappable, Text, themedStyles, useColors, radius, space, type Colo
 
 const useSt = themedStyles((c) => ({
   card: {
-    gap: space.sm,
     paddingVertical: space.sm + 2,
     paddingHorizontal: space.lg,
   },
@@ -27,12 +26,31 @@ const useSt = themedStyles((c) => ({
     gap: 6,
     paddingVertical: space.xs + 2,
     paddingHorizontal: space.md,
+    overflow: "hidden",
   },
   compactRow: {
     flexDirection: "row",
     alignItems: "center",
+    gap: 6,
+  },
+  compactTapRow: {
+    flex: 1,
+    flexDirection: "row",
+    alignItems: "center",
     justifyContent: "space-between",
     gap: space.sm,
+    minWidth: 0,
+  },
+  compactTapInteractive: {
+    paddingTop: space.xs + 2,
+    paddingBottom: space.xs + 2 + 10,
+    paddingRight: space.md,
+    marginTop: -(space.xs + 2),
+    marginBottom: -(space.xs + 2 + 10),
+    marginRight: -space.md,
+  },
+  compactBadge: {
+    zIndex: 1,
   },
   compactLeft: {
     flexDirection: "row",
@@ -54,6 +72,15 @@ const useSt = themedStyles((c) => ({
   compactTrack: {
     height: 4,
   },
+  headerRow: {
+    flexDirection: "row",
+    alignItems: "flex-end",
+    justifyContent: "space-between",
+    gap: space.md,
+  },
+  overLabel: {
+    marginBottom: -4,
+  },
   topRow: {
     flexDirection: "row",
     alignItems: "flex-end",
@@ -61,20 +88,21 @@ const useSt = themedStyles((c) => ({
     gap: space.md,
   },
   consumedHeaderRow: {
+    flex: 1,
     flexDirection: "row",
     alignItems: "center",
     gap: space.xs,
     flexWrap: "wrap",
   },
   kcalBlock: {
+    flex: 1,
     flexDirection: "row",
     alignItems: "baseline",
     gap: space.xs,
     flexWrap: "wrap",
   },
-  remainingBlock: {
-    alignItems: "flex-end",
-    gap: 2,
+  expandedTapBody: {
+    gap: space.sm,
   },
   track: {
     height: 8,
@@ -248,123 +276,100 @@ export function MacroSummaryCard({
   );
 
   if (compact) {
-    const compactBody = (
-      <Card style={st.compactCard}>
-        <View style={st.compactRow}>
-          <View style={st.compactLeft}>
-            {nutriScore ? (
-              <NutriScoreBadge
-                grade={nutriScore.grade}
-                isEstimated={nutriScore.isEstimated}
-                size="sm"
-                onPress={onNutriScorePress}
-                accessibilityLabel={`Day Nutri-Score ${nutriScore.grade}${nutriScore.isEstimated ? " (estimated)" : ""}, tap for breakdown`}
-              />
-            ) : null}
-            <Text variant="bodyStrong" numberOfLines={1} tabular>
-              {formatKcal(totals.kcal)}
+    const compactTapContent = (
+      <>
+        <View style={st.compactLeft}>
+          <Text variant="bodyStrong" numberOfLines={1} tabular>
+            {formatKcal(totals.kcal)}
+          </Text>
+          {plannedKcal > 0 ? (
+            <Text variant="bodyStrong" color="warning" numberOfLines={1} tabular>
+              +{formatKcal(plannedKcal)}
             </Text>
-            {plannedKcal > 0 ? (
-              <Text variant="bodyStrong" color="warning" numberOfLines={1} tabular>
-                +{formatKcal(plannedKcal)}
-              </Text>
-            ) : null}
-            <Text variant="caption" color="textMuted" numberOfLines={1} tabular>
-              / {formatKcal(targets.kcal)}
-            </Text>
-          </View>
-
-          <View style={st.compactMacros}>
-            <Text variant="caption" color="protein" numberOfLines={1} tabular>
-              P{formatGrams(totals.protein)}
-            </Text>
-            <Text variant="caption" color="fat" numberOfLines={1} tabular>
-              F{formatGrams(totals.fat)}
-            </Text>
-            <Text variant="caption" color="carbs" numberOfLines={1} tabular>
-              C{formatGrams(totals.carbs)}
-            </Text>
-            <Text variant="caption" color="fiber" numberOfLines={1} tabular>
-              Fi{formatGrams(totals.fiber ?? 0)}
-            </Text>
-            {showAlcoholStrip ? (
-              <Text variant="caption" color="alcohol" numberOfLines={1} tabular>
-                Alc {totalAlcohol}g
-              </Text>
-            ) : null}
-          </View>
-
-          <Text variant="smallStrong" color={overTone} numberOfLines={1} tabular>
-            {over ? `+${formatKcal(Math.abs(diff))}` : `${formatKcal(diff)} left`}
+          ) : null}
+          <Text variant="caption" color="textMuted" numberOfLines={1} tabular>
+            / {formatKcal(targets.kcal)}
           </Text>
         </View>
 
-        {calorieBar}
-      </Card>
+        <View style={st.compactMacros}>
+          <Text variant="caption" color="protein" numberOfLines={1} tabular>
+            P{formatGrams(totals.protein)}
+          </Text>
+          <Text variant="caption" color="fat" numberOfLines={1} tabular>
+            F{formatGrams(totals.fat)}
+          </Text>
+          <Text variant="caption" color="carbs" numberOfLines={1} tabular>
+            C{formatGrams(totals.carbs)}
+          </Text>
+          <Text variant="caption" color="fiber" numberOfLines={1} tabular>
+            Fi{formatGrams(totals.fiber ?? 0)}
+          </Text>
+          {showAlcoholStrip ? (
+            <Text variant="caption" color="alcohol" numberOfLines={1} tabular>
+              Alc {totalAlcohol}g
+            </Text>
+          ) : null}
+        </View>
+
+        <Text variant="smallStrong" color={overTone} numberOfLines={1} tabular>
+          {over ? `+${formatKcal(Math.abs(diff))}` : `${formatKcal(diff)} left`}
+        </Text>
+      </>
     );
 
-    return onPress ? (
-      <Tappable label="Expand daily calories and macros summary" onPress={onPress}>
-        {compactBody}
-      </Tappable>
-    ) : (
-      compactBody
+    return (
+      <Card style={st.compactCard}>
+        <View style={st.compactRow}>
+          {nutriScore ? (
+            <NutriScoreBadge
+              grade={nutriScore.grade}
+              isEstimated={nutriScore.isEstimated}
+              size="sm"
+              onPress={onNutriScorePress}
+              accessibilityLabel={`Day Nutri-Score ${nutriScore.grade}${nutriScore.isEstimated ? " (estimated)" : ""}, tap for breakdown`}
+              style={st.compactBadge}
+            />
+          ) : null}
+
+          {onPress ? (
+            <Tappable
+              label="Expand daily calories and macros summary"
+              onPress={onPress}
+              style={[st.compactTapRow, st.compactTapInteractive]}
+            >
+              {compactTapContent}
+            </Tappable>
+          ) : (
+            <View style={st.compactTapRow}>{compactTapContent}</View>
+          )}
+        </View>
+
+        <View pointerEvents="none">{calorieBar}</View>
+      </Card>
     );
   }
 
-  const expandedBody = (
-    <Card style={st.card}>
+  const expandedContent = (
+    <>
       <View style={st.topRow}>
-        <View style={{ flex: 1 }}>
-          <View style={st.consumedHeaderRow}>
-            <Text variant="caption" color="textMuted">
-              CONSUMED
+        <View style={st.kcalBlock}>
+          <Text variant="metric" tabular>
+            {formatKcal(totals.kcal)}
+          </Text>
+          {plannedKcal > 0 ? (
+            <Text variant="metric" color="warning" tabular>
+              +{formatKcal(plannedKcal)}
             </Text>
-            {nutriScore ? (
-              <NutriScoreBadge
-                grade={nutriScore.grade}
-                isEstimated={nutriScore.isEstimated}
-                size="sm"
-                onPress={onNutriScorePress}
-                accessibilityLabel={`Day Nutri-Score ${nutriScore.grade}${nutriScore.isEstimated ? " (estimated)" : ""}, tap for breakdown`}
-              />
-            ) : null}
-            {dailyGlycemic ? (
-              <GlycemicPill
-                kind="gl"
-                value={dailyGlycemic.dailyGL}
-                band={dailyGlycemic.glBand}
-                isEstimated={dailyGlycemic.isEstimated}
-                showBandLabel
-                size="sm"
-                onPress={onPressDailyGlycemic}
-                accessibilityLabel={`Daily Glycemic Load ${dailyGlycemic.dailyGL}${dailyGlycemic.isEstimated ? " (estimated)" : ""}, tap for breakdown`}
-              />
-            ) : null}
-          </View>
-          <View style={st.kcalBlock}>
-            <Text variant="metric" tabular>
-              {formatKcal(totals.kcal)}
-            </Text>
-            {plannedKcal > 0 ? (
-              <Text variant="metric" color="warning" tabular>
-                +{formatKcal(plannedKcal)}
-              </Text>
-            ) : null}
-            <Text variant="small" color="textMuted" tabular>
-              / {formatKcal(targets.kcal)} kcal
-            </Text>
-          </View>
+          ) : null}
+          <Text variant="small" color="textMuted" tabular>
+            / {formatKcal(targets.kcal)} kcal
+          </Text>
         </View>
 
-        <View style={st.remainingBlock}>
-          <Text variant="caption" color="textMuted">
-            {overLabel}
-          </Text>
-          <Text variant="metricSmall" color={overTone} numberOfLines={1} tabular>
-            {over ? `+${formatKcal(Math.abs(diff))}` : formatKcal(diff)} kcal
-          </Text>
-        </View>
+        <Text variant="metricSmall" color={overTone} numberOfLines={1} tabular>
+          {over ? `+${formatKcal(Math.abs(diff))}` : formatKcal(diff)} kcal
+        </Text>
       </View>
 
       {calorieBar}
@@ -407,14 +412,51 @@ export function MacroSummaryCard({
           </Text>
         </View>
       ) : null}
-    </Card>
+    </>
   );
 
-  return onPress ? (
-    <Tappable label="Collapse daily calories and macros summary" onPress={onPress}>
-      {expandedBody}
-    </Tappable>
-  ) : (
-    expandedBody
+  return (
+    <Card style={st.card}>
+      <View style={st.headerRow}>
+        <View style={st.consumedHeaderRow}>
+          <Text variant="caption" color="textMuted">
+            CONSUMED
+          </Text>
+          {nutriScore ? (
+            <NutriScoreBadge
+              grade={nutriScore.grade}
+              isEstimated={nutriScore.isEstimated}
+              size="sm"
+              onPress={onNutriScorePress}
+              accessibilityLabel={`Day Nutri-Score ${nutriScore.grade}${nutriScore.isEstimated ? " (estimated)" : ""}, tap for breakdown`}
+            />
+          ) : null}
+          {dailyGlycemic ? (
+            <GlycemicPill
+              kind="gl"
+              value={dailyGlycemic.dailyGL}
+              band={dailyGlycemic.glBand}
+              isEstimated={dailyGlycemic.isEstimated}
+              showBandLabel
+              size="sm"
+              onPress={onPressDailyGlycemic}
+              accessibilityLabel={`Daily Glycemic Load ${dailyGlycemic.dailyGL}${dailyGlycemic.isEstimated ? " (estimated)" : ""}, tap for breakdown`}
+            />
+          ) : null}
+        </View>
+
+        <Text variant="caption" color="textMuted" numberOfLines={1} style={st.overLabel}>
+          {overLabel}
+        </Text>
+      </View>
+
+      {onPress ? (
+        <Tappable label="Collapse daily calories and macros summary" onPress={onPress} style={st.expandedTapBody}>
+          {expandedContent}
+        </Tappable>
+      ) : (
+        <View style={st.expandedTapBody}>{expandedContent}</View>
+      )}
+    </Card>
   );
 }
