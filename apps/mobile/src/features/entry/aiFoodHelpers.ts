@@ -206,6 +206,7 @@ export type EditableAiFoodItem = {
   selected: boolean;
   name: string;
   gramsText: string;
+  baselineGrams?: number;
   kcalText: string;
   proteinText: string;
   fatText: string;
@@ -218,6 +219,42 @@ export type EditableAiFoodItem = {
   notes?: string;
   atwaterWarning?: string;
 };
+
+export const AI_PORTION_SCALE_PRESETS = [
+  { value: 0.25, label: "¼×" },
+  { value: 0.5, label: "½×" },
+  { value: 0.75, label: "¾×" },
+  { value: 1, label: "1× Full" },
+  { value: 1.25, label: "1.25×" },
+] as const;
+
+export type AiPortionScale = (typeof AI_PORTION_SCALE_PRESETS)[number]["value"];
+
+export const HIDDEN_CALORIE_PRESETS = [
+  {
+    key: "olive_oil",
+    shortLabel: "+1 tbsp Olive Oil",
+    name: "Olive oil",
+    grams: 13.5,
+    per100g: { kcal: 884, protein: 0, fat: 100, carbs: 0 },
+  },
+  {
+    key: "butter",
+    shortLabel: "+Butter",
+    name: "Butter",
+    grams: 14.2,
+    per100g: { kcal: 717, protein: 0.9, fat: 81.1, carbs: 0.1 },
+  },
+  {
+    key: "sauce",
+    shortLabel: "+Sauce",
+    name: "Sauce / dressing",
+    grams: 30,
+    per100g: { kcal: 200, protein: 1.7, fat: 15, carbs: 15 },
+  },
+] as const;
+
+export type HiddenCaloriePresetKey = (typeof HIDDEN_CALORIE_PRESETS)[number]["key"];
 
 export function parseEditableGrams(gramsText: string): number {
   const normalized = gramsText.trim().replace(",", ".");
@@ -276,6 +313,7 @@ export function buildEditableAiItems(items: readonly AiRecognizedFoodItem[]): Ed
       selected: true,
       name: item.name,
       gramsText: String(grams),
+      baselineGrams: grams,
       kcalText: String(portion.kcal),
       proteinText: String(portion.protein),
       fatText: String(portion.fat),
@@ -316,6 +354,150 @@ export function updateEditableItemGrams(item: EditableAiFoodItem, nextGramsText:
     fiberText: portion.fiber !== undefined ? String(portion.fiber) : "",
     alcoholText: portion.alcohol !== undefined ? String(portion.alcohol) : "",
   };
+}
+
+export function updateEditableItemGramsWithBaseline(
+  item: EditableAiFoodItem,
+  nextGramsText: string,
+  activeScale: number | null,
+): EditableAiFoodItem {
+  const updated = updateEditableItemGrams(item, nextGramsText);
+  const grams = parseEditableGrams(nextGramsText);
+  if (grams <= 0) {
+    return updated;
+  }
+  const divisor = activeScale !== null && Number.isFinite(activeScale) && activeScale > 0 ? activeScale : 1;
+  return {
+    ...updated,
+    baselineGrams: Math.round((grams / divisor) * 10) / 10,
+  };
+}
+
+function clampScaledGrams(base: number, multiplier: number): number {
+  return Math.min(5000, Math.max(0.1, Math.round(base * multiplier * 10) / 10));
+}
+
+function scaleEditableItemFromBaseline(item: EditableAiFoodItem, multiplier: number): EditableAiFoodItem {
+  const base =
+    item.baselineGrams !== undefined && Number.isFinite(item.baselineGrams) && item.baselineGrams > 0
+      ? item.baselineGrams
+      : parseEditableGrams(item.gramsText);
+  if (base <= 0) return item;
+  const scaled = clampScaledGrams(base, multiplier);
+  const updated = updateEditableItemGrams(item, String(scaled));
+  return {
+    ...updated,
+    baselineGrams: base,
+  };
+}
+
+export function applyWholeMealPortionScale(
+  items: readonly EditableAiFoodItem[],
+  multiplier: number,
+): EditableAiFoodItem[] {
+  if (!Number.isFinite(multiplier) || multiplier <= 0) {
+    return [...items];
+  }
+  return items.map((item) => (item.selected ? scaleEditableItemFromBaseline(item, multiplier) : item));
+}
+
+export function applyScaleToNewItems(
+  items: readonly EditableAiFoodItem[],
+  newItemCount: number,
+  multiplier: number,
+): EditableAiFoodItem[] {
+  if (newItemCount <= 0 || !Number.isFinite(multiplier) || multiplier <= 0 || multiplier === 1) {
+    return [...items];
+  }
+  const keepCount = Math.max(0, items.length - newItemCount);
+  return [...items.slice(0, keepCount), ...applyWholeMealPortionScale(items.slice(keepCount), multiplier)];
+}
+
+export function toggleEditableAiItemSelected(item: EditableAiFoodItem, activeScale: number): EditableAiFoodItem {
+  const nextSelected = !item.selected;
+  if (!nextSelected) {
+    return { ...item, selected: false };
+  }
+  const reselected: EditableAiFoodItem = { ...item, selected: true };
+  if (!Number.isFinite(activeScale) || activeScale <= 0) {
+    return reselected;
+  }
+  return scaleEditableItemFromBaseline(reselected, activeScale);
+}
+
+export function formatHiddenCalorieChipLabel(preset: (typeof HIDDEN_CALORIE_PRESETS)[number], scale = 1): string {
+  const safeScale = Number.isFinite(scale) && scale > 0 ? scale : 1;
+  const grams = clampScaledGrams(preset.grams, safeScale);
+  const kcal = roundKcal((preset.per100g.kcal * grams) / 100);
+  return `${preset.shortLabel} (${kcal})`;
+}
+
+export function pickDefaultBatchPhotoIdForManualItem(
+  batchPhotos: readonly AiBatchPhoto[],
+  photoMetaById: Readonly<Record<string, AiPhotoReviewMeta>>,
+): string | undefined {
+  for (const photo of batchPhotos) {
+    if (photoMetaById[photo.id]) {
+      return photo.id;
+    }
+  }
+  return undefined;
+}
+
+export function buildHiddenCalorieEditableItem(
+  presetKey: HiddenCaloriePresetKey,
+  opts?: { id?: string; batchPhotoId?: string; scale?: number },
+): EditableAiFoodItem {
+  const preset = HIDDEN_CALORIE_PRESETS.find((entry) => entry.key === presetKey);
+  if (!preset) {
+    throw new Error(`Unknown hidden calorie preset: ${String(presetKey)}`);
+  }
+  const scale = opts?.scale !== undefined && Number.isFinite(opts.scale) && opts.scale > 0 ? opts.scale : 1;
+  const baselineGrams = preset.grams;
+  const grams = clampScaledGrams(baselineGrams, scale);
+  const per100g: Macros = {
+    kcal: roundKcal(preset.per100g.kcal),
+    protein: roundMacro(preset.per100g.protein),
+    fat: roundMacro(preset.per100g.fat),
+    carbs: roundMacro(preset.per100g.carbs),
+  };
+  const portion = scalePer100gToPortion(per100g, grams);
+  const atwaterWarning = computeAtwaterWarning(per100g);
+
+  return {
+    id: opts?.id ?? defaultIdFactory(),
+    ...(opts?.batchPhotoId ? { batchPhotoId: opts.batchPhotoId } : {}),
+    selected: true,
+    name: preset.name,
+    gramsText: String(grams),
+    baselineGrams,
+    kcalText: String(portion.kcal),
+    proteinText: String(portion.protein),
+    fatText: String(portion.fat),
+    carbsText: String(portion.carbs),
+    fiberText: "",
+    alcoholText: "",
+    per100g,
+    confidence: "high",
+    ...(atwaterWarning ? { atwaterWarning } : {}),
+  };
+}
+
+export function getEditableAiItemValidationError(item: EditableAiFoodItem): string | null {
+  if (!item.selected) return null;
+  if (!item.name.trim()) return "Enter a food name or uncheck item to remove";
+  if (parseEditableGrams(item.gramsText) <= 0) return "Enter >0g or uncheck item to remove";
+  return null;
+}
+
+export function countInvalidSelectedAiItems(items: readonly EditableAiFoodItem[]): number {
+  let count = 0;
+  for (const item of items) {
+    if (getEditableAiItemValidationError(item) !== null) {
+      count += 1;
+    }
+  }
+  return count;
 }
 
 export function updateEditableItemMacro(

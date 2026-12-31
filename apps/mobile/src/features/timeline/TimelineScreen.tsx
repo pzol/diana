@@ -98,7 +98,7 @@ import { FrequentMealsCard } from "./FrequentMealsCard";
 import { MacroGapSheet } from "./MacroGapSheet";
 import { MacroSummaryCard } from "./MacroSummaryCard";
 import { buildDeleteMealConfirmation, formatDeleteUndoLabel, prepareDeleteSnapshot } from "./mealDeleteHelpers";
-import { groupHourEntriesByMealLabel } from "./mealGroupHelpers";
+import { groupHourEntriesByMealLabel, partitionHourPhotosByMealGroup } from "./mealGroupHelpers";
 import { RepeatDayCard } from "./RepeatDayCard";
 import { areAllDayEntriesSelected, getSelectedDayIds, toggleSelectAllDayEntries } from "./selectionHelpers";
 import { SwipeToDeleteRow } from "./SwipeToDeleteRow";
@@ -351,10 +351,34 @@ const useSt = themedStyles((c) => ({
   mealGroupHeader: {
     flexDirection: "row",
     alignItems: "center",
+    gap: space.sm,
     paddingTop: 2,
+    minWidth: 0,
   },
   mealGroupHeaderSpaced: {
     marginTop: space.xs,
+  },
+  mealGroupPhotoThumb: {
+    width: 36,
+    height: 36,
+    borderRadius: radius.sm,
+    overflow: "hidden",
+    borderWidth: 1,
+    borderColor: c.borderStrong,
+    backgroundColor: c.surfaceMuted,
+    flexShrink: 0,
+  },
+  mealGroupTitle: {
+    flexShrink: 1,
+    minWidth: 0,
+  },
+  mealGroupLabelPill: {
+    paddingHorizontal: space.sm,
+    paddingVertical: 2,
+    borderRadius: radius.pill,
+    backgroundColor: c.surfaceMuted,
+    flexShrink: 1,
+    minWidth: 0,
   },
   miniIconBtn: {
     minWidth: 32,
@@ -1140,6 +1164,11 @@ export function TimelineScreen() {
                     }
                   }
                 }
+                const hourGroups = items.length > 0 ? groupHourEntriesByMealLabel(items) : [];
+                const { headerPhotoByGroupKey, ungroupedPhotos } = partitionHourPhotosByMealGroup(
+                  hourGroups,
+                  hourPhotos,
+                );
                 const isCurrentHour = selectedDate === todayKey && hour === currentHour;
                 const inferredCopySuggestion =
                   !selectionMode && items.length === 0 ? inferredMealCopyByHour.get(hour) : undefined;
@@ -1322,9 +1351,9 @@ export function TimelineScreen() {
                             </View>
                           </SwipeToDeleteRow>
 
-                          {hourPhotos.length > 0 ? (
+                          {ungroupedPhotos.length > 0 ? (
                             <View style={st.hourPhotoRow}>
-                              {hourPhotos.map((photo) => (
+                              {ungroupedPhotos.map((photo) => (
                                 <Tappable
                                   key={photo.id}
                                   label={`View meal photo for ${hourScoreTitle}`}
@@ -1341,129 +1370,167 @@ export function TimelineScreen() {
                             </View>
                           ) : null}
 
-                          {groupHourEntriesByMealLabel(items).map((group, groupIndex) => (
-                            <Fragment key={group.key}>
-                              {group.mealLabel ? (
-                                <View style={[st.mealGroupHeader, groupIndex > 0 ? st.mealGroupHeaderSpaced : null]}>
-                                  <Badge label={group.mealLabel} tone="neutral" />
-                                </View>
-                              ) : null}
-                              {group.entries.map((entry) => {
-                                const isChecked = selectedIds.has(entry.id);
-                                const isPlanned = entry.status === "planned";
-                                return (
-                                  <SwipeToDeleteRow
-                                    key={entry.id}
-                                    itemLabel={entry.name}
-                                    disabled={selectionMode}
-                                    onDelete={() => deleteEntriesWithUndo([entry])}
-                                  >
-                                    <View
-                                      style={[
-                                        st.entryCard,
-                                        isPlanned ? st.entryCardPlanned : null,
-                                        isChecked ? st.entryCardSelected : null,
-                                      ]}
-                                    >
+                          {hourGroups.map((group, groupIndex) => {
+                            const headerPhoto = headerPhotoByGroupKey[group.key];
+                            return (
+                              <Fragment key={group.key}>
+                                {group.mealLabel ? (
+                                  <View style={[st.mealGroupHeader, groupIndex > 0 ? st.mealGroupHeaderSpaced : null]}>
+                                    {headerPhoto ? (
                                       <Tappable
-                                        label={`${entry.name}, ${entry.kcal} calories${isPlanned ? ", planned" : ""}`}
-                                        selected={isChecked}
-                                        onPress={() => {
-                                          if (selectionMode) toggleSelectId(entry.id);
-                                          else setEditingEntry(entry);
-                                        }}
-                                        onLongPress={() => {
-                                          setSelectionMode(true);
-                                          setSelectedIds((prev) => new Set(prev).add(entry.id));
-                                        }}
-                                        style={{ flex: 1, flexDirection: "row", alignItems: "center", gap: space.sm }}
+                                        label={`View meal photo for ${group.mealLabel}`}
+                                        onPress={() => setLightboxPhoto({ photo: headerPhoto, title: group.mealLabel })}
+                                        style={st.mealGroupPhotoThumb}
                                       >
-                                        {selectionMode ? (
-                                          <Icon
-                                            name={isChecked ? "checkCircle" : "circleOutline"}
-                                            size={20}
-                                            color={isChecked ? "primary" : "textSubtle"}
-                                          />
-                                        ) : null}
-                                        {entry.source !== "quick-add"
-                                          ? (() => {
-                                              const thumb = getFoodConceptImageForFood({
-                                                id: entry.foodId,
-                                                name: entry.name,
-                                              });
-                                              return thumb ? (
-                                                <Image source={thumb} resizeMode="cover" style={st.entryThumb} />
-                                              ) : null;
-                                            })()
-                                          : null}
-                                        <View style={st.entryInfo}>
-                                          <View
-                                            style={{
-                                              flexDirection: "row",
-                                              alignItems: "center",
-                                              gap: space.xs,
-                                              flexWrap: "wrap",
-                                            }}
-                                          >
-                                            <Text
-                                              variant="bodyStrong"
-                                              color={isPlanned ? "textMuted" : "text"}
-                                              numberOfLines={1}
-                                              style={{ flexShrink: 1 }}
-                                            >
-                                              {entry.name}
-                                            </Text>
-                                            {isPlanned ? <Badge label="Planned" tone="warning" /> : null}
-                                          </View>
-                                          <Text variant="caption" color="textMuted" numberOfLines={1} tabular>
-                                            {entry.brand ? `${entry.brand} · ` : ""}
-                                            {entry.source === "quick-add"
-                                              ? "Quick Add"
-                                              : formatAmountLabel(entry.amount, entry.servingLabel, entry.totalGrams)}
-                                          </Text>
-                                        </View>
-                                        <View style={st.entryKcalCol}>
-                                          <Text variant="bodyStrong" color={isPlanned ? "textMuted" : "text"} tabular>
-                                            {formatKcal(entry.kcal)} kcal
-                                          </Text>
-                                          <View style={st.macroMiniRow}>
-                                            <Text variant="caption" color="protein" tabular>
-                                              P{formatGrams(entry.protein)}
-                                            </Text>
-                                            <Text variant="caption" color="fat" tabular>
-                                              F{formatGrams(entry.fat)}
-                                            </Text>
-                                            <Text variant="caption" color="carbs" tabular>
-                                              C{formatGrams(entry.carbs)}
-                                            </Text>
-                                            {entry.fiber !== undefined && entry.fiber > 0 ? (
-                                              <Text variant="caption" color="fiber" tabular>
-                                                Fi{formatGrams(entry.fiber)}
-                                              </Text>
-                                            ) : null}
-                                            {state.showAlcohol && entry.alcohol !== undefined && entry.alcohol > 0 ? (
-                                              <Text variant="caption" color="alcohol" tabular>
-                                                Alc {roundMacro(entry.alcohol)}g
-                                              </Text>
-                                            ) : null}
-                                          </View>
-                                        </View>
+                                        <Image
+                                          source={{ uri: toJpegDataUri(headerPhoto.imageBase64) }}
+                                          style={st.hourPhotoThumbImage}
+                                          resizeMode="cover"
+                                        />
                                       </Tappable>
-                                      {isPlanned && !isFutureDay && !selectionMode ? (
-                                        <Tappable
-                                          label={`Mark ${entry.name} eaten`}
-                                          onPress={() => foodLogActions.confirmEntriesEaten([entry.id])}
-                                          style={st.confirmItemBtn}
+                                    ) : null}
+                                    {headerPhoto ? (
+                                      <Text
+                                        variant="smallStrong"
+                                        color="text"
+                                        numberOfLines={1}
+                                        ellipsizeMode="tail"
+                                        style={st.mealGroupTitle}
+                                      >
+                                        {group.mealLabel}
+                                      </Text>
+                                    ) : (
+                                      <View style={st.mealGroupLabelPill}>
+                                        <Text
+                                          variant="caption"
+                                          color="textMuted"
+                                          numberOfLines={1}
+                                          ellipsizeMode="tail"
+                                          style={st.mealGroupTitle}
                                         >
-                                          <Icon name="check" size={18} color="success" />
+                                          {group.mealLabel}
+                                        </Text>
+                                      </View>
+                                    )}
+                                  </View>
+                                ) : null}
+                                {group.entries.map((entry) => {
+                                  const isChecked = selectedIds.has(entry.id);
+                                  const isPlanned = entry.status === "planned";
+                                  return (
+                                    <SwipeToDeleteRow
+                                      key={entry.id}
+                                      itemLabel={entry.name}
+                                      disabled={selectionMode}
+                                      onDelete={() => deleteEntriesWithUndo([entry])}
+                                    >
+                                      <View
+                                        style={[
+                                          st.entryCard,
+                                          isPlanned ? st.entryCardPlanned : null,
+                                          isChecked ? st.entryCardSelected : null,
+                                        ]}
+                                      >
+                                        <Tappable
+                                          label={`${entry.name}, ${entry.kcal} calories${isPlanned ? ", planned" : ""}`}
+                                          selected={isChecked}
+                                          onPress={() => {
+                                            if (selectionMode) toggleSelectId(entry.id);
+                                            else setEditingEntry(entry);
+                                          }}
+                                          onLongPress={() => {
+                                            setSelectionMode(true);
+                                            setSelectedIds((prev) => new Set(prev).add(entry.id));
+                                          }}
+                                          style={{ flex: 1, flexDirection: "row", alignItems: "center", gap: space.sm }}
+                                        >
+                                          {selectionMode ? (
+                                            <Icon
+                                              name={isChecked ? "checkCircle" : "circleOutline"}
+                                              size={20}
+                                              color={isChecked ? "primary" : "textSubtle"}
+                                            />
+                                          ) : null}
+                                          {entry.source !== "quick-add"
+                                            ? (() => {
+                                                const thumb = getFoodConceptImageForFood({
+                                                  id: entry.foodId,
+                                                  name: entry.name,
+                                                });
+                                                return thumb ? (
+                                                  <Image source={thumb} resizeMode="cover" style={st.entryThumb} />
+                                                ) : null;
+                                              })()
+                                            : null}
+                                          <View style={st.entryInfo}>
+                                            <View
+                                              style={{
+                                                flexDirection: "row",
+                                                alignItems: "center",
+                                                gap: space.xs,
+                                                flexWrap: "wrap",
+                                              }}
+                                            >
+                                              <Text
+                                                variant="bodyStrong"
+                                                color={isPlanned ? "textMuted" : "text"}
+                                                numberOfLines={1}
+                                                style={{ flexShrink: 1 }}
+                                              >
+                                                {entry.name}
+                                              </Text>
+                                              {isPlanned ? <Badge label="Planned" tone="warning" /> : null}
+                                            </View>
+                                            <Text variant="caption" color="textMuted" numberOfLines={1} tabular>
+                                              {entry.brand ? `${entry.brand} · ` : ""}
+                                              {entry.source === "quick-add"
+                                                ? "Quick Add"
+                                                : formatAmountLabel(entry.amount, entry.servingLabel, entry.totalGrams)}
+                                            </Text>
+                                          </View>
+                                          <View style={st.entryKcalCol}>
+                                            <Text variant="bodyStrong" color={isPlanned ? "textMuted" : "text"} tabular>
+                                              {formatKcal(entry.kcal)} kcal
+                                            </Text>
+                                            <View style={st.macroMiniRow}>
+                                              <Text variant="caption" color="protein" tabular>
+                                                P{formatGrams(entry.protein)}
+                                              </Text>
+                                              <Text variant="caption" color="fat" tabular>
+                                                F{formatGrams(entry.fat)}
+                                              </Text>
+                                              <Text variant="caption" color="carbs" tabular>
+                                                C{formatGrams(entry.carbs)}
+                                              </Text>
+                                              {entry.fiber !== undefined && entry.fiber > 0 ? (
+                                                <Text variant="caption" color="fiber" tabular>
+                                                  Fi{formatGrams(entry.fiber)}
+                                                </Text>
+                                              ) : null}
+                                              {state.showAlcohol && entry.alcohol !== undefined && entry.alcohol > 0 ? (
+                                                <Text variant="caption" color="alcohol" tabular>
+                                                  Alc {roundMacro(entry.alcohol)}g
+                                                </Text>
+                                              ) : null}
+                                            </View>
+                                          </View>
                                         </Tappable>
-                                      ) : null}
-                                    </View>
-                                  </SwipeToDeleteRow>
-                                );
-                              })}
-                            </Fragment>
-                          ))}
+                                        {isPlanned && !isFutureDay && !selectionMode ? (
+                                          <Tappable
+                                            label={`Mark ${entry.name} eaten`}
+                                            onPress={() => foodLogActions.confirmEntriesEaten([entry.id])}
+                                            style={st.confirmItemBtn}
+                                          >
+                                            <Icon name="check" size={18} color="success" />
+                                          </Tappable>
+                                        ) : null}
+                                      </View>
+                                    </SwipeToDeleteRow>
+                                  );
+                                })}
+                              </Fragment>
+                            );
+                          })}
                         </>
                       )}
                       {state.showBowelTracking && bowelItems.length > 0 ? (
