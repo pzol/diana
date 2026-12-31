@@ -13,8 +13,13 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
-  test:
+  check:
+    name: ${{ matrix.task }}
     runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        task: [test, typecheck, lint]
     steps:
       - name: Checkout (SHA-256 compatible)
         env:
@@ -35,5 +40,5 @@ jobs:
       - name: Install dependencies
         run: npm ci --prefer-offline --no-audit --no-fund
 
-      - name: Run tests
-        run: npm run test
+      - name: Run ${{ matrix.task }}
+        run: npm run ${{ matrix.task }}

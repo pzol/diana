@@ -21,6 +21,25 @@ export const SyncEntityTypeSchema = z.enum([
 ]);
 export type SyncEntityType = z.infer<typeof SyncEntityTypeSchema>;
 
+/**
+ * The `syncCaps` value a client must advertise before `GET /api/sync/pull` sends it this entity type.
+ * `null` means every released client already understands the type; a new type always needs a capability.
+ */
+export const SYNC_ENTITY_CAPS = {
+  food_entry: null,
+  food_photo: "food_photo",
+  weight_entry: null,
+  body_fat_entry: null,
+  lean_body_mass_entry: null,
+  bowel_entry: "bowel_entry",
+  saved_meal: null,
+  custom_food: null,
+  recipe: "recipe",
+  daily_targets: null,
+  goal_plan: null,
+  preferences: null,
+} as const satisfies Record<SyncEntityType, string | null>;
+
 export const SyncOperationSchema = z.enum(["upsert", "delete"]);
 export type SyncOperation = z.infer<typeof SyncOperationSchema>;
 

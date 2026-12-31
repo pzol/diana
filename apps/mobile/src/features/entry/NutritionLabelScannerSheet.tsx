@@ -13,7 +13,7 @@ import { track } from "@/features/analytics";
 import { formatExtendedNutrientsSummary } from "@/features/shared/extendedNutrientsHelpers";
 import { recognizeNutritionLabel } from "@/lib/aiFoodClient";
 import { getSyncApiUrl } from "@/lib/runtimeInfo";
-import { Badge, Button, Card, Icon, Sheet, Text, themedStyles, useColors, radius, space } from "@/ui";
+import { Badge, Button, Card, Icon, Sheet, Text, fixedColors, themedStyles, useColors, radius, space } from "@/ui";
 import { detectAiLocale } from "./aiFoodHelpers";
 import { preparePhotoForAiUpload } from "./aiPhotoPrep";
 import {
@@ -463,7 +463,7 @@ function NutritionLabelScannerSheetContent({
             <CameraView ref={cameraRef} style={st.cameraFill} facing="back" enableTorch={torch} />
             <View style={st.guideFrame} />
             <View style={st.guideHint}>
-              <Text variant="caption" style={{ color: "#FFFFFF" }}>
+              <Text variant="caption" style={{ color: fixedColors.onCamera }}>
                 Frame &ldquo;Wartość odżywcza&rdquo; table (100 g)
               </Text>
             </View>

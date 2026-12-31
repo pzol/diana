@@ -9,6 +9,7 @@ export default defineConfig({
   },
   test: {
     environment: "node",
+    setupFiles: ["../../scripts/no-network.mjs"],
     include: ["src/**/*.test.ts", "scripts/**/*.test.ts"],
   },
 });

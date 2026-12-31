@@ -127,7 +127,8 @@ async function fetchJsonWithTimeout(url: string, timeoutMs: number, options?: Fe
   try {
     const res = useDianaApi
       ? await dianaApiFetch(url, { signal: controller.signal, headers })
-      : await fetch(url, { signal: controller.signal, headers });
+      : // eslint-disable-next-line no-restricted-syntax -- third-party Open Food Facts call, not apps/api
+        await fetch(url, { signal: controller.signal, headers });
     onResponseStatus?.(res.status);
     if (!res.ok) throw new Error(`HTTP ${res.status}`);
     return (await res.json()) as unknown;
@@ -506,6 +507,7 @@ async function fetchDirectOffBarcode(
   const controller = new AbortController();
   const timer = setTimeout(() => controller.abort(), 5000);
   try {
+    // eslint-disable-next-line no-restricted-syntax -- third-party Open Food Facts call, not apps/api
     const res = await fetch(`${baseUrl}/api/v2/product/${encodeURIComponent(code)}.json?fields=${OFF_BARCODE_FIELDS}`, {
       signal: controller.signal,
       headers: offRequestHeaders(),

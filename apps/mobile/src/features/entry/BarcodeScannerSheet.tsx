@@ -21,6 +21,7 @@ import {
   Tappable,
   Text,
   TextField,
+  fixedColors,
   themedStyles,
   useColors,
   radius,
@@ -293,7 +294,7 @@ function WebCameraScanner({
           <>
             <View style={st.reticle} />
             <View style={st.reticleHint}>
-              <Text variant="caption" style={{ color: "#FFFFFF" }}>
+              <Text variant="caption" style={{ color: fixedColors.onCamera }}>
                 Point camera at product barcode (EAN)
               </Text>
             </View>
@@ -552,7 +553,7 @@ function BarcodeScannerSheetContent({
               <>
                 <View style={st.reticle} />
                 <View style={st.reticleHint}>
-                  <Text variant="caption" style={{ color: "#FFFFFF" }}>
+                  <Text variant="caption" style={{ color: fixedColors.onCamera }}>
                     Align EAN barcode inside frame
                   </Text>
                 </View>

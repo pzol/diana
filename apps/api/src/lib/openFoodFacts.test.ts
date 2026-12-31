@@ -57,7 +57,8 @@ describe("Open Food Facts Poland adapter", () => {
     const first = await searchPolishFoods("twarog", { fetchImpl: stubFetch, now: 1000, skipCurated: true });
     expect(first.sources.remoteStatus).toBe("ok");
     expect(first.sources.localCount).toBeGreaterThanOrEqual(3);
-    expect(first.items.some((i) => i.id === "off-5900512999999")).toBe(true);
+    // Local staples come first; the remote hit follows them.
+    expect(first.items.findIndex((i) => i.id === "off-5900512999999")).toBe(first.sources.localCount);
     expect(calls).toBe(1);
 
     const second = await searchPolishFoods("twarog", { fetchImpl: stubFetch, now: 2000, skipCurated: true });
