@@ -1,6 +1,6 @@
 # Changelog
 
-## Build 72 — unpushed
+## Build 72 — 2026-12-31
 
 - Fixed the meal photo lightbox on wide screens and mixed portrait/landscape galleries so every photo is centered, landscape photos expand to use the full modal width, and swiping left or right works across the entire image area.
 - Cleaned up populated **Food Log** hour headers by hiding the inline `? Check` health pill (keeping full health and allergen details inside **Meal insights**) and collapsing secondary hour actions (**Share**, **Save/Edit meal**, **Copy or move**, **Meal insights**, and **Delete**) into a compact `•••` menu beside the `+` button.

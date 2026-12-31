@@ -1,7 +1,8 @@
 ---
 id: 0168-mobile-timeline-hour-header-cleanup
 title: Hide Timeline health check pills and collapse hour actions into overflow menu
-status: built
+status: release
+build: 72
 created: 2026-12-31
 updated: 2026-12-31
 owner: pzol

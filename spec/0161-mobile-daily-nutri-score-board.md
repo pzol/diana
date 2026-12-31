@@ -1,7 +1,8 @@
 ---
 id: 0161-mobile-daily-nutri-score-board
 title: Interactive Daily & Per-Meal Nutri-Score Strip in Weekly Focus
-status: built
+status: release
+build: 72
 created: 2026-12-31
 updated: 2026-12-31
 owner: pzol

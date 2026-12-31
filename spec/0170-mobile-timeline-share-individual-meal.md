@@ -1,7 +1,8 @@
 ---
 id: 0170-mobile-timeline-share-individual-meal
 title: Share Individual Meals & Swipeable Meal Photo Gallery on Timeline
-status: built
+status: release
+build: 72
 created: 2026-12-31
 updated: 2026-12-31
 owner: pzol

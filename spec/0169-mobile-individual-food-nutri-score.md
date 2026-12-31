@@ -1,7 +1,8 @@
 ---
 id: 0169-mobile-individual-food-nutri-score
 title: Individual Food Nutri-Score Badges on Entry Edit Sheet & Food Log Cards
-status: built
+status: release
+build: 72
 created: 2026-12-31
 updated: 2026-12-31
 owner: pzol
