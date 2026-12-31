@@ -1,7 +1,8 @@
 ---
 id: 0165-mobile-ai-photo-review-compact-rows-and-polish
 title: AI Photo Review — Compact Collapsible Item Rows, Above-the-Fold Hidden Calories & Review Polish
-status: built
+status: release
+build: 71
 created: 2026-12-31
 updated: 2026-12-31
 owner: pzol

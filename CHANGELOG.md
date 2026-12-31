@@ -1,6 +1,6 @@
 # Changelog
 
-## Build 71 — unpushed
+## Build 71 — 2026-12-31
 
 - Fixed a nested `<button>` error on Expo Web when scrolling down the **Food Log** timeline with a daily Nutri-Score badge (removing the red React error toast that covered the bottom tab bar) by rendering the summary card's score badges and scroll-to-top tap area as sibling controls while keeping the exact layout and full-height tap target.
 - Expanded **Food Log** AI meal group headers with a photo into a full-row tap target (`44pt` tall) with a subtle photo-zoom cue so tapping anywhere on the thumbnail or meal title opens the full-size photo lightbox (while keeping non-photo meal labels static and disabling photo taps during multi-select).

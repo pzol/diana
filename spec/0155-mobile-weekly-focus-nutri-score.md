@@ -1,7 +1,8 @@
 ---
 id: 0155-mobile-weekly-focus-nutri-score
 title: Nutri-Score Daily Rating Option in Weekly Review Focus
-status: built
+status: release
+build: 71
 created: 2026-12-31
 updated: 2026-12-31
 owner: pzol

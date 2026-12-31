@@ -1,7 +1,8 @@
 ---
 id: 0167-mobile-timeline-nested-button-fix
 title: Fix Nested Button Web Warning on Timeline Summary Card
-status: built
+status: release
+build: 71
 created: 2026-12-31
 updated: 2026-12-31
 owner: pzol

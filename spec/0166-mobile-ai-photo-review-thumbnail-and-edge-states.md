@@ -1,7 +1,8 @@
 ---
 id: 0166-mobile-ai-photo-review-thumbnail-and-edge-states
 title: AI Photo Review — Summary Photo Thumbnail & Edge-State Polish
-status: built
+status: release
+build: 71
 created: 2026-12-31
 updated: 2026-12-31
 owner: pzol

@@ -1,7 +1,8 @@
 ---
 id: 0164-mobile-timeline-ai-meal-header-full-row-tap
 title: Full-Row Tap Target on Timeline AI Meal Group Header
-status: built
+status: release
+build: 71
 created: 2026-12-31
 updated: 2026-12-31
 owner: pzol

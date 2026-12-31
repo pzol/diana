@@ -1,7 +1,8 @@
 ---
 id: 0226-api-and-mobile-enforced-agent-rules
 title: Replace enforceable agent-file rules with types, lint rules and tests
-status: built
+status: release
+build: 71
 created: 2026-12-31
 updated: 2026-12-31
 owner: pzol

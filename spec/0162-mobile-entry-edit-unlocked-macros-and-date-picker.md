@@ -1,7 +1,8 @@
 ---
 id: 0162-mobile-entry-edit-unlocked-macros-and-date-picker
 title: Post-Save Entry Edit Sheet — Unlocked Name/Macros, Inline Date Picker & Clean Hero
-status: built
+status: release
+build: 71
 created: 2026-12-31
 updated: 2026-12-31
 owner: pzol

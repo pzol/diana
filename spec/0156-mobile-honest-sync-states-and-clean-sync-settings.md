@@ -1,7 +1,8 @@
 ---
 id: 0156-mobile-honest-sync-states-and-clean-sync-settings
 title: Honest Sync States, In-Sheet AI Photo Sign-In, and Clean Sync Settings
-status: built
+status: release
+build: 71
 created: 2026-12-31
 updated: 2026-12-31
 owner: pzol

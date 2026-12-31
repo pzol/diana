@@ -1,7 +1,8 @@
 ---
 id: 0160-mobile-ai-photo-review-scaler-hidden-calories
 title: AI Photo Review — Shared-Plate Scaler, Hidden Calories, Validation & Timeline Photo Header
-status: built
+status: release
+build: 71
 created: 2026-12-31
 updated: 2026-12-31
 owner: pzol
