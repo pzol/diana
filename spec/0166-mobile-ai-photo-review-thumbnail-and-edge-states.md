@@ -1,7 +1,7 @@
 ---
 id: 0166-mobile-ai-photo-review-thumbnail-and-edge-states
 title: AI Photo Review — Summary Photo Thumbnail & Edge-State Polish
-status: spec
+status: built
 created: 2026-12-31
 updated: 2026-12-31
 owner: pzol
@@ -69,12 +69,33 @@ No material cost. Pure client-side mobile UX polish in `apps/mobile`; zero API, 
 
 ## Requirements
 
-_To be written in Stage 2 (`build`)._
+1. **Review summary photo thumbnail with `AI` badge and tap-to-preview:**
+   - When at least one photo succeeded in the current review (`photoMetaById` has an entry with non-empty `imageBase64`), the Review summary card displays a compact `40×40` rounded photo thumbnail of the first succeeded photo on the left of the header row with an `AI` corner badge.
+   - Tapping the thumbnail opens an inline `FoodPhotoLightbox` preview of that photo (showing the meal title, without rendering `0×0` if dimensions are unavailable), and closing the lightbox or pressing the sheet close button dismisses the lightbox without losing any review edits.
+   - When no photo has `imageBase64`, the thumbnail is omitted cleanly.
+2. **Disabled whole-meal scaler when `checkedItemCount === 0`:**
+   - When `checkedItemCount === 0`, the scaler header helper reads `"Check an item to scale"` instead of `"Scales all 0"`.
+   - All `¼×–1.25×` scale chips are disabled (`disabled={checkedItemCount === 0}`), rendered in a muted style with no active primary fill, and tapping them does not change state or trigger scaling.
+   - Re-checking any item immediately restores `"Scales all N"` and re-enables the scale chips with the active preset preserved.
+3. **Explicit muted status pill when `+ Photo` is unavailable:**
+   - When `batchPhotos.length < MAX_AI_BATCH_PHOTOS` and `creditsRemaining` is `null` or `> 0`, the Review summary card renders the interactive `+ Photo` button as before.
+   - When `batchPhotos.length >= MAX_AI_BATCH_PHOTOS`, the summary card renders a muted, non-interactive `5/5 max` pill (using `MAX_AI_BATCH_PHOTOS`) instead of `+ Photo` or `"N selected"`.
+   - When batch slots remain (`batchPhotos.length < MAX_AI_BATCH_PHOTOS`) and `creditsRemaining === 0`, the summary card renders a muted, non-interactive `0 credits` pill.
+   - If both batch-full and `0 credits` apply simultaneously, `5/5 max` takes precedence.
 
 ## Implementation plan
 
-_To be written in Stage 2 (`build`)._
+- [x] **Slice 1 — Pure review header & scaler edge-state helpers + unit tests**
+  - **Files:** `apps/mobile/src/features/entry/aiFoodHelpers.ts`, `apps/mobile/src/features/entry/aiFoodHelpers.test.ts`
+  - **Interfaces:** `pickPrimaryReviewPhoto(batchPhotos, photoMetaById)`, `getReviewAppendPhotoStatus(batchPhotoCount, creditsRemaining, max?)`, `formatWholeMealScaleHelper(checkedItemCount)`
+- [x] **Slice 2 — AI Review summary thumbnail, inline lightbox preview, disabled scaler & muted status pill**
+  - **Files:** `apps/mobile/src/features/entry/AiFoodPhotoSheet.tsx`, `apps/mobile/src/features/shared/FoodPhotoLightbox.tsx`
+  - **Interfaces:** `AiFoodPhotoSheet` Review summary card (`40×40` thumbnail + `AI` badge + inline `FoodPhotoLightbox` state, `getReviewAppendPhotoStatus` pill, disabled `AI_PORTION_SCALE_PRESETS` chips + `formatWholeMealScaleHelper`), `FoodPhotoLightbox` optional dimension caption when `width <= 0 || height <= 0`
 
 ## Shipped
 
-_To be written in Stage 4 (`built`)._
+- Added `pickPrimaryReviewPhoto`, `getReviewAppendPhotoStatus`, and `formatWholeMealScaleHelper` in `apps/mobile/src/features/entry/aiFoodHelpers.ts` with unit tests in `apps/mobile/src/features/entry/aiFoodHelpers.test.ts`.
+- Added a tappable `40×40` rounded photo thumbnail (`hitSlop={4}`) with an `AI` corner badge to the Review summary card in `apps/mobile/src/features/entry/AiFoodPhotoSheet.tsx`, dismissing the keyboard and opening an inline `FoodPhotoLightbox` preview without losing edits.
+- Disabled whole-meal `¼×–1.25×` scale chips with muted styling and `"Check an item to scale"` helper copy when `checkedItemCount === 0`, restoring `"Scales all N"` and active preset highlight on re-check.
+- Replaced the disappearing `+ Photo` / `"N selected"` fallback with a muted status pill (`5/5 max` when batch full, taking precedence over `0 credits` when out of credits).
+- Updated `apps/mobile/src/features/shared/FoodPhotoLightbox.tsx` to omit `0×0 · ` from the metadata caption when explicit dimensions are absent.

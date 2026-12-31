@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useRef, useState, type ComponentRef } from "react";
-import { ActivityIndicator, Image, Platform, ScrollView, View } from "react-native";
+import { ActivityIndicator, Image, Keyboard, Platform, ScrollView, View } from "react-native";
 import { CameraView, useCameraPermissions } from "expo-camera";
 import { File, Paths } from "expo-file-system";
 import * as ImagePicker from "expo-image-picker";
@@ -22,6 +22,7 @@ import { track } from "@/features/analytics";
 import { AiCreditsRequestCard } from "@/features/shared/AiCreditsRequestCard";
 import { confirmDestructiveAction } from "@/features/shared/confirmDestructiveAction";
 import { DictationButton, DictationStatusLine } from "@/features/shared/DictationButton";
+import { FoodPhotoLightbox } from "@/features/shared/FoodPhotoLightbox";
 import { GlycemicPill } from "@/features/shared/GlycemicPill";
 import { useVoiceDictation } from "@/features/shared/useVoiceDictation";
 import { AiFoodClientError, fetchAndCacheAiCredits, recognizeFoodPhoto } from "@/lib/aiFoodClient";
@@ -58,13 +59,16 @@ import {
   detectAiLocale,
   formatCreditsRemainingCaption,
   formatHiddenCalorieChipLabel,
+  formatWholeMealScaleHelper,
   getEditableAiItemValidationError,
+  getReviewAppendPhotoStatus,
   groupEditableItemsByPhoto,
   hasEnoughCreditsForBatch,
   mergeBatchRecognitionResults,
   parseEditableGrams,
   pickBoundedPictureSize,
   pickDefaultBatchPhotoIdForManualItem,
+  pickPrimaryReviewPhoto,
   remainingBatchPhotoSlots,
   removeBatchPhoto,
   resolveAiSheetView,
@@ -264,6 +268,34 @@ const useSt = themedStyles((c) => ({
     borderColor: c.borderStrong,
     backgroundColor: c.surfaceMuted,
   },
+  reviewSummaryThumbWrap: {
+    width: 40,
+    height: 40,
+    borderRadius: radius.md,
+    overflow: "hidden",
+    borderWidth: 1,
+    borderColor: c.borderStrong,
+    backgroundColor: c.surfaceMuted,
+    position: "relative",
+  },
+  reviewSummaryThumbImage: {
+    width: "100%",
+    height: "100%",
+  },
+  reviewSummaryThumbAiBadge: {
+    position: "absolute",
+    right: 2,
+    bottom: 2,
+    backgroundColor: c.primary,
+    borderRadius: 4,
+    paddingHorizontal: 4,
+    paddingVertical: 1,
+  },
+  reviewSummaryThumbAiText: {
+    fontSize: 9,
+    lineHeight: 11,
+    fontWeight: "800",
+  },
   centerCard: {
     flex: 1,
     justifyContent: "center",
@@ -451,6 +483,7 @@ function AiFoodPhotoSheetContent({
   const [requestCardOpen, setRequestCardOpen] = useState(false);
   const [appliedScale, setAppliedScale] = useState<AiPortionScale>(1);
   const [portionScale, setPortionScale] = useState<AiPortionScale | null>(1);
+  const [reviewPhotoLightboxOpen, setReviewPhotoLightboxOpen] = useState(false);
   const [appendReviewSnapshot, setAppendReviewSnapshot] = useState<ReviewSnapshot | null>(null);
   const [viewState, setViewState] = useState<ViewState>(() =>
     creditsRemaining === 0 ? { kind: "out_of_credits" } : { kind: "camera" },
@@ -702,6 +735,7 @@ function AiFoodPhotoSheetContent({
 
     submittingRef.current = true;
     setBatchNotice(null);
+    setReviewPhotoLightboxOpen(false);
 
     const allBatchPhotos = existingReview ? existingReview.batchPhotos : batchPhotosRef.current;
     const total = photosToAnalyze.length;
@@ -1035,8 +1069,14 @@ function AiFoodPhotoSheetContent({
     () => (viewState.kind === "review" ? viewState.items.filter((item) => item.selected).length : 0),
     [viewState],
   );
+  const scalerDisabled = checkedItemCount === 0;
 
   const canSubmitReview = reviewSummary.selectedCount > 0 && invalidSelectedCount === 0;
+
+  const primaryReviewPhoto = useMemo(
+    () => (viewState.kind === "review" ? pickPrimaryReviewPhoto(viewState.batchPhotos, viewState.photoMetaById) : null),
+    [viewState],
+  );
 
   const reviewPhotoGroups = useMemo(
     () => (viewState.kind === "review" ? groupEditableItemsByPhoto(viewState.items, viewState.photoMetaById) : []),
@@ -1058,9 +1098,11 @@ function AiFoodPhotoSheetContent({
     dictationPhotoIdRef.current = null;
     setDictationPhotoId(null);
     setBatchNotice(null);
+    setReviewPhotoLightboxOpen(false);
   };
 
   const handleSelectPortionScale = (scale: AiPortionScale) => {
+    if (checkedItemCount === 0) return;
     setAppliedScale(scale);
     setPortionScale(scale);
     setViewState((prev) => {
@@ -1173,10 +1215,9 @@ function AiFoodPhotoSheetContent({
   const existingPhotoCount = appendReviewSnapshot?.batchPhotos.length ?? 0;
   const totalPhotoCount = existingPhotoCount + batchPhotos.length;
   const batchFull = totalPhotoCount >= MAX_AI_BATCH_PHOTOS;
-  const canAppendPhoto =
-    viewState.kind === "review" &&
-    remainingBatchPhotoSlots(viewState.batchPhotos.length) > 0 &&
-    (creditsRemaining === null || creditsRemaining > 0);
+  const reviewAppendPhotoStatus =
+    viewState.kind === "review" ? getReviewAppendPhotoStatus(viewState.batchPhotos.length, creditsRemaining) : null;
+  const showReviewPhotoLightbox = resolvedView === "review" && reviewPhotoLightboxOpen && Boolean(primaryReviewPhoto);
 
   const creditsCaption = formatCreditsRemainingCaption(creditsRemaining, {
     loading: creditsLoading,
@@ -1288,7 +1329,13 @@ function AiFoodPhotoSheetContent({
     <Sheet
       visible={visible}
       variant="full"
-      onClose={appendReviewSnapshot ? handleCancelAppendPhoto : onClose}
+      onClose={
+        showReviewPhotoLightbox
+          ? () => setReviewPhotoLightboxOpen(false)
+          : appendReviewSnapshot
+            ? handleCancelAppendPhoto
+            : onClose
+      }
       title="AI Food Photo"
       subtitle={
         resolvedView === "review"
@@ -1391,14 +1438,36 @@ function AiFoodPhotoSheetContent({
             <View
               style={{ flexDirection: "row", justifyContent: "space-between", alignItems: "center", gap: space.sm }}
             >
+              {primaryReviewPhoto ? (
+                <Tappable
+                  label="Preview meal photo"
+                  hitSlop={4}
+                  onPress={() => {
+                    Keyboard.dismiss();
+                    setReviewPhotoLightboxOpen(true);
+                  }}
+                  style={st.reviewSummaryThumbWrap}
+                >
+                  <Image
+                    source={{ uri: toJpegDataUri(primaryReviewPhoto.imageBase64) }}
+                    style={st.reviewSummaryThumbImage}
+                    resizeMode="cover"
+                  />
+                  <View style={st.reviewSummaryThumbAiBadge}>
+                    <Text variant="caption" color="onPrimary" style={st.reviewSummaryThumbAiText}>
+                      AI
+                    </Text>
+                  </View>
+                </Tappable>
+              ) : null}
               <Text variant="h2" style={{ flex: 1 }} numberOfLines={2}>
                 {viewState.mealTitle}
               </Text>
-              {canAppendPhoto ? (
+              {reviewAppendPhotoStatus?.canAppend ? (
                 <Button title="+ Photo" icon="camera" variant="secondary" size="sm" onPress={handleStartAppendPhoto} />
-              ) : (
-                <Badge label={`${reviewSummary.selectedCount} selected`} tone="primary" />
-              )}
+              ) : reviewAppendPhotoStatus ? (
+                <Badge label={reviewAppendPhotoStatus.unavailableLabel} tone="neutral" />
+              ) : null}
             </View>
             <View style={{ flexDirection: "row", justifyContent: "space-between", alignItems: "baseline" }}>
               <Text variant="display" tabular>
@@ -1430,22 +1499,27 @@ function AiFoodPhotoSheetContent({
               <Text variant="caption" color="textMuted" style={st.sectionHeaderLabel}>
                 SHARED PLATE / WHOLE MEAL SCALE
               </Text>
-              <Text variant="caption" color="textSubtle" tabular>
-                Scales all {checkedItemCount}
+              <Text variant="caption" color={scalerDisabled ? "textMuted" : "textSubtle"} tabular>
+                {formatWholeMealScaleHelper(checkedItemCount)}
               </Text>
             </View>
             <View style={st.chipRow}>
               {AI_PORTION_SCALE_PRESETS.map((preset) => {
-                const active = portionScale === preset.value;
+                const active = !scalerDisabled && portionScale === preset.value;
                 return (
                   <Tappable
                     key={preset.label}
                     label={`Scale meal to ${preset.label}`}
                     selected={active}
+                    disabled={scalerDisabled}
                     onPress={() => handleSelectPortionScale(preset.value)}
-                    style={[st.scaleChip, active ? st.scaleChipActive : null]}
+                    style={[st.scaleChip, active ? st.scaleChipActive : null, scalerDisabled ? st.chipDisabled : null]}
                   >
-                    <Text variant="smallStrong" color={active ? "onPrimary" : "text"} tabular>
+                    <Text
+                      variant="smallStrong"
+                      color={active ? "onPrimary" : scalerDisabled ? "textMuted" : "text"}
+                      tabular
+                    >
                       {preset.label}
                     </Text>
                   </Tappable>
@@ -2179,6 +2253,22 @@ function AiFoodPhotoSheetContent({
           ) : null}
         </View>
       )}
+      {showReviewPhotoLightbox && viewState.kind === "review" && primaryReviewPhoto ? (
+        <FoodPhotoLightbox
+          inline
+          photo={{
+            id: primaryReviewPhoto.id,
+            date: "",
+            mimeType: "image/jpeg",
+            imageBase64: primaryReviewPhoto.imageBase64,
+            width: 0,
+            height: 0,
+            createdAt: "",
+          }}
+          title={viewState.mealTitle}
+          onClose={() => setReviewPhotoLightboxOpen(false)}
+        />
+      ) : null}
     </Sheet>
   );
 }

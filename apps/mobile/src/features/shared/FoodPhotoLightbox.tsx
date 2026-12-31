@@ -90,6 +90,8 @@ export function FoodPhotoLightbox({ photo, title, inline = false, onClose, onRem
   if (!photo) return null;
 
   const sizeLabel = formatPhotoStorageSize(estimateBase64ByteSize(photo.imageBase64));
+  const metadataLabel =
+    photo.width > 0 && photo.height > 0 ? `${photo.width}×${photo.height} · ${sizeLabel}` : sizeLabel;
   const aspectRatio = photo.width > 0 && photo.height > 0 ? photo.width / photo.height : 4 / 3;
 
   const content = (
@@ -119,7 +121,7 @@ export function FoodPhotoLightbox({ photo, title, inline = false, onClose, onRem
               {title?.trim() || "Meal Photo"}
             </Text>
             <Text variant="caption" color="textMuted" tabular>
-              {photo.width}×{photo.height} · {sizeLabel}
+              {metadataLabel}
             </Text>
           </View>
           <IconButton icon="close" label="Close photo" onPress={onClose} />

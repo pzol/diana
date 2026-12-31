@@ -967,3 +967,44 @@ export function mapStagedItemsToCanonicalPhotos(
 
   return { items, photos };
 }
+
+export type PrimaryReviewPhoto = {
+  id: string;
+  imageBase64: string;
+};
+
+export function pickPrimaryReviewPhoto(
+  batchPhotos: readonly AiBatchPhoto[],
+  photoMetaById: Readonly<Record<string, AiPhotoReviewMeta>>,
+): PrimaryReviewPhoto | null {
+  for (const photo of batchPhotos) {
+    const meta = photoMetaById[photo.id];
+    if (!meta || !meta.imageBase64.trim()) continue;
+    return {
+      id: photo.id,
+      imageBase64: meta.imageBase64,
+    };
+  }
+  return null;
+}
+
+export type ReviewAppendPhotoStatus =
+  { canAppend: true; unavailableLabel: null } | { canAppend: false; unavailableLabel: string };
+
+export function getReviewAppendPhotoStatus(
+  batchPhotoCount: number,
+  creditsRemaining: number | null,
+): ReviewAppendPhotoStatus {
+  if (remainingBatchPhotoSlots(batchPhotoCount, MAX_AI_BATCH_PHOTOS) <= 0) {
+    return { canAppend: false, unavailableLabel: `${MAX_AI_BATCH_PHOTOS}/${MAX_AI_BATCH_PHOTOS} max` };
+  }
+  if (creditsRemaining !== null && (!Number.isFinite(creditsRemaining) || Math.floor(creditsRemaining) <= 0)) {
+    return { canAppend: false, unavailableLabel: "0 credits" };
+  }
+  return { canAppend: true, unavailableLabel: null };
+}
+
+export function formatWholeMealScaleHelper(checkedItemCount: number): string {
+  const count = Number.isFinite(checkedItemCount) ? Math.max(0, Math.floor(checkedItemCount)) : 0;
+  return count <= 0 ? "Check an item to scale" : `Scales all ${count}`;
+}
