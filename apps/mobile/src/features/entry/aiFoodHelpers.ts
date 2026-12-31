@@ -531,40 +531,6 @@ export function reconcileExpandedAiItemIdsOnSelectToggle(
   return expandedById as Record<string, boolean>;
 }
 
-export function resolveSinglePhotoReviewThumbnail(
-  groups: readonly EditableAiPhotoGroup[],
-  failedPhotoCount: number,
-): string | null {
-  if (groups.length !== 1 || failedPhotoCount !== 0) {
-    return null;
-  }
-  const trimmed = groups[0]?.imageBase64.trim() ?? "";
-  return trimmed ? trimmed : null;
-}
-
-export function formatWholeMealScaleCaption(checkedItemCount: number): string {
-  const safeCount = Number.isFinite(checkedItemCount) ? Math.floor(checkedItemCount) : 0;
-  if (safeCount <= 0) {
-    return "Select an item to scale";
-  }
-  return `Scales all ${safeCount}`;
-}
-
-export function formatReviewBatchCapacityBadge(
-  batchPhotoCount: number,
-  maxPhotos = MAX_AI_BATCH_PHOTOS,
-): string | null {
-  if (!Number.isFinite(batchPhotoCount) || !Number.isFinite(maxPhotos) || maxPhotos <= 0) {
-    return null;
-  }
-  const safeCount = Math.floor(batchPhotoCount);
-  const safeMax = Math.floor(maxPhotos);
-  if (safeMax <= 0 || safeCount < safeMax) {
-    return null;
-  }
-  return `${safeCount}/${safeMax} max`;
-}
-
 export function updateEditableItemMacro(
   item: EditableAiFoodItem,
   field: EditableAiMacroField,
@@ -1031,4 +997,45 @@ export function mapStagedItemsToCanonicalPhotos(
   });
 
   return { items, photos };
+}
+
+export type PrimaryReviewPhoto = {
+  id: string;
+  imageBase64: string;
+};
+
+export function pickPrimaryReviewPhoto(
+  batchPhotos: readonly AiBatchPhoto[],
+  photoMetaById: Readonly<Record<string, AiPhotoReviewMeta>>,
+): PrimaryReviewPhoto | null {
+  for (const photo of batchPhotos) {
+    const meta = photoMetaById[photo.id];
+    if (!meta || !meta.imageBase64.trim()) continue;
+    return {
+      id: photo.id,
+      imageBase64: meta.imageBase64,
+    };
+  }
+  return null;
+}
+
+export type ReviewAppendPhotoStatus =
+  { canAppend: true; unavailableLabel: null } | { canAppend: false; unavailableLabel: string };
+
+export function getReviewAppendPhotoStatus(
+  batchPhotoCount: number,
+  creditsRemaining: number | null,
+): ReviewAppendPhotoStatus {
+  if (remainingBatchPhotoSlots(batchPhotoCount, MAX_AI_BATCH_PHOTOS) <= 0) {
+    return { canAppend: false, unavailableLabel: `${MAX_AI_BATCH_PHOTOS}/${MAX_AI_BATCH_PHOTOS} max` };
+  }
+  if (creditsRemaining !== null && (!Number.isFinite(creditsRemaining) || Math.floor(creditsRemaining) <= 0)) {
+    return { canAppend: false, unavailableLabel: "0 credits" };
+  }
+  return { canAppend: true, unavailableLabel: null };
+}
+
+export function formatWholeMealScaleHelper(checkedItemCount: number): string {
+  const count = Number.isFinite(checkedItemCount) ? Math.max(0, Math.floor(checkedItemCount)) : 0;
+  return count <= 0 ? "Check an item to scale" : `Scales all ${count}`;
 }

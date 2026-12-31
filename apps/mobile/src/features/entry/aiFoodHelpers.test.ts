@@ -19,9 +19,9 @@ import {
   countInvalidSelectedAiItems,
   formatCreditsRemainingCaption,
   formatHiddenCalorieChipLabel,
-  formatReviewBatchCapacityBadge,
-  formatWholeMealScaleCaption,
+  formatWholeMealScaleHelper,
   getEditableAiItemValidationError,
+  getReviewAppendPhotoStatus,
   groupEditableItemsByPhoto,
   hasEnoughCreditsForBatch,
   HIDDEN_CALORIE_PRESETS,
@@ -31,12 +31,12 @@ import {
   mergeBatchRecognitionResults,
   pickBoundedPictureSize,
   pickDefaultBatchPhotoIdForManualItem,
+  pickPrimaryReviewPhoto,
   reconcileExpandedAiItemIdsOnSelectToggle,
   remainingBatchPhotoSlots,
   removeBatchPhoto,
   resolveAiSheetView,
   resolvePhotoDimensions,
-  resolveSinglePhotoReviewThumbnail,
   shouldAutoExpandEditableAiItem,
   shouldDeleteSourcePhotoUri,
   summarizeSelectedAiItems,
@@ -1181,48 +1181,6 @@ describe("aiFoodHelpers", () => {
       assert.equal(isEditableAiItemExpanded({ ...zeroGrams, selected: false }, { "bad-grams": false }), false);
     });
 
-    it("resolves single-photo review thumbnail only when 1 group, 0 failed photos, and non-empty base64", () => {
-      const rows = buildEditableAiItems(SAMPLE_ITEMS);
-      const makeGroup = (id: string, imageBase64: string): EditableAiPhotoGroup => ({
-        batchPhotoId: id,
-        photoNumber: 1,
-        mealTitle: "Lunch",
-        imageBase64,
-        items: rows,
-      });
-
-      assert.equal(resolveSinglePhotoReviewThumbnail([makeGroup("p1", "  abc123==  ")], 0), "abc123==");
-      assert.equal(resolveSinglePhotoReviewThumbnail([makeGroup("p1", "abc123==")], 1), null);
-      assert.equal(resolveSinglePhotoReviewThumbnail([makeGroup("p1", "img1"), makeGroup("p2", "img2")], 0), null);
-      assert.equal(resolveSinglePhotoReviewThumbnail([], 0), null);
-      assert.equal(resolveSinglePhotoReviewThumbnail([makeGroup("p1", "")], 0), null);
-      assert.equal(resolveSinglePhotoReviewThumbnail([makeGroup("p1", "   ")], 0), null);
-    });
-
-    it("formats whole-meal scale caption for 0, non-finite, negative, and positive checked counts", () => {
-      assert.equal(formatWholeMealScaleCaption(0), "Select an item to scale");
-      assert.equal(formatWholeMealScaleCaption(-2), "Select an item to scale");
-      assert.equal(formatWholeMealScaleCaption(Number.NaN), "Select an item to scale");
-      assert.equal(formatWholeMealScaleCaption(Number.POSITIVE_INFINITY), "Select an item to scale");
-      assert.equal(formatWholeMealScaleCaption(0.5), "Select an item to scale");
-      assert.equal(formatWholeMealScaleCaption(1), "Scales all 1");
-      assert.equal(formatWholeMealScaleCaption(5), "Scales all 5");
-      assert.equal(formatWholeMealScaleCaption(3.9), "Scales all 3");
-    });
-
-    it("formats review batch capacity badge only when batch is at or above maxPhotos", () => {
-      assert.equal(formatReviewBatchCapacityBadge(0), null);
-      assert.equal(formatReviewBatchCapacityBadge(4), null);
-      assert.equal(formatReviewBatchCapacityBadge(5), "5/5 max");
-      assert.equal(formatReviewBatchCapacityBadge(6), "6/5 max");
-      assert.equal(formatReviewBatchCapacityBadge(3, 3), "3/3 max");
-      assert.equal(formatReviewBatchCapacityBadge(2, 3), null);
-      assert.equal(formatReviewBatchCapacityBadge(5, 0), null);
-      assert.equal(formatReviewBatchCapacityBadge(5, -1), null);
-      assert.equal(formatReviewBatchCapacityBadge(Number.NaN), null);
-      assert.equal(formatReviewBatchCapacityBadge(5, Number.NaN), null);
-    });
-
     it("reconcileExpandedAiItemIdsOnSelectToggle keeps editor open while typing after re-checking an invalid item", () => {
       const [base] = buildEditableAiItems([
         {
@@ -1248,6 +1206,135 @@ describe("aiFoodHelpers", () => {
       const cleanRechecked = toggleEditableAiItemSelected(cleanUnchecked, 1);
       const unchanged = reconcileExpandedAiItemIdsOnSelectToggle(cleanRechecked, {});
       assert.equal(isEditableAiItemExpanded(cleanRechecked, unchanged), false);
+    });
+  });
+
+  describe("review summary thumbnail & edge-state helpers (Spec 0166)", () => {
+    describe("pickPrimaryReviewPhoto", () => {
+      it("returns the single succeeded photo with storagePhoto dimensions when available", () => {
+        const batchPhotos: AiBatchPhoto[] = [
+          {
+            id: "p1",
+            imageBase64: "ai-img-1",
+            note: "",
+            storagePhoto: {
+              imageBase64: "storage-img-1",
+              width: 640,
+              height: 480,
+              mimeType: "image/jpeg",
+            },
+          },
+        ];
+        const photoMetaById = {
+          p1: { photoNumber: 1, mealTitle: "  Breakfast Plate  ", imageBase64: "meta-img-1" },
+        };
+
+        assert.deepEqual(pickPrimaryReviewPhoto(batchPhotos, photoMetaById), {
+          id: "p1",
+          imageBase64: "meta-img-1",
+        });
+      });
+
+      it("skips a failed first photo and picks the first succeeded photo in batch order", () => {
+        const batchPhotos: AiBatchPhoto[] = [
+          { id: "p1", imageBase64: "img-1", note: "" },
+          { id: "p2", imageBase64: "img-2", note: "" },
+          { id: "p3", imageBase64: "img-3", note: "" },
+        ];
+        const photoMetaById = {
+          p2: { photoNumber: 2, mealTitle: "Grilled Salmon", imageBase64: "meta-img-2" },
+          p3: { photoNumber: 3, mealTitle: "Espresso", imageBase64: "meta-img-3" },
+        };
+
+        assert.deepEqual(pickPrimaryReviewPhoto(batchPhotos, photoMetaById), {
+          id: "p2",
+          imageBase64: "meta-img-2",
+        });
+      });
+
+      it("picks the first succeeded photo in multi-photo batches", () => {
+        const batchPhotos: AiBatchPhoto[] = [
+          { id: "p1", imageBase64: "img-1", note: "" },
+          { id: "p2", imageBase64: "img-2", note: "" },
+        ];
+        const photoMetaById = {
+          p1: { photoNumber: 1, mealTitle: "Tomato Soup", imageBase64: "meta-img-1" },
+          p2: { photoNumber: 2, mealTitle: "Grilled Salmon", imageBase64: "meta-img-2" },
+        };
+
+        assert.deepEqual(pickPrimaryReviewPhoto(batchPhotos, photoMetaById), {
+          id: "p1",
+          imageBase64: "meta-img-1",
+        });
+      });
+
+      it("returns null when no succeeded photo has non-empty imageBase64", () => {
+        const batchPhotos: AiBatchPhoto[] = [
+          { id: "p1", imageBase64: "", note: "" },
+          { id: "p2", imageBase64: "   ", note: "" },
+        ];
+        assert.equal(pickPrimaryReviewPhoto(batchPhotos, {}), null);
+        assert.equal(
+          pickPrimaryReviewPhoto(batchPhotos, {
+            p1: { photoNumber: 1, mealTitle: "Meal", imageBase64: "  " },
+          }),
+          null,
+        );
+        assert.equal(pickPrimaryReviewPhoto([], {}), null);
+      });
+    });
+
+    describe("getReviewAppendPhotoStatus", () => {
+      it("allows appending when batch slots remain and credits are positive or null", () => {
+        assert.deepEqual(getReviewAppendPhotoStatus(1, 5), { canAppend: true, unavailableLabel: null });
+        assert.deepEqual(getReviewAppendPhotoStatus(4, 1), { canAppend: true, unavailableLabel: null });
+        assert.deepEqual(getReviewAppendPhotoStatus(1, null), { canAppend: true, unavailableLabel: null });
+      });
+
+      it("returns 5/5 max when batch is full and takes precedence over 0 credits", () => {
+        assert.deepEqual(getReviewAppendPhotoStatus(5, 10), {
+          canAppend: false,
+          unavailableLabel: "5/5 max",
+        });
+        assert.deepEqual(getReviewAppendPhotoStatus(6, 10), {
+          canAppend: false,
+          unavailableLabel: "5/5 max",
+        });
+        assert.deepEqual(getReviewAppendPhotoStatus(5, 0), {
+          canAppend: false,
+          unavailableLabel: "5/5 max",
+        });
+      });
+
+      it("returns 0 credits when batch slots remain and credits are exhausted or invalid", () => {
+        assert.deepEqual(getReviewAppendPhotoStatus(1, 0), {
+          canAppend: false,
+          unavailableLabel: "0 credits",
+        });
+        assert.deepEqual(getReviewAppendPhotoStatus(4, -1), {
+          canAppend: false,
+          unavailableLabel: "0 credits",
+        });
+        assert.deepEqual(getReviewAppendPhotoStatus(1, Number.NaN), {
+          canAppend: false,
+          unavailableLabel: "0 credits",
+        });
+      });
+    });
+
+    describe("formatWholeMealScaleHelper", () => {
+      it("returns 'Check an item to scale' for 0, negative, or non-finite counts", () => {
+        assert.equal(formatWholeMealScaleHelper(0), "Check an item to scale");
+        assert.equal(formatWholeMealScaleHelper(-3), "Check an item to scale");
+        assert.equal(formatWholeMealScaleHelper(Number.NaN), "Check an item to scale");
+        assert.equal(formatWholeMealScaleHelper(Number.POSITIVE_INFINITY), "Check an item to scale");
+      });
+
+      it("returns 'Scales all N' for positive counts", () => {
+        assert.equal(formatWholeMealScaleHelper(1), "Scales all 1");
+        assert.equal(formatWholeMealScaleHelper(4), "Scales all 4");
+        assert.equal(formatWholeMealScaleHelper(2.9), "Scales all 2");
+      });
     });
   });
 });
