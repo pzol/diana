@@ -14,6 +14,7 @@ import {
   evaluateWeeklyCheckIn,
   findFirstAlcoholDate,
   findSevenDayReferencePoint,
+  formatHour,
   formatKcal,
   getCompletedWeekRange,
   getTargetsForDate,
@@ -23,6 +24,7 @@ import {
   type DateKey,
 } from "@diana/contracts";
 import { track } from "@/features/analytics";
+import { MealInsightsSheet, type MealInsightsData } from "@/features/shared/MealInsightsSheet";
 import { MacroGapSheet } from "@/features/timeline/MacroGapSheet";
 import { MacroSummaryCard } from "@/features/timeline/MacroSummaryCard";
 import { computeWeightTrend } from "@/lib/weightSync";
@@ -59,6 +61,7 @@ import { WeeklyMacrosChart } from "./WeeklyMacrosChart";
 import { WeeklyFocusCard, WeeklyReviewCard, WeeklyReviewReentryCard } from "./WeeklyReviewCard";
 import { WeeklyReviewSheet } from "./WeeklyReviewSheet";
 import { WeightTrendCard } from "./WeightTrendCard";
+import { formatWeekdayShortDate } from "./formatters";
 import { countBowelEntriesByDate } from "./trendDetails";
 
 const useSt = themedStyles((c) => ({
@@ -165,6 +168,7 @@ export function DashboardScreen() {
   const [weeklyReviewOpen, setWeeklyReviewOpen] = useState(false);
   const [streakSheetOpen, setStreakSheetOpen] = useState(false);
   const [alcoholStartSheetOpen, setAlcoholStartSheetOpen] = useState(false);
+  const [mealInsightsData, setMealInsightsData] = useState<MealInsightsData | null>(null);
   const firstAlcoholDate = useMemo(() => findFirstAlcoholDate(state.entries, todayKey), [state.entries, todayKey]);
   const todayTargets = useMemo(() => getTargetsForDate(todayKey, state.targets), [todayKey, state.targets]);
   const loggingStreak = useMemo(
@@ -462,6 +466,23 @@ export function DashboardScreen() {
               key="weekly_review"
               progress={activeWeekFocusProgress}
               onOpenReview={() => setWeeklyReviewOpen(true)}
+              onInspectNutriDay={(day) => {
+                if (!day.dailyNutriScore) return;
+                setMealInsightsData({
+                  mode: "daily",
+                  title: formatWeekdayShortDate(day.dateKey),
+                  macros: day.dailyMacros ?? undefined,
+                  nutriScore: day.dailyNutriScore,
+                });
+              }}
+              onInspectNutriMeal={(day, meal) => {
+                setMealInsightsData({
+                  mode: "meal",
+                  title: `${formatWeekdayShortDate(day.dateKey)} · ${formatHour(meal.hour)}`,
+                  macros: meal.macros,
+                  nutriScore: meal.nutriScore,
+                });
+              }}
             />
           );
         }
@@ -850,6 +871,12 @@ export function DashboardScreen() {
         firstAlcoholDate={firstAlcoholDate}
         onSelectDate={foodLogActions.setAlcoholTrackingStartDate}
         onClose={() => setAlcoholStartSheetOpen(false)}
+      />
+
+      <MealInsightsSheet
+        visible={mealInsightsData !== null}
+        data={mealInsightsData}
+        onClose={() => setMealInsightsData(null)}
       />
     </Screen>
   );

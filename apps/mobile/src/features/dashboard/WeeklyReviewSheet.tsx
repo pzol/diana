@@ -9,7 +9,6 @@ import {
   formatKcal,
   getCompletedWeekRange,
   LeaderboardAliasSchema,
-  parseDateKey,
   roundKcal,
   shiftDateKey,
   WEEKDAY_TINY_LABELS,
@@ -48,7 +47,7 @@ import {
   space,
   type IconName,
 } from "@/ui";
-import { formatWeekDateRange } from "./formatters";
+import { formatWeekDateRange, formatWeekdayShortDate } from "./formatters";
 import { LeaderboardCard } from "./LeaderboardCard";
 import { canAutoSyncLeaderboard } from "./leaderboardCardCore";
 
@@ -286,10 +285,6 @@ const useSt = themedStyles((c) => ({
     backgroundColor: c.successBg,
   },
 }));
-
-function formatDayShort(dateKey: DateKey): string {
-  return parseDateKey(dateKey).toLocaleDateString("en-GB", { weekday: "short", day: "numeric", month: "short" });
-}
 
 function iconForStamp(id: WeeklyReviewStampId): IconName {
   switch (id) {
@@ -659,7 +654,7 @@ export function WeeklyReviewSheet({
               return (
                 <Tappable
                   key={day.dateKey}
-                  label={`Inspect ${formatDayShort(day.dateKey)}`}
+                  label={`Inspect ${formatWeekdayShortDate(day.dateKey)}`}
                   selected={isSelected}
                   onPress={() => setSelectedDayKey(day.dateKey)}
                   style={st.barCol}
@@ -689,7 +684,7 @@ export function WeeklyReviewSheet({
             <View style={st.inspectorBox}>
               <View style={st.inspectorHeader}>
                 <View style={st.inspectorTitleRow}>
-                  <Text variant="smallStrong">{formatDayShort(effectiveSelectedDay.dateKey)}</Text>
+                  <Text variant="smallStrong">{formatWeekdayShortDate(effectiveSelectedDay.dateKey)}</Text>
                   {summary.bestDay?.dateKey === effectiveSelectedDay.dateKey ? (
                     <Badge label="★ Best day" tone="success" />
                   ) : null}
