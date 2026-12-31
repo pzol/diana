@@ -57,6 +57,13 @@ import {
 import { subscribeReminderTap } from "@/lib/localReminders";
 import { preloadLocalSqliteFoods } from "@/lib/localSqliteFoods";
 import { getIsOnline, initNetworkMonitor, subscribeReconnect, useNetworkState } from "@/lib/networkState";
+import {
+  evaluateFirstRunGate,
+  ONBOARDING_STORAGE_KEY,
+  parseOnboardingRecord,
+  serializeOnboardingRecord,
+  shouldSuppressWhatsNew,
+} from "@/lib/onboardingState";
 import { hydratePrivacyPrefs } from "@/lib/privacyClient";
 import { reconcileRemindersNow, scheduleReminderReconciliation } from "@/lib/reminderReconciler";
 import { subscribeRemotePushNotifications, syncPushTokenRegistration } from "@/lib/remotePush";
@@ -70,6 +77,7 @@ import {
   pullSyncIfNewer,
 } from "@/lib/sync/syncClient";
 import { DEFAULT_HEALTH_CONNECT_SYNC_DAYS } from "@/lib/weightSync";
+import { useAddFoodModal } from "@/store/addFoodModalStore";
 import {
   applyPulledSyncRecords,
   getFoodLogStateSnapshot,
@@ -129,6 +137,7 @@ function normalizePathnameToScreenId(pathname: string | null | undefined): strin
   if (raw === "/more" || raw.startsWith("/more/")) return "more";
   if (raw === "/calendar" || raw.startsWith("/calendar/")) return "calendar";
   if (raw === "/goal-plan" || raw.startsWith("/goal-plan/")) return "goal_plan";
+  if (raw === "/onboarding" || raw.startsWith("/onboarding/")) return "onboarding";
   if (raw === "/add-food" || raw.startsWith("/add-food/")) return "add_food";
   if (raw.startsWith("/share/")) return "shared_meal";
   if (raw.startsWith("/friends/invite/")) return "friend_invite_accept";
@@ -199,16 +208,139 @@ function RouteTelemetryTracker() {
   return null;
 }
 
-function AppStack({ onWhatsNewSettled }: { onWhatsNewSettled: () => void }) {
+function AppStack({ startupHydrated, startupSyncDone }: { startupHydrated: boolean; startupSyncDone: boolean }) {
   const palette = useColors();
   const scheme = useScheme();
   const insets = useSafeAreaInsets();
   const pathname = usePathname();
+  const pathnameRef = useRef(pathname);
+  const addFoodModal = useAddFoodModal();
+  const addFoodModalVisibleRef = useRef(addFoodModal.visible);
   const auth = useAuthSession();
   const { bannerPhase } = useNetworkState();
   const notificationsState = useNotificationsStore();
   const shoppingTabActive = useShoppingTabActive();
   const navTheme = useMemo(() => navigationTheme(scheme, palette), [scheme, palette]);
+
+  const [onboardingGateChecked, setOnboardingGateChecked] = useState(false);
+  const [onboardingRedirectPending, setOnboardingRedirectPending] = useState(false);
+  const onboardingGateStartedRef = useRef(false);
+  const [whatsNewSettled, setWhatsNewSettled] = useState(false);
+  const healthPermPromptCheckedRef = useRef(false);
+  const handleWhatsNewSettled = useCallback(() => {
+    setWhatsNewSettled(true);
+  }, []);
+
+  const isOnboardingRoute = pathname === "/onboarding" || pathname?.startsWith("/onboarding/") === true;
+
+  if (isOnboardingRoute && onboardingRedirectPending) {
+    setOnboardingRedirectPending(false);
+  }
+
+  useEffect(() => {
+    pathnameRef.current = pathname;
+  }, [pathname]);
+
+  useEffect(() => {
+    addFoodModalVisibleRef.current = addFoodModal.visible;
+  }, [addFoodModal.visible]);
+
+  useEffect(() => {
+    if (!startupHydrated || onboardingGateStartedRef.current) return;
+    onboardingGateStartedRef.current = true;
+
+    void (async () => {
+      try {
+        const raw = await AsyncStorage.getItem(ONBOARDING_STORAGE_KEY);
+        const snap = getFoodLogStateSnapshot();
+        const decision = evaluateFirstRunGate({
+          storedRecord: parseOnboardingRecord(raw),
+          entryCount: snap.entries.length,
+          weightEntryCount: snap.weightEntries.length,
+          hasGoalPlan: Boolean(snap.goalPlan),
+          hasSignedInUser: Boolean(getAuthSessionSnapshot().user),
+          pathname: pathnameRef.current,
+        });
+        if (decision === "stamp-existing") {
+          void AsyncStorage.setItem(ONBOARDING_STORAGE_KEY, serializeOnboardingRecord("existing-user")).catch(() => {});
+        } else if (decision === "onboarding" && !addFoodModalVisibleRef.current) {
+          setOnboardingRedirectPending(true);
+          router.replace("/onboarding");
+        }
+      } catch {
+        // Non-fatal: never block startup if onboarding storage check fails.
+      } finally {
+        setOnboardingGateChecked(true);
+      }
+    })();
+  }, [startupHydrated]);
+
+  const whatsNewSuppressed = shouldSuppressWhatsNew({
+    onboardingGateChecked,
+    onboardingRedirectPending,
+    pathname,
+  });
+
+  useEffect(() => {
+    if (
+      !startupSyncDone ||
+      !onboardingGateChecked ||
+      onboardingRedirectPending ||
+      isOnboardingRoute ||
+      !whatsNewSettled ||
+      healthPermPromptCheckedRef.current
+    ) {
+      return;
+    }
+    if (Platform.OS !== "android" && Platform.OS !== "ios") return;
+    healthPermPromptCheckedRef.current = true;
+
+    void (async () => {
+      try {
+        const status = await getHealthConnectStatus();
+        const isConnected = getFoodLogStateSnapshot().healthConnectEnabled || status.permissions.read;
+        if (!isConnected) return;
+        const isIos = Platform.OS === "ios";
+        const missing = getMissingHealthPermissionLabels(status, isIos);
+        if (missing.length === 0) return;
+
+        const dismissed = parseDismissedPermissionLabels(
+          await AsyncStorage.getItem(HEALTH_PERMISSIONS_PROMPT_DISMISSED_KEY),
+        );
+        const unprompted = getUnpromptedMissingPermissions(missing, dismissed);
+        if (unprompted.length === 0) return;
+
+        const markDismissed = () => {
+          const nextDismissed = mergeDismissedPermissionLabels(dismissed, unprompted);
+          void AsyncStorage.setItem(HEALTH_PERMISSIONS_PROMPT_DISMISSED_KEY, JSON.stringify(nextDismissed)).catch(
+            () => {},
+          );
+        };
+
+        const platformLabel = isIos ? "Apple Health" : "Health Connect";
+        Alert.alert(
+          `Add ${platformLabel} Permissions`,
+          formatMissingHealthPermissionsPromptBody(unprompted, platformLabel),
+          [
+            {
+              text: "Not Now",
+              style: "cancel",
+              onPress: markDismissed,
+            },
+            {
+              text: "Add Permissions",
+              onPress: () => {
+                markDismissed();
+                void requestAndSyncHealthConnect(DEFAULT_HEALTH_CONNECT_SYNC_DAYS).catch(() => {});
+              },
+            },
+          ],
+        );
+      } catch {
+        // Non-fatal: skip startup permission prompt if status or storage check fails.
+      }
+    })();
+  }, [startupSyncDone, onboardingGateChecked, onboardingRedirectPending, isOnboardingRoute, whatsNewSettled]);
 
   const hasNotificationBanner =
     Boolean(auth.sessionToken?.trim()) &&
@@ -234,6 +366,7 @@ function AppStack({ onWhatsNewSettled }: { onWhatsNewSettled: () => void }) {
             <View style={{ flex: 1 }}>
               <Stack screenOptions={{ headerShown: false }}>
                 <Stack.Screen name="(tabs)" />
+                <Stack.Screen name="onboarding" options={{ gestureEnabled: false }} />
                 <Stack.Screen name="calendar" />
                 <Stack.Screen name="goal-plan" />
                 <Stack.Screen name="add-food" options={{ animation: "none" }} />
@@ -258,7 +391,7 @@ function AppStack({ onWhatsNewSettled }: { onWhatsNewSettled: () => void }) {
       </NavigationTheme>
       <AddFoodSheet />
       <QuickAddMenuHost />
-      <WhatsNewModal onSettled={onWhatsNewSettled} />
+      <WhatsNewModal suppressed={whatsNewSuppressed} onSettled={handleWhatsNewSettled} />
     </>
   );
 }
@@ -268,12 +401,8 @@ export default function RootLayout() {
   const { loading: appearanceLoading } = useAppearance();
   const authSession = useAuthSession();
   const { isOnline } = useNetworkState();
-  const healthPermPromptCheckedRef = useRef(false);
+  const [startupHydrated, setStartupHydrated] = useState(false);
   const [startupSyncDone, setStartupSyncDone] = useState(false);
-  const [whatsNewSettled, setWhatsNewSettled] = useState(false);
-  const handleWhatsNewSettled = useCallback(() => {
-    setWhatsNewSettled(true);
-  }, []);
 
   useEffect(() => {
     setAnalyticsLoggedIn(Boolean(authSession.user));
@@ -320,15 +449,19 @@ export default function RootLayout() {
     });
     void (async () => {
       try {
-        await completePendingAccountWipeIfNeeded();
-      } catch {
-        // Leave pending wipe flag set and skip sync/backfill so deleted data is never re-uploaded.
-        return;
+        try {
+          await completePendingAccountWipeIfNeeded();
+        } catch {
+          // Leave pending wipe flag set and skip sync/backfill so deleted data is never re-uploaded.
+          return;
+        }
+        await hydrateAuthSession();
+        await initMobileSync();
+        await Promise.all([hydrateFoodLog(), remindersStoreActions.hydrate(), hydrateCuratedFoodsCache()]);
+        startupHydrated = true;
+      } finally {
+        setStartupHydrated(true);
       }
-      await hydrateAuthSession();
-      await initMobileSync();
-      await Promise.all([hydrateFoodLog(), remindersStoreActions.hydrate(), hydrateCuratedFoodsCache()]);
-      startupHydrated = true;
       void refreshCuratedFoodsCache({ onlineEnabled: getFoodLogStateSnapshot().onlineFoodDbEnabled });
       const forceFullPull = getFoodLogStateSnapshot().entries.length === 0;
       const healthSyncPromise = maybeAutoSyncHealthConnectWeights();
@@ -391,58 +524,6 @@ export default function RootLayout() {
       uninstallGlobalErrors();
     };
   }, []);
-
-  useEffect(() => {
-    if (!startupSyncDone || !whatsNewSettled || healthPermPromptCheckedRef.current) return;
-    if (Platform.OS !== "android" && Platform.OS !== "ios") return;
-    healthPermPromptCheckedRef.current = true;
-
-    void (async () => {
-      try {
-        const status = await getHealthConnectStatus();
-        const isConnected = getFoodLogStateSnapshot().healthConnectEnabled || status.permissions.read;
-        if (!isConnected) return;
-        const isIos = Platform.OS === "ios";
-        const missing = getMissingHealthPermissionLabels(status, isIos);
-        if (missing.length === 0) return;
-
-        const dismissed = parseDismissedPermissionLabels(
-          await AsyncStorage.getItem(HEALTH_PERMISSIONS_PROMPT_DISMISSED_KEY),
-        );
-        const unprompted = getUnpromptedMissingPermissions(missing, dismissed);
-        if (unprompted.length === 0) return;
-
-        const markDismissed = () => {
-          const nextDismissed = mergeDismissedPermissionLabels(dismissed, unprompted);
-          void AsyncStorage.setItem(HEALTH_PERMISSIONS_PROMPT_DISMISSED_KEY, JSON.stringify(nextDismissed)).catch(
-            () => {},
-          );
-        };
-
-        const platformLabel = isIos ? "Apple Health" : "Health Connect";
-        Alert.alert(
-          `Add ${platformLabel} Permissions`,
-          formatMissingHealthPermissionsPromptBody(unprompted, platformLabel),
-          [
-            {
-              text: "Not Now",
-              style: "cancel",
-              onPress: markDismissed,
-            },
-            {
-              text: "Add Permissions",
-              onPress: () => {
-                markDismissed();
-                void requestAndSyncHealthConnect(DEFAULT_HEALTH_CONNECT_SYNC_DAYS).catch(() => {});
-              },
-            },
-          ],
-        );
-      } catch {
-        // Non-fatal: skip startup permission prompt if status or storage check fails.
-      }
-    })();
-  }, [startupSyncDone, whatsNewSettled]);
 
   const ready = fontsReady && !appearanceLoading;
   const authReady = !authSession.loading;
@@ -526,7 +607,7 @@ export default function RootLayout() {
     <GestureHandlerRootView style={{ flex: 1 }}>
       <ThemeProvider>
         <AppErrorBoundary>
-          <AppStack onWhatsNewSettled={handleWhatsNewSettled} />
+          <AppStack startupHydrated={startupHydrated} startupSyncDone={startupSyncDone} />
         </AppErrorBoundary>
       </ThemeProvider>
     </GestureHandlerRootView>

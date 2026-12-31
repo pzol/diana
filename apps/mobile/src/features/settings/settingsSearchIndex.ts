@@ -13,14 +13,18 @@ export type SettingsRoute =
   | "/settings/reminders"
   | "/settings/privacy"
   | "/settings/food-database"
-  | "/settings/data";
+  | "/settings/data"
+  | "/onboarding?replay=1";
+
+export type SettingsSearchAction = "open-whats-new";
 
 export type SettingsSearchItem = {
   readonly id: string;
   readonly title: string;
   readonly section: string;
   readonly description: string;
-  readonly route: SettingsRoute;
+  readonly route?: SettingsRoute;
+  readonly action?: SettingsSearchAction;
   readonly icon: IconName;
   readonly keywords: readonly string[];
 };
@@ -567,6 +571,26 @@ export const SETTINGS_SEARCH_ITEMS: readonly SettingsSearchItem[] = [
     route: "/settings/data",
     icon: "swapVertical",
     keywords: ["clear", "logs", "local data", "delete", "reset", "wipe", "erase", "storage"],
+  },
+
+  // 11. Help & Setup
+  {
+    id: "help-guided-setup",
+    title: "Guided Setup",
+    section: "Help & Setup",
+    description: "Set up logging, daily target & optional integrations",
+    route: "/onboarding?replay=1",
+    icon: "sparkle",
+    keywords: ["onboarding", "guided", "setup", "welcome", "tour", "first run", "get started"],
+  },
+  {
+    id: "help-whats-new-tour",
+    title: "What's New Tour",
+    section: "Help & Setup",
+    description: "Replay the guided tour of recent features",
+    action: "open-whats-new",
+    icon: "sparkle",
+    keywords: ["whats new", "what's new", "release", "tour", "changelog", "updates"],
   },
 ];
 

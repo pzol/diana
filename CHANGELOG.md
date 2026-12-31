@@ -1,5 +1,9 @@
 # Changelog
 
+## Build 74 — unpushed
+
+- Added a frequency-ordered 4-step **Guided Onboarding** experience for new users (Welcome & Returning-User Sign-In restore → **Log Food** with AI Snap & Fast Log → **See Dashboard & Daily Target** with live macro preview → optional **Set Once** Apple Health / Health Connect sync, Smart Reminders, and Health Profiles & Allergens), upgraded **What's New** into a step-by-step guided release tour with **Try it** shortcuts (strictly user-facing mobile features only), and added **Guided Setup** and **What's New Tour** replay entries under **More & Settings**.
+
 ## Build 73 — 2026-12-31
 
 - Added a **Top 10 User Session Patterns** section to the internal `/diagnostics` dashboard (and `/api/diagnostics/summary`) showing the most common multi-step user journeys across the selected `24h` / `30d` / `90d` window, with distinct user counts, session counts and shares, median total duration, and per-step median/average time with the slowest step highlighted.

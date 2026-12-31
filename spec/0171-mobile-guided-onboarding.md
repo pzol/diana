@@ -1,7 +1,7 @@
 ---
 id: 0171-mobile-guided-onboarding
 title: Guided Onboarding Experience for New Users
-status: spec
+status: built
 created: 2026-12-31
 updated: 2026-12-31
 owner: pzol
@@ -116,12 +116,41 @@ No material cost. Pure client-side mobile feature in `apps/mobile` reusing exist
 
 ## Requirements
 
-_To be written in Stage 2 (`build`) after operator approval of the Brief._
+1. **Frequency-ordered 4-step Guided Onboarding (`/onboarding`):**
+   - **Step 1 — Welcome & Returning-User Restore:** Explains Diana's local-first, offline-capable design and 3-tier rhythm (Log Food → See Dashboard → Set Once), and embeds `AuthSignInButtons` (Google / Apple). If signing in pulls existing entries or a goal plan, onboarding marks itself complete (`outcome: "restored"`), stamps `WHATS_NEW_STORAGE_KEY`, and navigates directly to `/(tabs)`.
+   - **Step 2 — Log Food (AI Snap & Fast Log):** Presents two actionable cards: **AI Snap** (opens `AddFoodSheet` with `initialOpenAiPhoto: true`) and **Fast Log** (opens `AddFoodSheet` with `initialMode: "search"` for recents, barcode scan, and offline search). When a meal is logged during onboarding, Step 2 shows a live confirmation summary of today's logged calories and macros. Users can advance with or without logging.
+   - **Step 3 — See Dashboard & Daily Target:** Displays a live compact Today's Macros progress card (reflecting any meal logged in Step 2) above inline Goal & Target controls (Lose / Maintain / Gain, current & target weight, timeframe preset, activity level, macro style) computed live via `computeGoalPlan(...)` (clamped to `1200–5000 kcal`). Saving applies the `GoalPlan` (`foodLogActions.applyGoalPlan`) and logs today's weight (`foodLogActions.logManualWeight`).
+   - **Step 4 — Set Once & Forget (Optional):** Consolidates optional Apple Health / Health Connect sync (`requestAndSyncHealthConnect`, native only), Smart Reminders (`requestNotificationPermission` + `remindersStoreActions`, native only), and an expandable Health Profiles & Allergens section (off by default, showing `HEALTH_GUIDANCE_DISCLAIMER`, saving via `foodLogActions.setHealthPreferences`). Finishes with **Open Dashboard** (`/(tabs)`) or **Go to Food Log** (`/(tabs)/food-log`).
+   - Every optional step supports **Back** and **Skip**; skipping or finishing persists `diana.onboardingCompleted.v1` and stamps the current build in `WHATS_NEW_STORAGE_KEY` on first-run.
+2. **Strict new-user eligibility & startup coordination:**
+   - Auto-launch runs only after startup local hydration finishes, and only when `diana.onboardingCompleted.v1` is unset, the user has zero food entries, zero weight entries, no `goalPlan`, no signed-in user, and the launch path is not a deep link (`/friends/invite/...`, `/share/...`, `/add-food`).
+   - Existing users upgrading to this build are silently stamped (`outcome: "existing-user"`) and never shown onboarding unasked.
+   - While onboarding is pending or active, `WhatsNewModal` and the startup Health Connect missing-permissions `Alert` are suppressed.
+3. **Guided "What's New" Release Tour for upgrading users:**
+   - Replaces the plain bullet list in `WhatsNewModal` with a step-by-step guided tour (icon/badge, headline, concise plain-language body, progress dots, Back / Next / Done, and optional **Try it** shortcut).
+   - Tour slides come from a per-build `RELEASE_TOURS` registry, falling back to user-facing `CHANGELOG.md` bullets when a build has no custom tour entry.
+   - Pure technical improvements, internal tooling/refactors, and internal `/diagnostics` entries are strictly excluded; if a build has zero user-facing slides, no tour is shown.
+4. **Replayable from Settings:**
+   - `MoreHubScreen` exposes **Guided Setup** (launches `/onboarding?replay=1` pre-filled with current goal/health preferences) and **What's New Tour** (opens the latest user-facing release tour on demand), both searchable via `settingsSearchIndex.ts`.
 
 ## Implementation plan
 
-_To be written in Stage 2 (`build`) after operator approval of the Brief._
+- [x] **Slice 1 — Onboarding eligibility/state core & What's New guided tour registry/filtering + unit tests.**
+  - Files: `apps/mobile/src/lib/onboardingState.ts`, `apps/mobile/src/lib/onboardingState.test.ts`, `apps/mobile/src/lib/whatsNew.ts`, `apps/mobile/src/lib/whatsNew.test.ts`, `apps/mobile/src/features/whatsNew/releaseTours.ts`, `apps/mobile/src/features/whatsNew/releaseTours.test.ts`
+  - Interfaces: `ONBOARDING_STORAGE_KEY`, `OnboardingOutcome`, `OnboardingCompletionRecord`, `parseOnboardingRecord`, `serializeOnboardingRecord`, `isDeepLinkBypassPath`, `evaluateFirstRunGate`, `WhatsNewTourAction`, `WhatsNewTourSlide`, `WhatsNewTourPayload`, `isTechOrDiagnosticsChangelogItem`, `filterUserFacingChangelogItems`, `RELEASE_TOURS`, `resolveReleaseTour`
+- [x] **Slice 2 — 4-step frequency-ordered Guided Onboarding flow UI & route + helper tests.**
+  - Files: `apps/mobile/src/features/onboarding/onboardingHelpers.ts`, `apps/mobile/src/features/onboarding/onboardingHelpers.test.ts`, `apps/mobile/src/features/onboarding/GuidedOnboardingScreen.tsx`, `apps/mobile/src/app/onboarding.tsx`
+  - Interfaces: `OnboardingGoalDirection`, `buildOnboardingGoalDraft`, `computeOnboardingTargetPreview`, `GuidedOnboardingScreen`, `/onboarding` route (`replay=1` param)
+- [x] **Slice 3 — Guided "What's New" release tour modal & replay trigger store.**
+  - Files: `apps/mobile/src/features/whatsNew/whatsNewStore.ts`, `apps/mobile/src/features/whatsNew/WhatsNewModal.tsx`
+  - Interfaces: `openWhatsNewTour`, `useWhatsNewReplayRequest`, `WhatsNewModal({ suppressed?: boolean; onSettled?: () => void })`
+- [x] **Slice 4 — Root startup coordination & Settings replay entries + search index tests.**
+  - Files: `apps/mobile/src/app/_layout.tsx`, `apps/mobile/src/features/settings/MoreHubScreen.tsx`, `apps/mobile/src/features/settings/settingsSearchIndex.ts`, `apps/mobile/src/features/settings/settingsSearchIndex.test.ts`
+  - Interfaces: `/onboarding` stack screen & telemetry route normalization, first-run gate effect + `WhatsNewModal` suppression in `RootLayout`, `MoreHubScreen` Help & Setup rows (`Guided Setup`, `What's New Tour`), `SETTINGS_SEARCH_ITEMS` entries
 
 ## Shipped
 
-_To be filled in Stage 4 (`built`) once implemented and reviewed._
+- Added a frequency-ordered 4-step **Guided Onboarding** flow (`/onboarding`, `GuidedOnboardingScreen`) for genuinely new users: **Welcome & Returning-User Restore** (upfront Google/Apple Sign-In with automatic cloud restore and offline/error retry), **Log Food** (direct **AI Snap** and **Fast Log** launchers with live logged-meal confirmation), **See Dashboard & Daily Target** (live Today's Macros preview + inline goal & weight calibration that preserves custom targets, fiber, schedules, and target dates on replay), and **Set Once & Forget** (optional Apple Health / Health Connect sync, Smart Reminders, and collapsed-by-default Health Profiles & Allergens).
+- Replaced the plain bullet list in `WhatsNewModal` with a step-by-step **Guided "What's New" Release Tour** (`releaseTours.ts`, `whatsNewStore.ts`, `WhatsNewModal.tsx`) featuring progress dots, Back/Next/Done navigation, optional **Try it** shortcuts (with iOS modal dismissal handoff), and strict filtering that excludes pure tech improvements and internal `/diagnostics` changes (skipping the tour automatically on tech-only builds).
+- Wired first-run gating and modal coordination in `apps/mobile/src/app/_layout.tsx` (`onboardingState.ts`) so existing users are silently stamped and never interrupted, deep links (`/friends/invite`, `/share`, `/add-food`) bypass onboarding and What's New, and `WhatsNewModal` / Health Connect alerts never stack over onboarding.
+- Added **Guided Setup** (`/onboarding?replay=1`) and **What's New Tour** (`openWhatsNewTour()`) under **More → HELP & SETUP** (`MoreHubScreen.tsx`) and indexed both in `settingsSearchIndex.ts`.
