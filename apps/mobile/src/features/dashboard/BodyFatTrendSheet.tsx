@@ -126,8 +126,8 @@ export function BodyFatTrendSheet({
       title="Body Fat % Over Time"
       subtitle={
         bfTrend.entryCount > 0
-          ? `${bfTrend.entryCount} ${bfTrend.entryCount === 1 ? "reading" : "readings"} synced`
-          : "Health Connect body composition"
+          ? `${bfTrend.entryCount} ${bfTrend.entryCount === 1 ? "reading" : "readings"}`
+          : "Manual & health-synced body composition"
       }
       variant="bottom"
     >
@@ -191,8 +191,8 @@ export function BodyFatTrendSheet({
           <View style={st.emptyBox}>
             <Text variant="bodyStrong">No body fat % readings yet</Text>
             <Text variant="small" color="textMuted">
-              Grant Body Fat % & Lean Body Mass read permissions in Weight & Health Connect and sync your smart scale
-              readings.
+              Enter body fat % when logging weight, or grant Body Fat % read permissions in Health Connect / Apple
+              Health to sync smart scale readings.
             </Text>
             <Button title="Open Health Connect Sync" variant="secondary" size="sm" onPress={handlePressManage} />
           </View>

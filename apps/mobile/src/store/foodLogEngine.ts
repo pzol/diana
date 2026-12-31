@@ -84,7 +84,7 @@ import {
   type WeeklyReviewStampId,
   type WeightEntry,
 } from "@diana/contracts";
-import { mergeBodyFatEntries, mergeLeanBodyMassEntries } from "../lib/bodyCompositionSync";
+import { mergeBodyFatEntries, mergeLeanBodyMassEntries, roundBodyFatPct } from "../lib/bodyCompositionSync";
 import { mergeWeightEntries, roundWeightKg, type WeightReplaceWindow } from "../lib/weightSync";
 
 export type FoodLogState = {
@@ -2916,6 +2916,17 @@ export function mergeSyncedBodyCompositionEntries(
   };
 }
 
+function resolveManualReadingTimestamp(input: { date?: DateKey; recordedAt?: string }): {
+  date: DateKey;
+  recordedAt: string;
+} {
+  const candidateIso = input.recordedAt ?? (input.date ? `${input.date}T12:00:00.000Z` : new Date().toISOString());
+  const parsedDateObj = new Date(candidateIso);
+  const recordedAt = Number.isNaN(parsedDateObj.getTime()) ? new Date().toISOString() : candidateIso;
+  const date = input.date ?? toDateKey(Number.isNaN(parsedDateObj.getTime()) ? new Date() : parsedDateObj);
+  return { date, recordedAt };
+}
+
 export function logManualWeight(
   state: FoodLogState,
   input: {
@@ -2926,15 +2937,12 @@ export function logManualWeight(
   },
 ): { state: FoodLogState; entry: WeightEntry } {
   const safeWeight = Number.isFinite(input.weightKg) ? input.weightKg : 75;
-  const candidateIso = input.recordedAt ?? (input.date ? `${input.date}T12:00:00.000Z` : new Date().toISOString());
-  const parsedDateObj = new Date(candidateIso);
-  const nowIso = Number.isNaN(parsedDateObj.getTime()) ? new Date().toISOString() : candidateIso;
-  const date = input.date ?? toDateKey(Number.isNaN(parsedDateObj.getTime()) ? new Date() : parsedDateObj);
+  const { date, recordedAt } = resolveManualReadingTimestamp(input);
   const clampedKg = roundWeightKg(Math.max(20, Math.min(400, safeWeight)));
   const entry: WeightEntry = {
     id: input.id ?? generateId("weight"),
     date,
-    recordedAt: nowIso,
+    recordedAt,
     weightKg: clampedKg,
     source: "manual",
   };
@@ -2943,6 +2951,34 @@ export function logManualWeight(
     state: {
       ...state,
       weightEntries: mergeWeightEntries(state.weightEntries, [entry]),
+    },
+  };
+}
+
+export function logManualBodyFat(
+  state: FoodLogState,
+  input: {
+    percentage: number;
+    date?: DateKey;
+    recordedAt?: string;
+    id?: string;
+  },
+): { state: FoodLogState; entry: BodyFatEntry } {
+  const safePct = Number.isFinite(input.percentage) ? input.percentage : 18;
+  const { date, recordedAt } = resolveManualReadingTimestamp(input);
+  const clampedPct = roundBodyFatPct(Math.max(1, Math.min(75, safePct)));
+  const entry: BodyFatEntry = {
+    id: input.id ?? generateId("bodyfat"),
+    date,
+    recordedAt,
+    percentage: clampedPct,
+    source: "manual",
+  };
+  return {
+    entry,
+    state: {
+      ...state,
+      bodyFatEntries: mergeBodyFatEntries(state.bodyFatEntries, [entry]),
     },
   };
 }

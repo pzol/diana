@@ -3,6 +3,7 @@ import Module, { createRequire } from "node:module";
 import { beforeEach, test } from "node:test";
 import { DEFAULT_DASHBOARD_CARD_ORDER, toDateKey } from "@diana/contracts";
 import type * as WidgetSnapshotModule from "@/lib/widgetSnapshot";
+import { createInitialFoodLogState, logManualBodyFat as engineLogManualBodyFat } from "./foodLogEngine";
 import type * as FoodLogStoreModule from "./foodLogStore";
 
 const STORAGE_KEY = "diana.foodlog.v1";
@@ -634,4 +635,86 @@ test("forceLocationCapture triggers background capture even when global logFoodL
   const entries = store.getFoodLogStateSnapshot().entries;
   const forcedEntry = entries[entries.length - 2];
   assert.equal(capturedLocationCalls[0]?.entryIds[0], forcedEntry?.id);
+});
+
+test("engine logManualBodyFat clamps, rounds, derives date/recordedAt, and overwrites same-day reading", () => {
+  const initial = createInitialFoodLogState();
+
+  const first = engineLogManualBodyFat(initial, {
+    percentage: 18.26,
+    date: "2026-12-30",
+    recordedAt: "2026-12-30T08:00:00.000Z",
+    id: "bf-1",
+  });
+  assert.deepEqual(first.entry, {
+    id: "bf-1",
+    date: "2026-12-30",
+    recordedAt: "2026-12-30T08:00:00.000Z",
+    percentage: 18.3,
+    source: "manual",
+  });
+  assert.equal(first.state.bodyFatEntries.length, 1);
+
+  // Same-day later entry replaces earlier reading on the same date
+  const sameDayUpdate = engineLogManualBodyFat(first.state, {
+    percentage: 17.94,
+    date: "2026-12-30",
+    recordedAt: "2026-12-30T19:30:00.000Z",
+    id: "bf-2",
+  });
+  assert.equal(sameDayUpdate.state.bodyFatEntries.length, 1);
+  assert.equal(sameDayUpdate.state.bodyFatEntries[0]?.id, "bf-2");
+  assert.equal(sameDayUpdate.state.bodyFatEntries[0]?.percentage, 17.9);
+
+  // Clamping boundaries and non-finite fallback
+  const low = engineLogManualBodyFat(initial, { percentage: 0.2, date: "2026-12-28" });
+  assert.equal(low.entry.percentage, 1);
+  assert.equal(low.entry.recordedAt, "2026-12-28T12:00:00.000Z");
+
+  const high = engineLogManualBodyFat(initial, { percentage: 99.9, date: "2026-12-29" });
+  assert.equal(high.entry.percentage, 75);
+
+  const nonFinite = engineLogManualBodyFat(initial, { percentage: Number.NaN, date: "2026-12-31" });
+  assert.equal(nonFinite.entry.percentage, 18);
+  assert.ok(nonFinite.entry.id.startsWith("bodyfat-"));
+});
+
+test("store logManualBodyFat persists, overwrites same-day readings, and replays deterministically before hydration", async () => {
+  // Seed a prior day entry and persist it
+  const existing = store.foodLogActions.logManualBodyFat({
+    percentage: 19.2,
+    date: "2026-12-20",
+    recordedAt: "2026-12-20T08:00:00.000Z",
+  });
+  await settle();
+  assert.equal(existing.source, "manual");
+  assert.equal(store.getFoodLogStateSnapshot().bodyFatEntries.length, 1);
+  assert.equal(calls.persist, 1);
+  assert.equal(calls.syncDiff, 1);
+
+  // Reload store and log a new body fat entry BEFORE hydration finishes to exercise deterministic replay
+  loadFreshStore();
+  const pending = store.foodLogActions.logManualBodyFat({
+    percentage: 18.4,
+    date: "2026-12-31",
+    recordedAt: "2026-12-31T08:00:00.000Z",
+  });
+  await store.hydrateFoodLog();
+  await settle();
+
+  const afterHydrate = store.getFoodLogStateSnapshot().bodyFatEntries;
+  assert.equal(afterHydrate.length, 2);
+  assert.equal(afterHydrate[0]?.id, existing.id);
+  assert.deepEqual(afterHydrate[1], pending);
+
+  // Same-day overwrite in store replaces the earlier entry for 2026-12-31
+  const updated = store.foodLogActions.logManualBodyFat({
+    percentage: 18.1,
+    date: "2026-12-31",
+    recordedAt: "2026-12-31T20:00:00.000Z",
+  });
+  await settle();
+  const afterUpdate = store.getFoodLogStateSnapshot().bodyFatEntries;
+  assert.equal(afterUpdate.length, 2);
+  assert.deepEqual(afterUpdate[1], updated);
 });

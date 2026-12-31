@@ -100,6 +100,7 @@ import {
   unhideFrequentMeal as engineUnhideFrequentMeal,
   logBowelEntry as engineLogBowelEntry,
   logFoodItem as engineLogFoodItem,
+  logManualBodyFat as engineLogManualBodyFat,
   logManualWeight as engineLogManualWeight,
   logMealBatch as engineLogMealBatch,
   logRecipe as engineLogRecipe,
@@ -970,6 +971,26 @@ export const foodLogActions = {
               recordedAt: created.recordedAt,
             }).state
           : engineLogManualWeight(prev, input).state,
+    );
+    return created!;
+  },
+  logManualBodyFat(input: { percentage: number; date?: DateKey; recordedAt?: string; id?: string }): BodyFatEntry {
+    let created: BodyFatEntry | undefined;
+    commit(
+      (prev) => {
+        const res = engineLogManualBodyFat(prev, input);
+        created = res.entry;
+        return res.state;
+      },
+      (prev) =>
+        created
+          ? engineLogManualBodyFat(prev, {
+              ...input,
+              id: created.id,
+              date: created.date,
+              recordedAt: created.recordedAt,
+            }).state
+          : engineLogManualBodyFat(prev, input).state,
     );
     return created!;
   },

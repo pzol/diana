@@ -1,4 +1,4 @@
-import type { ReactNode } from "react";
+import type { ComponentRef, ReactNode, Ref } from "react";
 import { Pressable, TextInput, View, type KeyboardTypeOptions, type StyleProp, type ViewStyle } from "react-native";
 import { Icon, type IconName } from "./Icon";
 import { Text } from "./Text";
@@ -52,6 +52,7 @@ export function TextField({
   autoCorrect,
   autoFocus,
   returnKeyType,
+  submitBehavior,
   onSubmitEditing,
   onFocus,
   onBlur,
@@ -59,6 +60,7 @@ export function TextField({
   suffix,
   trailingAccessory,
   listening,
+  inputRef,
   style,
 }: {
   label?: string;
@@ -72,6 +74,7 @@ export function TextField({
   autoCorrect?: boolean;
   autoFocus?: boolean;
   returnKeyType?: "done" | "search" | "next" | "go";
+  submitBehavior?: "submit" | "blurAndSubmit" | "newline";
   onSubmitEditing?: () => void;
   onFocus?: () => void;
   onBlur?: () => void;
@@ -79,6 +82,7 @@ export function TextField({
   suffix?: string;
   trailingAccessory?: ReactNode;
   listening?: boolean;
+  inputRef?: Ref<ComponentRef<typeof TextInput>>;
   style?: StyleProp<ViewStyle>;
 }) {
   const st = useSt();
@@ -94,6 +98,7 @@ export function TextField({
       <View style={[st.row, listening && st.rowListening]}>
         {leadingIcon ? <Icon name={leadingIcon} size={18} color="textMuted" /> : null}
         <TextInput
+          ref={inputRef}
           value={value}
           onChangeText={onChangeText}
           placeholder={placeholder}
@@ -103,6 +108,7 @@ export function TextField({
           autoCorrect={autoCorrect}
           autoFocus={autoFocus}
           returnKeyType={returnKeyType}
+          submitBehavior={submitBehavior}
           onSubmitEditing={onSubmitEditing}
           onFocus={onFocus}
           onBlur={onBlur}

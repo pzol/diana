@@ -60,6 +60,22 @@ export function roundBodyFatPct(pct: number): number {
   return Math.round(pct * 10) / 10;
 }
 
+const MANUAL_BODY_FAT_RANGE_ERROR = "Enter a valid body fat % between 1 and 75.";
+
+export function parseOptionalManualBodyFatPct(
+  raw: string,
+): { ok: true; bodyFatPct: number | null } | { ok: false; error: string } {
+  const normalized = raw.trim().replaceAll(",", ".");
+  if (normalized.length === 0) {
+    return { ok: true, bodyFatPct: null };
+  }
+  const parsed = Number(normalized);
+  if (!Number.isFinite(parsed) || parsed < 1 || parsed > 75) {
+    return { ok: false, error: MANUAL_BODY_FAT_RANGE_ERROR };
+  }
+  return { ok: true, bodyFatPct: roundBodyFatPct(parsed) };
+}
+
 export function roundLeanMassKg(kg: number): number {
   return Math.round(kg * 100) / 100;
 }

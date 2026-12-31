@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import { describe, it } from "node:test";
 import {
   AUTO_HEALTH_SYNC_MIN_INTERVAL_MS,
+  executeManualWeightAndSync,
   formatMissingHealthPermissionsPromptBody,
   getAutoSyncControlState,
   getMissingHealthPermissionLabels,
@@ -13,6 +14,7 @@ import {
   shouldDisableAutoSyncForStatus,
   shouldRunAutoHealthSync,
   type HealthConnectionStatus,
+  type ManualWeightSyncDeps,
 } from "./healthConnectState";
 
 function makeStatus(overrides: Partial<HealthConnectionStatus> = {}): HealthConnectionStatus {
@@ -356,5 +358,101 @@ describe("shouldRunAutoHealthSync", () => {
       }),
       true,
     );
+  });
+});
+
+describe("executeManualWeightAndSync", () => {
+  function makeDeps(overrides: Partial<ManualWeightSyncDeps> = {}) {
+    const calls = {
+      bodyFatInputs: [] as { percentage: number; date: string; recordedAt: string }[],
+      mergedWeights: [] as unknown[],
+      errors: [] as unknown[],
+    };
+    const deps: ManualWeightSyncDeps = {
+      logManualWeight: ({ weightKg }) => ({
+        id: "w-manual-1",
+        date: "2026-12-31",
+        recordedAt: "2026-12-31T08:15:00.000Z",
+        weightKg,
+        source: "manual",
+      }),
+      logManualBodyFat: ({ percentage, date, recordedAt }) => {
+        calls.bodyFatInputs.push({ percentage, date, recordedAt });
+        return {
+          id: "bf-manual-1",
+          date,
+          recordedAt,
+          percentage,
+          source: "manual",
+        };
+      },
+      isNativeHealthSyncSupported: () => true,
+      isHealthConnectEnabled: () => true,
+      hasWritePermission: async () => true,
+      writeWeightRecord: async (weightKg, recordedAt) => ({
+        id: "hc-weight-1",
+        date: "2026-12-31",
+        recordedAt,
+        weightKg,
+      }),
+      mergeWeightEntries: (entries) => {
+        calls.mergedWeights.push(entries);
+      },
+      recordError: (err) => {
+        calls.errors.push(err);
+      },
+      ...overrides,
+    };
+    return { deps, calls };
+  }
+
+  it("logs weight only when bodyFatPct is omitted or null", async () => {
+    const { deps, calls } = makeDeps({ isNativeHealthSyncSupported: () => false });
+    const res = await executeManualWeightAndSync(78.4, { bodyFatPct: null }, deps);
+    assert.equal(res.entry.weightKg, 78.4);
+    assert.equal(res.bodyFatEntry, null);
+    assert.equal(res.syncedToHealthConnect, false);
+    assert.equal(calls.bodyFatInputs.length, 0);
+  });
+
+  it("logs body fat with matching date and recordedAt and preserves it across Health Connect write", async () => {
+    const { deps, calls } = makeDeps();
+    const res = await executeManualWeightAndSync(78.4, { bodyFatPct: 18.2 }, deps);
+
+    assert.equal(calls.bodyFatInputs.length, 1);
+    assert.deepEqual(calls.bodyFatInputs[0], {
+      percentage: 18.2,
+      date: "2026-12-31",
+      recordedAt: "2026-12-31T08:15:00.000Z",
+    });
+    assert.equal(res.syncedToHealthConnect, true);
+    assert.equal(res.entry.id, "hc-weight-1");
+    assert.equal(res.entry.source, "health-connect");
+    assert.equal(res.bodyFatEntry?.percentage, 18.2);
+    assert.equal(res.bodyFatEntry?.date, "2026-12-31");
+    assert.equal(res.bodyFatEntry?.recordedAt, "2026-12-31T08:15:00.000Z");
+    assert.equal(calls.mergedWeights.length, 1);
+  });
+
+  it("returns bodyFatEntry when Health Connect is disabled, lacks write permission, or throws", async () => {
+    const disabled = makeDeps({ isHealthConnectEnabled: () => false });
+    const resDisabled = await executeManualWeightAndSync(78.4, { bodyFatPct: 17.5 }, disabled.deps);
+    assert.equal(resDisabled.syncedToHealthConnect, false);
+    assert.equal(resDisabled.bodyFatEntry?.percentage, 17.5);
+
+    const noPerm = makeDeps({ hasWritePermission: async () => false });
+    const resNoPerm = await executeManualWeightAndSync(78.4, { bodyFatPct: 17.5 }, noPerm.deps);
+    assert.equal(resNoPerm.syncedToHealthConnect, false);
+    assert.equal(resNoPerm.bodyFatEntry?.percentage, 17.5);
+
+    const errored = makeDeps({
+      writeWeightRecord: async () => {
+        throw new Error("HC write failed");
+      },
+    });
+    const resErr = await executeManualWeightAndSync(78.4, { bodyFatPct: 17.5 }, errored.deps);
+    assert.equal(resErr.syncedToHealthConnect, false);
+    assert.equal(resErr.bodyFatEntry?.percentage, 17.5);
+    assert.equal(errored.calls.errors.length, 1);
   });
 });
