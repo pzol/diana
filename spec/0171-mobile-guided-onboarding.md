@@ -19,11 +19,18 @@ Related specs: [0106-mobile-health-steps-activity-calibration.md](./0106-mobile-
 
 - **First-time users land on an empty, unconfigured Dashboard before experiencing how fast logging is.** Diana's core daily loop is logging meals quickly (via AI Snap or Fast Log) and watching the Dashboard track calories, macros, and trends — yet new users are dropped straight into empty charts with generic `2000 kcal` defaults and no guidance.
 - **Returning users on a new device have no upfront sign-in path.** Google and Apple Sign-In live inside `More → Cloud Sync & Account`, so returning users risk logging locally under a fresh anonymous ID before restoring their synced history, while brand-new users never learn that Diana works fully local-first and offline without an account.
-- **High-frequency logging tools and low-frequency setup controls are equally buried.** AI photo capture, 1-tap Fast Log / barcode search, goal target setup, Apple Health / Health Connect sync, smart reminders, and dietary health profiles & allergens are scattered across tabs and Settings subscreens with no frequency-based introduction.
+- **High-frequency logging tools, low-frequency setup controls, and newly shipped features are equally easy to miss.** AI photo capture, 1-tap Fast Log / barcode search, goal target setup, Apple Health / Health Connect sync, smart reminders, and dietary health profiles are scattered across tabs and Settings — and when existing users upgrade to a new build, the current `WhatsNewModal` only shows a plain bulleted text list with no guided walkthrough or way to jump straight into new features.
 
 ### What
 
-Add a fast, skippable, 4-step **Guided Onboarding** flow in `apps/mobile` organized by **frequency of use** — introducing **Log Food (AI Snap & Fast Log)** first, then **See Your Dashboard & Daily Target**, and finishing with optional **Set-Once** integrations and dietary alerts. It launches automatically once for genuinely new users, never interrupts existing users, and can be re-opened anytime from **More → Guided Setup**.
+Add a fast, skippable, 4-step **Guided Onboarding** flow in `apps/mobile` organized by **frequency of use** for new users — introducing **Log Food (AI Snap & Fast Log)** first, then **See Your Dashboard & Daily Target**, and finishing with optional **Set-Once** integrations — paired with a **Guided "What's New" Release Tour** for existing users upgrading to any new release.
+
+```text
+ENTRY ROUTING (AFTER HYDRATION)
+  ├── Deep link (/friends/invite, /share) ──▶ Bypass directly to destination
+  ├── Brand-new user (no local data/auth) ──▶ Track A: 4-Step Guided Onboarding (stamps WhatsNew)
+  └── Existing user on newer build        ──▶ Track B: Guided "What's New" Release Tour
+```
 
 ```text
 STEP 1: WELCOME (ENTRY)           STEP 2: LOG FOOD (3-5x / DAY)     STEP 3: DASHBOARD (1x / DAY)
@@ -92,8 +99,15 @@ STEP 4: SET ONCE (OPTIONAL)
    - Startup `WhatsNewModal` and the Health Connect missing-permissions `Alert` are suppressed while onboarding is active; completing or skipping first-run onboarding also stamps the current build in `WHATS_NEW_STORAGE_KEY` so brand-new users are not immediately interrupted by a changelog sheet.
    - Incoming deep links (`/friends/invite/...`, `/share/...`) bypass auto-launch so invite and meal-share flows are never hijacked.
 
-3. **Replayable from Settings:**
-   - Add a **Guided Setup** entry in `MoreHubScreen` (and `settingsSearchIndex.ts`) so any user can re-run onboarding anytime; replay mode pre-fills current goal and health preferences and returns cleanly when dismissed or finished.
+3. **Guided "What's New" Release Tour for upgrading users (every new release):**
+   - Replaces the plain bulleted text list in `WhatsNewModal` with a step-by-step **Guided What's New Tour** shown once whenever an existing user opens a newer build (`currentBuild > lastSeenBuild`).
+   - Each tour slide displays a feature icon/badge, concise headline, plain-language explanation, progress dots, **Back / Next** (or **Done**) controls, and an optional **"Try it"** button that dismisses the tour and navigates directly to the feature (e.g., Food Log, AI Snap, Dashboard, or a Settings subscreen).
+   - Tour slides are defined per build in a lightweight client registry (`releaseTours.ts`); if a build has no custom tour slides defined, it automatically falls back to turning the top `CHANGELOG.md` bullets into clean tour slides so no release is ever blank.
+   - Brand-new users who finish or skip Guided Onboarding have `WHATS_NEW_STORAGE_KEY` stamped with the current build so they never see the What's New tour immediately after onboarding.
+   - As a release rule (documented in `AGENTS.md`), every new mobile release authors guided What's New tour slides alongside its `CHANGELOG.md` entry.
+
+4. **Replayable from Settings:**
+   - Add **Guided Setup** and **What's New Tour** entries in `MoreHubScreen` (and `settingsSearchIndex.ts`) so any user can re-run onboarding (pre-filled with current goal and health preferences) or replay the latest release tour anytime.
 
 ### What it costs
 
