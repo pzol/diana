@@ -1,7 +1,7 @@
 ---
 id: 0169-mobile-individual-food-nutri-score
 title: Individual Food Nutri-Score Badges on Entry Edit Sheet & Food Log Cards
-status: spec
+status: built
 created: 2026-12-31
 updated: 2026-12-31
 owner: pzol
@@ -63,12 +63,24 @@ No material cost. Pure client-side UI addition in `apps/mobile` reusing the exis
 
 ## Requirements
 
-_Populated in Stage 2 (`build`)._
+- When `nutriScoreSystem !== "off"`, `EntryEditSheet` computes the live individual food Nutri-Score from the current preview values (`previewKcal`, `previewP`, `previewF`, `previewC`, `previewExtended`, `nextTotalGrams`) and renders `<NutriScoreBadge size="sm" onPress={...} />` in the hero badge row alongside `GI` / `GL` pills (including when `showGlycemicIndex` is off).
+- Tapping the hero `NutriScoreBadge` in `EntryEditSheet` opens `MealInsightsSheet` (`mode: "meal"`, `title: liveName`, live `macros`, `nutriScore`, optional `healthSummary`) displaying the item's Nutri-Score breakdown.
+- When `nutriScoreSystem !== "off"`, individual Food Log timeline entry cards in `TimelineScreen` compute the entry's Nutri-Score (using resolved extended nutrients) and render a compact non-interactive `<NutriScoreBadge size="sm" />` (no `onPress`) beside the food name.
+- When `nutriScoreSystem === "off"` or the entry has `0 kcal` / is non-scorable, no Nutri-Score badge renders in either `EntryEditSheet` or timeline entry cards.
+- `nestedButtonInvariant.test.ts` continues to pass (zero nested `<button>` elements in `TimelineScreen` and `EntryEditSheet`).
+- Unit tests cover single-entry Nutri-Score resolution (active systems, `"off"`, `0 kcal`, estimated vs exact extended nutrients, and live macro/portion edits).
 
 ## Implementation plan
 
-_Populated in Stage 2 (`build`)._
+- [x] Add pure helper `computeEntryNutriScore` (with extended nutrient resolution) and unit tests.
+  - Files: `apps/mobile/src/features/timeline/entryNutriScoreHelpers.ts`, `apps/mobile/src/features/timeline/entryNutriScoreHelpers.test.ts`
+  - Interfaces: `computeEntryNutriScore(entry, system, recents, customFoods)` and `computePreviewNutriScore(preview, system)` returning `MealNutriScoreResult | null`.
+- [x] Render live tappable `NutriScoreBadge` + `MealInsightsSheet` in `EntryEditSheet` hero card and compact non-interactive `NutriScoreBadge` on `TimelineScreen` entry cards, and verify tests, typecheck, and lint.
+  - Files: `apps/mobile/src/features/timeline/EntryEditSheet.tsx`, `apps/mobile/src/features/timeline/TimelineScreen.tsx`
+  - Interfaces: Existing `EntryEditSheet` and `TimelineScreen` component exports unchanged.
 
 ## Shipped
 
-_Populated in Stage 4 (`built`)._
+- Added pure single-entry Nutri-Score helpers (`computePreviewNutriScore`, `computeEntryNutriScore`) in `apps/mobile/src/features/timeline/entryNutriScoreHelpers.ts` reusing `MealNutriScoreInput`, `resolveEntryExtendedNutrients`, `aggregateMealNutriScoreInput`, and `computeMealNutriScore`, with 11 unit tests in `apps/mobile/src/features/timeline/entryNutriScoreHelpers.test.ts`.
+- Added a live, tappable `<NutriScoreBadge>` to the `EntryEditSheet` hero badge row alongside `GI`/`GL` pills (also rendered when GI is off) that opens `MealInsightsSheet` with the item's live score breakdown, and added `onBeforeNavigate` to `MealInsightsSheet` so its Settings links close both sheets before navigating.
+- Added compact, non-interactive `<NutriScoreBadge>` badges with accurate `"Food Nutri-Score"` and `"(estimated)"` accessibility labels to individual Food Log timeline entry cards in `TimelineScreen.tsx` (preserving `flexWrap: "wrap"` and Spec 0167's zero-nested-`<button>` invariant, now also guarding `EntryEditSheet.tsx` in `nestedButtonInvariant.test.ts`).

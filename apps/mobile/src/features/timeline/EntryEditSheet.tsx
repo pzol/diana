@@ -36,6 +36,8 @@ import { GlycemicPill } from "@/features/shared/GlycemicPill";
 import { buildCompactHealthSignals, evaluateSingleEntryHealth } from "@/features/shared/healthHelpers";
 import { HealthInsightsSection } from "@/features/shared/HealthInsightsSection";
 import { buildServingOptions, formatServingChipLabel, isGramServing } from "@/features/shared/mealFormHelpers";
+import { MealInsightsSheet } from "@/features/shared/MealInsightsSheet";
+import { NutriScoreBadge } from "@/features/shared/NutriScoreBadge";
 import { getFoodConceptImageForFood } from "@/lib/foodConceptAssets";
 import type { EntryUpdatePatch } from "@/store/foodLogEngine";
 import { foodLogActions, useFoodLog } from "@/store/foodLogStore";
@@ -63,6 +65,7 @@ import {
   validateManualEntryEdits,
   type NaturalPortionChip,
 } from "./entryEditHelpers";
+import { computePreviewNutriScore } from "./entryNutriScoreHelpers";
 
 const ALL_HOURS: readonly Hour[] = [
   0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23,
@@ -383,6 +386,7 @@ function EntryEditSheetContent({
     return count;
   }, [entryPhoto, foodLogState.entries]);
   const [lightboxOpen, setLightboxOpen] = useState(false);
+  const [insightsOpen, setInsightsOpen] = useState(false);
 
   const confirmRemovePhoto = () => {
     if (!entryPhoto) return;
@@ -540,6 +544,21 @@ function EntryEditSheetContent({
     showAlcohol,
     omitFiber: previewFiber !== undefined,
   });
+
+  const previewNutriScore = computePreviewNutriScore(
+    {
+      totalGrams: nextTotalGrams,
+      kcal: previewKcal,
+      protein: previewP,
+      fat: previewF,
+      carbs: previewC,
+      ...(previewExtended.fiber !== undefined ? { fiber: previewExtended.fiber } : {}),
+      ...(previewExtended.sugars !== undefined ? { sugars: previewExtended.sugars } : {}),
+      ...(previewExtended.saturatedFat !== undefined ? { saturatedFat: previewExtended.saturatedFat } : {}),
+      ...(previewExtended.salt !== undefined ? { salt: previewExtended.salt } : {}),
+    },
+    foodLogState.nutriScoreSystem,
+  );
 
   const liveName = name.trim() || entry.name;
   const parsedGi = parseOptionalGlycemicIndex(giText);
@@ -860,31 +879,45 @@ function EntryEditSheetContent({
               ) : null}
             </View>
           </View>
-          {!keyboardVisible && (previewExtendedSummary !== null || previewGlycemic !== null) ? (
+          {!keyboardVisible &&
+          (previewExtendedSummary !== null || previewNutriScore !== null || previewGlycemic !== null) ? (
             <View style={st.extendedRow}>
               {previewExtendedSummary !== null ? (
                 <Text variant="caption" color="textMuted" tabular>
                   {previewExtendedSummary}
                 </Text>
               ) : null}
-              {previewGlycemic !== null ? (
+              {previewNutriScore !== null || previewGlycemic !== null ? (
                 <View style={st.glycemicRow}>
-                  <GlycemicPill
-                    kind="gi"
-                    value={previewGlycemic.gi}
-                    band={previewGlycemic.giBand}
-                    isEstimated={previewGlycemic.isEstimated}
-                    showBandLabel
-                    size="sm"
-                  />
-                  <GlycemicPill
-                    kind="gl"
-                    value={previewGlycemic.gl}
-                    band={previewGlycemic.glBand}
-                    isEstimated={previewGlycemic.isEstimated}
-                    showBandLabel
-                    size="sm"
-                  />
+                  {previewNutriScore !== null ? (
+                    <NutriScoreBadge
+                      grade={previewNutriScore.grade}
+                      isEstimated={previewNutriScore.isEstimated}
+                      size="sm"
+                      onPress={() => setInsightsOpen(true)}
+                      accessibilityLabel={`Food Nutri-Score ${previewNutriScore.grade}${previewNutriScore.isEstimated ? " (estimated)" : ""}, tap for breakdown`}
+                    />
+                  ) : null}
+                  {previewGlycemic !== null ? (
+                    <>
+                      <GlycemicPill
+                        kind="gi"
+                        value={previewGlycemic.gi}
+                        band={previewGlycemic.giBand}
+                        isEstimated={previewGlycemic.isEstimated}
+                        showBandLabel
+                        size="sm"
+                      />
+                      <GlycemicPill
+                        kind="gl"
+                        value={previewGlycemic.gl}
+                        band={previewGlycemic.glBand}
+                        isEstimated={previewGlycemic.isEstimated}
+                        showBandLabel
+                        size="sm"
+                      />
+                    </>
+                  ) : null}
                 </View>
               ) : null}
             </View>
@@ -1368,6 +1401,28 @@ function EntryEditSheetContent({
           onRemove={confirmRemovePhoto}
         />
       ) : null}
+      <MealInsightsSheet
+        visible={insightsOpen}
+        onClose={() => setInsightsOpen(false)}
+        onBeforeNavigate={onClose}
+        data={
+          previewNutriScore
+            ? {
+                mode: "meal",
+                title: liveName,
+                macros: {
+                  kcal: previewKcal,
+                  protein: previewP,
+                  fat: previewF,
+                  carbs: previewC,
+                  ...(previewFiber !== undefined ? { fiber: previewFiber } : {}),
+                },
+                nutriScore: previewNutriScore,
+                healthSummary: previewHealth,
+              }
+            : null
+        }
+      />
     </Sheet>
   );
 }
