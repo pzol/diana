@@ -15,6 +15,8 @@ export function getActivitySnapshot(): ActivityStoreSnapshot {
   return store.getSnapshot();
 }
 
+export const subscribeActivityStore = store.subscribe;
+
 export const activityStoreActions = {
   hydrate: store.hydrate,
   mergeSyncedActivity: store.mergeSyncedActivity,

@@ -1,10 +1,12 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import * as fc from "fast-check";
-import type { DailyTargets, FoodEntry } from "@diana/contracts";
+import type { DailyActivityEntry, DailyTargets, FoodEntry } from "@diana/contracts";
 import {
   buildWidgetPayload,
   computeWidgetSnapshot,
+  DEFAULT_WIDGET_ACTIVE_KCAL_TARGET,
+  DEFAULT_WIDGET_STEPS_TARGET,
   isWidgetPayloadDelivered,
   markWidgetPayloadDelivered,
   parseWidgetAiSnapParam,
@@ -371,4 +373,110 @@ test("computeWidgetSnapshot resolves shifted per-date targets from dayBudgetSche
   assert.equal(monSnap.proteinTarget, 160);
   assert.equal(satSnap.kcalTarget, 2352);
   assert.equal(satSnap.proteinTarget, 160);
+});
+
+test("computeWidgetSnapshot populates today's activity metrics, ignores other dates, and applies default targets", () => {
+  const activityEntries: DailyActivityEntry[] = [
+    { date: "2026-12-19", steps: 11200, activeKcal: 540, source: "apple-health" },
+    { date: "2026-12-20", steps: 6420.6, activeKcal: 319.4, source: "apple-health" },
+    { date: "2026-12-21", steps: 3000, activeKcal: 120, source: "apple-health" },
+  ];
+
+  const snap = computeWidgetSnapshot({
+    entries: [],
+    targets: DEFAULT_TARGETS,
+    dateKey: "2026-12-20",
+    activityEntries,
+    updatedAt: "2026-12-20T14:00:00.000Z",
+  });
+
+  assert.equal(snap.todaySteps, 6421);
+  assert.equal(snap.todayActiveKcal, 319);
+  assert.equal(snap.stepsTarget, DEFAULT_WIDGET_STEPS_TARGET);
+  assert.equal(snap.activeKcalTarget, DEFAULT_WIDGET_ACTIVE_KCAL_TARGET);
+});
+
+test("computeWidgetSnapshot handles missing, partial, negative, and non-finite activity values safely", () => {
+  // Missing activityEntries altogether
+  const missingSnap = computeWidgetSnapshot({
+    entries: [],
+    targets: DEFAULT_TARGETS,
+    dateKey: "2026-12-20",
+  });
+  assert.equal(missingSnap.todaySteps, null);
+  assert.equal(missingSnap.todayActiveKcal, null);
+  assert.equal(missingSnap.stepsTarget, 8000);
+  assert.equal(missingSnap.activeKcalTarget, 400);
+
+  // Only other dates present
+  const otherDateSnap = computeWidgetSnapshot({
+    entries: [],
+    targets: DEFAULT_TARGETS,
+    dateKey: "2026-12-20",
+    activityEntries: [{ date: "2026-12-19", steps: 9000, activeKcal: 420, source: "health-connect" }],
+  });
+  assert.equal(otherDateSnap.todaySteps, null);
+  assert.equal(otherDateSnap.todayActiveKcal, null);
+
+  // Partial entry (steps only, activeKcal omitted)
+  const partialSnap = computeWidgetSnapshot({
+    entries: [],
+    targets: DEFAULT_TARGETS,
+    dateKey: "2026-12-20",
+    activityEntries: [{ date: "2026-12-20", steps: 0, source: "health-connect" }],
+  });
+  assert.equal(partialSnap.todaySteps, 0);
+  assert.equal(partialSnap.todayActiveKcal, null);
+
+  // Negative / NaN / Infinity values fall back safely
+  const invalidSnap = computeWidgetSnapshot({
+    entries: [],
+    targets: DEFAULT_TARGETS,
+    dateKey: "2026-12-20",
+    activityEntries: [{ date: "2026-12-20", steps: -50, activeKcal: Number.NaN, source: "apple-health" }],
+  });
+  assert.equal(invalidSnap.todaySteps, null);
+  assert.equal(invalidSnap.todayActiveKcal, null);
+  assert.equal(invalidSnap.stepsTarget, DEFAULT_WIDGET_STEPS_TARGET);
+  assert.equal(invalidSnap.activeKcalTarget, DEFAULT_WIDGET_ACTIVE_KCAL_TARGET);
+});
+
+test("property: computeWidgetSnapshot always yields valid activity metrics and positive integer targets", () => {
+  const numOrInvalidArb = fc.oneof(
+    fc.constant(undefined),
+    fc.double({ min: -1000, max: 50000, noDefaultInfinity: false }),
+    fc.constant(Number.NaN),
+    fc.constant(Number.POSITIVE_INFINITY),
+    fc.constant(Number.NEGATIVE_INFINITY),
+    fc.constant(-0),
+  );
+  const activityEntryArb = fc.record({
+    sameDay: fc.boolean(),
+    steps: numOrInvalidArb,
+    activeKcal: numOrInvalidArb,
+  });
+
+  fc.assert(
+    fc.property(fc.array(activityEntryArb, { maxLength: 6 }), (rawActivity) => {
+      const activityEntries: DailyActivityEntry[] = rawActivity.map((item, idx) => ({
+        date: item.sameDay ? "2026-12-20" : idx % 2 === 0 ? "2026-12-19" : "2026-12-21",
+        ...(item.steps !== undefined ? { steps: item.steps } : {}),
+        ...(item.activeKcal !== undefined ? { activeKcal: item.activeKcal } : {}),
+        source: "apple-health",
+      }));
+
+      const snap = computeWidgetSnapshot({
+        entries: [],
+        targets: DEFAULT_TARGETS,
+        dateKey: "2026-12-20",
+        activityEntries,
+        updatedAt: "2026-12-20T12:00:00.000Z",
+      });
+
+      assert.ok(snap.todaySteps === null || (Number.isInteger(snap.todaySteps) && snap.todaySteps >= 0));
+      assert.ok(snap.todayActiveKcal === null || (Number.isInteger(snap.todayActiveKcal) && snap.todayActiveKcal >= 0));
+      assert.equal(snap.stepsTarget, DEFAULT_WIDGET_STEPS_TARGET);
+      assert.equal(snap.activeKcalTarget, DEFAULT_WIDGET_ACTIVE_KCAL_TARGET);
+    }),
+  );
 });

@@ -96,6 +96,10 @@ private struct WidgetSnapshotPayload: Decodable {
   let streakRecoverableGapDate: String?
   let streakStatusLine: String?
   let streakRollover: StreakRolloverPayload?
+  let todaySteps: Int?
+  let todayActiveKcal: Int?
+  let stepsTarget: Int?
+  let activeKcalTarget: Int?
 
   private enum CodingKeys: String, CodingKey {
     case dateKey, kcal, kcalTarget, kcalProgress
@@ -104,6 +108,7 @@ private struct WidgetSnapshotPayload: Decodable {
     case weightTrendPoints, weightScalePoints
     case streakCurrent, streakLongest, streakTodayStatus
     case streakRecent7Days, streakRecoverableGapDate, streakStatusLine, streakRollover
+    case todaySteps, todayActiveKcal, stepsTarget, activeKcalTarget
   }
 
   init(from decoder: Decoder) throws {
@@ -131,6 +136,10 @@ private struct WidgetSnapshotPayload: Decodable {
     self.streakRecoverableGapDate = try? c.decodeIfPresent(String.self, forKey: .streakRecoverableGapDate)
     self.streakStatusLine = try? c.decodeIfPresent(String.self, forKey: .streakStatusLine)
     self.streakRollover = try? c.decodeIfPresent(StreakRolloverPayload.self, forKey: .streakRollover)
+    self.todaySteps = try? c.decodeIfPresent(Int.self, forKey: .todaySteps)
+    self.todayActiveKcal = try? c.decodeIfPresent(Int.self, forKey: .todayActiveKcal)
+    self.stepsTarget = try? c.decodeIfPresent(Int.self, forKey: .stepsTarget)
+    self.activeKcalTarget = try? c.decodeIfPresent(Int.self, forKey: .activeKcalTarget)
   }
 }
 
@@ -157,6 +166,10 @@ private struct DianaWidgetEntry: TimelineEntry {
   let streakRecent7Days: [StreakRecentDayPayload]
   let streakRecoverableGapDate: String?
   let streakStatusLine: String
+  let todaySteps: Int?
+  let todayActiveKcal: Int?
+  let stepsTarget: Int
+  let activeKcalTarget: Int
 
   static let placeholder = DianaWidgetEntry(
     date: Date(),
@@ -188,7 +201,11 @@ private struct DianaWidgetEntry: TimelineEntry {
       StreakRecentDayPayload(date: "2026-12-27", weekdayLabel: "S", status: "pending"),
     ],
     streakRecoverableGapDate: nil,
-    streakStatusLine: "Log today to reach 13d"
+    streakStatusLine: "Log today to reach 13d",
+    todaySteps: 6420,
+    todayActiveKcal: 320,
+    stepsTarget: 8000,
+    activeKcalTarget: 400
   )
 
   static func empty(
@@ -205,7 +222,9 @@ private struct DianaWidgetEntry: TimelineEntry {
     streakTodayStatus: String = "pending",
     streakRecent7Days: [StreakRecentDayPayload] = [],
     streakRecoverableGapDate: String? = nil,
-    streakStatusLine: String = "Start a streak today"
+    streakStatusLine: String = "Start a streak today",
+    stepsTarget: Int = 8000,
+    activeKcalTarget: Int = 400
   ) -> DianaWidgetEntry {
     DianaWidgetEntry(
       date: date,
@@ -229,7 +248,11 @@ private struct DianaWidgetEntry: TimelineEntry {
       streakTodayStatus: streakTodayStatus,
       streakRecent7Days: streakRecent7Days,
       streakRecoverableGapDate: streakRecoverableGapDate,
-      streakStatusLine: streakStatusLine
+      streakStatusLine: streakStatusLine,
+      todaySteps: nil,
+      todayActiveKcal: nil,
+      stepsTarget: stepsTarget,
+      activeKcalTarget: activeKcalTarget
     )
   }
 }
@@ -283,6 +306,8 @@ private func loadCurrentEntry(now: Date = Date()) -> DianaWidgetEntry {
   let streakCurrent = max(0, payload.streakCurrent ?? 0)
   let streakLongest = max(streakCurrent, payload.streakLongest ?? 0)
   let streakDays = payload.streakRecent7Days ?? []
+  let resolvedStepsTarget = (payload.stepsTarget ?? 0) > 0 ? (payload.stepsTarget ?? 8000) : 8000
+  let resolvedActiveKcalTarget = (payload.activeKcalTarget ?? 0) > 0 ? (payload.activeKcalTarget ?? 400) : 400
   if payload.dateKey != today {
     let dayDelta = calendarDayDelta(from: payload.dateKey, to: today) ?? 3
     let projection: StreakProjectionPayload?
@@ -317,7 +342,9 @@ private func loadCurrentEntry(now: Date = Date()) -> DianaWidgetEntry {
       streakTodayStatus: resolvedTodayStatus,
       streakRecent7Days: resolvedDays,
       streakRecoverableGapDate: resolvedGap,
-      streakStatusLine: resolvedStatusLine
+      streakStatusLine: resolvedStatusLine,
+      stepsTarget: resolvedStepsTarget,
+      activeKcalTarget: resolvedActiveKcalTarget
     )
   }
 
@@ -343,7 +370,11 @@ private func loadCurrentEntry(now: Date = Date()) -> DianaWidgetEntry {
     streakTodayStatus: payload.streakTodayStatus ?? "pending",
     streakRecent7Days: streakDays,
     streakRecoverableGapDate: payload.streakRecoverableGapDate,
-    streakStatusLine: payload.streakStatusLine ?? "Start a streak today"
+    streakStatusLine: payload.streakStatusLine ?? "Start a streak today",
+    todaySteps: payload.todaySteps.map { max(0, $0) },
+    todayActiveKcal: payload.todayActiveKcal.map { max(0, $0) },
+    stepsTarget: resolvedStepsTarget,
+    activeKcalTarget: resolvedActiveKcalTarget
   )
 }
 
@@ -419,17 +450,88 @@ private struct MacroBarRowView: View {
   }
 }
 
-private struct DianaWidgetView: View {
-  let entry: DianaWidgetEntry
+private func formatCompactSteps(_ steps: Int) -> String {
+  let clamped = max(0, steps)
+  if clamped < 1000 {
+    return "\(clamped)"
+  }
+  let tenths = Int((Double(clamped) / 100.0).rounded())
+  if tenths % 10 == 0 {
+    return "\(tenths / 10)k"
+  }
+  return "\(tenths / 10).\(tenths % 10)k"
+}
 
-  private let cardBg = Color(hex: 0x10161F)
-  private let trackColor = Color(hex: 0x1E293B)
+private func formatExactSteps(_ steps: Int) -> String {
+  let clamped = max(0, steps)
+  let formatter = NumberFormatter()
+  formatter.numberStyle = .decimal
+  formatter.groupingSeparator = " "
+  return formatter.string(from: NSNumber(value: clamped)) ?? "\(clamped)"
+}
+
+private extension DianaWidgetEntry {
+  var stepsProgress: Double {
+    guard let steps = todaySteps, stepsTarget > 0 else { return 0.0 }
+    return min(1.0, max(0.0, Double(steps) / Double(stepsTarget)))
+  }
+
+  var activeKcalProgress: Double {
+    guard let active = todayActiveKcal, activeKcalTarget > 0 else { return 0.0 }
+    return min(1.0, max(0.0, Double(active) / Double(activeKcalTarget)))
+  }
+
+  var meanMacroPct: Int {
+    let p = min(100, max(0, proteinPct))
+    let f = min(100, max(0, fatPct))
+    let c = min(100, max(0, carbsPct))
+    return Int((Double(p + f + c) / 3.0).rounded())
+  }
+}
+
+private struct DianaRingArcView: View {
+  let progress: Double
+  let color: Color
+  let lineWidth: CGFloat
+  let inset: CGFloat
+  let trackColor: Color
+
+  init(
+    progress: Double,
+    color: Color,
+    lineWidth: CGFloat,
+    inset: CGFloat = 0,
+    trackColor: Color = Color(hex: 0x1E293B)
+  ) {
+    self.progress = progress
+    self.color = color
+    self.lineWidth = lineWidth
+    self.inset = inset
+    self.trackColor = trackColor
+  }
+
+  var body: some View {
+    let strokePadding = inset + lineWidth / 2
+    ZStack {
+      Circle()
+        .stroke(trackColor, lineWidth: lineWidth)
+
+      if progress > 0 {
+        Circle()
+          .trim(from: 0, to: CGFloat(min(1.0, max(0.0, progress))))
+          .stroke(color, style: StrokeStyle(lineWidth: lineWidth, lineCap: .round))
+          .rotationEffect(.degrees(-90))
+      }
+    }
+    .padding(strokePadding)
+  }
+}
+
+private struct DianaActionColumnView: View {
   private let emeraldAccent = Color(hex: 0x10B981)
   private let tileBg = Color(hex: 0x1A2332)
   private let tileBorder = Color(hex: 0x273549)
-  private let mutedColor = Color(hex: 0x64748B)
 
-  private let foodLogUrl = URL(string: "diana://food-log")!
   private let aiSnapUrl = URL(string: "diana://add-food?aiSnap=1")!
   private let scanUrl = URL(string: "diana://add-food?scan=1")!
   private let searchUrl = URL(string: "diana://add-food")!
@@ -450,6 +552,69 @@ private struct DianaWidgetView: View {
         )
     }
   }
+
+  var body: some View {
+    VStack(spacing: 6) {
+      secondaryActionTile(destination: aiSnapUrl, systemName: "sparkles")
+
+      Link(destination: scanUrl) {
+        Image(systemName: "barcode.viewfinder")
+          .font(.system(size: 18, weight: .bold))
+          .foregroundColor(Color(hex: 0x071510))
+          .frame(maxWidth: .infinity, maxHeight: .infinity)
+          .background(
+            RoundedRectangle(cornerRadius: 12, style: .continuous)
+              .fill(emeraldAccent)
+          )
+      }
+
+      secondaryActionTile(destination: searchUrl, systemName: "magnifyingglass")
+    }
+    .frame(width: 44)
+    .frame(maxHeight: .infinity)
+  }
+}
+
+private struct DianaMacroBarsColumnView: View {
+  let entry: DianaWidgetEntry
+
+  var body: some View {
+    VStack(alignment: .leading, spacing: 8) {
+      MacroBarRowView(
+        label: "Protein",
+        grams: entry.protein,
+        pct: entry.proteinPct,
+        labelColor: Color(hex: 0xFDA4AF),
+        barColor: Color(hex: 0xF43F5E)
+      )
+      MacroBarRowView(
+        label: "Fat",
+        grams: entry.fat,
+        pct: entry.fatPct,
+        labelColor: Color(hex: 0xFCD34D),
+        barColor: Color(hex: 0xF59E0B)
+      )
+      MacroBarRowView(
+        label: "Carbs",
+        grams: entry.carbs,
+        pct: entry.carbsPct,
+        labelColor: Color(hex: 0x7DD3FC),
+        barColor: Color(hex: 0x38BDF8)
+      )
+    }
+    .frame(maxWidth: .infinity, alignment: .leading)
+  }
+}
+
+private struct DianaWidgetView: View {
+  let entry: DianaWidgetEntry
+
+  private let cardBg = Color(hex: 0x10161F)
+  private let trackColor = Color(hex: 0x1E293B)
+  private let emeraldAccent = Color(hex: 0x10B981)
+  private let mutedColor = Color(hex: 0x64748B)
+
+  private let foodLogUrl = URL(string: "diana://food-log")!
 
   var body: some View {
     HStack(spacing: 12) {
@@ -485,51 +650,264 @@ private struct DianaWidgetView: View {
           }
           .frame(width: 96, height: 96)
 
-          VStack(alignment: .leading, spacing: 8) {
-            MacroBarRowView(
-              label: "Protein",
-              grams: entry.protein,
-              pct: entry.proteinPct,
-              labelColor: Color(hex: 0xFDA4AF),
-              barColor: Color(hex: 0xF43F5E)
-            )
-            MacroBarRowView(
-              label: "Fat",
-              grams: entry.fat,
-              pct: entry.fatPct,
-              labelColor: Color(hex: 0xFCD34D),
-              barColor: Color(hex: 0xF59E0B)
-            )
-            MacroBarRowView(
-              label: "Carbs",
-              grams: entry.carbs,
-              pct: entry.carbsPct,
-              labelColor: Color(hex: 0x7DD3FC),
-              barColor: Color(hex: 0x38BDF8)
-            )
+          DianaMacroBarsColumnView(entry: entry)
+        }
+      }
+
+      DianaActionColumnView()
+    }
+    .padding(.horizontal, 14)
+    .padding(.vertical, 10)
+    .frame(maxWidth: .infinity, maxHeight: .infinity)
+    .background(cardBg)
+    .widgetURL(foodLogUrl)
+  }
+}
+
+private struct DianaSummaryWidgetView: View {
+  let entry: DianaWidgetEntry
+
+  private let cardBg = Color(hex: 0x10161F)
+  private let emeraldAccent = Color(hex: 0x10B981)
+  private let skyAccent = Color(hex: 0x38BDF8)
+  private let amberAccent = Color(hex: 0xF59E0B)
+  private let roseAccent = Color(hex: 0xF43F5E)
+  private let mutedColor = Color(hex: 0x64748B)
+  private let primaryText = Color(hex: 0xF8FAFC)
+
+  private let foodLogUrl = URL(string: "diana://food-log")!
+  private let dashboardUrl = URL(string: "diana://")!
+
+  // 70pt with inset strokes fits 3 columns + 44pt action column cleanly even on 321pt narrow iPhones.
+  private let donutSize: CGFloat = 70
+
+  private var caloriesSubcaptionText: String {
+    if entry.kcalTarget <= 0 {
+      return "No target"
+    }
+    let remaining = entry.kcalTarget - entry.kcal
+    if remaining >= 0 {
+      return "\(remaining) left"
+    }
+    return "\(abs(remaining)) over"
+  }
+
+  private var caloriesSubcaptionColor: Color {
+    if entry.kcalTarget <= 0 {
+      return mutedColor
+    }
+    return entry.kcal <= entry.kcalTarget ? emeraldAccent : amberAccent
+  }
+
+  private var activitySubcaptionText: String {
+    if let steps = entry.todaySteps {
+      return "\(formatExactSteps(steps)) steps"
+    }
+    if let active = entry.todayActiveKcal {
+      return "\(active) kcal"
+    }
+    return "\u{2014}"
+  }
+
+  private var activitySubcaptionColor: Color {
+    if entry.todaySteps != nil {
+      return Color(hex: 0x7DD3FC)
+    }
+    if entry.todayActiveKcal != nil {
+      return Color(hex: 0xFCD34D)
+    }
+    return mutedColor
+  }
+
+  var body: some View {
+    HStack(spacing: 10) {
+      HStack(spacing: 6) {
+        // Column 1: Steps & Activity (concentric dual ring)
+        Link(destination: dashboardUrl) {
+          VStack(spacing: 5) {
+            ZStack {
+              DianaRingArcView(progress: entry.stepsProgress, color: skyAccent, lineWidth: 6.0)
+              DianaRingArcView(progress: entry.activeKcalProgress, color: amberAccent, lineWidth: 5.0, inset: 7.5)
+
+              VStack(spacing: 0) {
+                Text(entry.todaySteps.map { formatCompactSteps($0) } ?? "\u{2014}")
+                  .font(.system(size: 13, weight: .bold))
+                  .foregroundColor(primaryText)
+                  .monospacedDigit()
+                  .lineLimit(1)
+                  .minimumScaleFactor(0.65)
+                if let active = entry.todayActiveKcal {
+                  Text("\(active) cal")
+                    .font(.system(size: 8, weight: .semibold))
+                    .foregroundColor(amberAccent)
+                    .monospacedDigit()
+                    .lineLimit(1)
+                    .minimumScaleFactor(0.7)
+                } else {
+                  Text("steps")
+                    .font(.system(size: 8, weight: .medium))
+                    .foregroundColor(mutedColor)
+                    .lineLimit(1)
+                }
+              }
+              .padding(.horizontal, 12)
+            }
+            .frame(width: donutSize, height: donutSize)
+
+            VStack(spacing: 1) {
+              Text("Activity")
+                .font(.system(size: 10, weight: .semibold))
+                .foregroundColor(primaryText)
+                .lineLimit(1)
+              Text(activitySubcaptionText)
+                .font(.system(size: 9, weight: .semibold))
+                .foregroundColor(activitySubcaptionColor)
+                .monospacedDigit()
+                .lineLimit(1)
+                .minimumScaleFactor(0.75)
+            }
           }
-          .frame(maxWidth: .infinity, alignment: .leading)
+          .frame(maxWidth: .infinity)
+        }
+
+        // Column 2: Total Calories
+        Link(destination: foodLogUrl) {
+          VStack(spacing: 5) {
+            ZStack {
+              DianaRingArcView(progress: entry.kcalProgress, color: emeraldAccent, lineWidth: 7.0)
+
+              VStack(spacing: 0) {
+                Text("\(entry.kcal)")
+                  .font(.system(size: 15, weight: .bold))
+                  .foregroundColor(primaryText)
+                  .monospacedDigit()
+                  .lineLimit(1)
+                  .minimumScaleFactor(0.65)
+                Text("/ \(entry.kcalTarget)")
+                  .font(.system(size: 8.5, weight: .medium))
+                  .foregroundColor(mutedColor)
+                  .monospacedDigit()
+                  .lineLimit(1)
+                  .minimumScaleFactor(0.7)
+              }
+              .padding(.horizontal, 8)
+            }
+            .frame(width: donutSize, height: donutSize)
+
+            VStack(spacing: 1) {
+              Text("Calories")
+                .font(.system(size: 10, weight: .semibold))
+                .foregroundColor(primaryText)
+                .lineLimit(1)
+              Text(caloriesSubcaptionText)
+                .font(.system(size: 9, weight: .semibold))
+                .foregroundColor(caloriesSubcaptionColor)
+                .monospacedDigit()
+                .lineLimit(1)
+                .minimumScaleFactor(0.75)
+            }
+          }
+          .frame(maxWidth: .infinity)
+        }
+
+        // Column 3: Macros (3 concentric rings: outer Protein, middle Carbs, inner Fat)
+        Link(destination: foodLogUrl) {
+          VStack(spacing: 5) {
+            ZStack {
+              DianaRingArcView(progress: Double(entry.proteinPct) / 100.0, color: roseAccent, lineWidth: 5.0)
+              DianaRingArcView(progress: Double(entry.carbsPct) / 100.0, color: skyAccent, lineWidth: 5.0, inset: 6.5)
+              DianaRingArcView(progress: Double(entry.fatPct) / 100.0, color: amberAccent, lineWidth: 5.0, inset: 13.0)
+
+              Text("\(entry.meanMacroPct)%")
+                .font(.system(size: 12, weight: .bold))
+                .foregroundColor(primaryText)
+                .monospacedDigit()
+                .lineLimit(1)
+                .minimumScaleFactor(0.7)
+            }
+            .frame(width: donutSize, height: donutSize)
+
+            VStack(spacing: 1) {
+              Text("Macros")
+                .font(.system(size: 10, weight: .semibold))
+                .foregroundColor(primaryText)
+                .lineLimit(1)
+              HStack(spacing: 3) {
+                Text("P\(entry.protein)")
+                  .foregroundColor(Color(hex: 0xFDA4AF))
+                Text("F\(entry.fat)")
+                  .foregroundColor(Color(hex: 0xFCD34D))
+                Text("C\(entry.carbs)")
+                  .foregroundColor(Color(hex: 0x7DD3FC))
+              }
+              .font(.system(size: 8.5, weight: .semibold))
+              .monospacedDigit()
+              .lineLimit(1)
+              .minimumScaleFactor(0.7)
+            }
+          }
+          .frame(maxWidth: .infinity)
+        }
+      }
+      .frame(maxWidth: .infinity)
+
+      DianaActionColumnView()
+    }
+    .padding(.horizontal, 12)
+    .padding(.vertical, 10)
+    .frame(maxWidth: .infinity, maxHeight: .infinity)
+    .background(cardBg)
+    .widgetURL(foodLogUrl)
+  }
+}
+
+private struct DianaCaloriesStepsWidgetView: View {
+  let entry: DianaWidgetEntry
+
+  private let cardBg = Color(hex: 0x10161F)
+  private let emeraldAccent = Color(hex: 0x10B981)
+  private let skyAccent = Color(hex: 0x38BDF8)
+  private let mutedColor = Color(hex: 0x64748B)
+
+  private let foodLogUrl = URL(string: "diana://food-log")!
+
+  var body: some View {
+    HStack(spacing: 12) {
+      Link(destination: foodLogUrl) {
+        HStack(spacing: 12) {
+          ZStack {
+            DianaRingArcView(progress: entry.kcalProgress, color: emeraldAccent, lineWidth: 8.0)
+            DianaRingArcView(progress: entry.stepsProgress, color: skyAccent, lineWidth: 5.5, inset: 10.0)
+
+            VStack(spacing: 0) {
+              Text("\(entry.kcal)")
+                .font(.system(size: 16, weight: .bold))
+                .foregroundColor(Color(hex: 0xF8FAFC))
+                .monospacedDigit()
+                .lineLimit(1)
+                .minimumScaleFactor(0.7)
+              Text("/ \(entry.kcalTarget)")
+                .font(.system(size: 9, weight: .medium))
+                .foregroundColor(mutedColor)
+                .monospacedDigit()
+                .lineLimit(1)
+                .minimumScaleFactor(0.75)
+              Text(entry.todaySteps.map { formatCompactSteps($0) } ?? "\u{2014}")
+                .font(.system(size: 9.5, weight: .bold))
+                .foregroundColor(Color(hex: 0x7DD3FC))
+                .monospacedDigit()
+                .lineLimit(1)
+                .minimumScaleFactor(0.75)
+            }
+            .padding(.horizontal, 16)
+          }
+          .frame(width: 96, height: 96)
+
+          DianaMacroBarsColumnView(entry: entry)
         }
       }
 
-      VStack(spacing: 6) {
-        secondaryActionTile(destination: aiSnapUrl, systemName: "sparkles")
-
-        Link(destination: scanUrl) {
-          Image(systemName: "barcode.viewfinder")
-            .font(.system(size: 18, weight: .bold))
-            .foregroundColor(Color(hex: 0x071510))
-            .frame(maxWidth: .infinity, maxHeight: .infinity)
-            .background(
-              RoundedRectangle(cornerRadius: 12, style: .continuous)
-                .fill(emeraldAccent)
-            )
-        }
-
-        secondaryActionTile(destination: searchUrl, systemName: "magnifyingglass")
-      }
-      .frame(width: 44)
-      .frame(maxHeight: .infinity)
+      DianaActionColumnView()
     }
     .padding(.horizontal, 14)
     .padding(.vertical, 10)
@@ -712,6 +1090,46 @@ struct DianaWidget: Widget {
     }
     .configurationDisplayName("Diana Calories")
     .description("Today's calories, protein, fat, and carbs with quick logging shortcuts.")
+    .supportedFamilies([.systemMedium])
+    .dianaContentMarginsDisabled()
+  }
+}
+
+struct DianaSummaryWidget: Widget {
+  let kind: String = "DianaDailySummaryWidget"
+
+  var body: some WidgetConfiguration {
+    StaticConfiguration(kind: kind, provider: DianaWidgetProvider()) { entry in
+      if #available(iOSApplicationExtension 17.0, *) {
+        DianaSummaryWidgetView(entry: entry)
+          .containerBackground(Color(hex: 0x10161F), for: .widget)
+      } else {
+        DianaSummaryWidgetView(entry: entry)
+          .background(Color(hex: 0x10161F))
+      }
+    }
+    .configurationDisplayName("Diana Daily Summary")
+    .description("Today's calories, steps & active burn, and macros in three donuts with quick logging shortcuts.")
+    .supportedFamilies([.systemMedium])
+    .dianaContentMarginsDisabled()
+  }
+}
+
+struct DianaCaloriesStepsWidget: Widget {
+  let kind: String = "DianaCaloriesStepsWidget"
+
+  var body: some WidgetConfiguration {
+    StaticConfiguration(kind: kind, provider: DianaWidgetProvider()) { entry in
+      if #available(iOSApplicationExtension 17.0, *) {
+        DianaCaloriesStepsWidgetView(entry: entry)
+          .containerBackground(Color(hex: 0x10161F), for: .widget)
+      } else {
+        DianaCaloriesStepsWidgetView(entry: entry)
+          .background(Color(hex: 0x10161F))
+      }
+    }
+    .configurationDisplayName("Diana Calories & Steps")
+    .description("Today's calories with an inner steps ring, macros, and quick logging shortcuts.")
     .supportedFamilies([.systemMedium])
     .dianaContentMarginsDisabled()
   }
@@ -1074,6 +1492,8 @@ struct DianaCaloriesLiveActivity: Widget {
 struct DianaWidgetBundle: WidgetBundle {
   var body: some Widget {
     DianaWidget()
+    DianaSummaryWidget()
+    DianaCaloriesStepsWidget()
     DianaTrendWidget()
     DianaStreakWidget()
     #if canImport(ActivityKit)

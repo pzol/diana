@@ -1,4 +1,5 @@
 import {
+  ACTIVITY_STEPS_CUTOFFS,
   ceilMacro,
   computeDailySeriesWithEma,
   computeDynamicTdee,
@@ -9,6 +10,7 @@ import {
   roundKcal,
   shiftDateKey,
   sumMacros,
+  type DailyActivityEntry,
   type DailyTargets,
   type DateKey,
   type DayLogFlag,
@@ -21,6 +23,9 @@ import {
 } from "@diana/contracts";
 import { formatShortDate } from "../features/dashboard/formatters";
 import { computeWeightTrend } from "./weightSync";
+
+export const DEFAULT_WIDGET_STEPS_TARGET = ACTIVITY_STEPS_CUTOFFS.moderate;
+export const DEFAULT_WIDGET_ACTIVE_KCAL_TARGET = 400;
 
 export type StreakWidgetProjection = {
   current: number;
@@ -82,6 +87,14 @@ export type WidgetSnapshot = {
   streakStatusLine: string;
   /** Precomputed rollover streak states for +1 day, +2 days, and >=3 days without app sync. */
   streakRollover: StreakWidgetRollover;
+  /** Today's synced step count (rounded non-negative int, or null if unsynced). */
+  todaySteps: number | null;
+  /** Today's synced active burn in kcal (rounded non-negative int, or null if unsynced). */
+  todayActiveKcal: number | null;
+  /** Daily step goal used for the widget activity ring. */
+  stepsTarget: number;
+  /** Daily active-calorie goal used for the widget activity ring. */
+  activeKcalTarget: number;
   updatedAt: string;
 };
 
@@ -152,6 +165,11 @@ function computePct(consumed: number, target: number): number {
   return Math.round((consumed / target) * 100);
 }
 
+function safeNonNegActivityMetric(value: number | undefined): number | null {
+  if (value === undefined || !Number.isFinite(value) || value < 0) return null;
+  return Math.round(value);
+}
+
 export function computeWidgetSnapshot(input: {
   entries: readonly FoodEntry[];
   targets: DailyTargets;
@@ -159,9 +177,10 @@ export function computeWidgetSnapshot(input: {
   weightEntries?: readonly WeightEntry[];
   goalPlan?: GoalPlan;
   dayFlags?: Readonly<Record<string, DayLogFlag>>;
+  activityEntries?: readonly DailyActivityEntry[];
   updatedAt?: string;
 }): WidgetSnapshot {
-  const { entries, targets, dateKey, weightEntries = [], goalPlan, dayFlags } = input;
+  const { entries, targets, dateKey, weightEntries = [], goalPlan, dayFlags, activityEntries = [] } = input;
   const dayTargets = getTargetsForDate(dateKey, targets);
   const eatenToday = entries.filter((entry) => entry.date === dateKey && entry.status !== "planned");
   const totals = sumMacros(eatenToday);
@@ -205,6 +224,10 @@ export function computeWidgetSnapshot(input: {
   const streakPlus2 = computeLoggingStreak(entries, dayFlags, shiftDateKey(dateKey, 2));
   const primaryStreak = toStreakProjection(streak);
 
+  const todayActivity = activityEntries.find((entry) => entry.date === dateKey);
+  const todaySteps = safeNonNegActivityMetric(todayActivity?.steps);
+  const todayActiveKcal = safeNonNegActivityMetric(todayActivity?.activeKcal);
+
   return {
     dateKey,
     kcal,
@@ -238,6 +261,10 @@ export function computeWidgetSnapshot(input: {
       plus2Days: toStreakProjection(streakPlus2),
       stale: buildStaleStreakProjection(primaryStreak.longest, dateKey),
     },
+    todaySteps,
+    todayActiveKcal,
+    stepsTarget: DEFAULT_WIDGET_STEPS_TARGET,
+    activeKcalTarget: DEFAULT_WIDGET_ACTIVE_KCAL_TARGET,
     updatedAt: input.updatedAt ?? new Date().toISOString(),
   };
 }

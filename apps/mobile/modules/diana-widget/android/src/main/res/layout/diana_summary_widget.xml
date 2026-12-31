@@ -1,0 +1,327 @@
+<?xml version="1.0" encoding="utf-8"?>
+<LinearLayout xmlns:android="http://schemas.android.com/apk/res/android"
+  android:id="@+id/widget_root"
+  android:layout_width="match_parent"
+  android:layout_height="match_parent"
+  android:background="@drawable/diana_widget_card_bg"
+  android:gravity="center_vertical"
+  android:orientation="horizontal"
+  android:paddingStart="10dp"
+  android:paddingEnd="10dp"
+  android:paddingTop="8dp"
+  android:paddingBottom="8dp">
+
+  <!-- Left + Middle: 3 Equal Donut Columns -->
+  <LinearLayout
+    android:layout_width="0dp"
+    android:layout_height="match_parent"
+    android:layout_marginEnd="8dp"
+    android:layout_weight="1"
+    android:gravity="center_vertical"
+    android:orientation="horizontal">
+
+    <!-- Column 1: Steps & Activity (opens Dashboard) -->
+    <LinearLayout
+      android:id="@+id/widget_summary_col_activity"
+      android:layout_width="0dp"
+      android:layout_height="match_parent"
+      android:layout_weight="1"
+      android:gravity="center"
+      android:orientation="vertical">
+
+      <FrameLayout
+        android:layout_width="56dp"
+        android:layout_height="56dp">
+
+        <ImageView
+          android:id="@+id/widget_summary_act_ring"
+          android:layout_width="match_parent"
+          android:layout_height="match_parent"
+          android:adjustViewBounds="true"
+          android:contentDescription="@string/diana_summary_widget_activity"
+          android:scaleType="fitCenter" />
+
+        <LinearLayout
+          android:layout_width="wrap_content"
+          android:layout_height="wrap_content"
+          android:layout_gravity="center"
+          android:gravity="center"
+          android:orientation="vertical">
+
+          <TextView
+            android:id="@+id/widget_summary_act_value"
+            android:layout_width="wrap_content"
+            android:layout_height="wrap_content"
+            android:includeFontPadding="false"
+            android:maxLines="1"
+            android:text="—"
+            android:textColor="#F8FAFC"
+            android:textSize="11.5sp"
+            android:textStyle="bold" />
+
+          <TextView
+            android:id="@+id/widget_summary_act_sub_in"
+            android:layout_width="wrap_content"
+            android:layout_height="wrap_content"
+            android:layout_marginTop="1dp"
+            android:includeFontPadding="false"
+            android:maxLines="1"
+            android:text="steps"
+            android:textColor="#94A3B8"
+            android:textSize="7.5sp" />
+        </LinearLayout>
+      </FrameLayout>
+
+      <TextView
+        android:layout_width="wrap_content"
+        android:layout_height="wrap_content"
+        android:layout_marginTop="3dp"
+        android:includeFontPadding="false"
+        android:maxLines="1"
+        android:text="@string/diana_summary_widget_activity"
+        android:textColor="#E2E8F0"
+        android:textSize="10sp"
+        android:textStyle="bold" />
+
+      <TextView
+        android:id="@+id/widget_summary_act_sub"
+        android:layout_width="wrap_content"
+        android:layout_height="wrap_content"
+        android:layout_marginTop="1dp"
+        android:ellipsize="end"
+        android:includeFontPadding="false"
+        android:maxLines="1"
+        android:text="—"
+        android:textColor="#64748B"
+        android:textSize="9sp"
+        android:textStyle="bold" />
+    </LinearLayout>
+
+    <!-- Column 2: Total Calories (opens Food Log) -->
+    <LinearLayout
+      android:id="@+id/widget_summary_col_calories"
+      android:layout_width="0dp"
+      android:layout_height="match_parent"
+      android:layout_weight="1"
+      android:gravity="center"
+      android:orientation="vertical">
+
+      <FrameLayout
+        android:layout_width="56dp"
+        android:layout_height="56dp">
+
+        <ImageView
+          android:id="@+id/widget_summary_cal_ring"
+          android:layout_width="match_parent"
+          android:layout_height="match_parent"
+          android:adjustViewBounds="true"
+          android:contentDescription="@string/diana_summary_widget_calories"
+          android:scaleType="fitCenter" />
+
+        <LinearLayout
+          android:layout_width="wrap_content"
+          android:layout_height="wrap_content"
+          android:layout_gravity="center"
+          android:gravity="center"
+          android:orientation="vertical">
+
+          <TextView
+            android:id="@+id/widget_summary_cal_value"
+            android:layout_width="wrap_content"
+            android:layout_height="wrap_content"
+            android:includeFontPadding="false"
+            android:maxLines="1"
+            android:text="0"
+            android:textColor="#F8FAFC"
+            android:textSize="12.5sp"
+            android:textStyle="bold" />
+
+          <TextView
+            android:id="@+id/widget_summary_cal_target"
+            android:layout_width="wrap_content"
+            android:layout_height="wrap_content"
+            android:layout_marginTop="1dp"
+            android:includeFontPadding="false"
+            android:maxLines="1"
+            android:text="/ 2000"
+            android:textColor="#64748B"
+            android:textSize="8sp" />
+        </LinearLayout>
+      </FrameLayout>
+
+      <TextView
+        android:layout_width="wrap_content"
+        android:layout_height="wrap_content"
+        android:layout_marginTop="3dp"
+        android:includeFontPadding="false"
+        android:maxLines="1"
+        android:text="@string/diana_summary_widget_calories"
+        android:textColor="#E2E8F0"
+        android:textSize="10sp"
+        android:textStyle="bold" />
+
+      <TextView
+        android:id="@+id/widget_summary_cal_sub"
+        android:layout_width="wrap_content"
+        android:layout_height="wrap_content"
+        android:layout_marginTop="1dp"
+        android:ellipsize="end"
+        android:includeFontPadding="false"
+        android:maxLines="1"
+        android:text="2000 left"
+        android:textColor="#10B981"
+        android:textSize="9sp"
+        android:textStyle="bold" />
+    </LinearLayout>
+
+    <!-- Column 3: Macros (opens Food Log) -->
+    <LinearLayout
+      android:id="@+id/widget_summary_col_macros"
+      android:layout_width="0dp"
+      android:layout_height="match_parent"
+      android:layout_weight="1"
+      android:gravity="center"
+      android:orientation="vertical">
+
+      <FrameLayout
+        android:layout_width="56dp"
+        android:layout_height="56dp">
+
+        <ImageView
+          android:id="@+id/widget_summary_macro_ring"
+          android:layout_width="match_parent"
+          android:layout_height="match_parent"
+          android:adjustViewBounds="true"
+          android:contentDescription="@string/diana_summary_widget_macros"
+          android:scaleType="fitCenter" />
+
+        <TextView
+          android:id="@+id/widget_summary_macro_pct"
+          android:layout_width="wrap_content"
+          android:layout_height="wrap_content"
+          android:layout_gravity="center"
+          android:includeFontPadding="false"
+          android:maxLines="1"
+          android:text="0%"
+          android:textColor="#F8FAFC"
+          android:textSize="10.5sp"
+          android:textStyle="bold" />
+      </FrameLayout>
+
+      <TextView
+        android:layout_width="wrap_content"
+        android:layout_height="wrap_content"
+        android:layout_marginTop="3dp"
+        android:includeFontPadding="false"
+        android:maxLines="1"
+        android:text="@string/diana_summary_widget_macros"
+        android:textColor="#E2E8F0"
+        android:textSize="10sp"
+        android:textStyle="bold" />
+
+      <LinearLayout
+        android:layout_width="wrap_content"
+        android:layout_height="wrap_content"
+        android:layout_marginTop="1dp"
+        android:gravity="center"
+        android:orientation="horizontal">
+
+        <TextView
+          android:id="@+id/widget_summary_macro_p"
+          android:layout_width="wrap_content"
+          android:layout_height="wrap_content"
+          android:ellipsize="end"
+          android:includeFontPadding="false"
+          android:maxLines="1"
+          android:text="P0"
+          android:textColor="#FDA4AF"
+          android:textSize="8sp"
+          android:textStyle="bold" />
+
+        <TextView
+          android:id="@+id/widget_summary_macro_f"
+          android:layout_width="wrap_content"
+          android:layout_height="wrap_content"
+          android:layout_marginStart="2dp"
+          android:ellipsize="end"
+          android:includeFontPadding="false"
+          android:maxLines="1"
+          android:text="F0"
+          android:textColor="#FCD34D"
+          android:textSize="8sp"
+          android:textStyle="bold" />
+
+        <TextView
+          android:id="@+id/widget_summary_macro_c"
+          android:layout_width="wrap_content"
+          android:layout_height="wrap_content"
+          android:layout_marginStart="2dp"
+          android:ellipsize="end"
+          android:includeFontPadding="false"
+          android:maxLines="1"
+          android:text="C0"
+          android:textColor="#7DD3FC"
+          android:textSize="8sp"
+          android:textStyle="bold" />
+      </LinearLayout>
+    </LinearLayout>
+  </LinearLayout>
+
+  <!-- Right: 3 Separate Rounded-Square Action Tiles (Highlighted Emerald Barcode Scan in Middle) -->
+  <LinearLayout
+    android:layout_width="42dp"
+    android:layout_height="match_parent"
+    android:gravity="center"
+    android:orientation="vertical">
+
+    <FrameLayout
+      android:id="@+id/widget_action_ai_snap"
+      android:layout_width="match_parent"
+      android:layout_height="0dp"
+      android:layout_weight="1"
+      android:background="@drawable/diana_widget_tile_bg"
+      android:contentDescription="@string/diana_widget_action_ai_snap">
+
+      <ImageView
+        android:layout_width="18dp"
+        android:layout_height="18dp"
+        android:layout_gravity="center"
+        android:contentDescription="@string/diana_widget_action_ai_snap"
+        android:src="@drawable/ic_widget_ai_snap" />
+    </FrameLayout>
+
+    <FrameLayout
+      android:id="@+id/widget_action_scan"
+      android:layout_width="match_parent"
+      android:layout_height="0dp"
+      android:layout_marginTop="5dp"
+      android:layout_marginBottom="5dp"
+      android:layout_weight="1"
+      android:background="@drawable/diana_widget_scan_tile_bg"
+      android:contentDescription="@string/diana_widget_action_scan">
+
+      <ImageView
+        android:layout_width="20dp"
+        android:layout_height="20dp"
+        android:layout_gravity="center"
+        android:contentDescription="@string/diana_widget_action_scan"
+        android:src="@drawable/ic_widget_barcode_scan" />
+    </FrameLayout>
+
+    <FrameLayout
+      android:id="@+id/widget_action_search"
+      android:layout_width="match_parent"
+      android:layout_height="0dp"
+      android:layout_weight="1"
+      android:background="@drawable/diana_widget_tile_bg"
+      android:contentDescription="@string/diana_widget_action_search">
+
+      <ImageView
+        android:layout_width="18dp"
+        android:layout_height="18dp"
+        android:layout_gravity="center"
+        android:contentDescription="@string/diana_widget_action_search"
+        android:src="@drawable/ic_widget_search" />
+    </FrameLayout>
+  </LinearLayout>
+</LinearLayout>
