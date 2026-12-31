@@ -23,6 +23,7 @@ import {
 import {
   mapExpoPermissionStatus,
   resolvePermissionAction,
+  type SystemPermissionId,
   type SystemPermissionItem,
   type SystemPermissionStatus,
 } from "./systemPermissionsCore";
@@ -290,6 +291,25 @@ async function probeHealthPermission(): Promise<SystemPermissionItem> {
   }
 }
 
+function probeSystemPermissionById(id: SystemPermissionId): Promise<SystemPermissionItem> {
+  switch (id) {
+    case "camera":
+      return probeCameraPermission();
+    case "photos":
+      return probePhotoLibraryPermission();
+    case "microphone":
+      return probeMicrophonePermission();
+    case "location":
+      return probeLocationPermission();
+    case "notifications":
+      return probeNotificationsPermission();
+    case "exact_alarms":
+      return probeExactAlarmsPermission();
+    case "health":
+      return probeHealthPermission();
+  }
+}
+
 export async function loadAllSystemPermissions(): Promise<SystemPermissionItem[]> {
   const probes: Promise<SystemPermissionItem>[] = [
     probeCameraPermission(),
@@ -310,12 +330,66 @@ export async function loadAllSystemPermissions(): Promise<SystemPermissionItem[]
   return Promise.all(probes);
 }
 
+export async function probeSystemPermissions(ids: readonly SystemPermissionId[]): Promise<SystemPermissionItem[]> {
+  return Promise.all(ids.map((id) => probeSystemPermissionById(id)));
+}
+
 async function openOsSettings(): Promise<void> {
   try {
     await Linking.openSettings();
   } catch {
     // Ignore if system settings cannot be opened on this platform.
   }
+}
+
+async function performSystemPermissionRequest(id: SystemPermissionId, openSettingsFallback: boolean): Promise<void> {
+  switch (id) {
+    case "camera":
+      await Camera.requestCameraPermissionsAsync();
+      return;
+    case "photos":
+      await ImagePicker.requestMediaLibraryPermissionsAsync();
+      return;
+    case "microphone":
+      await requestSpeechPermissions();
+      return;
+    case "location":
+      await Location.requestForegroundPermissionsAsync();
+      return;
+    case "notifications":
+      await requestNotificationPermission();
+      return;
+    case "exact_alarms": {
+      const res = await requestExactAlarmPermission();
+      if (!res.ok && openSettingsFallback) {
+        await openOsSettings();
+      }
+      return;
+    }
+    case "health": {
+      await requestAndSyncHealthConnect(DEFAULT_HEALTH_CONNECT_SYNC_DAYS);
+      if (openSettingsFallback) {
+        const after = await getHealthConnectStatus();
+        if (getMissingHealthPermissionLabels(after, after.isIos).length > 0) {
+          const opened = await openHealthConnectSettings();
+          if (!opened) {
+            await openOsSettings();
+          }
+        }
+      }
+      return;
+    }
+  }
+}
+
+export async function requestSystemPermission(id: SystemPermissionId): Promise<SystemPermissionStatus> {
+  try {
+    await performSystemPermissionRequest(id, false);
+  } catch {
+    // Non-fatal: probe current status below.
+  }
+  const probed = await probeSystemPermissionById(id);
+  return probed.status;
 }
 
 export async function handleSystemPermissionAction(item: SystemPermissionItem): Promise<void> {
@@ -331,41 +405,7 @@ export async function handleSystemPermissionAction(item: SystemPermissionItem): 
   }
 
   try {
-    switch (item.id) {
-      case "camera":
-        await Camera.requestCameraPermissionsAsync();
-        return;
-      case "photos":
-        await ImagePicker.requestMediaLibraryPermissionsAsync();
-        return;
-      case "microphone":
-        await requestSpeechPermissions();
-        return;
-      case "location":
-        await Location.requestForegroundPermissionsAsync();
-        return;
-      case "notifications":
-        await requestNotificationPermission();
-        return;
-      case "exact_alarms": {
-        const res = await requestExactAlarmPermission();
-        if (!res.ok) {
-          await openOsSettings();
-        }
-        return;
-      }
-      case "health": {
-        await requestAndSyncHealthConnect(DEFAULT_HEALTH_CONNECT_SYNC_DAYS);
-        const after = await getHealthConnectStatus();
-        if (getMissingHealthPermissionLabels(after, after.isIos).length > 0) {
-          const opened = await openHealthConnectSettings();
-          if (!opened) {
-            await openOsSettings();
-          }
-        }
-        return;
-      }
-    }
+    await performSystemPermissionRequest(item.id, true);
   } catch {
     // Non-fatal: caller refreshes permission statuses right after.
   }

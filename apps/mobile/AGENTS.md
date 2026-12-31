@@ -18,3 +18,7 @@ npx expo-doctor             # diagnose dependency and config issues
 ## UI System (`src/ui/`)
 
 - Use `@/ui` primitives (`Text`, `Heading`, `Button`, `Card`, `Icon`, `TextField`, `Sheet`, `Screen`, `Badge`, `Tappable`) and `themedStyles((c) => ...)` — no raw font families in screens.
+
+## OS Permissions
+
+- Whenever a new OS permission is added to `SystemPermissionId` (`src/features/settings/systemPermissionsCore.ts`), it MUST be registered in `PERMISSION_ONBOARDING_REGISTRY` (`src/lib/permissionOnboarding.ts`) — enforced by TypeScript exhaustiveness and `src/lib/permissionOnboarding.test.ts` — so upgrading and new users are asked during next-launch onboarding whether they want to enable it.
