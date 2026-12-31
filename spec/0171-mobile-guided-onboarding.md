@@ -102,9 +102,10 @@ STEP 4: SET ONCE (OPTIONAL)
 3. **Guided "What's New" Release Tour for upgrading users (every new release):**
    - Replaces the plain bulleted text list in `WhatsNewModal` with a step-by-step **Guided What's New Tour** shown once whenever an existing user opens a newer build (`currentBuild > lastSeenBuild`).
    - Each tour slide displays a feature icon/badge, concise headline, plain-language explanation, progress dots, **Back / Next** (or **Done**) controls, and an optional **"Try it"** button that dismisses the tour and navigates directly to the feature (e.g., Food Log, AI Snap, Dashboard, or a Settings subscreen).
-   - Tour slides are defined per build in a lightweight client registry (`releaseTours.ts`); if a build has no custom tour slides defined, it automatically falls back to turning the top `CHANGELOG.md` bullets into clean tour slides so no release is ever blank.
+   - Tour slides are defined per build in a lightweight client registry (`releaseTours.ts`); if a build has no custom tour slides defined, it automatically falls back to turning user-facing `CHANGELOG.md` bullets into clean tour slides.
+   - **Strict user-facing content rule:** Never include pure technical improvements, internal refactors/tooling, or internal `/diagnostics` changes in the What's New tour. Every slide must cover a user-visible mobile improvement in plain language; if a build has no user-facing mobile changes, do not show a What's New tour for that build.
    - Brand-new users who finish or skip Guided Onboarding have `WHATS_NEW_STORAGE_KEY` stamped with the current build so they never see the What's New tour immediately after onboarding.
-   - As a release rule (documented in `AGENTS.md`), every new mobile release authors guided What's New tour slides alongside its `CHANGELOG.md` entry.
+   - As a release rule (documented in `AGENTS.md`), every new mobile release authors user-facing guided What's New tour slides alongside its `CHANGELOG.md` entry (excluding pure tech improvements and diagnostics).
 
 4. **Replayable from Settings:**
    - Add **Guided Setup** and **What's New Tour** entries in `MoreHubScreen` (and `settingsSearchIndex.ts`) so any user can re-run onboarding (pre-filled with current goal and health preferences) or replay the latest release tour anytime.

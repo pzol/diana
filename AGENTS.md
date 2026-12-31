@@ -150,9 +150,12 @@ When the user asks to **release** (or **ship**), publish the current `built` wor
 
 - Verify `main` is clean and release quality gates pass.
 - Finalize the release metadata: confirm/bump `build.json`, close `## Build N — unpushed` in
-  `CHANGELOG.md` to `## Build N — YYYY-MM-DD`, set any released specs to `status: release` with
-  `build: N` (and `updated` bumped, passing `npm run --silent spec:gate -- NNNN`), commit by name,
-  and push `main` to `origin`.
+  `CHANGELOG.md` to `## Build N — YYYY-MM-DD`, add/update the guided **What's New** tour slides for
+  build `N` (every new mobile release with user-facing changes must include a guided What's New tour
+  for upgrading users — **never** include pure technical improvements, internal refactors, or
+  internal diagnostics changes), set any released specs to `status: release` with `build: N` (and
+  `updated` bumped, passing `npm run --silent spec:gate -- NNNN`), commit by name, and push `main`
+  to `origin`.
 - Run native release builds **sequentially** (never run Android Gradle and iOS `pod install` /
   `xcodebuild` concurrently on the same host):
   1. **Android APK + Taildrop to mobile:** run `npm run android:apk -- --send pzf8:` (or the
@@ -222,6 +225,10 @@ repeated full-monorepo checks. Follow these guardrails:
 - **ADRs** live in `spec/ADR-NNNN-*.md`. Only the operator may approve a change to an existing ADR.
 - Search indexes before opening documents: `npm run --silent spec:find -- <terms>`.
 
-**Build number and changelog.** `build.json` holds the build number; `apps/mobile/app.config.ts`
-carries it as `ios.buildNumber` and `android.versionCode`. Every change adds one plain-language
-entry under `## Build N — unpushed` in `CHANGELOG.md`.
+**Build number, changelog, and release tour.** `build.json` holds the build number;
+`apps/mobile/app.config.ts` carries it as `ios.buildNumber` and `android.versionCode`. Every change
+adds one plain-language entry under `## Build N — unpushed` in `CHANGELOG.md`, and **every new
+mobile release with user-facing changes must include a guided "What's New" tour** (step-by-step
+highlight slides with optional "Try it" shortcuts for upgrading users) alongside the changelog.
+**Never** include pure technical improvements, internal tooling/refactors, or internal diagnostics
+changes in What's New tour slides (skip the tour if a build has no user-facing mobile changes).
