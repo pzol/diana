@@ -20,6 +20,8 @@ import {
   type Hour,
 } from "@diana/contracts";
 import { AuthSignInButtons } from "@/features/shared/AuthSignInButtons";
+import { probeSystemPermissions, requestSystemPermission } from "@/features/settings/systemPermissions";
+import type { SystemPermissionId } from "@/features/settings/systemPermissionsCore";
 import { readCurrentBuildNumber } from "@/features/whatsNew/WhatsNewModal";
 import { getAuthDisplayLabel, useAuthSession } from "@/lib/auth/authStore";
 import { requestAndSyncHealthConnect } from "@/lib/healthConnectSync";
@@ -27,6 +29,13 @@ import { DEFAULT_HEALTH_CONNECT_SYNC_DAYS } from "@/lib/weightSync";
 import { requestNotificationPermission } from "@/lib/localReminders";
 import { getIsOnline } from "@/lib/networkState";
 import { ONBOARDING_STORAGE_KEY, serializeOnboardingRecord, type OnboardingOutcome } from "@/lib/onboardingState";
+import {
+  activateGrantedPermission,
+  getLaunchPromptConfigs,
+  recordPromptedPermissionIds,
+  shouldStampPermissionsForOnboardingOutcome,
+  type LaunchPromptPermissionConfig,
+} from "@/lib/permissionOnboarding";
 import { reconcileRemindersNow } from "@/lib/reminderReconciler";
 import { getSyncStatusSnapshot, pullSyncIfNewer } from "@/lib/sync/syncClient";
 import { WHATS_NEW_STORAGE_KEY } from "@/lib/whatsNew";
@@ -395,6 +404,13 @@ export function GuidedOnboardingScreen({ mode }: { mode: "first-run" | "replay" 
   const [remindersEnabledLocal, setRemindersEnabledLocal] = useState(() => reminders.preferences.enabled);
   const [reminderFeedback, setReminderFeedback] = useState<string | null>(null);
 
+  const launchPromptConfigs = useMemo(() => getLaunchPromptConfigs(), []);
+  const launchPromptIds = useMemo(() => launchPromptConfigs.map((cfg) => cfg.id), [launchPromptConfigs]);
+
+  const [permissionBusyId, setPermissionBusyId] = useState<SystemPermissionId | null>(null);
+  const [permissionGrantedMap, setPermissionGrantedMap] = useState<Partial<Record<SystemPermissionId, boolean>>>({});
+  const [permissionFeedbackMap, setPermissionFeedbackMap] = useState<Partial<Record<SystemPermissionId, string>>>({});
+
   const [healthProfilesExpanded, setHealthProfilesExpanded] = useState(false);
 
   const todayMacros = useMemo(() => dayMacros({ entries: state.entries }, today), [state.entries, today]);
@@ -434,16 +450,19 @@ export function GuidedOnboardingScreen({ mode }: { mode: "first-run" | "replay" 
   const stampFirstRunStorage = useCallback(
     async (outcome: OnboardingOutcome) => {
       if (mode !== "first-run") return;
-      const writes: Promise<void>[] = [
+      const writes: Promise<unknown>[] = [
         AsyncStorage.setItem(ONBOARDING_STORAGE_KEY, serializeOnboardingRecord(outcome)).catch(() => {}),
       ];
+      if (shouldStampPermissionsForOnboardingOutcome(outcome) && launchPromptIds.length > 0) {
+        writes.push(recordPromptedPermissionIds(AsyncStorage, launchPromptIds));
+      }
       const build = readCurrentBuildNumber();
       if (build !== null) {
         writes.push(AsyncStorage.setItem(WHATS_NEW_STORAGE_KEY, String(build)).catch(() => {}));
       }
       await Promise.all(writes);
     },
-    [mode],
+    [launchPromptIds, mode],
   );
 
   const handleSkip = useCallback(async () => {
@@ -671,6 +690,64 @@ export function GuidedOnboardingScreen({ mode }: { mode: "first-run" | "replay" 
     }
   }, []);
 
+  const handleEnableLaunchPermission = useCallback(async (config: LaunchPromptPermissionConfig) => {
+    setPermissionBusyId(config.id);
+    setPermissionFeedbackMap((prev) => {
+      const next = { ...prev };
+      delete next[config.id];
+      return next;
+    });
+    try {
+      const status = await requestSystemPermission(config.id);
+      const granted = status === "granted";
+      setPermissionGrantedMap((prev) => ({ ...prev, [config.id]: granted }));
+      if (granted) {
+        activateGrantedPermission(config.id, {
+          enableLogFoodLocation: () => foodLogActions.setLogFoodLocation(true),
+        });
+        setPermissionFeedbackMap((prev) => ({
+          ...prev,
+          [config.id]: `${config.title} enabled.`,
+        }));
+      } else {
+        setPermissionFeedbackMap((prev) => ({
+          ...prev,
+          [config.id]: "Permission wasn't granted. You can enable it anytime in Settings.",
+        }));
+      }
+    } catch {
+      setPermissionFeedbackMap((prev) => ({
+        ...prev,
+        [config.id]: "Could not request permission right now. You can retry anytime in Settings.",
+      }));
+    } finally {
+      setPermissionBusyId(null);
+    }
+  }, []);
+
+  const isNative = Platform.OS !== "web";
+
+  useEffect(() => {
+    if (!isNative || step !== 3 || launchPromptIds.length === 0) return;
+    let cancelled = false;
+    void (async () => {
+      try {
+        const probed = await probeSystemPermissions(launchPromptIds);
+        if (cancelled) return;
+        const nextMap: Partial<Record<SystemPermissionId, boolean>> = {};
+        for (const item of probed) {
+          nextMap[item.id] = item.status === "granted";
+        }
+        setPermissionGrantedMap(nextMap);
+      } catch {
+        // Non-fatal: keep default ungranted state.
+      }
+    })();
+    return () => {
+      cancelled = true;
+    };
+  }, [isNative, launchPromptIds, step]);
+
   const kcalRatio =
     preview.plan.plannedTargets.kcal > 0 ? Math.min(1, todayMacros.kcal / preview.plan.plannedTargets.kcal) : 0;
   const kcalRemaining = preview.plan.plannedTargets.kcal - todayMacros.kcal;
@@ -681,7 +758,6 @@ export function GuidedOnboardingScreen({ mode }: { mode: "first-run" | "replay" 
       ? `${enabledProfiles.length} profile${enabledProfiles.length === 1 ? "" : "s"} · ${enabledAllergens.length} allergen${enabledAllergens.length === 1 ? "" : "s"} active`
       : "All off by default · 5 profiles, 10 allergens";
 
-  const isNative = Platform.OS !== "web";
   const healthPlatformLabel = Platform.OS === "ios" ? "Apple Health" : "Health Connect";
   const isHealthActive = healthSynced || state.healthConnectEnabled;
   const isRemindersActive = remindersEnabledLocal || reminders.preferences.enabled;
@@ -1229,6 +1305,53 @@ export function GuidedOnboardingScreen({ mode }: { mode: "first-run" | "replay" 
                 ) : null}
               </Card>
             ) : null}
+
+            {isNative
+              ? launchPromptConfigs.map((config) => {
+                  const isPermissionActive =
+                    config.id === "location"
+                      ? Boolean(permissionGrantedMap.location) && state.logFoodLocation
+                      : Boolean(permissionGrantedMap[config.id]);
+                  const feedback = permissionFeedbackMap[config.id];
+                  return (
+                    <Card key={config.id} style={st.cardStack}>
+                      <View style={st.rowBetween}>
+                        <View style={[st.rowCenter, { flex: 1 }]}>
+                          <View style={st.iconCircle}>
+                            <Icon name={config.icon} size={18} color="primary" />
+                          </View>
+                          <View style={{ flex: 1, gap: 2 }}>
+                            <Heading level={3}>{config.title}</Heading>
+                            <Text variant="small" color="textMuted">
+                              {config.description}
+                            </Text>
+                          </View>
+                        </View>
+                        {isPermissionActive ? (
+                          <Badge label="Granted" tone="success" />
+                        ) : (
+                          <Button
+                            title="Enable"
+                            variant="secondary"
+                            size="sm"
+                            loading={permissionBusyId === config.id}
+                            disabled={permissionBusyId !== null && permissionBusyId !== config.id}
+                            onPress={() => void handleEnableLaunchPermission(config)}
+                          />
+                        )}
+                      </View>
+                      <Text variant="caption" color="textSubtle">
+                        {config.privacyNote}
+                      </Text>
+                      {feedback ? (
+                        <Text variant="small" color={isPermissionActive ? "success" : "textMuted"}>
+                          {feedback}
+                        </Text>
+                      ) : null}
+                    </Card>
+                  );
+                })
+              : null}
 
             {/* Expandable Health Profiles & Allergens */}
             <Card style={st.cardStack}>

@@ -1,7 +1,7 @@
 ---
 id: 0174-mobile-new-permission-launch-onboarding
 title: Next-Launch Permission Onboarding Prompt & New-Permission Rule
-status: spec
+status: built
 created: 2026-12-31
 updated: 2026-12-31
 owner: pzol
@@ -63,12 +63,27 @@ No material cost. Local-only AsyncStorage key (`diana.permissionOnboardingPrompt
 
 ## Requirements
 
-*To be written in Stage 2 (`build`) after operator approval.*
+- Every `SystemPermissionId` must have an explicit entry in `PERMISSION_ONBOARDING_REGISTRY` (`Record<SystemPermissionId, PermissionOnboardingConfig>`) declaring either `strategy: "launch_prompt"` (with `title`, `description`, `privacyNote`, `enableLabel`, `icon`) or `strategy: "on_demand"` (with a non-empty `reason`). Adding a new `SystemPermissionId` without configuring it must fail TypeScript compilation and unit tests.
+- `location` must be configured as `strategy: "launch_prompt"` with plain-language Food Log location tagging copy and a post-grant activation hook that sets `logFoodLocation(true)`.
+- On native iOS/Android launch (after hydration, first-run onboarding gate, and `WhatsNewModal` settle — never interrupting deep links, `/onboarding`, or an open Add Food modal), the app probes all `launch_prompt` permissions; any whose status is `missing` and not yet recorded in `diana.permissionOnboardingPrompted.v1` are shown together in a single `@/ui` **New Permission Available** `Sheet`.
+- Tapping **Enable** requests the OS permission via `requestSystemPermission`, runs the paired activation hook when granted (e.g. `foodLogActions.setLogFoodLocation(true)` for `location`), and marks that permission ID prompted.
+- Tapping **Not Now** or dismissing the sheet marks all shown permission IDs prompted so they are not shown again on subsequent launches.
+- Permissions already `granted` (or `unavailable` / `denied`) at probe time are stamped as settled without showing the sheet.
+- Guided Onboarding Step 4 (**Set Once**) renders opt-in cards for `launch_prompt` permissions (starting with **Location (When In Use)** / **Log Food Location**) alongside Apple Health / Health Connect and Smart Reminders, and stamps `launch_prompt` permission IDs as prompted when onboarding completes or is skipped so new users are not asked twice.
+- `AGENTS.md` and `apps/mobile/AGENTS.md` document the permanent rule requiring every new OS permission to be registered for next-launch onboarding.
 
 ## Implementation plan
 
-*To be written in Stage 2 (`build`) after operator approval.*
+- [x] **Slice 1 — Exhaustive permission onboarding registry, state helpers & agent rules**
+  - Files: `apps/mobile/src/lib/permissionOnboarding.ts`, `apps/mobile/src/lib/permissionOnboarding.test.ts`, `AGENTS.md`, `apps/mobile/AGENTS.md`
+  - Interfaces: `PERMISSION_ONBOARDING_STORAGE_KEY`, `PermissionOnboardingConfig`, `PERMISSION_ONBOARDING_REGISTRY` (`Record<SystemPermissionId, PermissionOnboardingConfig>`), `getLaunchPromptPermissionIds()`, `parsePromptedPermissionIds()`, `mergePromptedPermissionIds()`, `selectPendingPermissionPrompts()`
+- [x] **Slice 2 — Next-launch `NewPermissionOnboardingSheet`, `_layout.tsx` launch hook & Guided Onboarding Step 4 card**
+  - Files: `apps/mobile/src/features/onboarding/NewPermissionOnboardingSheet.tsx`, `apps/mobile/src/app/_layout.tsx`, `apps/mobile/src/features/onboarding/GuidedOnboardingScreen.tsx`
+  - Interfaces: `NewPermissionOnboardingSheet` props (`visible`, `items`, `onEnable`, `onDismiss`), post-`whatsNewSettled` launch probe effect in `AppStack`, opt-in Location card and prompt-stamping in `GuidedOnboardingScreen`
 
 ## Shipped
 
-*To be written in Stage 4 (`built`).*
+- Added an exhaustive `PERMISSION_ONBOARDING_REGISTRY` (`Record<SystemPermissionId, PermissionOnboardingConfig>`), exhaustive `activateGrantedPermission`, `recordPromptedPermissionIds`, and pure launch/outcome gate helpers in `apps/mobile/src/lib/permissionOnboarding.ts` with full unit tests in `apps/mobile/src/lib/permissionOnboarding.test.ts`.
+- Added the next-launch `@/ui` `NewPermissionOnboardingSheet` (`apps/mobile/src/features/onboarding/NewPermissionOnboardingSheet.tsx`) wired into `apps/mobile/src/app/_layout.tsx` (yielding to deep links and Add Food, with 350ms iOS modal hand-off delays, auto-settling already-granted permissions, and sequencing cleanly ahead of the Health permissions prompt).
+- Updated `apps/mobile/src/features/onboarding/GuidedOnboardingScreen.tsx` Step 4 (**Set Once**) to render `launch_prompt` permissions from the registry with live OS permission probing, enabling `logFoodLocation` on grant and stamping rendered IDs on `completed` / `skipped` (skipping stamp on cloud `restored` so returning users on a new device are still prompted).
+- Exported `probeSystemPermissions` and `requestSystemPermission` in `apps/mobile/src/features/settings/systemPermissions.ts` and documented the standing new-permission onboarding rule in `AGENTS.md` and `apps/mobile/AGENTS.md`.

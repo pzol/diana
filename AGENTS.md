@@ -55,6 +55,20 @@ or cryptic network failures.
 - **Stage 1–3 gate:** Any spec touching both `apps/mobile` and `apps/api` must include the required
   API version check and tests covering the "new app vs. older un-updated API" fallback path.
 
+# Hard Rule: Next-Launch Permission Onboarding for New OS Permissions
+
+**Whenever a new OS permission is added to `SystemPermissionId`, it MUST be registered in
+`PERMISSION_ONBOARDING_REGISTRY`** (`apps/mobile/src/lib/permissionOnboarding.ts`) so upgrading and
+new users are asked during next-launch onboarding (and Guided Onboarding Step 4) whether they want
+to enable it.
+
+- Configure feature-level permissions as `strategy: "launch_prompt"` with plain-language copy, a
+  privacy note, and any post-grant feature activation hook; reserve `strategy: "on_demand"` (with a
+  required reason) for permissions requested inline at the point of use or handled by a dedicated
+  onboarding flow.
+- Enforced by TypeScript exhaustiveness (`Record<SystemPermissionId, PermissionOnboardingConfig>`)
+  and `apps/mobile/src/lib/permissionOnboarding.test.ts`.
+
 # Mandatory Five-Stage Factory
 
 Every feature or non-trivial change moves forward through five mandatory stages (`status` in spec

@@ -26,6 +26,9 @@ import {
 import { AddFoodSheet } from "@/features/entry/AddFoodSheet";
 import { QuickAddMenuHost } from "@/features/entry/QuickAddMenuHost";
 import { InAppNotificationBanner } from "@/features/notifications/InAppNotificationBanner";
+import { NewPermissionOnboardingSheet } from "@/features/onboarding/NewPermissionOnboardingSheet";
+import { probeSystemPermissions, requestSystemPermission } from "@/features/settings/systemPermissions";
+import type { SystemPermissionId } from "@/features/settings/systemPermissionsCore";
 import {
   AppErrorBoundary,
   handleTelemetryAppStateChange,
@@ -59,11 +62,22 @@ import { preloadLocalSqliteFoods } from "@/lib/localSqliteFoods";
 import { getIsOnline, initNetworkMonitor, subscribeReconnect, useNetworkState } from "@/lib/networkState";
 import {
   evaluateFirstRunGate,
+  isDeepLinkBypassPath,
   ONBOARDING_STORAGE_KEY,
   parseOnboardingRecord,
   serializeOnboardingRecord,
   shouldSuppressWhatsNew,
 } from "@/lib/onboardingState";
+import {
+  activateGrantedPermission,
+  getLaunchPromptPermissionIds,
+  parsePromptedPermissionIds,
+  PERMISSION_ONBOARDING_STORAGE_KEY,
+  recordPromptedPermissionIds,
+  selectPendingPermissionPrompts,
+  shouldShowPermissionOnboardingSheet,
+  type LaunchPromptPermissionConfig,
+} from "@/lib/permissionOnboarding";
 import { hydratePrivacyPrefs } from "@/lib/privacyClient";
 import { reconcileRemindersNow, scheduleReminderReconciliation } from "@/lib/reminderReconciler";
 import { subscribeRemotePushNotifications, syncPushTokenRegistration } from "@/lib/remotePush";
@@ -80,6 +94,7 @@ import { DEFAULT_HEALTH_CONNECT_SYNC_DAYS } from "@/lib/weightSync";
 import { useAddFoodModal } from "@/store/addFoodModalStore";
 import {
   applyPulledSyncRecords,
+  foodLogActions,
   getFoodLogStateSnapshot,
   hydrateFoodLog,
   registerFoodLogReminderReconciler,
@@ -226,10 +241,72 @@ function AppStack({ startupHydrated, startupSyncDone }: { startupHydrated: boole
   const [onboardingRedirectPending, setOnboardingRedirectPending] = useState(false);
   const onboardingGateStartedRef = useRef(false);
   const [whatsNewSettled, setWhatsNewSettled] = useState(false);
+  const [pendingPermissionPrompts, setPendingPermissionPrompts] = useState<LaunchPromptPermissionConfig[]>([]);
+  const pendingPermissionPromptsRef = useRef<LaunchPromptPermissionConfig[]>([]);
+  const [permissionOnboardingSettled, setPermissionOnboardingSettled] = useState(
+    Platform.OS !== "ios" && Platform.OS !== "android",
+  );
+  const permissionPromptCheckedRef = useRef(false);
+  const permissionSettleTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const addFoodWasVisibleRef = useRef(addFoodModal.visible);
   const healthPermPromptCheckedRef = useRef(false);
   const handleWhatsNewSettled = useCallback(() => {
     setWhatsNewSettled(true);
   }, []);
+
+  const schedulePermissionOnboardingSettled = useCallback(() => {
+    if (permissionSettleTimerRef.current !== null) {
+      clearTimeout(permissionSettleTimerRef.current);
+      permissionSettleTimerRef.current = null;
+    }
+    const delayMs = Platform.OS === "ios" ? 350 : 0;
+    if (delayMs === 0) {
+      setPermissionOnboardingSettled(true);
+      return;
+    }
+    permissionSettleTimerRef.current = setTimeout(() => {
+      permissionSettleTimerRef.current = null;
+      setPermissionOnboardingSettled(true);
+    }, delayMs);
+  }, []);
+
+  useEffect(() => {
+    return () => {
+      if (permissionSettleTimerRef.current !== null) {
+        clearTimeout(permissionSettleTimerRef.current);
+        permissionSettleTimerRef.current = null;
+      }
+    };
+  }, []);
+
+  const handleEnablePermissionPrompt = useCallback(
+    async (id: SystemPermissionId): Promise<boolean> => {
+      const status = await requestSystemPermission(id);
+      const granted = status === "granted";
+      if (granted) {
+        activateGrantedPermission(id, {
+          enableLogFoodLocation: () => foodLogActions.setLogFoodLocation(true),
+        });
+      }
+      await recordPromptedPermissionIds(AsyncStorage, [id]);
+      const nextRemaining = pendingPermissionPromptsRef.current.filter((item) => item.id !== id);
+      pendingPermissionPromptsRef.current = nextRemaining;
+      setPendingPermissionPrompts(nextRemaining);
+      if (nextRemaining.length === 0) {
+        schedulePermissionOnboardingSettled();
+      }
+      return granted;
+    },
+    [schedulePermissionOnboardingSettled],
+  );
+
+  const handleDismissPermissionPrompts = useCallback(() => {
+    const shownIds = pendingPermissionPromptsRef.current.map((item) => item.id);
+    void recordPromptedPermissionIds(AsyncStorage, shownIds);
+    pendingPermissionPromptsRef.current = [];
+    setPendingPermissionPrompts([]);
+    schedulePermissionOnboardingSettled();
+  }, [schedulePermissionOnboardingSettled]);
 
   const isOnboardingRoute = pathname === "/onboarding" || pathname?.startsWith("/onboarding/") === true;
 
@@ -243,6 +320,9 @@ function AppStack({ startupHydrated, startupSyncDone }: { startupHydrated: boole
 
   useEffect(() => {
     addFoodModalVisibleRef.current = addFoodModal.visible;
+    if (addFoodModal.visible) {
+      addFoodWasVisibleRef.current = true;
+    }
   }, [addFoodModal.visible]);
 
   useEffect(() => {
@@ -283,11 +363,106 @@ function AppStack({ startupHydrated, startupSyncDone }: { startupHydrated: boole
 
   useEffect(() => {
     if (
+      !startupHydrated ||
+      !onboardingGateChecked ||
+      onboardingRedirectPending ||
+      isOnboardingRoute ||
+      whatsNewSuppressed ||
+      !whatsNewSettled ||
+      permissionPromptCheckedRef.current
+    ) {
+      return;
+    }
+    if (Platform.OS !== "ios" && Platform.OS !== "android") {
+      permissionPromptCheckedRef.current = true;
+      return;
+    }
+    if (addFoodModal.visible || addFoodModalVisibleRef.current) {
+      return;
+    }
+
+    let cancelled = false;
+    let delayTimer: ReturnType<typeof setTimeout> | null = null;
+
+    const runProbe = async () => {
+      if (
+        cancelled ||
+        permissionPromptCheckedRef.current ||
+        addFoodModalVisibleRef.current ||
+        isDeepLinkBypassPath(pathnameRef.current)
+      ) {
+        return;
+      }
+      addFoodWasVisibleRef.current = false;
+      permissionPromptCheckedRef.current = true;
+
+      try {
+        const launchIds = getLaunchPromptPermissionIds();
+        if (launchIds.length === 0) {
+          setPermissionOnboardingSettled(true);
+          return;
+        }
+        const raw = await AsyncStorage.getItem(PERMISSION_ONBOARDING_STORAGE_KEY);
+        const promptedIds = parsePromptedPermissionIds(raw);
+
+        const probed = await probeSystemPermissions(launchIds);
+        const { pending, autoSettleIds } = selectPendingPermissionPrompts(probed, promptedIds);
+
+        if (autoSettleIds.length > 0) {
+          await recordPromptedPermissionIds(AsyncStorage, autoSettleIds);
+        }
+        if (
+          !cancelled &&
+          pending.length > 0 &&
+          !addFoodModalVisibleRef.current &&
+          !isDeepLinkBypassPath(pathnameRef.current)
+        ) {
+          pendingPermissionPromptsRef.current = pending;
+          setPendingPermissionPrompts(pending);
+        } else if (!cancelled) {
+          setPermissionOnboardingSettled(true);
+        }
+      } catch {
+        if (!cancelled) {
+          setPermissionOnboardingSettled(true);
+        }
+      }
+    };
+
+    const delayMs = addFoodWasVisibleRef.current && Platform.OS === "ios" ? 350 : 0;
+    if (delayMs > 0) {
+      delayTimer = setTimeout(() => {
+        delayTimer = null;
+        void runProbe();
+      }, delayMs);
+    } else {
+      void runProbe();
+    }
+
+    return () => {
+      cancelled = true;
+      if (delayTimer !== null) {
+        clearTimeout(delayTimer);
+      }
+    };
+  }, [
+    addFoodModal.visible,
+    isOnboardingRoute,
+    onboardingGateChecked,
+    onboardingRedirectPending,
+    startupHydrated,
+    whatsNewSettled,
+    whatsNewSuppressed,
+  ]);
+
+  useEffect(() => {
+    if (
       !startupSyncDone ||
       !onboardingGateChecked ||
       onboardingRedirectPending ||
       isOnboardingRoute ||
       !whatsNewSettled ||
+      !permissionOnboardingSettled ||
       healthPermPromptCheckedRef.current
     ) {
       return;
@@ -340,7 +515,14 @@ function AppStack({ startupHydrated, startupSyncDone }: { startupHydrated: boole
         // Non-fatal: skip startup permission prompt if status or storage check fails.
       }
     })();
-  }, [startupSyncDone, onboardingGateChecked, onboardingRedirectPending, isOnboardingRoute, whatsNewSettled]);
+  }, [
+    startupSyncDone,
+    onboardingGateChecked,
+    onboardingRedirectPending,
+    isOnboardingRoute,
+    whatsNewSettled,
+    permissionOnboardingSettled,
+  ]);
 
   const hasNotificationBanner =
     Boolean(auth.sessionToken?.trim()) &&
@@ -392,6 +574,16 @@ function AppStack({ startupHydrated, startupSyncDone }: { startupHydrated: boole
       <AddFoodSheet />
       <QuickAddMenuHost />
       <WhatsNewModal suppressed={whatsNewSuppressed} onSettled={handleWhatsNewSettled} />
+      <NewPermissionOnboardingSheet
+        visible={shouldShowPermissionOnboardingSheet({
+          pendingCount: pendingPermissionPrompts.length,
+          whatsNewSuppressed,
+          addFoodModalVisible: addFoodModal.visible,
+        })}
+        items={pendingPermissionPrompts}
+        onEnable={handleEnablePermissionPrompt}
+        onDismiss={handleDismissPermissionPrompts}
+      />
     </>
   );
 }
