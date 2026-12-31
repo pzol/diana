@@ -1,7 +1,7 @@
 ---
 id: 0229-api-diagnostics-anonymous-active-users
 title: Count not-logged-in users in active users and show their user ID in the diagnostics user list
-status: spec
+status: built
 created: 2026-12-31
 updated: 2026-12-31
 owner: pzol
@@ -60,16 +60,59 @@ bob@privaterelay.appleid.com          apple          2026-12-31 11:05:44
 
 - **No mobile changes, no new dependencies, and no database schema migrations.** All required columns (`analytics_events.install_id`, `analytics_events.logged_in`, `analytics_events.event_ts_ms`, `sync_devices.owner_id`, `owner_identities.owner_id`) already exist.
 - **Additive internal API change only.** `GET /api/diagnostics/summary` is an internal-only endpoint not consumed by mobile clients; `anonymousUsers` and `userId` are additive fields, and `email` becomes nullable alongside `provider: "anonymous"`.
-- **Minor trade-off:** An anonymous user who clears app storage or reinstalls without signing in gets a new `install_id`, so each distinct anonymous install counts as a separate not-logged-in user (which is the best available identifier without PII).
+- **Minor trade-offs:**
+  - An anonymous user who clears app storage or reinstalls without signing in gets a new `install_id`, so each distinct anonymous install counts as a separate not-logged-in user (the best available identifier without PII).
+  - KPI cards evaluate `MAX(logged_in) = 0` per window (`24h`/`30d`/`90d`), while `recentActiveUsers` evaluates `MAX(logged_in) = 0` across all retained analytics events (so an install that signed in historically and later signed out may appear in a shorter KPI window without appearing in the anonymous recent list).
+  - Legacy pre-`requireAuth` anonymous `sync_devices` rows have no link to `analytics_events.install_id` and age out naturally over 90 days since current mobile clients do not sync without authentication.
 
 ## Requirements
 
-_To be filled in during Stage 2 (`build`)._
+1. **Contracts (`@diana/contracts`):**
+   - `DiagnosticsRecentActiveUserRowSchema` in `packages/contracts/src/telemetry.ts` accepts:
+     - `email: z.string().min(1).nullable()`,
+     - `userId: z.string().min(1).optional()`,
+     - `lastActiveAt: z.string()`,
+     - `provider: z.union([AuthProviderSchema, z.literal("anonymous")])`,
+     with a refinement ensuring at least one of `email` or `userId` is present (so a row is never blank).
+   - `DiagnosticsSummaryResponseSchema` adds optional `anonymousUsers: { last24h, last30d, last90d }` (non-negative integers) alongside `activeUsers` and `activeInstalls`.
+   - `packages/contracts/src/telemetry.test.ts` verifies parsing both signed-in and anonymous `recentActiveUsers` rows, optional `anonymousUsers`, and rejecting invalid providers or blank rows (neither `email` nor `userId`).
+2. **Server diagnostics query & OTel (`@diana/api`):**
+   - `getDiagnosticsSummary()` in `apps/api/src/lib/diagnosticsDb.ts` computes:
+     - Signed-in active users (`24h` / `30d` / `90d`): `COUNT(DISTINCT owner_id)` across `auth_sessions.last_used_at` and `sync_devices.last_sync_at` where `owner_id IN (SELECT owner_id FROM owner_identities)`.
+     - Not-logged-in (anonymous) active users (`24h` / `30d` / `90d`): sum of:
+       1. Distinct `install_id` in `analytics_events` active in that window whose events in that window all have `logged_in = 0` (`MAX(logged_in) = 0` within the window, so an install that signed in during the window is not double-counted).
+       2. Distinct anonymous `owner_id` in `sync_devices` active in that window with no `owner_identities` row.
+     - `activeUsers.{last24h, last30d, last90d} = signedIn + anonymous`, and `anonymousUsers.{last24h, last30d, last90d} = anonymous`.
+     - `activeInstalls` and `mostUsedFeatures[].pctOfActiveInstalls` remain unchanged.
+   - `recentActiveUsers` merges:
+     1. Signed-in users (`owner_activity` joined with `owner_identities`, returning `email` or `null`, `userId: owner_id`, `provider`, `lastActiveAt`),
+     2. Legacy anonymous sync owners (`sync_devices` owners not in `owner_identities`, returning `email: null`, `userId: owner_id`, `provider: "anonymous"`, `lastActiveAt`),
+     3. Anonymous analytics installs (`analytics_events` installs where `MAX(logged_in) = 0` across recorded events, returning `email: null`, `userId: install_id`, `provider: "anonymous"`, `lastActiveAt` as UTC ISO-8601 from `MAX(event_ts_ms)`),
+     ordered by `lastActiveAt DESC` (deterministic tie-breaker), capped at **10** rows.
+   - Telemetry ingestion (`POST /api/analytics/events`, `POST /api/diagnostics/telemetry`) remains strictly PII-free and unchanged; `GET /api/diagnostics/summary` remains internal-only (`403` externally, `Cache-Control: no-store`) and validates against `DiagnosticsSummaryResponseSchema`.
+   - Unit and route tests in `apps/api/src/lib/diagnosticsDb.test.ts` and `apps/api/src/app/api/diagnostics/summary/route.test.ts` cover:
+     - Not-logged-in analytics installs (`logged_in = 0`) counted in `activeUsers` and `anonymousUsers`,
+     - Installs that have both `logged_in = 0` and `logged_in = 1` in the same window excluded from `anonymousUsers` (no double counting),
+     - Legacy anonymous `sync_devices` owners counted in `activeUsers` and `anonymousUsers`,
+     - `recentActiveUsers` merging signed-in and anonymous users sorted by `lastActiveAt DESC`, showing `userId` and `provider: "anonymous"`, capped at 10,
+     - Fresh empty DBs returning zeros and `recentActiveUsers: []`.
+3. **Internal `/diagnostics` Dashboard UI (`@diana/api`):**
+   - `GET /diagnostics` (`apps/api/src/app/diagnostics/page.tsx`) displays `summary.activeUsers` as the headline number on the `Active Users (24h / 30d / 90d)` KPI cards, with `{anonymous} not logged in · {installs} installs` as the sub-label (falling back to `{installs} installs` if `anonymousUsers` is absent).
+   - The **Recent Active Users (Last 10)** table header changes from `Email` to `User / ID`.
+   - Signed-in rows show `user.email` (with `user.userId` as `title` tooltip, or `user.userId` if `email` is `null`); anonymous rows show `user.userId` in monospace font and `not logged in` in the Provider column.
+   - Empty state reads `No active users recorded yet.`
 
 ## Implementation plan
 
-_To be filled in during Stage 2 (`build`)._
+- [x] **Slice 1 — Contracts for anonymous active users and userId in recent active users (`@diana/contracts`)**
+  - `Files`: `packages/contracts/src/telemetry.ts`, `packages/contracts/src/telemetry.test.ts`.
+  - `Interfaces`: `DiagnosticsRecentActiveUserRowSchema` (`email`, `userId`, `provider`, `lastActiveAt`), `DiagnosticsSummaryResponseSchema.shape.anonymousUsers`.
+- [x] **Slice 2 — Diagnostics summary queries, route, tests, and `/diagnostics` UI (`@diana/api`)**
+  - `Files`: `apps/api/src/lib/diagnosticsDb.ts`, `apps/api/src/lib/diagnosticsDb.test.ts`, `apps/api/src/app/api/diagnostics/summary/route.ts`, `apps/api/src/app/api/diagnostics/summary/route.test.ts`, `apps/api/src/app/diagnostics/page.tsx`.
+  - `Interfaces`: `getDiagnosticsSummary` (`activeUsers`, `anonymousUsers`, `recentActiveUsers`), `GET /api/diagnostics/summary`, `GET /diagnostics`.
 
 ## Shipped
 
-_To be filled in during Stage 4 (`built`)._
+- Extended `DiagnosticsRecentActiveUserRowSchema` in `packages/contracts/src/telemetry.ts` with nullable `email`, optional `userId`, `provider: "google" | "apple" | "anonymous"`, and a refinement requiring `email` or `userId`, and added optional `anonymousUsers: { last24h, last30d, last90d }` to `DiagnosticsSummaryResponseSchema` with unit tests in `packages/contracts/src/telemetry.test.ts`.
+- Updated `getDiagnosticsSummary()` in `apps/api/src/lib/diagnosticsDb.ts` to count not-logged-in active users (`24h` / `30d` / `90d`) from window-scoped `analytics_events` installs with `MAX(logged_in) = 0` plus legacy anonymous `sync_devices` owners not in `owner_identities`, returning combined `activeUsers` and the `anonymousUsers` breakdown, and merging signed-in users, legacy anonymous sync owners, and anonymous analytics installs into `recentActiveUsers` (sorted by `lastActiveAt DESC`, capped at 10) with `userId` and `provider: "anonymous"`.
+- Added `diagnostics.anonymous_24h` and `diagnostics.anonymous_30d` OTel attributes in `apps/api/src/app/api/diagnostics/summary/route.ts`, updated `GET /diagnostics` in `apps/api/src/app/diagnostics/page.tsx` to show `{anonymous} not logged in · {installs} installs` on the Active Users KPI cards and **User / ID** (monospace `userId` and `not logged in` for anonymous rows) in `Recent Active Users (Last 10)`, and expanded unit/route tests in `apps/api/src/lib/diagnosticsDb.test.ts` and `apps/api/src/app/api/diagnostics/summary/route.test.ts`.

@@ -2,6 +2,7 @@
 
 ## Build 75 — unpushed
 
+- Updated the internal `/diagnostics` dashboard (and `/api/diagnostics/summary`) to include not-logged-in users in the `Active Users` (`24h` / `30d` / `90d`) counts with a not-logged-in breakdown, and to display not-logged-in users with their user ID (`install_id` / `owner_id`) and `not logged in` label in `Recent Active Users (Last 10)`.
 - Added opt-in **Food Log location tagging** powered by **Google Places**: enable **Log Food Location** in **More & Settings → Privacy & Diagnostics** to automatically tag today's eaten meals with the restaurant, cafe, or shop name on the **Food Log** timeline (hoisted onto the hour header when all items share a place, or shown per row when places differ), with an inline **Location** picker in the **Entry Edit Sheet** to switch nearby venues, search Google Places, pick quick **Home** / **Office** or custom labels, or remove a place (foreground-only, never shared with friends).
 - Upgraded the Dashboard **Activity** card to highlight **Today's** steps and active burn in a full-width tappable hero tile (hiding the inline average tiles), and added a bottom drawer on tap showing `7D` / `30D` / `90D` complete-day averages alongside a scrollable daily log.
 
