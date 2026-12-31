@@ -2,6 +2,7 @@ import {
   AllergenIdSchema,
   DateKeySchema,
   DEFAULT_HEALTH_PREFERENCES,
+  DEFAULT_LOG_FOOD_LOCATION,
   DEFAULT_NUTRI_SCORE_SYSTEM,
   DEFAULT_SHOW_BOWEL_TRACKING,
   DEFAULT_SHOW_GLYCEMIC_INDEX,
@@ -9,6 +10,7 @@ import {
   DEFAULT_STORE_AI_FOOD_PHOTOS,
   DietaryTagSchema,
   EntryStatusSchema,
+  FoodEntryLocationSchema,
   FoodPhotoSchema,
   FoodSourceSchema,
   HealthPreferencesSchema,
@@ -22,6 +24,7 @@ import {
   type AllergenId,
   type DietaryTag,
   type FoodEntry,
+  type FoodEntryLocation,
   type FoodPhoto,
   type Hour,
 } from "@diana/contracts";
@@ -94,6 +97,7 @@ type EntryRow = {
   traces?: string | null;
   dietary_tags?: string | null;
   ingredient_metadata_source?: string | null;
+  location?: string | null;
   logged_at: string;
 };
 
@@ -134,6 +138,7 @@ const MIGRATED_ENTRY_COLUMNS = [
   { name: "ingredient_metadata_source", type: "TEXT" },
   { name: "plan_week_key", type: "TEXT" },
   { name: "plan_slot_id", type: "TEXT" },
+  { name: "location", type: "TEXT" },
 ] as const;
 
 const SCHEMA_SQL = `
@@ -174,6 +179,7 @@ CREATE TABLE IF NOT EXISTS entries (
   traces TEXT,
   dietary_tags TEXT,
   ingredient_metadata_source TEXT,
+  location TEXT,
   logged_at TEXT NOT NULL
 );
 CREATE INDEX IF NOT EXISTS idx_entries_date ON entries(date);
@@ -200,8 +206,8 @@ INSERT INTO entries (
   food_id, name, brand, source, ai_recognized, photo_id,
   serving_id, serving_label, serving_grams, amount, total_grams,
   kcal, protein, fat, carbs, fiber, sugars, saturated_fat, salt, glycemic_index, alcohol,
-  nova_group, allergens, traces, dietary_tags, ingredient_metadata_source, logged_at
-) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+  nova_group, allergens, traces, dietary_tags, ingredient_metadata_source, location, logged_at
+) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
 ON CONFLICT(id) DO UPDATE SET
   date = excluded.date,
   hour = excluded.hour,
@@ -236,6 +242,7 @@ ON CONFLICT(id) DO UPDATE SET
   traces = excluded.traces,
   dietary_tags = excluded.dietary_tags,
   ingredient_metadata_source = excluded.ingredient_metadata_source,
+  location = excluded.location,
   logged_at = excluded.logged_at
 `;
 
@@ -308,6 +315,7 @@ function entryToParams(e: FoodEntry): SqlBindValue[] {
     e.traces && e.traces.length > 0 ? JSON.stringify(e.traces) : null,
     e.dietaryTags && e.dietaryTags.length > 0 ? JSON.stringify(e.dietaryTags) : null,
     e.ingredientMetadataSource ?? null,
+    e.location ? JSON.stringify(e.location) : null,
     e.loggedAt,
   ];
 }
@@ -336,6 +344,18 @@ function parseJsonStringArray<T>(
   return out.length > 0 ? out : undefined;
 }
 
+function parseLocationJson(raw: string | null | undefined): FoodEntryLocation | undefined {
+  if (!raw) return undefined;
+  let decoded: unknown;
+  try {
+    decoded = JSON.parse(raw);
+  } catch {
+    return undefined;
+  }
+  const parsed = FoodEntryLocationSchema.safeParse(decoded);
+  return parsed.success ? parsed.data : undefined;
+}
+
 function rowToEntry(row: EntryRow): FoodEntry | null {
   const dateParsed = DateKeySchema.safeParse(row.date);
   if (!dateParsed.success) return null;
@@ -359,6 +379,7 @@ function rowToEntry(row: EntryRow): FoodEntry | null {
     row.ingredient_metadata_source != null
       ? IngredientMetadataSourceSchema.safeParse(row.ingredient_metadata_source)
       : null;
+  const location = parseLocationJson(row.location);
 
   return {
     id: row.id,
@@ -395,6 +416,7 @@ function rowToEntry(row: EntryRow): FoodEntry | null {
     ...(traces ? { traces } : {}),
     ...(dietaryTags ? { dietaryTags } : {}),
     ...(metadataSourceParsed?.success ? { ingredientMetadataSource: metadataSourceParsed.data } : {}),
+    ...(location ? { location } : {}),
     loggedAt: row.logged_at,
   };
 }
@@ -431,6 +453,7 @@ function hasMetaChanged(prev: FoodLogState | null, next: FoodLogState): boolean 
     prev.alcoholTrackingStartDate !== next.alcoholTrackingStartDate ||
     prev.showBowelTracking !== next.showBowelTracking ||
     prev.storeAiFoodPhotos !== next.storeAiFoodPhotos ||
+    prev.logFoodLocation !== next.logFoodLocation ||
     prev.dashboardLayout !== next.dashboardLayout ||
     prev.bowelEntries !== next.bowelEntries ||
     prev.weightEntries !== next.weightEntries ||
@@ -691,6 +714,8 @@ export function createSqliteFoodLogPersistence(
         typeof baseState.showBowelTracking === "boolean" ? baseState.showBowelTracking : DEFAULT_SHOW_BOWEL_TRACKING,
       storeAiFoodPhotos:
         typeof baseState.storeAiFoodPhotos === "boolean" ? baseState.storeAiFoodPhotos : DEFAULT_STORE_AI_FOOD_PHOTOS,
+      logFoodLocation:
+        typeof baseState.logFoodLocation === "boolean" ? baseState.logFoodLocation : DEFAULT_LOG_FOOD_LOCATION,
       dashboardLayout: normalizeDashboardLayout(baseState.dashboardLayout),
       entries,
       foodPhotos,

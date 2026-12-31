@@ -22,7 +22,8 @@ export type RateLimitBucket =
   | "ai-label"
   | "ai-credits"
   | "ai-credits-request"
-  | "leaderboard";
+  | "leaderboard"
+  | "places";
 
 export const RATE_LIMIT_RULES: Record<RateLimitBucket, RateLimitRule> = {
   auth: { maxRequests: 20, windowMs: 60_000 },
@@ -41,6 +42,7 @@ export const RATE_LIMIT_RULES: Record<RateLimitBucket, RateLimitRule> = {
   "ai-credits": { maxRequests: 60, windowMs: 60_000 },
   "ai-credits-request": { maxRequests: 10, windowMs: 60_000 },
   leaderboard: { maxRequests: 60, windowMs: 60_000 },
+  places: { maxRequests: 60, windowMs: 60_000 },
 };
 
 interface CounterEntry {

@@ -386,17 +386,27 @@ export async function applySyncPush(client: Client, req: SyncPushRequest): Promi
         record.op === "upsert" &&
         record.entityType === "preferences" &&
         effectivePayload !== null &&
-        typeof effectivePayload.storeAiFoodPhotos !== "boolean" &&
         existingRow &&
         existingRow.op !== "delete" &&
         existingRow.payloadJson !== null
       ) {
-        const existingPayload = parsePayloadJson(existingRow.payloadJson);
-        if (typeof existingPayload.storeAiFoodPhotos === "boolean") {
-          effectivePayload = {
-            ...effectivePayload,
-            storeAiFoodPhotos: existingPayload.storeAiFoodPhotos,
-          };
+        const needsAiPhotoPref = typeof effectivePayload.storeAiFoodPhotos !== "boolean";
+        const needsLocationPref = typeof effectivePayload.logFoodLocation !== "boolean";
+        if (needsAiPhotoPref || needsLocationPref) {
+          const existingPayload = parsePayloadJson(existingRow.payloadJson);
+          const preserved: Record<string, unknown> = {};
+          if (needsAiPhotoPref && typeof existingPayload.storeAiFoodPhotos === "boolean") {
+            preserved.storeAiFoodPhotos = existingPayload.storeAiFoodPhotos;
+          }
+          if (needsLocationPref && typeof existingPayload.logFoodLocation === "boolean") {
+            preserved.logFoodLocation = existingPayload.logFoodLocation;
+          }
+          if (Object.keys(preserved).length > 0) {
+            effectivePayload = {
+              ...effectivePayload,
+              ...preserved,
+            };
+          }
         }
       }
       const payloadJson = effectivePayload === null ? null : JSON.stringify(effectivePayload);

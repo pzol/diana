@@ -3264,7 +3264,7 @@ describe("SyncEngine offline gating", () => {
         recordId: "singleton",
         op: "upsert",
         dateKey: null,
-        payload: { storeAiFoodPhotos: false },
+        payload: { storeAiFoodPhotos: false, logFoodLocation: true },
         clientUpdatedAt: nowIso,
         serverSeq: 3,
         deviceId: "dev-a",
@@ -3275,6 +3275,7 @@ describe("SyncEngine offline gating", () => {
     assert.equal(pulled.appliedCount, 2);
     assert.deepEqual(pulled.state.foodPhotos, [photo1]);
     assert.equal(pulled.state.storeAiFoodPhotos, false);
+    assert.equal(pulled.state.logFoodLocation, true);
 
     // Pull delete tombstone removes food_photo AND strips dangling photoId from local entries
     const pullDeleteRecords: SyncServerRecord[] = [

@@ -1,4 +1,5 @@
-export type SystemPermissionId = "camera" | "photos" | "microphone" | "notifications" | "exact_alarms" | "health";
+export type SystemPermissionId =
+  "camera" | "photos" | "microphone" | "location" | "notifications" | "exact_alarms" | "health";
 
 export type SystemPermissionStatus = "granted" | "missing" | "denied" | "partial" | "unavailable";
 

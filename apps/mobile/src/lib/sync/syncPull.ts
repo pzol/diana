@@ -55,6 +55,7 @@ const PreferencesPayloadSchema = z.object({
   alcoholTrackingStartDate: z.unknown().optional(),
   showBowelTracking: z.boolean().optional(),
   storeAiFoodPhotos: z.boolean().optional(),
+  logFoodLocation: z.boolean().optional(),
   dashboardLayout: z.unknown().optional(),
   hiddenMealSignatures: z.array(z.string()).optional(),
   dayFlags: DayLogFlagsMapSchema.optional(),
@@ -181,6 +182,7 @@ export function applyServerSyncRecords(
   let alcoholTrackingStartDate = prev.alcoholTrackingStartDate;
   let showBowelTracking = prev.showBowelTracking;
   let storeAiFoodPhotos = prev.storeAiFoodPhotos;
+  let logFoodLocation = prev.logFoodLocation;
   let dashboardLayout = prev.dashboardLayout;
   let hiddenMealSignatures = prev.hiddenMealSignatures;
   let dayFlags = prev.dayFlags;
@@ -406,6 +408,9 @@ export function applyServerSyncRecords(
             if (parsed.data.storeAiFoodPhotos !== undefined) {
               storeAiFoodPhotos = parsed.data.storeAiFoodPhotos;
             }
+            if (parsed.data.logFoodLocation !== undefined) {
+              logFoodLocation = parsed.data.logFoodLocation;
+            }
             if (parsed.data.dashboardLayout !== undefined) {
               const rawLayout = parsed.data.dashboardLayout;
               if (rawLayout !== null && typeof rawLayout === "object" && !Array.isArray(rawLayout)) {
@@ -529,6 +534,7 @@ export function applyServerSyncRecords(
     alcoholTrackingStartDate,
     showBowelTracking,
     storeAiFoodPhotos,
+    logFoodLocation,
     dashboardLayout,
     hiddenMealSignatures,
     dayFlags,
