@@ -2,6 +2,7 @@ import { Fragment, useCallback, useMemo, useRef, useState, type ComponentRef } f
 import { Alert, Image, ScrollView, View, type NativeScrollEvent, type NativeSyntheticEvent } from "react-native";
 import { router, useFocusEffect } from "expo-router";
 import {
+  SHARE_MAX_ITEMS,
   aggregateMealNutriScoreInput,
   clampHour,
   computeAvailableCarbs,
@@ -98,7 +99,12 @@ import { FrequentMealsCard } from "./FrequentMealsCard";
 import { MacroGapSheet } from "./MacroGapSheet";
 import { MacroSummaryCard } from "./MacroSummaryCard";
 import { buildDeleteMealConfirmation, formatDeleteUndoLabel, prepareDeleteSnapshot } from "./mealDeleteHelpers";
-import { groupHourEntriesByMealLabel, partitionHourPhotosByMealGroup } from "./mealGroupHelpers";
+import {
+  clampShareTitle,
+  groupHourEntriesByMealLabel,
+  groupHourPhotosByMealGroup,
+  resolveSelectionShareTitle,
+} from "./mealGroupHelpers";
 import { RepeatDayCard } from "./RepeatDayCard";
 import { areAllDayEntriesSelected, getSelectedDayIds, toggleSelectAllDayEntries } from "./selectionHelpers";
 import { SwipeToDeleteRow } from "./SwipeToDeleteRow";
@@ -330,32 +336,26 @@ const useSt = themedStyles((c) => ({
     alignItems: "center",
     gap: 4,
   },
-  hourPhotoRow: {
-    flexDirection: "row",
-    flexWrap: "wrap",
-    gap: space.xs,
-  },
-  hourPhotoThumb: {
-    width: 44,
-    height: 44,
-    borderRadius: radius.sm,
-    overflow: "hidden",
-    borderWidth: 1,
-    borderColor: c.borderStrong,
-    backgroundColor: c.surfaceMuted,
-  },
-  hourPhotoThumbImage: {
+  mealGroupPhotoThumbImage: {
     width: "100%",
     height: "100%",
   },
   mealGroupHeader: {
     flexDirection: "row",
     alignItems: "center",
+    justifyContent: "space-between",
     gap: space.sm,
     paddingTop: 2,
     minWidth: 0,
   },
+  mealGroupHeaderRow: {
+    flexDirection: "row",
+    alignItems: "center",
+    gap: space.xs,
+    minWidth: 0,
+  },
   mealGroupHeaderTappable: {
+    flex: 1,
     flexDirection: "row",
     alignItems: "center",
     gap: space.sm,
@@ -607,10 +607,10 @@ export function TimelineScreen() {
   const currentHour = clampHour(new Date().getHours());
 
   const [editingEntry, setEditingEntry] = useState<FoodEntry | null>(null);
-  const [lightboxPhoto, setLightboxPhoto] = useState<{ photo: FoodPhoto; title?: string } | null>(null);
+  const [lightboxGallery, setLightboxGallery] = useState<{ photos: FoodPhoto[]; title?: string } | null>(null);
   const [bowelSheet, setBowelSheet] = useState<BowelSheetState | null>(null);
   const [mealDraft, setMealDraft] = useState<EditMealDraft | null>(null);
-  const [sharingHour, setSharingHour] = useState<Hour | null>(null);
+  const [sharingKey, setSharingKey] = useState<string | null>(null);
   const [shareMealBundleDraft, setShareMealBundleDraft] = useState<FrequentMealBundle | null>(null);
   const [selectionMode, setSelectionMode] = useState(false);
   const [selectedIds, setSelectedIds] = useState<Set<string>>(() => new Set());
@@ -872,20 +872,26 @@ export function TimelineScreen() {
     }
   };
 
-  const handleShareHourBundle = async (bundle: FrequentMealBundle, hour: Hour) => {
-    if (shouldOpenShareMealSheet({ isSignedIn, friendsCount: friendsState.friends.length })) {
-      void friendsActions.refreshFriends();
-      setShareMealBundleDraft(bundle);
+  const handleShareBundle = async (bundle: FrequentMealBundle, shareKey: string) => {
+    if (bundle.items.length > SHARE_MAX_ITEMS) {
+      Alert.alert("Too many items to share", `You can share up to ${SHARE_MAX_ITEMS} items at a time.`);
       return;
     }
-    if (sharingHour !== null) return;
-    setSharingHour(hour);
+    const clampedTitle = clampShareTitle(bundle.title);
+    const safeBundle = clampedTitle && clampedTitle !== bundle.title ? { ...bundle, title: clampedTitle } : bundle;
+    if (shouldOpenShareMealSheet({ isSignedIn, friendsCount: friendsState.friends.length })) {
+      void friendsActions.refreshFriends();
+      setShareMealBundleDraft(safeBundle);
+      return;
+    }
+    if (sharingKey !== null) return;
+    setSharingKey(shareKey);
     try {
-      await shareMealBundle(bundle);
+      await shareMealBundle(safeBundle);
     } catch (err) {
       Alert.alert("Could not share meal", err instanceof Error ? err.message : "Please check your connection.");
     } finally {
-      setSharingHour(null);
+      setSharingKey(null);
     }
   };
 
@@ -1192,10 +1198,7 @@ export function TimelineScreen() {
                   }
                 }
                 const hourGroups = items.length > 0 ? groupHourEntriesByMealLabel(items) : [];
-                const { headerPhotoByGroupKey, ungroupedPhotos } = partitionHourPhotosByMealGroup(
-                  hourGroups,
-                  hourPhotos,
-                );
+                const photosByGroupKey = groupHourPhotosByMealGroup(hourGroups, hourPhotos);
                 const isCurrentHour = selectedDate === todayKey && hour === currentHour;
                 const inferredCopySuggestion =
                   !selectionMode && items.length === 0 ? inferredMealCopyByHour.get(hour) : undefined;
@@ -1320,8 +1323,8 @@ export function TimelineScreen() {
                                       <>
                                         <Tappable
                                           label={`Share ${hourBundle.title} from ${formatHour(hour)}`}
-                                          disabled={sharingHour !== null}
-                                          onPress={() => void handleShareHourBundle(hourBundle, hour)}
+                                          disabled={sharingKey !== null}
+                                          onPress={() => void handleShareBundle(hourBundle, `hour:${hour}`)}
                                           style={st.miniIconBtn}
                                         >
                                           <Icon name="share" size={16} color="textMuted" />
@@ -1378,65 +1381,92 @@ export function TimelineScreen() {
                             </View>
                           </SwipeToDeleteRow>
 
-                          {ungroupedPhotos.length > 0 ? (
-                            <View style={st.hourPhotoRow}>
-                              {ungroupedPhotos.map((photo) => (
-                                <Tappable
-                                  key={photo.id}
-                                  label={`View meal photo for ${hourScoreTitle}`}
-                                  disabled={selectionMode}
-                                  onPress={() => setLightboxPhoto({ photo, title: hourScoreTitle })}
-                                  style={st.hourPhotoThumb}
-                                >
-                                  <Image
-                                    source={{ uri: toJpegDataUri(photo.imageBase64) }}
-                                    style={st.hourPhotoThumbImage}
-                                    resizeMode="cover"
-                                  />
-                                </Tappable>
-                              ))}
-                            </View>
-                          ) : null}
-
                           {hourGroups.map((group, groupIndex) => {
-                            const headerPhoto = headerPhotoByGroupKey[group.key];
+                            const groupPhotos = photosByGroupKey[group.key] ?? [];
+                            const headerPhoto = groupPhotos[0];
+                            const handleShareGroup = () => {
+                              if (!group.mealLabel) return;
+                              const groupBundle = buildMealBundleFromEntries(
+                                group.entries,
+                                selectedDate,
+                                hour,
+                                state.savedMeals,
+                                {
+                                  bundleId: `group-${selectedDate}-${hour}-${group.key}`,
+                                  titleOverride: group.mealLabel,
+                                },
+                              );
+                              void handleShareBundle(groupBundle, `group:${hour}:${group.key}`);
+                            };
+                            const groupShareButton =
+                              group.mealLabel && !selectionMode ? (
+                                <Tappable
+                                  label={`Share ${group.mealLabel}`}
+                                  disabled={sharingKey !== null}
+                                  onPress={handleShareGroup}
+                                  style={st.miniIconBtn}
+                                >
+                                  <Icon name="share" size={16} color="textMuted" />
+                                </Tappable>
+                              ) : null;
                             return (
                               <Fragment key={group.key}>
                                 {group.mealLabel ? (
                                   headerPhoto ? (
-                                    <Tappable
-                                      label={selectionMode ? group.mealLabel : `View meal photo for ${group.mealLabel}`}
-                                      hint={selectionMode ? undefined : "Opens full-size meal photo"}
-                                      disabled={selectionMode}
-                                      onPress={() => setLightboxPhoto({ photo: headerPhoto, title: group.mealLabel })}
-                                      style={[
-                                        st.mealGroupHeaderTappable,
-                                        groupIndex > 0 ? st.mealGroupHeaderSpaced : null,
-                                      ]}
+                                    <View
+                                      style={[st.mealGroupHeaderRow, groupIndex > 0 ? st.mealGroupHeaderSpaced : null]}
                                     >
-                                      <View style={st.mealGroupPhotoThumb}>
-                                        <Image
-                                          source={{ uri: toJpegDataUri(headerPhoto.imageBase64) }}
-                                          style={st.hourPhotoThumbImage}
-                                          resizeMode="cover"
-                                        />
-                                      </View>
-                                      <Text
-                                        variant="smallStrong"
-                                        color="text"
-                                        numberOfLines={1}
-                                        ellipsizeMode="tail"
-                                        style={st.mealGroupPhotoTitle}
+                                      <Tappable
+                                        label={
+                                          selectionMode
+                                            ? group.mealLabel
+                                            : groupPhotos.length > 1
+                                              ? `View ${groupPhotos.length} meal photos for ${group.mealLabel}`
+                                              : `View meal photo for ${group.mealLabel}`
+                                        }
+                                        hint={
+                                          selectionMode
+                                            ? undefined
+                                            : groupPhotos.length > 1
+                                              ? "Opens swipeable meal photo gallery"
+                                              : "Opens full-size meal photo"
+                                        }
+                                        disabled={selectionMode}
+                                        onPress={() =>
+                                          setLightboxGallery({ photos: groupPhotos, title: group.mealLabel })
+                                        }
+                                        style={st.mealGroupHeaderTappable}
                                       >
-                                        {group.mealLabel}
-                                      </Text>
-                                      {!selectionMode ? (
-                                        <View style={st.mealGroupZoomCue}>
-                                          <Icon name="image" size={14} color="textMuted" />
-                                          <Icon name="chevronRight" size={14} color="textMuted" />
+                                        <View style={st.mealGroupPhotoThumb}>
+                                          <Image
+                                            source={{ uri: toJpegDataUri(headerPhoto.imageBase64) }}
+                                            style={st.mealGroupPhotoThumbImage}
+                                            resizeMode="cover"
+                                          />
                                         </View>
-                                      ) : null}
-                                    </Tappable>
+                                        <Text
+                                          variant="smallStrong"
+                                          color="text"
+                                          numberOfLines={1}
+                                          ellipsizeMode="tail"
+                                          style={st.mealGroupPhotoTitle}
+                                        >
+                                          {group.mealLabel}
+                                        </Text>
+                                        {!selectionMode ? (
+                                          <View style={st.mealGroupZoomCue}>
+                                            <Icon name="image" size={14} color="textMuted" />
+                                            {groupPhotos.length > 1 ? (
+                                              <Text variant="caption" color="textMuted" tabular>
+                                                {groupPhotos.length}
+                                              </Text>
+                                            ) : null}
+                                            <Icon name="chevronRight" size={14} color="textMuted" />
+                                          </View>
+                                        ) : null}
+                                      </Tappable>
+                                      {groupShareButton}
+                                    </View>
                                   ) : (
                                     <View
                                       style={[st.mealGroupHeader, groupIndex > 0 ? st.mealGroupHeaderSpaced : null]}
@@ -1452,6 +1482,7 @@ export function TimelineScreen() {
                                           {group.mealLabel}
                                         </Text>
                                       </View>
+                                      {groupShareButton}
                                     </View>
                                   )
                                 ) : null}
@@ -1716,6 +1747,33 @@ export function TimelineScreen() {
                   }
                 />
                 <IconButton
+                  icon="share"
+                  label="Share selected"
+                  disabled={selectedDayIds.length === 0 || sharingKey !== null}
+                  onPress={() => {
+                    const selectedEntries = dayEntries.filter((e) => selectedIds.has(e.id));
+                    if (selectedEntries.length === 0) return;
+                    if (selectedEntries.length > SHARE_MAX_ITEMS) {
+                      Alert.alert("Too many items to share", `You can share up to ${SHARE_MAX_ITEMS} items at a time.`);
+                      return;
+                    }
+                    const firstHour = selectedEntries[0]!.hour;
+                    const title = resolveSelectionShareTitle(selectedEntries, firstHour);
+                    const selectionBundle = buildMealBundleFromEntries(
+                      selectedEntries,
+                      selectedDate,
+                      firstHour,
+                      state.savedMeals,
+                      {
+                        bundleId: `selection-${selectedDate}-${selectedEntries.map((e) => e.id).join(",")}`,
+                        titleOverride: title,
+                      },
+                    );
+                    exitSelection();
+                    void handleShareBundle(selectionBundle, "selection");
+                  }}
+                />
+                <IconButton
                   icon="trash"
                   label="Delete selected"
                   color="danger"
@@ -1943,11 +2001,13 @@ export function TimelineScreen() {
         onClose={() => setMealInsightsSheet(null)}
       />
 
-      <FoodPhotoLightbox
-        photo={lightboxPhoto?.photo ?? null}
-        title={lightboxPhoto?.title}
-        onClose={() => setLightboxPhoto(null)}
-      />
+      {lightboxGallery ? (
+        <FoodPhotoLightbox
+          photos={lightboxGallery.photos}
+          title={lightboxGallery.title}
+          onClose={() => setLightboxGallery(null)}
+        />
+      ) : null}
 
       <ShareMealSheet
         visible={shareMealBundleDraft !== null}

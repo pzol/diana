@@ -2,6 +2,7 @@
 
 ## Build 72 — unpushed
 
+- Added individual meal sharing on the **Food Log** timeline (a Share button on every labeled meal header—such as AI-snapped meals, saved meals, and recipes—plus a Share button in multi-select mode), removed the separate photo thumbnail strip above meal entries, and upgraded tapping a multi-photo meal header to open a swipeable photo gallery with a photo count badge (`1 / N`, dots, and Prev/Next controls).
 - Upgraded the Dashboard **This Week's Focus** card for Nutri-Score goals with an interactive Mon–Sun grade stamp strip (color-coded `A`–`E` tiles, highlighted target hits with a star accent, estimated `~` indicator, and wrapping per-meal grade dots underneath each day) plus a tappable inline **Day Spotlight** showing each meal's Nutri-Score chip and a direct **Breakdown ▸** link to Meal Insights.
 
 ## Build 71 — 2026-12-31

@@ -463,6 +463,25 @@ describe("foodLogEngine", () => {
     assert.equal(matchedDraft.saved, true);
     assert.equal(matchedDraft.savedMealId, "saved-morning-bowl");
     assert.equal(matchedDraft.title, "Morning Skyr Bowl");
+    assert.equal(matchedDraft.id, "saved-saved-morning-bowl");
+
+    // Explicit bundleId and titleOverride take precedence over saved-meal match and existing mealLabel
+    const overridden = buildMealBundleFromEntries(today8, "2026-12-20", 8, savedState.savedMeals, {
+      bundleId: "group-2026-12-20-8-label:Fruit Plate",
+      titleOverride: "Fresh Mixed Fruit Plate",
+    });
+    assert.equal(overridden.id, "group-2026-12-20-8-label:Fruit Plate");
+    assert.equal(overridden.title, "Fresh Mixed Fruit Plate");
+    assert.equal(overridden.saved, true);
+    assert.equal(overridden.savedMealId, "saved-morning-bowl");
+
+    // Whitespace-only options fall back to default behavior
+    const blankOptions = buildMealBundleFromEntries(today8, "2026-12-20", 8, savedState.savedMeals, {
+      bundleId: "   ",
+      titleOverride: "   ",
+    });
+    assert.equal(blankOptions.id, "saved-saved-morning-bowl");
+    assert.equal(blankOptions.title, "Morning Skyr Bowl");
   });
 
   test("hides auto-frequent meals without removing logged history and restores on unhide", () => {

@@ -1,3 +1,6 @@
+import type { Hour } from "@diana/contracts";
+import { defaultMealTitleForHour } from "../../store/foodLogEngine";
+
 export interface MealLabelGroup<T> {
   key: string;
   mealLabel?: string;
@@ -48,25 +51,18 @@ export function groupHourEntriesByMealLabel<T extends { mealLabel?: string }>(
 }
 
 /**
- * Partitions an hour's photos into a single inline header photo per labeled
- * meal group (first matching photo in `hourPhotos` order) and `ungroupedPhotos`
- * (photos not shown on any meal group header, including photos 2–5 of a
- * multi-photo meal), so every photo remains tappable without duplicating
- * header thumbnails in the hour strip.
+ * Collects all distinct `hourPhotos` referenced by any entry's `photoId` within
+ * each labeled meal group, preserving `hourPhotos` order. Groups without a
+ * non-empty trimmed `mealLabel` or without matching photos are omitted.
  */
-export function partitionHourPhotosByMealGroup<
+export function groupHourPhotosByMealGroup<
   P extends { id: string },
   T extends { photoId?: string } = { photoId?: string },
->(
-  groups: readonly MealLabelGroup<T>[],
-  hourPhotos: readonly P[],
-): { headerPhotoByGroupKey: Record<string, P>; ungroupedPhotos: P[] } {
-  const headerPhotoByGroupKey: Record<string, P> = {};
+>(groups: readonly MealLabelGroup<T>[], hourPhotos: readonly P[]): Record<string, P[]> {
+  const photosByGroupKey: Record<string, P[]> = {};
   if (hourPhotos.length === 0) {
-    return { headerPhotoByGroupKey, ungroupedPhotos: [] };
+    return photosByGroupKey;
   }
-
-  const attachedPhotoIds = new Set<string>();
 
   for (const group of groups) {
     if (!group.mealLabel?.trim()) continue;
@@ -77,13 +73,57 @@ export function partitionHourPhotosByMealGroup<
     }
     if (groupPhotoIds.size === 0) continue;
 
-    const firstMatch = hourPhotos.find((photo) => groupPhotoIds.has(photo.id));
-    if (firstMatch) {
-      headerPhotoByGroupKey[group.key] = firstMatch;
-      attachedPhotoIds.add(firstMatch.id);
+    const seen = new Set<string>();
+    const matched: P[] = [];
+    for (const photo of hourPhotos) {
+      if (groupPhotoIds.has(photo.id) && !seen.has(photo.id)) {
+        seen.add(photo.id);
+        matched.push(photo);
+      }
+    }
+
+    if (matched.length > 0) {
+      photosByGroupKey[group.key] = matched;
     }
   }
 
-  const ungroupedPhotos = hourPhotos.filter((photo) => !attachedPhotoIds.has(photo.id));
-  return { headerPhotoByGroupKey, ungroupedPhotos };
+  return photosByGroupKey;
+}
+
+export const SHARE_TITLE_MAX_LENGTH = 120;
+
+export function clampShareTitle(rawTitle: string): string {
+  const trimmed = rawTitle.trim();
+  if (trimmed.length <= SHARE_TITLE_MAX_LENGTH) return trimmed;
+  return trimmed.slice(0, SHARE_TITLE_MAX_LENGTH).trimEnd();
+}
+
+/**
+ * Resolves a human-readable share title for a multi-select entry subset:
+ * - Empty selection -> default meal title for `fallbackHour`
+ * - All selected entries share the same non-empty trimmed `mealLabel` -> that label
+ * - Single selected entry with a non-empty trimmed `name` -> that entry's name
+ * - Otherwise -> default meal title for the earliest selected entry's hour
+ * Always bounded to `SHARE_TITLE_MAX_LENGTH` (120 chars) to satisfy `SharedMealPayloadSchema`.
+ */
+export function resolveSelectionShareTitle(
+  entries: readonly { name: string; mealLabel?: string; hour: Hour }[],
+  fallbackHour: Hour,
+): string {
+  if (entries.length === 0) {
+    return clampShareTitle(defaultMealTitleForHour(fallbackHour));
+  }
+
+  const firstLabel = entries[0]?.mealLabel?.trim() || "";
+  if (firstLabel && entries.every((entry) => (entry.mealLabel?.trim() || "") === firstLabel)) {
+    return clampShareTitle(firstLabel);
+  }
+
+  if (entries.length === 1) {
+    const singleName = entries[0]?.name.trim();
+    if (singleName) return clampShareTitle(singleName);
+  }
+
+  const earliestHour = entries.reduce<Hour>((min, entry) => (entry.hour < min ? entry.hour : min), entries[0]!.hour);
+  return clampShareTitle(defaultMealTitleForHour(earliestHour));
 }
