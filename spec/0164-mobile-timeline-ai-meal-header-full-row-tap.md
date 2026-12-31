@@ -1,7 +1,7 @@
 ---
 id: 0164-mobile-timeline-ai-meal-header-full-row-tap
 title: Full-Row Tap Target on Timeline AI Meal Group Header
-status: spec
+status: built
 created: 2026-12-31
 updated: 2026-12-31
 owner: pzol
@@ -59,12 +59,25 @@ No material cost. Pure client-side mobile UI change confined to `apps/mobile` (`
 
 ## Requirements
 
-<!-- Filled in Stage 2 (build). -->
+1. **Full-row tap target for photo-backed AI meal group headers:**
+   - When a Timeline meal group has both `mealLabel` and a resolved `headerPhoto`, the `36×36` rounded photo thumbnail, the single-line ellipsized meal title (`numberOfLines={1}`), and a compact trailing photo-zoom affordance are wrapped in a single full-width `Tappable` row with `minHeight: 44`.
+   - Tapping anywhere on the row opens `FoodPhotoLightbox` with `{ photo: headerPhoto, title: group.mealLabel }`.
+   - There are no nested interactive elements inside the row; the `Tappable` exposes `label="View meal photo for <mealLabel>"` and `hint="Opens full-size meal photo"`.
+2. **Subtle photo-zoom affordance without crowding 390px titles:**
+   - The photo-backed header renders a compact, low-contrast trailing affordance (`image` + `chevronRight` icons) at the right edge while the meal title uses `flex: 1, minWidth: 0` so long titles ellipsize cleanly without clipping or wrapping.
+3. **Non-photo meal group pills remain non-interactive:**
+   - Meal groups with `mealLabel` and no `headerPhoto` continue rendering the static `mealGroupLabelPill` with no `Tappable` wrapper and no zoom affordance.
+4. **Clean `selectionMode` behavior:**
+   - When `selectionMode` is active, the photo-backed meal group header `Tappable` is disabled (`disabled={true}`, no `onPress` lightbox launch) and the trailing zoom affordance is hidden so multi-select taps stay focused on entry checkboxes.
 
 ## Implementation plan
 
-<!-- Filled in Stage 2 (build). -->
+- [x] **Slice 1 — Full-row `Tappable` AI meal group header & `selectionMode` gating in `TimelineScreen`.**
+  - Files: `apps/mobile/src/features/timeline/TimelineScreen.tsx`
+  - Interfaces: `TimelineScreen` meal group header rendering (`st.mealGroupHeaderTappable` with `minHeight: layout.touch`, `st.mealGroupPhotoTitle`, `st.mealGroupZoomCue`, `disabled={selectionMode}` on both header and `ungroupedPhotos` triggers)
 
 ## Shipped
 
-<!-- Filled in Stage 4 (built). -->
+- Expanded photo-backed Timeline AI meal group headers in `TimelineScreen` into a single full-width `Tappable` row (`minHeight: layout.touch`, 44pt) wrapping the `36×36` photo thumbnail, single-line ellipsized meal title, and a compact trailing photo-zoom cue (`image` + `chevronRight`), opening `FoodPhotoLightbox` when tapped anywhere on the row.
+- Preserved non-interactive `mealGroupLabelPill` rendering for meal groups without a linked photo.
+- Disabled photo-header and `ungroupedPhotos` lightbox triggers and hid the trailing zoom cue while `selectionMode` is active so multi-select taps stay focused on entry checkboxes.

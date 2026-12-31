@@ -355,6 +355,17 @@ const useSt = themedStyles((c) => ({
     paddingTop: 2,
     minWidth: 0,
   },
+  mealGroupHeaderTappable: {
+    flexDirection: "row",
+    alignItems: "center",
+    gap: space.sm,
+    minHeight: layout.touch,
+    paddingVertical: 4,
+    paddingLeft: 2,
+    paddingRight: space.xs,
+    borderRadius: radius.sm,
+    minWidth: 0,
+  },
   mealGroupHeaderSpaced: {
     marginTop: space.xs,
   },
@@ -367,6 +378,22 @@ const useSt = themedStyles((c) => ({
     borderColor: c.borderStrong,
     backgroundColor: c.surfaceMuted,
     flexShrink: 0,
+  },
+  mealGroupPhotoTitle: {
+    flex: 1,
+    minWidth: 0,
+  },
+  mealGroupZoomCue: {
+    flexDirection: "row",
+    alignItems: "center",
+    gap: 2,
+    flexShrink: 0,
+    paddingHorizontal: 5,
+    paddingVertical: 3,
+    borderRadius: radius.xs,
+    backgroundColor: c.surfaceMuted,
+    borderWidth: 1,
+    borderColor: c.border,
   },
   mealGroupTitle: {
     flexShrink: 1,
@@ -1357,6 +1384,7 @@ export function TimelineScreen() {
                                 <Tappable
                                   key={photo.id}
                                   label={`View meal photo for ${hourScoreTitle}`}
+                                  disabled={selectionMode}
                                   onPress={() => setLightboxPhoto({ photo, title: hourScoreTitle })}
                                   style={st.hourPhotoThumb}
                                 >
@@ -1375,31 +1403,44 @@ export function TimelineScreen() {
                             return (
                               <Fragment key={group.key}>
                                 {group.mealLabel ? (
-                                  <View style={[st.mealGroupHeader, groupIndex > 0 ? st.mealGroupHeaderSpaced : null]}>
-                                    {headerPhoto ? (
-                                      <Tappable
-                                        label={`View meal photo for ${group.mealLabel}`}
-                                        onPress={() => setLightboxPhoto({ photo: headerPhoto, title: group.mealLabel })}
-                                        style={st.mealGroupPhotoThumb}
-                                      >
+                                  headerPhoto ? (
+                                    <Tappable
+                                      label={selectionMode ? group.mealLabel : `View meal photo for ${group.mealLabel}`}
+                                      hint={selectionMode ? undefined : "Opens full-size meal photo"}
+                                      disabled={selectionMode}
+                                      onPress={() => setLightboxPhoto({ photo: headerPhoto, title: group.mealLabel })}
+                                      style={[
+                                        st.mealGroupHeaderTappable,
+                                        groupIndex > 0 ? st.mealGroupHeaderSpaced : null,
+                                      ]}
+                                    >
+                                      <View style={st.mealGroupPhotoThumb}>
                                         <Image
                                           source={{ uri: toJpegDataUri(headerPhoto.imageBase64) }}
                                           style={st.hourPhotoThumbImage}
                                           resizeMode="cover"
                                         />
-                                      </Tappable>
-                                    ) : null}
-                                    {headerPhoto ? (
+                                      </View>
                                       <Text
                                         variant="smallStrong"
                                         color="text"
                                         numberOfLines={1}
                                         ellipsizeMode="tail"
-                                        style={st.mealGroupTitle}
+                                        style={st.mealGroupPhotoTitle}
                                       >
                                         {group.mealLabel}
                                       </Text>
-                                    ) : (
+                                      {!selectionMode ? (
+                                        <View style={st.mealGroupZoomCue}>
+                                          <Icon name="image" size={14} color="textMuted" />
+                                          <Icon name="chevronRight" size={14} color="textMuted" />
+                                        </View>
+                                      ) : null}
+                                    </Tappable>
+                                  ) : (
+                                    <View
+                                      style={[st.mealGroupHeader, groupIndex > 0 ? st.mealGroupHeaderSpaced : null]}
+                                    >
                                       <View style={st.mealGroupLabelPill}>
                                         <Text
                                           variant="caption"
@@ -1411,8 +1452,8 @@ export function TimelineScreen() {
                                           {group.mealLabel}
                                         </Text>
                                       </View>
-                                    )}
-                                  </View>
+                                    </View>
+                                  )
                                 ) : null}
                                 {group.entries.map((entry) => {
                                   const isChecked = selectedIds.has(entry.id);
