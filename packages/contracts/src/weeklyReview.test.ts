@@ -10,6 +10,7 @@ import {
   countConsecutivePerfectWeeks,
   getCompletedWeekRange,
   getStreakMilestoneCrossed,
+  type WeeklyFocusNutriDay,
   type WeeklyReviewFocusRecord,
 } from "./weeklyReview";
 
@@ -1586,6 +1587,299 @@ describe("weeklyReview", () => {
       assert.equal(sunOff.actualValue, 4);
       assert.equal(sunOff.achieved, true);
       assert.equal(sunOff.badgeLabel, "✓ Achieved");
+    });
+
+    test("nutriDays is omitted for non-nutri-grade-days focuses", () => {
+      const entries: FoodEntry[] = [makeGradeAEntry(weekStart, "m0")];
+      const kinds = ["protein-days", "steps-avg", "log-all-days", "fat-cap-days"] as const;
+
+      for (const kind of kinds) {
+        const progress = computeCurrentWeekFocusProgress({
+          focus: {
+            weekKey: weekStart,
+            kind,
+            targetValue: 5,
+            title: `Test ${kind}`,
+            lockedAt: "2026-12-14T08:00:00.000Z",
+          },
+          todayKey: shiftDateKey(weekStart, 2),
+          entries,
+          baseTargets,
+          nutriScoreSystem: "satiety",
+        });
+        assert.equal(progress.nutriDays, undefined);
+      }
+    });
+
+    test("nutriDays populates all 6 day statuses in a single week with accurate metadata", () => {
+      const focus: WeeklyReviewFocusRecord = {
+        weekKey: weekStart,
+        kind: "nutri-grade-days",
+        targetValue: 5,
+        title: "Hit Nutri-Score B+ on 5+ days",
+        lockedAt: "2026-12-14T08:00:00.000Z",
+        minGrade: "B",
+      };
+      const entries: FoodEntry[] = [
+        makeGradeAEntry(shiftDateKey(weekStart, 0), "mon-a"),
+        // Tue (index 1): no entries -> unlogged
+        makeGradeAEntry(shiftDateKey(weekStart, 2), "wed-partial"),
+        makeGradeAEntry(shiftDateKey(weekStart, 3), "thu-fasting"),
+        // Fri (index 4, today): planned entry only -> today-empty
+        { ...makeGradeAEntry(shiftDateKey(weekStart, 4), "fri-planned"), status: "planned" },
+        // Sat/Sun: future (entries on future days must be ignored)
+        makeGradeAEntry(shiftDateKey(weekStart, 5), "sat-future"),
+      ];
+      const dayFlags = {
+        [shiftDateKey(weekStart, 2)]: "partial" as const,
+        [shiftDateKey(weekStart, 3)]: "fasting" as const,
+      };
+
+      const progress = computeCurrentWeekFocusProgress({
+        focus,
+        todayKey: shiftDateKey(weekStart, 4),
+        entries,
+        baseTargets,
+        dayFlags,
+        nutriScoreSystem: "satiety",
+      });
+
+      const nutriDays = progress.nutriDays;
+      assert.ok(nutriDays);
+      assert.equal(nutriDays.length, 7);
+      assert.deepEqual(
+        nutriDays.map((d) => d.weekdayIndex),
+        [0, 1, 2, 3, 4, 5, 6],
+      );
+      assert.deepEqual(
+        nutriDays.map((d) => d.weekdayLetter),
+        ["M", "T", "W", "T", "F", "S", "S"],
+      );
+      assert.deepEqual(
+        nutriDays.map((d) => d.status),
+        ["logged", "unlogged", "partial", "fasting", "today-empty", "future", "future"],
+      );
+      assert.deepEqual(
+        nutriDays.map((d) => d.isToday),
+        [false, false, false, false, true, false, false],
+      );
+
+      // Mon: logged & hit
+      const mon = nutriDays[0]!;
+      assert.equal(mon.dateKey, weekStart);
+      assert.equal(mon.isHit, true);
+      assert.equal(mon.dailyNutriScore?.grade, "A");
+      assert.ok(mon.dailyMacros);
+      assert.equal(mon.dailyMacros.kcal, 1000);
+      assert.equal(mon.dailyMacros.protein, 100);
+      assert.equal(mon.dailyMacros.fat, 20);
+      assert.equal(mon.dailyMacros.carbs, 100);
+      assert.equal(mon.dailyMacros.fiber, 35);
+      assert.equal(mon.meals.length, 1);
+
+      // Non-logged days all have null score/macros, isHit=false, meals=[]
+      for (const idx of [1, 2, 3, 4, 5, 6]) {
+        const day: WeeklyFocusNutriDay = nutriDays[idx]!;
+        assert.equal(day.dailyNutriScore, null);
+        assert.equal(day.dailyMacros, null);
+        assert.equal(day.isHit, false);
+        assert.deepEqual(day.meals, []);
+      }
+
+      assert.equal(nutriDays.filter((d) => d.isHit).length, progress.actualValue);
+    });
+
+    test("nutriDays hit count matches actualValue for both minGrade B and minGrade A", () => {
+      const entries: FoodEntry[] = [
+        makeGradeAEntry(shiftDateKey(weekStart, 0), "m0"), // A
+        makeGradeBEntry(shiftDateKey(weekStart, 1), "m1"), // B
+        makeGradeEEntry(shiftDateKey(weekStart, 2), "m2"), // E
+        makeGradeAEntry(shiftDateKey(weekStart, 3), "m3"), // A
+        makeGradeBEntry(shiftDateKey(weekStart, 4), "m4"), // B
+      ];
+
+      const progressB = computeCurrentWeekFocusProgress({
+        focus: {
+          weekKey: weekStart,
+          kind: "nutri-grade-days",
+          targetValue: 5,
+          title: "Hit Nutri-Score B+ on 5+ days",
+          lockedAt: "2026-12-14T08:00:00.000Z",
+          minGrade: "B",
+        },
+        todayKey: shiftDateKey(weekStart, 6),
+        entries,
+        baseTargets,
+        nutriScoreSystem: "satiety",
+      });
+      assert.ok(progressB.nutriDays);
+      assert.equal(progressB.actualValue, 4);
+      assert.equal(progressB.nutriDays.filter((d) => d.isHit).length, progressB.actualValue);
+      assert.deepEqual(
+        progressB.nutriDays.slice(0, 5).map((d) => d.isHit),
+        [true, true, false, true, true],
+      );
+
+      const progressA = computeCurrentWeekFocusProgress({
+        focus: {
+          weekKey: weekStart,
+          kind: "nutri-grade-days",
+          targetValue: 4,
+          title: "Hit Nutri-Score A on 4+ days",
+          lockedAt: "2026-12-14T08:00:00.000Z",
+          minGrade: "A",
+        },
+        todayKey: shiftDateKey(weekStart, 6),
+        entries,
+        baseTargets,
+        nutriScoreSystem: "satiety",
+      });
+      assert.ok(progressA.nutriDays);
+      assert.equal(progressA.actualValue, 2);
+      assert.equal(progressA.nutriDays.filter((d) => d.isHit).length, progressA.actualValue);
+      assert.deepEqual(
+        progressA.nutriDays.slice(0, 5).map((d) => d.isHit),
+        [true, false, false, true, false],
+      );
+    });
+
+    test("nutriDays groups eaten meals by ascending hour, ignores planned entries, and computes meal macros & scores", () => {
+      const monKey = weekStart;
+      const dinnerEntry: FoodEntry = { ...makeGradeEEntry(monKey, "dinner-19"), hour: 19 };
+      const breakfast1: FoodEntry = { ...makeGradeAEntry(monKey, "bfast-8a"), hour: 8 };
+      const breakfast2: FoodEntry = {
+        ...makeEntry({
+          id: "bfast-8b",
+          date: monKey,
+          hour: 8,
+          foodId: "berries",
+          name: "Berries",
+          totalGrams: 150,
+          kcal: 80,
+          protein: 1.5,
+          fat: 0.5,
+          carbs: 18,
+          fiber: 5,
+        }),
+      };
+      const lunchEntry: FoodEntry = { ...makeGradeBEntry(monKey, "lunch-13"), hour: 13 };
+      const plannedSnack: FoodEntry = { ...makeGradeEEntry(monKey, "planned-16"), hour: 16, status: "planned" };
+
+      const progress = computeCurrentWeekFocusProgress({
+        focus: {
+          weekKey: weekStart,
+          kind: "nutri-grade-days",
+          targetValue: 4,
+          title: "Hit Nutri-Score B+ on 4+ days",
+          lockedAt: "2026-12-14T08:00:00.000Z",
+          minGrade: "B",
+        },
+        todayKey: monKey,
+        // Intentionally out of chronological order
+        entries: [dinnerEntry, breakfast1, plannedSnack, lunchEntry, breakfast2],
+        baseTargets,
+        nutriScoreSystem: "satiety",
+      });
+
+      const mon = progress.nutriDays?.[0];
+      assert.ok(mon);
+      assert.equal(mon.status, "logged");
+      assert.deepEqual(
+        mon.meals.map((m) => m.hour),
+        [8, 13, 19],
+      );
+
+      // 08:00 combines breakfast1 + breakfast2
+      const meal8 = mon.meals[0]!;
+      assert.equal(meal8.entryCount, 2);
+      assert.equal(meal8.macros.kcal, 1080);
+      assert.equal(meal8.macros.protein, 101.5);
+      assert.equal(meal8.macros.fiber, 40);
+      assert.equal(meal8.nutriScore.grade, "A");
+
+      // 13:00 lunch
+      const meal13 = mon.meals[1]!;
+      assert.equal(meal13.entryCount, 1);
+      assert.equal(meal13.macros.kcal, 1500);
+      assert.equal(meal13.macros.fiber, 18);
+      assert.equal(meal13.nutriScore.grade, "B");
+
+      // 19:00 dinner
+      const meal19 = mon.meals[2]!;
+      assert.equal(meal19.entryCount, 1);
+      assert.equal(meal19.macros.kcal, 1800);
+      assert.equal(meal19.macros.fiber, 2);
+      assert.equal(meal19.nutriScore.grade, "E");
+    });
+
+    test("nutriDays falls back to DEFAULT_NUTRI_SCORE_SYSTEM when nutriScoreSystem is off", () => {
+      const entries: FoodEntry[] = [
+        { ...makeGradeAEntry(shiftDateKey(weekStart, 0), "m0"), hour: 9 },
+        { ...makeGradeEEntry(shiftDateKey(weekStart, 1), "m1"), hour: 18 },
+      ];
+      const focus: WeeklyReviewFocusRecord = {
+        weekKey: weekStart,
+        kind: "nutri-grade-days",
+        targetValue: 4,
+        title: "Hit Nutri-Score B+ on 4+ days",
+        lockedAt: "2026-12-14T08:00:00.000Z",
+        minGrade: "B",
+      };
+
+      const offProgress = computeCurrentWeekFocusProgress({
+        focus,
+        todayKey: shiftDateKey(weekStart, 1),
+        entries,
+        baseTargets,
+        nutriScoreSystem: "off",
+      });
+      const defaultProgress = computeCurrentWeekFocusProgress({
+        focus,
+        todayKey: shiftDateKey(weekStart, 1),
+        entries,
+        baseTargets,
+      });
+
+      assert.deepEqual(offProgress.nutriDays, defaultProgress.nutriDays);
+      assert.equal(offProgress.nutriDays?.[0]?.dailyNutriScore?.grade, "A");
+      assert.equal(offProgress.nutriDays?.[0]?.meals[0]?.nutriScore.grade, "A");
+      assert.equal(offProgress.nutriDays?.[1]?.dailyNutriScore?.grade, "E");
+      assert.equal(offProgress.nutriDays?.[1]?.isHit, false);
+    });
+
+    test("nutriDays produces 7 future days when todayKey is before weekStartDate", () => {
+      const progress = computeCurrentWeekFocusProgress({
+        focus: {
+          weekKey: weekStart,
+          kind: "nutri-grade-days",
+          targetValue: 5,
+          title: "Hit Nutri-Score B+ on 5+ days",
+          lockedAt: "2026-12-13T20:00:00.000Z",
+          minGrade: "B",
+        },
+        todayKey: shiftDateKey(weekStart, -1),
+        entries: [makeGradeAEntry(weekStart, "future-entry")],
+        baseTargets,
+        nutriScoreSystem: "satiety",
+      });
+
+      assert.equal(progress.daysElapsed, 0);
+      assert.equal(progress.daysRemaining, 7);
+      assert.equal(progress.actualValue, 0);
+      const nutriDays = progress.nutriDays;
+      assert.ok(nutriDays);
+      assert.equal(nutriDays.length, 7);
+      for (let i = 0; i < 7; i += 1) {
+        const day: WeeklyFocusNutriDay = nutriDays[i]!;
+        assert.equal(day.dateKey, shiftDateKey(weekStart, i));
+        assert.equal(day.weekdayIndex, i);
+        assert.equal(day.isToday, false);
+        assert.equal(day.status, "future");
+        assert.equal(day.dailyNutriScore, null);
+        assert.equal(day.dailyMacros, null);
+        assert.equal(day.isHit, false);
+        assert.deepEqual(day.meals, []);
+      }
     });
   });
 });

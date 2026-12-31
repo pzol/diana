@@ -11,6 +11,16 @@ export function formatShortDate(dateKey: string): string {
   }
 }
 
+export function formatWeekdayShortDate(dateKey: DateKey): string {
+  return parseDateKey(dateKey)
+    .toLocaleDateString("en-GB", {
+      weekday: "short",
+      day: "numeric",
+      month: "short",
+    })
+    .replace(",", "");
+}
+
 export function formatWeekDateRange(startDate: DateKey, endDate: DateKey, includeYear = false): string {
   const s = parseDateKey(startDate);
   const e = parseDateKey(endDate);

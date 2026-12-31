@@ -1,8 +1,13 @@
 import { z } from "zod";
 import { computeMacroGramAdherence, computePfcOverallGramCompliancePct, MACRO_COMPLIANCE_BOUNDS } from "./analytics";
-import { getTargetsForDate, WEEKDAY_SHORT_LABELS, weekdayIndexFromDateKey } from "./dayBudgets";
+import { getTargetsForDate, WEEKDAY_SHORT_LABELS, WEEKDAY_TINY_LABELS, weekdayIndexFromDateKey } from "./dayBudgets";
 import { daysBetweenDateKeys } from "./goalPlanner";
-import { aggregateMealNutriScoreInput, computeMealNutriScore, NUTRI_SCORE_GRADE_RANK } from "./nutriScore";
+import {
+  aggregateMealNutriScoreInput,
+  computeMealNutriScore,
+  NUTRI_SCORE_GRADE_RANK,
+  type MealNutriScoreResult,
+} from "./nutriScore";
 import { formatKcal, roundKcal, roundMacro, shiftDateKey, sumMacros } from "./nutrition";
 import {
   DateKeySchema,
@@ -14,6 +19,7 @@ import {
   type DayLogFlag,
   type FoodEntry,
   type GoalPlan,
+  type Hour,
   type NutriScoreGrade,
   type NutriScoreSystem,
   type WeightEntry,
@@ -826,6 +832,10 @@ function formatNutriMinGradeLabel(minGrade: NutriScoreGrade): string {
   return minGrade === "A" ? "A" : `${minGrade}+`;
 }
 
+function gradeMeetsMin(grade: NutriScoreGrade, minGrade: NutriScoreGrade): boolean {
+  return NUTRI_SCORE_GRADE_RANK[grade] >= NUTRI_SCORE_GRADE_RANK[minGrade];
+}
+
 function isNutriGradeHit(
   dayEntries: readonly FoodEntry[],
   minGrade: NutriScoreGrade,
@@ -833,7 +843,7 @@ function isNutriGradeHit(
 ): boolean {
   const result = computeMealNutriScore(aggregateMealNutriScoreInput(dayEntries), system);
   if (!result) return false;
-  return NUTRI_SCORE_GRADE_RANK[result.grade] >= NUTRI_SCORE_GRADE_RANK[minGrade];
+  return gradeMeetsMin(result.grade, minGrade);
 }
 
 function gradeFocus(input: {
@@ -1548,6 +1558,93 @@ export type CurrentWeekFocusProgressInput = {
   nutriScoreSystem?: NutriScoreSystem;
 };
 
+export type WeeklyFocusNutriMacros = {
+  kcal: number;
+  protein: number;
+  fat: number;
+  carbs: number;
+  fiber?: number;
+};
+
+export type WeeklyFocusNutriMeal = {
+  hour: Hour;
+  nutriScore: MealNutriScoreResult;
+  macros: WeeklyFocusNutriMacros;
+  entryCount: number;
+};
+
+export type WeeklyFocusNutriDayStatus = "logged" | "today-empty" | "unlogged" | "partial" | "fasting" | "future";
+
+export type WeeklyFocusNutriDay = {
+  dateKey: DateKey;
+  weekdayIndex: number;
+  weekdayLetter: string;
+  isToday: boolean;
+  status: WeeklyFocusNutriDayStatus;
+  dailyNutriScore: MealNutriScoreResult | null;
+  dailyMacros: WeeklyFocusNutriMacros | null;
+  isHit: boolean;
+  meals: WeeklyFocusNutriMeal[];
+};
+
+function toNutriMacros(macros: ReturnType<typeof sumMacros>): WeeklyFocusNutriMacros {
+  const base: WeeklyFocusNutriMacros = {
+    kcal: macros.kcal,
+    protein: macros.protein,
+    fat: macros.fat,
+    carbs: macros.carbs,
+  };
+  if (macros.fiber !== undefined) {
+    base.fiber = macros.fiber;
+  }
+  return base;
+}
+
+function emptyNutriDay(
+  weekdayIndex: number,
+  dateKey: DateKey,
+  isToday: boolean,
+  status: Exclude<WeeklyFocusNutriDayStatus, "logged">,
+): WeeklyFocusNutriDay {
+  return {
+    dateKey,
+    weekdayIndex,
+    weekdayLetter: WEEKDAY_TINY_LABELS[weekdayIndex]!,
+    isToday,
+    status,
+    dailyNutriScore: null,
+    dailyMacros: null,
+    isHit: false,
+    meals: [],
+  };
+}
+
+function buildWeeklyFocusNutriMeals(
+  dayEntries: readonly FoodEntry[],
+  system: Exclude<NutriScoreSystem, "off">,
+): WeeklyFocusNutriMeal[] {
+  const entriesByHour = new Map<Hour, FoodEntry[]>();
+  for (const entry of dayEntries) {
+    const hourList = entriesByHour.get(entry.hour);
+    if (hourList) hourList.push(entry);
+    else entriesByHour.set(entry.hour, [entry]);
+  }
+  const sortedHours = Array.from(entriesByHour.keys()).sort((a, b) => a - b);
+  const meals: WeeklyFocusNutriMeal[] = [];
+  for (const hour of sortedHours) {
+    const hourEntries = entriesByHour.get(hour)!;
+    const mealNutriScore = computeMealNutriScore(aggregateMealNutriScoreInput(hourEntries), system);
+    if (!mealNutriScore) continue;
+    meals.push({
+      hour,
+      nutriScore: mealNutriScore,
+      macros: toNutriMacros(sumMacros(hourEntries)),
+      entryCount: hourEntries.length,
+    });
+  }
+  return meals;
+}
+
 export type CurrentWeekFocusProgress = {
   focus: WeeklyReviewFocusRecord;
   weekStartDate: DateKey;
@@ -1560,6 +1657,7 @@ export type CurrentWeekFocusProgress = {
   daysRemaining: number;
   badgeLabel: string;
   detailLabel: string;
+  nutriDays?: WeeklyFocusNutriDay[];
 };
 
 /**
@@ -1623,8 +1721,10 @@ export function computeCurrentWeekFocusProgress(input: CurrentWeekFocusProgressI
   let nutriGradeHitDays = 0;
   let stepsSum = 0;
   let stepsDays = 0;
+  const nutriDays: WeeklyFocusNutriDay[] | undefined = focus.kind === "nutri-grade-days" ? [] : undefined;
 
-  for (const dateKey of evaluatedDates) {
+  for (let i = 0; i < evaluatedDates.length; i += 1) {
+    const dateKey = evaluatedDates[i]!;
     const dayTargets = getTargetsForDate(dateKey, baseTargets);
     const flag = dayFlags?.[dateKey] ?? null;
     const dayEntries = groupedEaten.get(dateKey) ?? [];
@@ -1645,12 +1745,35 @@ export function computeCurrentWeekFocusProgress(input: CurrentWeekFocusProgressI
       if (isFatCapHit(macros.fat, dayTargets.fat)) {
         fatCapHitDays += 1;
       }
+    }
 
-      if (
-        focus.kind === "nutri-grade-days" &&
-        isNutriGradeHit(dayEntries, lockedMinGrade, effectiveGradingNutriSystem)
-      ) {
-        nutriGradeHitDays += 1;
+    if (nutriDays) {
+      const isToday = dateKey === todayKey;
+
+      if (flag === "fasting" || flag === "partial") {
+        nutriDays.push(emptyNutriDay(i, dateKey, isToday, flag));
+      } else if (isComplete) {
+        const dailyNutriScore = computeMealNutriScore(
+          aggregateMealNutriScoreInput(dayEntries),
+          effectiveGradingNutriSystem,
+        );
+        const isHit = dailyNutriScore !== null && gradeMeetsMin(dailyNutriScore.grade, lockedMinGrade);
+        if (isHit) {
+          nutriGradeHitDays += 1;
+        }
+        nutriDays.push({
+          dateKey,
+          weekdayIndex: i,
+          weekdayLetter: WEEKDAY_TINY_LABELS[i]!,
+          isToday,
+          status: "logged",
+          dailyNutriScore,
+          dailyMacros: toNutriMacros(macros),
+          isHit,
+          meals: buildWeeklyFocusNutriMeals(dayEntries, effectiveGradingNutriSystem),
+        });
+      } else {
+        nutriDays.push(emptyNutriDay(i, dateKey, isToday, isToday ? "today-empty" : "unlogged"));
       }
     }
 
@@ -1658,6 +1781,12 @@ export function computeCurrentWeekFocusProgress(input: CurrentWeekFocusProgressI
     if (act && typeof act.steps === "number" && Number.isFinite(act.steps) && act.steps > 0) {
       stepsSum += act.steps;
       stepsDays += 1;
+    }
+  }
+
+  if (nutriDays) {
+    for (let i = evaluatedDates.length; i < 7; i += 1) {
+      nutriDays.push(emptyNutriDay(i, shiftDateKey(weekStartDate, i), false, "future"));
     }
   }
 
@@ -1719,5 +1848,6 @@ export function computeCurrentWeekFocusProgress(input: CurrentWeekFocusProgressI
     daysRemaining,
     badgeLabel,
     detailLabel,
+    ...(nutriDays ? { nutriDays } : {}),
   };
 }

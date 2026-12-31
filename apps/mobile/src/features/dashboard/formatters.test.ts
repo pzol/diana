@@ -1,6 +1,13 @@
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
-import { formatRelativeTime, formatSignedKg, formatSignedPct } from "./formatters";
+import { formatRelativeTime, formatSignedKg, formatSignedPct, formatWeekdayShortDate } from "./formatters";
+
+describe("formatWeekdayShortDate", () => {
+  it("formats a DateKey as short weekday, day, and short month without comma", () => {
+    assert.equal(formatWeekdayShortDate("2026-12-30"), "Wed 30 Dec");
+    assert.equal(formatWeekdayShortDate("2026-12-28"), "Mon 28 Dec");
+  });
+});
 
 describe("formatSignedKg", () => {
   it("handles null, zero, near-zero, negative, and positive values", () => {
