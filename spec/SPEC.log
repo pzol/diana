@@ -60,6 +60,7 @@
 0158-mobile-dashboard-macros-quality-and-inline-coach	Dashboard Today's Macros Planned Bar, Diet Quality Pill, and Inline Macro-Gap Coach	[mobile, dashboard, macros, nutri-score, macro-gap, ux]	0158-mobile-dashboard-macros-quality-and-inline-coach.md
 0159-mobile-macro-gap-realistic-portions-and-planned-mode	Realistic Single-Meal Portions and Planned Mode in Macro-Gap Finder	[mobile, contracts, macro-gap, suggestions, planning, ux]	0159-mobile-macro-gap-realistic-portions-and-planned-mode.md
 0160-mobile-ai-photo-review-scaler-hidden-calories	AI Photo Review — Shared-Plate Scaler, Hidden Calories, Validation & Timeline Photo Header	[mobile, ai-photo, review, food-log, timeline, ux]	0160-mobile-ai-photo-review-scaler-hidden-calories.md
+0161-mobile-daily-nutri-score-board	Daily & Per-Meal Nutri-Score Board on Dashboard and Weekly Focus	[mobile, contracts, dashboard, weekly-review, nutri-score, ux]	0161-mobile-daily-nutri-score-board.md
 0201-api-and-mobile-record-sync	Idempotent record-level sync backend (Turso / SQLite) and Xenia-style mobile sync queue	[api, mobile, contracts, sync, turso, sqlite, tailscale]	0201-api-and-mobile-record-sync.md
 0202-google-auth-and-owner-binding	Google Sign-In authentication and binding ownerId to Google accounts	[api, mobile, contracts, auth, google, sync]	0202-google-auth-and-owner-binding.md
 0203-apple-auth-and-owner-binding	Sign in with Apple authentication and ownerId binding alongside Google Sign-In	[api, mobile, contracts, auth, apple, ios, sync]	0203-apple-auth-and-owner-binding.md
