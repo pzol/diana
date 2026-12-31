@@ -4,9 +4,7 @@ Next.js 16 headless BFF for Diana's Polish food database search and barcode look
 
 - Runs locally on port `8000` (`npm run api` from repo root).
 - Queries `https://pl.openfoodfacts.org` with an honest User-Agent (`DianaCalorieTracker/1.0`), short timeouts, and an in-memory TTL cache.
-- Always merges local curated Polish staples from `@diana/contracts` first so offline or upstream slowness degrades gracefully.
-- Unit tests use fetch stubs and never hit the network.
-- **Hard Rule — Backwards Compatibility:** Every API release MUST accept older mobile clients. Never break `POST /api/sync/push` for legacy payloads or schema versions, always gate new `SyncEntityType` values behind `syncCaps` in `GET /api/sync/pull`, keep all response/payload changes strictly additive, and make DB migrations idempotent and non-destructive. Audit all `apps/api` and `packages/contracts` diffs against the currently deployed commit before releasing.
+- **Hard Rule — Backwards Compatibility:** Keep all response/payload changes strictly additive. Audit all `apps/api` and `packages/contracts` diffs against the currently deployed commit before releasing.
 
 <!-- BEGIN:nextjs-agent-rules -->
 

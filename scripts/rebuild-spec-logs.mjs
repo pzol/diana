@@ -1,7 +1,8 @@
 import { existsSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
-import { join } from "node:path";
+import { join, resolve } from "node:path";
+import { pathToFileURL } from "node:url";
 
-const dir = join(process.cwd(), "spec");
+const dir = resolve(import.meta.dirname, "../spec");
 const catalogueDir = join(dir, "catalogue");
 
 function frontMatter(text) {
@@ -26,7 +27,7 @@ function linesFor(targetDir, pattern, columns, prefix = "") {
     });
 }
 
-try {
+export function renderSpecLogs() {
   const specs = linesFor(dir, /^(?:\d{4}-.+|spec|ui)\.md$/, ["id", "title", "tags", "file"]);
   const adrs = linesFor(dir, /^ADR-\d{4}-.+\.md$/, ["id", "status", "scope", "title", "file"]);
   const catalogue = linesFor(
@@ -35,32 +36,34 @@ try {
     ["id", "domain", "title", "tags", "file"],
     "catalogue",
   );
-
-  writeFileSync(
-    join(dir, "SPEC.log"),
-    ["# Search first; open only matching specs.", "# id\ttitle\ttags\tfile", ...specs, ""].join("\n"),
-  );
-  writeFileSync(
-    join(dir, "ADR.log"),
-    [
+  return {
+    "SPEC.log": ["# Search first; open only matching specs.", "# id\ttitle\ttags\tfile", ...specs, ""].join("\n"),
+    "ADR.log": [
       "# Search during planning and review; scope names affected modules.",
       "# id\tstatus\tscope\ttitle\tfile",
       ...adrs,
       "",
     ].join("\n"),
-  );
-  writeFileSync(
-    join(dir, "CATALOGUE.log"),
-    [
+    "CATALOGUE.log": [
       "# Living domain catalogues; primary source of truth for capabilities.",
       "# id\tdomain\ttitle\ttags\tfile",
       ...catalogue,
       "",
     ].join("\n"),
-  );
-  console.log("ok");
-} catch (error) {
-  const message = error instanceof Error ? error.message : String(error);
-  console.error(`failure=${message}`);
-  process.exitCode = 1;
+  };
+}
+
+function main() {
+  try {
+    for (const [name, content] of Object.entries(renderSpecLogs())) writeFileSync(join(dir, name), content);
+    console.log("ok");
+  } catch (error) {
+    const message = error instanceof Error ? error.message : String(error);
+    console.error(`failure=${message}`);
+    process.exitCode = 1;
+  }
+}
+
+if (process.argv[1] && import.meta.url === pathToFileURL(resolve(process.argv[1])).href) {
+  main();
 }

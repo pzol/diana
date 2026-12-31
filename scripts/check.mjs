@@ -18,15 +18,12 @@ import { pathToFileURL } from "node:url";
 
 const ROOT = resolve(import.meta.dirname, "..");
 const IS_WIN = process.platform === "win32";
+const NODE_TEST_CMD = ["tsx", "--import", "../../scripts/no-network.mjs", "--test", "src/**/*.test.ts"];
+export const SCRIPTS_TEST_ARGS = ["--test", "scripts/*.test.mjs"];
 export const WORKSPACES = [
-  {
-    name: "@diana/contracts",
-    dir: "packages/contracts",
-    key: "contracts",
-    testCmd: ["tsx", "--test", "src/**/*.test.ts"],
-  },
+  { name: "@diana/contracts", dir: "packages/contracts", key: "contracts", testCmd: NODE_TEST_CMD },
   { name: "@diana/api", dir: "apps/api", key: "api", testCmd: ["vitest", "run"] },
-  { name: "@diana/mobile", dir: "apps/mobile", key: "mobile", testCmd: ["tsx", "--test", "src/**/*.test.ts"] },
+  { name: "@diana/mobile", dir: "apps/mobile", key: "mobile", testCmd: NODE_TEST_CMD },
 ];
 const FORMAT_EXT_RE = /\.(ts|tsx|js|mjs|cjs)$/i;
 
@@ -171,7 +168,10 @@ export function determineScope(affectedPaths) {
     const ws = WORKSPACES.find((w) => file.startsWith(`${w.dir}/`));
     if (ws) {
       touchedWorkspaces.add(ws.key);
-    } else if (/^(package\.json|package-lock\.json|\.prettierrc|\.prettierignore)/.test(file)) {
+    } else if (
+      /^(package\.json|package-lock\.json|\.prettierrc|\.prettierignore)/.test(file) ||
+      file === "scripts/no-network.mjs"
+    ) {
       rootConfigChanged = true;
     }
   }
@@ -215,7 +215,7 @@ async function main() {
     }
   }
 
-  const tasks = [];
+  const tasks = [runTask("test:scripts", process.execPath, SCRIPTS_TEST_ARGS)];
 
   if (!fix && formatTargets.length > 0) {
     tasks.push(runTask("format:check", prettierBin, ["--check", "--ignore-unknown", ...formatTargets]));
@@ -233,11 +233,6 @@ async function main() {
     // Lint each affected workspace in full so cross-file type-aware rules
     // (no-floating-promises, no-misused-promises, switch-exhaustiveness-check) are never missed.
     tasks.push(runTask(`lint:${ws.key}`, localBin("eslint", wsCwd), ["."], wsCwd));
-  }
-
-  if (tasks.length === 0) {
-    console.log("No code workspaces or JS/TS files affected.");
-    process.exit(0);
   }
 
   const results = await Promise.all(tasks);

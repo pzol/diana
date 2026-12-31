@@ -442,6 +442,20 @@ export function resolveScheme(pref: AppearancePref, systemScheme: "light" | "dar
   return systemScheme === "light" ? "light" : "dark";
 }
 
+/** Colors that stay the same in every theme: camera overlays, chart markers and the official Nutri-Score grades. */
+export const fixedColors = {
+  onCamera: "#FFFFFF",
+  bowelDot: "#A46B39",
+  bowelDotHalo: "rgba(164, 107, 57, 0.28)",
+  nutriScore: {
+    A: { bg: "#038141", fg: "#FFFFFF" },
+    B: { bg: "#85BB2F", fg: "#0F2900" },
+    C: { bg: "#FECB02", fg: "#2B2100" },
+    D: { bg: "#EE8100", fg: "#FFFFFF" },
+    E: { bg: "#E63E11", fg: "#FFFFFF" },
+  },
+} as const;
+
 export const space = {
   xs: 4,
   sm: 8,

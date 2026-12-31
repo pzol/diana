@@ -77,6 +77,9 @@ describe("scripts/check.mjs helpers", () => {
 
     const mobileOnly = determineScope(["apps/mobile/src/app/index.tsx"]);
     assert.deepEqual([...mobileOnly.touchedWorkspaces], ["mobile"]);
+
+    // Every workspace preloads this file in its tests.
+    assert.equal(determineScope(["scripts/no-network.mjs"]).touchedWorkspaces.size, 3);
   });
 });
 

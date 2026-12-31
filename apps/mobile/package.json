@@ -58,7 +58,7 @@
     "lint": "eslint .",
     "lint:cached": "eslint . --cache --cache-location ../../.cache/eslint/mobile",
     "typecheck": "tsc --noEmit",
-    "test": "tsx --test \"src/**/*.test.ts\""
+    "test": "tsx --import ../../scripts/no-network.mjs --test \"src/**/*.test.ts\""
   },
   "private": true
 }
