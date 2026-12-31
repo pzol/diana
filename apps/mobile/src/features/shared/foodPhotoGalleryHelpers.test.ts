@@ -1,6 +1,11 @@
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
-import { clampGalleryIndex, galleryIndexFromOffset, resolveLightboxPhotos } from "./foodPhotoGalleryHelpers";
+import {
+  clampGalleryIndex,
+  computeLightboxFrameHeight,
+  galleryIndexFromOffset,
+  resolveLightboxPhotos,
+} from "./foodPhotoGalleryHelpers";
 
 interface StubPhoto {
   id: string;
@@ -83,5 +88,50 @@ describe("galleryIndexFromOffset", () => {
   it("clamps negative and overscrolled offsets to valid bounds", () => {
     assert.equal(galleryIndexFromOffset(-80, 320, 3), 0);
     assert.equal(galleryIndexFromOffset(1200, 320, 3), 2);
+  });
+});
+
+describe("computeLightboxFrameHeight", () => {
+  it("uses full width for landscape photos on wide screens without over-clamping", () => {
+    const height = computeLightboxFrameHeight({
+      photos: [{ width: 480, height: 360 }],
+      frameWidth: 636,
+      viewportHeight: 784,
+      reservedChromeHeight: 148,
+    });
+    assert.equal(height, 477);
+  });
+
+  it("caps portrait-heavy mixed galleries to viewport-safe height while keeping full width", () => {
+    const height = computeLightboxFrameHeight({
+      photos: [
+        { width: 360, height: 480 },
+        { width: 480, height: 360 },
+      ],
+      frameWidth: 636,
+      viewportHeight: 784,
+      reservedChromeHeight: 196,
+    });
+    assert.equal(height, 510);
+  });
+
+  it("fits cleanly on short landscape phone viewports without overflowing", () => {
+    const height = computeLightboxFrameHeight({
+      photos: [{ width: 480, height: 360 }],
+      frameWidth: 694,
+      viewportHeight: 353,
+      reservedChromeHeight: 196,
+    });
+    assert.equal(height, 157);
+  });
+
+  it("falls back to 4:3 when photo dimensions are missing or invalid", () => {
+    const height = computeLightboxFrameHeight({
+      photos: [{ width: 0, height: 0 }],
+      frameWidth: 320,
+      viewportHeight: 750,
+      reservedChromeHeight: 148,
+    });
+    assert.equal(height, 240);
   });
 });

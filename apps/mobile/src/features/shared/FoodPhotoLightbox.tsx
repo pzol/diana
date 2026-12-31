@@ -6,6 +6,7 @@ import {
   Pressable,
   ScrollView,
   View,
+  useWindowDimensions,
   type LayoutChangeEvent,
   type NativeScrollEvent,
   type NativeSyntheticEvent,
@@ -14,7 +15,12 @@ import { useSafeAreaInsets } from "react-native-safe-area-context";
 import type { FoodPhoto } from "@diana/contracts";
 import { estimateBase64ByteSize, formatPhotoStorageSize, toJpegDataUri } from "@/features/entry/aiPhotoPrepCore";
 import { Button, IconButton, Text, layout, radius, space, themedStyles } from "@/ui";
-import { clampGalleryIndex, galleryIndexFromOffset, resolveLightboxPhotos } from "./foodPhotoGalleryHelpers";
+import {
+  clampGalleryIndex,
+  computeLightboxFrameHeight,
+  galleryIndexFromOffset,
+  resolveLightboxPhotos,
+} from "./foodPhotoGalleryHelpers";
 
 export type FoodPhotoLightboxProps = {
   photo?: FoodPhoto | null;
@@ -75,8 +81,6 @@ const useSt = themedStyles((c) => ({
   },
   imageFrame: {
     width: "100%",
-    minHeight: 240,
-    maxHeight: 420,
     borderRadius: radius.lg,
     overflow: "hidden",
     backgroundColor: c.surfaceMuted,
@@ -92,6 +96,9 @@ const useSt = themedStyles((c) => ({
   carousel: {
     width: "100%",
     height: "100%",
+  },
+  carouselContent: {
+    alignItems: "center",
   },
   slide: {
     height: "100%",
@@ -147,8 +154,10 @@ export function FoodPhotoLightbox({
 }: FoodPhotoLightboxProps) {
   const st = useSt();
   const insets = useSafeAreaInsets();
+  const { width: windowWidth, height: windowHeight } = useWindowDimensions();
   const resolvedPhotos = useMemo(() => resolveLightboxPhotos(photo, photos), [photo, photos]);
   const [activeIndex, setActiveIndex] = useState(() => clampGalleryIndex(initialIndex, resolvedPhotos.length));
+  const [frameWidth, setFrameWidth] = useState(0);
   const [pageWidth, setPageWidth] = useState(0);
   const scrollViewRef = useRef<ComponentRef<typeof ScrollView> | null>(null);
 
@@ -190,6 +199,13 @@ export function FoodPhotoLightbox({
     [pageWidth, resolvedPhotos.length],
   );
 
+  const handleFrameLayout = useCallback((event: LayoutChangeEvent) => {
+    const nextWidth = Math.round(event.nativeEvent.layout.width);
+    if (nextWidth > 0) {
+      setFrameWidth((current) => (current === nextWidth ? current : nextWidth));
+    }
+  }, []);
+
   const handleCarouselLayout = useCallback((event: LayoutChangeEvent) => {
     const nextWidth = Math.round(event.nativeEvent.layout.width);
     if (nextWidth > 0) {
@@ -201,7 +217,6 @@ export function FoodPhotoLightbox({
 
   const isGallery = resolvedPhotos.length > 1;
   const activePhoto = resolvedPhotos[safeIndex]!;
-  const framePhoto = resolvedPhotos[0]!;
   const sizeLabel = formatPhotoStorageSize(estimateBase64ByteSize(activePhoto.imageBase64));
   const baseMetadataLabel =
     activePhoto.width > 0 && activePhoto.height > 0
@@ -210,7 +225,22 @@ export function FoodPhotoLightbox({
   const metadataLabel = isGallery
     ? `${safeIndex + 1} / ${resolvedPhotos.length} · ${baseMetadataLabel}`
     : baseMetadataLabel;
-  const aspectRatio = framePhoto.width > 0 && framePhoto.height > 0 ? framePhoto.width / framePhoto.height : 4 / 3;
+
+  const horizontalPadding = inline ? space.lg * 2 : Math.max(insets.left, space.lg) + Math.max(insets.right, space.lg);
+  const verticalPadding = inline ? space.lg * 2 : Math.max(insets.top, space.lg) + Math.max(insets.bottom, space.lg);
+  const estimatedCardWidth =
+    Platform.OS === "web"
+      ? Math.min(windowWidth - horizontalPadding, layout.maxContent)
+      : windowWidth - horizontalPadding;
+  const estimatedFrameWidth = Math.max(120, Math.round(estimatedCardWidth - space.lg * 2));
+  const effectiveFrameWidth = frameWidth > 0 ? frameWidth : estimatedFrameWidth;
+  const slideWidth = pageWidth > 0 ? pageWidth : Math.max(1, effectiveFrameWidth - 2);
+  const frameHeight = computeLightboxFrameHeight({
+    photos: resolvedPhotos,
+    frameWidth: effectiveFrameWidth,
+    viewportHeight: Math.max(240, windowHeight - verticalPadding),
+    reservedChromeHeight: isGallery ? 196 : 148,
+  });
 
   const content = (
     <View
@@ -222,6 +252,8 @@ export function FoodPhotoLightbox({
               {
                 paddingTop: Math.max(insets.top, space.lg),
                 paddingBottom: Math.max(insets.bottom, space.lg),
+                paddingLeft: Math.max(insets.left, space.lg),
+                paddingRight: Math.max(insets.right, space.lg),
               },
             ]
       }
@@ -245,26 +277,25 @@ export function FoodPhotoLightbox({
           <IconButton icon="close" label="Close photo" onPress={onClose} />
         </View>
 
-        <View style={[st.imageFrame, { aspectRatio }]}>
+        <View style={[st.imageFrame, { height: frameHeight }]} onLayout={handleFrameLayout}>
           {isGallery ? (
             <ScrollView
               ref={scrollViewRef}
               horizontal
               pagingEnabled
+              nestedScrollEnabled
               showsHorizontalScrollIndicator={false}
               decelerationRate="fast"
               scrollEventThrottle={16}
               style={st.carousel}
+              contentContainerStyle={st.carouselContent}
               onLayout={handleCarouselLayout}
               onMomentumScrollEnd={syncIndexFromScrollEvent}
               onScrollEndDrag={syncIndexFromScrollEvent}
               onScroll={Platform.OS === "web" ? syncIndexFromScrollEvent : undefined}
             >
               {resolvedPhotos.map((item, idx) => (
-                <View
-                  key={`${item.id}-${idx}`}
-                  style={[st.slide, pageWidth > 0 ? { width: pageWidth } : { width: "100%" }]}
-                >
+                <View key={`${item.id}-${idx}`} style={[st.slide, { width: slideWidth }]}>
                   <Image
                     source={{ uri: toJpegDataUri(item.imageBase64) }}
                     style={st.image}
