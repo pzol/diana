@@ -1,5 +1,9 @@
 # Changelog
 
+## Build 72 — unpushed
+
+- Upgraded the Dashboard **This Week's Focus** card for Nutri-Score goals with an interactive Mon–Sun grade stamp strip (color-coded `A`–`E` tiles, highlighted target hits with a star accent, estimated `~` indicator, and wrapping per-meal grade dots underneath each day) plus a tappable inline **Day Spotlight** showing each meal's Nutri-Score chip and a direct **Breakdown ▸** link to Meal Insights.
+
 ## Build 71 — 2026-12-31
 
 - Fixed a nested `<button>` error on Expo Web when scrolling down the **Food Log** timeline with a daily Nutri-Score badge (removing the red React error toast that covered the bottom tab bar) by rendering the summary card's score badges and scroll-to-top tap area as sibling controls while keeping the exact layout and full-height tap target.
