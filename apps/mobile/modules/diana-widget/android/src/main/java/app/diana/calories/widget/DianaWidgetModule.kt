@@ -13,6 +13,8 @@ class DianaWidgetModule : Module() {
       DianaWidgetProvider.updateAllWidgets(context)
       DianaTrendWidgetProvider.updateAllWidgets(context)
       DianaStreakWidgetProvider.updateAllWidgets(context)
+      DianaSummaryWidgetProvider.updateAllWidgets(context)
+      DianaCaloriesStepsWidgetProvider.updateAllWidgets(context)
       true
     }
 
@@ -21,6 +23,8 @@ class DianaWidgetModule : Module() {
       DianaWidgetProvider.updateAllWidgets(context)
       DianaTrendWidgetProvider.updateAllWidgets(context)
       DianaStreakWidgetProvider.updateAllWidgets(context)
+      DianaSummaryWidgetProvider.updateAllWidgets(context)
+      DianaCaloriesStepsWidgetProvider.updateAllWidgets(context)
       true
     }
 

@@ -67,6 +67,7 @@ import {
 } from "@/lib/widgetSnapshot";
 import { endLiveActivity, startLiveActivity, syncWidgetSnapshot, updateLiveActivity } from "../../modules/diana-widget";
 import { markDeepLinkDateSelection, resolveActivationDates } from "./activeDate";
+import { activityStoreActions, getActivitySnapshot, subscribeActivityStore } from "./activityStore";
 import { createFoodLogRuntime } from "./foodLogRuntime";
 import { createNativeFoodLogPersistence } from "./foodLogSqlite";
 import { setWeeklyCheckInLocalChangeHandler, weeklyCheckInStoreActions } from "./weeklyCheckInStore";
@@ -294,6 +295,7 @@ function buildCurrentWidgetPayload(state: FoodLogState): WidgetPayload {
     weightEntries: state.weightEntries,
     goalPlan: state.goalPlan,
     dayFlags: state.dayFlags,
+    activityEntries: getActivitySnapshot().entries,
   });
   return buildWidgetPayload(widgetSnap);
 }
@@ -323,12 +325,21 @@ function syncWidget(state: FoodLogState) {
   }
 }
 
+export function refreshFoodLogWidget(): void {
+  if (snapshot.loading) return;
+  syncWidget(snapshot.state);
+}
+
 export function syncFoodLogWidget(): void {
   if (snapshot.loading) return;
   // The OS or the user may have dismissed the Live Activity while we were away, so always re-deliver it.
   resetWidgetPayloadCache("liveActivity");
   syncWidget(snapshot.state);
 }
+
+subscribeActivityStore(() => {
+  refreshFoodLogWidget();
+});
 
 const nativePersistence = createNativeFoodLogPersistence({
   readLegacyRaw: () => AsyncStorage.getItem(STORAGE_KEY),
@@ -427,7 +438,10 @@ export function applyPulledSyncRecords(records: readonly SyncServerRecord[], pen
   return applied;
 }
 
-export function hydrateFoodLog(): Promise<void> {
+export async function hydrateFoodLog(): Promise<void> {
+  await activityStoreActions.hydrate().catch(() => {
+    // Non-fatal: activity cache hydration errors never block food log hydration.
+  });
   return runtime.hydrate();
 }
 

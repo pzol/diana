@@ -2,6 +2,7 @@
 
 ## Build 74 — unpushed
 
+- Added two new Home Screen widgets on iOS and Android alongside the existing widgets: **Diana Daily Summary** (three donuts side by side for **Activity** steps & active burn, **Calories**, and **Macros**, plus quick AI Snap, Barcode Scan, and Search shortcuts) and **Diana Calories & Steps** (a variation of **Diana Calories** with an inner steps progress ring inside the calorie donut), both refreshing automatically whenever Apple Health or Health Connect syncs.
 - Added a frequency-ordered 4-step **Guided Onboarding** experience for new users (Welcome & Returning-User Sign-In restore → **Log Food** with AI Snap & Fast Log → **See Dashboard & Daily Target** with live macro preview → optional **Set Once** Apple Health / Health Connect sync, Smart Reminders, and Health Profiles & Allergens), upgraded **What's New** into a step-by-step guided release tour with **Try it** shortcuts (strictly user-facing mobile features only), and added **Guided Setup** and **What's New Tour** replay entries under **More & Settings**.
 
 ## Build 73 — 2026-12-31

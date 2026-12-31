@@ -58,12 +58,14 @@ function widgetEntitlementsPlist() {
 /**
  * Expo config plugin for Diana's native Home Screen Widgets:
  * - Android: Provided via the autolinked local Expo module (`modules/diana-widget`), which merges
- *   `DianaWidgetProvider`, `DianaTrendWidgetProvider`, `DianaStreakWidgetProvider`, layouts,
- *   drawables, and widget provider info XMLs into the Android app.
+ *   `DianaWidgetProvider`, `DianaSummaryWidgetProvider`, `DianaCaloriesStepsWidgetProvider`,
+ *   `DianaTrendWidgetProvider`, `DianaStreakWidgetProvider`, layouts, drawables, and widget
+ *   provider info XMLs into the Android app.
  * - iOS:
  *   1. Adds App Group (`group.app.diana.calories`) entitlement to the main app target.
- *   2. Copies `DianaWidget.swift` (containing `DianaWidget`, `DianaTrendWidget`, `DianaStreakWidget`,
- *      and `DianaCaloriesLiveActivity`), `Info.plist`, and `DianaWidgetExtension.entitlements` into
+ *   2. Copies `DianaWidget.swift` (containing `DianaWidget`, `DianaSummaryWidget`,
+ *      `DianaCaloriesStepsWidget`, `DianaTrendWidget`, `DianaStreakWidget`, and
+ *      `DianaCaloriesLiveActivity`), `Info.plist`, and `DianaWidgetExtension.entitlements` into
  *      `ios/DianaWidgetExtension/`.
  *   3. Idempotently adds the `DianaWidgetExtension` (`app.diana.calories.widget`) WidgetKit target
  *      to the generated Xcode project.

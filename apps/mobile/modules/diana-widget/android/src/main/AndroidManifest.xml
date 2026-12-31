@@ -36,5 +36,27 @@
         android:name="android.appwidget.provider"
         android:resource="@xml/diana_streak_widget_info" />
     </receiver>
+    <receiver
+      android:name="app.diana.calories.widget.DianaSummaryWidgetProvider"
+      android:exported="true"
+      android:label="@string/diana_summary_widget_label">
+      <intent-filter>
+        <action android:name="android.appwidget.action.APPWIDGET_UPDATE" />
+      </intent-filter>
+      <meta-data
+        android:name="android.appwidget.provider"
+        android:resource="@xml/diana_summary_widget_info" />
+    </receiver>
+    <receiver
+      android:name="app.diana.calories.widget.DianaCaloriesStepsWidgetProvider"
+      android:exported="true"
+      android:label="@string/diana_calories_steps_widget_label">
+      <intent-filter>
+        <action android:name="android.appwidget.action.APPWIDGET_UPDATE" />
+      </intent-filter>
+      <meta-data
+        android:name="android.appwidget.provider"
+        android:resource="@xml/diana_calories_steps_widget_info" />
+    </receiver>
   </application>
 </manifest>

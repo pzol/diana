@@ -6,11 +6,14 @@ import type * as WidgetSnapshotModule from "@/lib/widgetSnapshot";
 import type * as FoodLogStoreModule from "./foodLogStore";
 
 const STORAGE_KEY = "diana.foodlog.v1";
+const ACTIVITY_STORAGE_KEY = "diana.activity.v1";
 const STORE_PATH = "./foodLogStore";
+const ACTIVITY_STORE_PATH = "./activityStore";
 const TODAY = toDateKey(new Date());
 
 const calls = { compute: 0, widget: 0, liveUpdate: 0, liveStart: 0, persist: 0, syncDiff: 0 };
 const native = { widgetOk: true, liveActive: true };
+let lastWidgetJson: string | null = null;
 const disk = new Map<string, string>();
 
 const storage = {
@@ -36,8 +39,9 @@ const syncClientStub = {
 const stubs: Record<string, unknown> = {
   "@react-native-async-storage/async-storage": { __esModule: true, default: storage },
   "../../modules/diana-widget": {
-    syncWidgetSnapshot: () => {
+    syncWidgetSnapshot: (json: string) => {
       calls.widget += 1;
+      lastWidgetJson = json;
       return native.widgetOk;
     },
     updateLiveActivity: async () => {
@@ -89,10 +93,12 @@ function resetCalls() {
 const settle = () => new Promise<void>((resolve) => setImmediate(resolve));
 
 function loadFreshStore() {
+  delete requireFresh.cache[requireFresh.resolve(ACTIVITY_STORE_PATH)];
   delete requireFresh.cache[requireFresh.resolve(STORE_PATH)];
   store = requireFresh(STORE_PATH) as typeof FoodLogStoreModule;
   const lib = requireFresh("../lib/widgetSnapshot") as typeof WidgetSnapshotModule;
   lib.resetWidgetPayloadCache();
+  lastWidgetJson = null;
 }
 
 beforeEach(async () => {
@@ -398,4 +404,60 @@ test("dashboardLayout hydrates missing or malformed payloads safely and persists
     order: [...DEFAULT_DASHBOARD_CARD_ORDER],
     hidden: [],
   });
+});
+
+test("cold-start hydration loads persisted activity before first widget delivery", async () => {
+  disk.set(
+    ACTIVITY_STORAGE_KEY,
+    JSON.stringify({
+      entries: [{ date: TODAY, steps: 7250, activeKcal: 365, source: "apple-health" }],
+    }),
+  );
+  loadFreshStore();
+  resetCalls();
+  await store.hydrateFoodLog();
+  await settle();
+
+  assert.equal(calls.widget, 1);
+  assert.ok(lastWidgetJson);
+  const parsed = JSON.parse(lastWidgetJson) as { todaySteps: number | null; todayActiveKcal: number | null };
+  assert.equal(parsed.todaySteps, 7250);
+  assert.equal(parsed.todayActiveKcal, 365);
+});
+
+test("activity merge updates widget without resetting Live Activity cache, and clear wipes widget activity", async () => {
+  const activityStore = requireFresh(ACTIVITY_STORE_PATH) as typeof import("./activityStore");
+  store.foodLogActions.setLiveActivityEnabled(true);
+  await settle();
+  resetCalls();
+
+  // Merging new activity refreshes widget once.
+  await activityStore.activityStoreActions.mergeSyncedActivity([
+    { date: TODAY, steps: 6420, activeKcal: 320, source: "health-connect" },
+  ]);
+  await settle();
+  assert.equal(calls.widget, 1);
+  assert.ok(lastWidgetJson);
+  const afterMerge = JSON.parse(lastWidgetJson) as { todaySteps: number | null; todayActiveKcal: number | null };
+  assert.equal(afterMerge.todaySteps, 6420);
+  assert.equal(afterMerge.todayActiveKcal, 320);
+
+  // Merging identical activity is a no-op (no widget push, no Live Activity re-delivery).
+  resetCalls();
+  await activityStore.activityStoreActions.mergeSyncedActivity([
+    { date: TODAY, steps: 6420, activeKcal: 320, source: "health-connect" },
+  ]);
+  await settle();
+  assert.equal(calls.widget, 0);
+  assert.equal(calls.liveUpdate, 0);
+  assert.equal(calls.liveStart, 0);
+
+  // Account deletion: resetFoodLog followed by clearing activity wipes widget steps & active burn.
+  await store.resetLocalFoodLogForAccountDeletion();
+  await activityStore.activityStoreActions.clear();
+  await settle();
+  assert.ok(lastWidgetJson);
+  const afterClear = JSON.parse(lastWidgetJson) as { todaySteps: number | null; todayActiveKcal: number | null };
+  assert.equal(afterClear.todaySteps, null);
+  assert.equal(afterClear.todayActiveKcal, null);
 });
