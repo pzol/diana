@@ -156,6 +156,20 @@ export default async function DiagnosticsPage({
     return `${sign}$${Math.abs(value).toFixed(decimals)}`;
   };
 
+  const formatDurationMs = (ms: number | null): string => {
+    if (ms === null) return "—";
+    if (ms <= 0) return "0s";
+    if (ms < 1000) return "<1s";
+    const totalSec = Math.round(ms / 1000);
+    if (totalSec < 60) return `${totalSec}s`;
+    const mins = Math.floor(totalSec / 60);
+    const secs = totalSec % 60;
+    return secs === 0 ? `${mins}m` : `${mins}m ${String(secs).padStart(2, "0")}s`;
+  };
+
+  const topSessionPatterns = summary.topSessionPatterns ?? [];
+  const maxPatternPct = Math.max(1, ...topSessionPatterns.map((p) => p.pctOfSessions));
+
   const aiUsage = summary.aiUsage;
   const imagesPerUsd =
     aiUsage && aiUsage.avgCostPerRequestUsd > 0 ? Math.floor(1 / aiUsage.avgCostPerRequestUsd) : null;
@@ -617,6 +631,238 @@ export default async function DiagnosticsPage({
                 ))}
               </tbody>
             </table>
+          </div>
+        )}
+      </section>
+
+      {/* Top 10 User Session Patterns */}
+      <section style={{ ...cardStyle, marginBottom: 24 }}>
+        <div
+          style={{
+            display: "flex",
+            flexWrap: "wrap",
+            alignItems: "baseline",
+            justifyContent: "space-between",
+            gap: 8,
+            marginBottom: 8,
+          }}
+        >
+          <h2 style={{ margin: 0, fontSize: 16, fontWeight: 600 }}>Top 10 User Session Patterns ({window})</h2>
+          <span style={{ fontSize: 12, opacity: 0.65 }}>Ranked by distinct users · median time per step</span>
+        </div>
+        <div
+          style={{
+            display: "flex",
+            flexWrap: "wrap",
+            alignItems: "center",
+            gap: 14,
+            fontSize: 11,
+            opacity: 0.7,
+            marginBottom: 14,
+          }}
+        >
+          <span style={{ display: "inline-flex", alignItems: "center", gap: 5 }}>
+            <span
+              style={{
+                width: 7,
+                height: 7,
+                borderRadius: "50%",
+                backgroundColor: "#2563eb",
+                display: "inline-block",
+              }}
+            />
+            Screen
+          </span>
+          <span style={{ display: "inline-flex", alignItems: "center", gap: 5 }}>
+            <span
+              style={{
+                width: 7,
+                height: 7,
+                borderRadius: "50%",
+                backgroundColor: "#16a34a",
+                display: "inline-block",
+              }}
+            />
+            Action
+          </span>
+          <span>Bar = share of journey time</span>
+          <span>— = single terminal event</span>
+        </div>
+        {topSessionPatterns.length === 0 ? (
+          <p style={{ margin: 0, fontSize: 13, opacity: 0.65 }}>No user session patterns recorded in this window.</p>
+        ) : (
+          <div style={{ display: "flex", flexDirection: "column", gap: 12 }}>
+            {topSessionPatterns.map((pattern, idx) => {
+              const shareBarPct = Math.max(4, Math.round((pattern.pctOfSessions / maxPatternPct) * 100));
+              const measurableSum = pattern.steps.reduce(
+                (sum, step) => sum + (step.medianDurationMs !== null ? step.medianDurationMs : 0),
+                0,
+              );
+              let slowestStepIdx = -1;
+              let slowestStepDuration = 0;
+              if (pattern.steps.length > 1) {
+                pattern.steps.forEach((step, stepIdx) => {
+                  if (step.medianDurationMs !== null && step.medianDurationMs > slowestStepDuration) {
+                    slowestStepDuration = step.medianDurationMs;
+                    slowestStepIdx = stepIdx;
+                  }
+                });
+              }
+
+              return (
+                <div
+                  key={pattern.patternKey}
+                  style={{
+                    padding: "10px 12px",
+                    borderRadius: 10,
+                    border: "1px solid rgba(128,128,128,0.18)",
+                    backgroundColor: "rgba(128,128,128,0.04)",
+                  }}
+                >
+                  <div
+                    style={{
+                      display: "flex",
+                      flexWrap: "wrap",
+                      alignItems: "center",
+                      justifyContent: "space-between",
+                      gap: 10,
+                      marginBottom: 8,
+                      fontSize: 12,
+                    }}
+                  >
+                    <div style={{ display: "flex", flexWrap: "wrap", alignItems: "center", gap: 10 }}>
+                      <span
+                        style={{
+                          fontWeight: 700,
+                          fontVariantNumeric: "tabular-nums",
+                          opacity: 0.75,
+                          minWidth: 24,
+                        }}
+                      >
+                        #{idx + 1}
+                      </span>
+                      <span style={{ fontWeight: 600, fontVariantNumeric: "tabular-nums" }}>
+                        {pattern.uniqueUsers} {pattern.uniqueUsers === 1 ? "user" : "users"}
+                      </span>
+                      <span style={{ opacity: 0.75, fontVariantNumeric: "tabular-nums" }}>
+                        {pattern.sessionCount} {pattern.sessionCount === 1 ? "session" : "sessions"}
+                      </span>
+                      <span style={{ display: "inline-flex", alignItems: "center", gap: 6 }}>
+                        <span
+                          style={{
+                            width: 64,
+                            height: 6,
+                            borderRadius: 3,
+                            backgroundColor: "rgba(128,128,128,0.18)",
+                            overflow: "hidden",
+                            display: "inline-block",
+                          }}
+                        >
+                          <span
+                            style={{
+                              width: `${shareBarPct}%`,
+                              height: "100%",
+                              backgroundColor: "#2563eb",
+                              borderRadius: 3,
+                              display: "block",
+                            }}
+                          />
+                        </span>
+                        <span style={{ opacity: 0.75, fontVariantNumeric: "tabular-nums" }}>
+                          {pattern.pctOfSessions.toFixed(1)}%
+                        </span>
+                      </span>
+                    </div>
+                    <div style={{ fontWeight: 600, fontVariantNumeric: "tabular-nums", opacity: 0.85 }}>
+                      Median total: {formatDurationMs(pattern.medianTotalDurationMs)}
+                    </div>
+                  </div>
+                  <div style={{ display: "flex", flexWrap: "wrap", alignItems: "center", gap: 6 }}>
+                    {pattern.steps.map((step, stepIdx) => {
+                      const isSlowest = stepIdx === slowestStepIdx;
+                      const dotColor = step.kind === "screen" ? "#2563eb" : "#16a34a";
+                      const barColor = isSlowest ? "#d97706" : dotColor;
+                      const stepBarPct =
+                        step.medianDurationMs !== null && measurableSum > 0
+                          ? step.medianDurationMs > 0
+                            ? Math.max(6, Math.round((step.medianDurationMs / measurableSum) * 100))
+                            : 0
+                          : 0;
+                      const tooltip = `${step.label} (${step.kind}) · median ${formatDurationMs(step.medianDurationMs)}, avg ${formatDurationMs(step.avgDurationMs)}`;
+
+                      return (
+                        <div
+                          key={`${step.key}:${stepIdx}`}
+                          style={{ display: "inline-flex", alignItems: "center", gap: 6 }}
+                        >
+                          <div
+                            title={tooltip}
+                            style={{
+                              position: "relative",
+                              padding: "5px 9px 7px",
+                              borderRadius: 8,
+                              border: isSlowest ? "1px solid #d97706" : "1px solid rgba(128,128,128,0.28)",
+                              backgroundColor: isSlowest ? "rgba(217,119,6,0.08)" : "rgba(128,128,128,0.06)",
+                              fontSize: 12,
+                              display: "inline-flex",
+                              alignItems: "center",
+                              gap: 6,
+                              maxWidth: "100%",
+                              overflow: "hidden",
+                            }}
+                          >
+                            <span
+                              style={{
+                                width: 6,
+                                height: 6,
+                                borderRadius: "50%",
+                                backgroundColor: dotColor,
+                                flexShrink: 0,
+                              }}
+                            />
+                            <span style={{ fontWeight: 500, overflowWrap: "anywhere" }}>{step.label}</span>
+                            <span
+                              style={{
+                                fontVariantNumeric: "tabular-nums",
+                                fontWeight: isSlowest ? 700 : 500,
+                                color: isSlowest ? "#d97706" : "inherit",
+                                opacity: isSlowest ? 1 : 0.72,
+                              }}
+                            >
+                              {formatDurationMs(step.medianDurationMs)}
+                            </span>
+                            <span
+                              style={{
+                                position: "absolute",
+                                left: 0,
+                                right: 0,
+                                bottom: 0,
+                                height: 3,
+                                backgroundColor: "rgba(128,128,128,0.14)",
+                              }}
+                            >
+                              {stepBarPct > 0 && (
+                                <span
+                                  style={{
+                                    width: `${stepBarPct}%`,
+                                    height: "100%",
+                                    backgroundColor: barColor,
+                                    display: "block",
+                                  }}
+                                />
+                              )}
+                            </span>
+                          </div>
+                          {stepIdx < pattern.steps.length - 1 && (
+                            <span style={{ opacity: 0.45, fontSize: 12, userSelect: "none" }}>→</span>
+                          )}
+                        </div>
+                      );
+                    })}
+                  </div>
+                </div>
+              );
+            })}
           </div>
         )}
       </section>

@@ -1,7 +1,7 @@
 ---
 id: 0227-api-diagnostics-top-session-patterns
 title: Show top 10 user session journey patterns with user counts and per-step time on diagnostics
-status: spec
+status: built
 created: 2026-12-31
 updated: 2026-12-31
 owner: pzol
@@ -81,12 +81,33 @@ Top 10 User Session Patterns (30d)
 
 ## Requirements
 
-_To be written in Stage 2 (`build`)._
+1. **Contracts (`@diana/contracts`):**
+   - `packages/contracts/src/telemetry.ts` exports `DiagnosticsSessionPatternStepSchema` (`key`, `label`, `kind: "screen" | "action"`, `medianDurationMs: number | null`, `avgDurationMs: number | null`) and `DiagnosticsSessionPatternRowSchema` (`patternKey`, `uniqueUsers`, `sessionCount`, `pctOfSessions`, `medianTotalDurationMs`, `steps` with 1..8 entries).
+   - `DiagnosticsSummaryResponseSchema` adds `topSessionPatterns` as an additive optional array of up to 10 `DiagnosticsSessionPatternRowSchema` rows.
+   - `packages/contracts/src/telemetry.test.ts` covers valid `topSessionPatterns` parsing (including nullable terminal step durations and omitted field for backwards compatibility) and rejects > 10 patterns, > 8 steps, empty steps, or negative durations.
+2. **Server aggregation (`@diana/api`):**
+   - `getDiagnosticsSummary()` in `apps/api/src/lib/diagnosticsDb.ts` queries `analytics_events` within the selected window (`24h` / `30d` / `90d`), groups by `(install_id, session_id)`, and orders events by `sequence_index ASC NULLS LAST, event_ts_ms ASC, rowid ASC`.
+   - Excludes background/lifecycle noise (`app_open`, `sync_complete`, `sync_error`), maps `screen_view` to `screen:<screen_id>` (`kind: "screen"`) and user events to `feature_key` (`kind: "action"`), collapses consecutive identical step keys, caps journeys at 8 collapsed steps, and skips sessions with zero user-facing steps.
+   - Computes per-step duration (`t_start[i+1] - t_start[i]` whenever a following step exists in the session — including from step 8 to step 9 on truncated journeys; `t_end[i] - t_start[i]` for multi-event terminal runs; `null` for single-event terminal steps), clamps individual step and total session durations to `[0, 1_800_000]` ms (30 minutes), and computes `medianDurationMs`, `avgDurationMs`, `medianTotalDurationMs`, `uniqueUsers`, `sessionCount`, and `pctOfSessions` (share of analyzed non-empty sessions in the window, rounded to 1 decimal, clamped to `[0, 100]`).
+   - Uses a collision-free `patternKey` (`JSON.stringify(stepKeys)`) and `Map`-based screen label lookup so arbitrary client `screen_id` values cannot collide or trigger prototype lookups.
+   - Ranks patterns by `uniqueUsers DESC, sessionCount DESC, patternKey ASC`, returns at most 10 rows, and returns `[]` on empty databases or windows with no qualifying sessions.
+   - Remains strictly PII-free (only `analytics_events` columns; no emails or `owner_id` joined).
+3. **Internal API & Dashboard UI (`@diana/api`):**
+   - `GET /api/diagnostics/summary` returns `topSessionPatterns` under the existing internal-only access guard (`isInternalOrAuthorizedRequest`, `403` for external requests, `Cache-Control: no-store`).
+   - `GET /diagnostics` renders a **Top 10 User Session Patterns ({window})** section showing rank, distinct user count, session count, `% of sessions` bar, median total duration, and a visual step-by-step journey chain (`Screen` / `Action` indicator, step label, formatted median duration with average tooltip, proportional step time bar, and slowest-step highlight), plus an empty state when none exist.
 
 ## Implementation plan
 
-_To be written in Stage 2 (`build`)._
+- [x] **Slice 1 — Contracts for top user session patterns (`@diana/contracts`)**
+  - `Files`: `packages/contracts/src/telemetry.ts`, `packages/contracts/src/telemetry.test.ts`.
+  - `Interfaces`: `DiagnosticsSessionPatternStepSchema`, `DiagnosticsSessionPatternStep`, `DiagnosticsSessionPatternRowSchema`, `DiagnosticsSessionPatternRow`, `DiagnosticsSummaryResponseSchema.shape.topSessionPatterns`.
+- [x] **Slice 2 — Session journey aggregation, API tests, and `/diagnostics` dashboard UI (`@diana/api`)**
+  - `Files`: `apps/api/src/lib/diagnosticsDb.ts`, `apps/api/src/lib/diagnosticsDb.test.ts`, `apps/api/src/app/api/diagnostics/summary/route.test.ts`, `apps/api/src/app/diagnostics/page.tsx`.
+  - `Interfaces`: `getDiagnosticsSummary` (`topSessionPatterns`), `GET /api/diagnostics/summary`, `GET /diagnostics`.
 
 ## Shipped
 
-_To be filled in Stage 4 (`built`)._
+- Added `DiagnosticsSessionPatternStepSchema`, `DiagnosticsSessionPatternRowSchema`, and additive optional `topSessionPatterns` (up to 10 patterns, up to 8 steps each) to `DiagnosticsSummaryResponseSchema` in `packages/contracts/src/telemetry.ts`, with unit tests in `packages/contracts/src/telemetry.test.ts`.
+- Implemented `aggregateTopSessionPatterns()` in `apps/api/src/lib/diagnosticsDb.ts` to query `analytics_events` for the selected diagnostics window (`24h` / `30d` / `90d`), filter out background noise (`app_open`, `sync_complete`, `sync_error`) in SQL, order by `sequence_index ASC NULLS LAST, event_ts_ms ASC, rowid ASC`, map screens via a `Map`-based label table and actions via `APP_ANALYTICS_FEATURE_CATALOGUE`, collapse consecutive identical steps, cap journeys at 8 steps while preserving step 8's duration to step 9 on truncated sessions, clamp durations to 30 minutes, group by collision-free JSON `patternKey`, rank top 10 by `uniqueUsers DESC, sessionCount DESC, patternKey ASC`, and stay strictly PII-free.
+- Added the **Top 10 User Session Patterns ({window})** section to `apps/api/src/app/diagnostics/page.tsx` displaying rank, distinct user count, session count, relative share bar, median total duration, and step-by-step journey chips with Screen/Action indicators, formatted median durations (with average tooltips), proportional step time bars, slowest-step amber highlight, overflow wrapping, and empty state.
+- Added unit and route tests in `apps/api/src/lib/diagnosticsDb.test.ts` and `apps/api/src/app/api/diagnostics/summary/route.test.ts` covering the worked example, ranking & caps, 8th-step duration preservation, 30-minute clamping, window filtering, legacy `sequence_index` ordering, multi-session median vs. mean, prototype-property and delimiter-collision regression cases, and `403` external access blocking.

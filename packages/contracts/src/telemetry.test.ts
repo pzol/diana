@@ -8,6 +8,8 @@ import {
   AppAnalyticsBatchRequestSchema,
   deriveAnalyticsFeatureKey,
   DiagnosticsRecentActiveUserRowSchema,
+  DiagnosticsSessionPatternRowSchema,
+  DiagnosticsSessionPatternStepSchema,
   DiagnosticsSummaryResponseSchema,
   DiagnosticsUnrecognisedBarcodeRowSchema,
   DiagnosticsUnrecognisedBarcodesSummarySchema,
@@ -385,6 +387,146 @@ describe("app analytics & telemetry contracts", () => {
         items: oneHundredOneItems.slice(0, 100),
       }).success,
       true,
+    );
+  });
+
+  it("validates topSessionPatterns in DiagnosticsSummaryResponseSchema and enforces bounds and durations", () => {
+    const baseSummary = {
+      ok: true as const,
+      window: "30d" as const,
+      generatedAt: "2026-12-31T10:00:00.000Z",
+      activeUsers: { last24h: 2, last30d: 5, last90d: 8 },
+      activeInstalls: { last24h: 4, last30d: 9, last90d: 14 },
+      recentActiveUsers: [],
+      totals: { eventsInWindow: 100, sessionsInWindow: 25, errorsLast24h: 0, spansLast24h: 4 },
+      dailyActive30d: [],
+      mostUsedFeatures: [],
+      unusedFeatures: [],
+      recentErrors: [],
+      slowSpans: [],
+      unrecognisedBarcodes: { uniqueCount: 0, totalMisses: 0, seenInWindowCount: 0, items: [] },
+    };
+
+    const makeStep = (idx: number, overrides: Record<string, unknown> = {}) => ({
+      key: idx % 2 === 0 ? `screen:s${idx}` : `action_${idx}`,
+      label: `Step ${idx}`,
+      kind: idx % 2 === 0 ? ("screen" as const) : ("action" as const),
+      medianDurationMs: 4000,
+      avgDurationMs: 4500,
+      ...overrides,
+    });
+
+    const validPattern = {
+      patternKey: "screen:dashboard > screen:timeline > food_search > food_entry_add:search",
+      uniqueUsers: 18,
+      sessionCount: 64,
+      pctOfSessions: 24.6,
+      medianTotalDurationMs: 21000,
+      steps: [
+        {
+          key: "screen:dashboard",
+          label: "Dashboard",
+          kind: "screen" as const,
+          medianDurationMs: 5000,
+          avgDurationMs: 5200,
+        },
+        {
+          key: "screen:timeline",
+          label: "Timeline",
+          kind: "screen" as const,
+          medianDurationMs: 4000,
+          avgDurationMs: 4100,
+        },
+        {
+          key: "food_search",
+          label: "Polish Food Search",
+          kind: "action" as const,
+          medianDurationMs: 12000,
+          avgDurationMs: 12500,
+        },
+        {
+          key: "food_entry_add:search",
+          label: "Add Food (Search)",
+          kind: "action" as const,
+          medianDurationMs: null,
+          avgDurationMs: null,
+        },
+      ],
+    };
+
+    // Omitted topSessionPatterns remains valid for backwards compatibility
+    assert.equal(DiagnosticsSummaryResponseSchema.safeParse(baseSummary).success, true);
+
+    // Valid with nullable terminal step durations
+    assert.equal(
+      DiagnosticsSummaryResponseSchema.safeParse({
+        ...baseSummary,
+        topSessionPatterns: [validPattern],
+      }).success,
+      true,
+    );
+
+    // Valid with empty array and with max bounds (10 patterns, 8 steps, 0ms durations)
+    assert.equal(
+      DiagnosticsSummaryResponseSchema.safeParse({
+        ...baseSummary,
+        topSessionPatterns: [],
+      }).success,
+      true,
+    );
+
+    const tenPatternsWithEightSteps = Array.from({ length: 10 }, (_, idx) => ({
+      patternKey: `pattern_${idx}`,
+      uniqueUsers: 1,
+      sessionCount: 1,
+      pctOfSessions: 0,
+      medianTotalDurationMs: 0,
+      steps: Array.from({ length: 8 }, (__, stepIdx) => makeStep(stepIdx, { medianDurationMs: 0, avgDurationMs: 0 })),
+    }));
+    assert.equal(
+      DiagnosticsSummaryResponseSchema.safeParse({
+        ...baseSummary,
+        topSessionPatterns: tenPatternsWithEightSteps,
+      }).success,
+      true,
+    );
+
+    // Rejects > 10 patterns
+    assert.equal(
+      DiagnosticsSummaryResponseSchema.safeParse({
+        ...baseSummary,
+        topSessionPatterns: [...tenPatternsWithEightSteps, validPattern],
+      }).success,
+      false,
+    );
+
+    // Rejects > 8 steps
+    assert.equal(
+      DiagnosticsSessionPatternRowSchema.safeParse({
+        ...validPattern,
+        steps: Array.from({ length: 9 }, (_, idx) => makeStep(idx)),
+      }).success,
+      false,
+    );
+
+    // Rejects empty steps
+    assert.equal(
+      DiagnosticsSessionPatternRowSchema.safeParse({
+        ...validPattern,
+        steps: [],
+      }).success,
+      false,
+    );
+
+    // Rejects negative durations
+    assert.equal(DiagnosticsSessionPatternStepSchema.safeParse(makeStep(0, { medianDurationMs: -1 })).success, false);
+    assert.equal(DiagnosticsSessionPatternStepSchema.safeParse(makeStep(0, { avgDurationMs: -0.5 })).success, false);
+    assert.equal(
+      DiagnosticsSessionPatternRowSchema.safeParse({
+        ...validPattern,
+        medianTotalDurationMs: -10,
+      }).success,
+      false,
     );
   });
 });

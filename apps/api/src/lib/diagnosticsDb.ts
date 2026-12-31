@@ -25,6 +25,8 @@ import {
   type DiagnosticsErrorLogRow,
   type DiagnosticsFeatureUsageRow,
   type DiagnosticsRecentActiveUserRow,
+  type DiagnosticsSessionPatternRow,
+  type DiagnosticsSessionPatternStep,
   type DiagnosticsSlowSpanRow,
   type DiagnosticsSummaryResponse,
   type DiagnosticsSummaryWindow,
@@ -51,6 +53,42 @@ const DEFAULT_TELEMETRY_MAX_ROWS = 100_000;
 const DEFAULT_UNRECOGNISED_BARCODES_MAX_ROWS = 10_000;
 const UNRECOGNISED_BARCODES_SUMMARY_LIMIT = 100;
 const MAX_LOG_BODY_CHARS = 512;
+const SESSION_PATTERN_MAX_STEPS = 8;
+const SESSION_PATTERN_TOP_LIMIT = 10;
+const SESSION_PATTERN_MAX_DURATION_MS = 30 * 60 * 1000;
+const SESSION_PATTERN_EXCLUDED_EVENTS: ReadonlySet<string> = new Set(["app_open", "sync_complete", "sync_error"]);
+
+const SCREEN_LABEL_MAP: ReadonlyMap<string, string> = new Map<string, string>([
+  ["dashboard", "Dashboard"],
+  ["timeline", "Timeline"],
+  ["plan", "Plan"],
+  ["more", "More"],
+  ["calendar", "Calendar"],
+  ["goal_plan", "Goal Plan"],
+  ["add_food", "Add Food"],
+  ["shared_meal", "Shared Meal"],
+  ["friend_invite_accept", "Friend Invite"],
+  ["settings_sync", "Settings: Sync"],
+  ["settings_friends", "Settings: Friends"],
+  ["settings_ai_credits", "Settings: AI Credits"],
+  ["settings_weight", "Settings: Weight"],
+  ["settings_appearance", "Settings: Appearance"],
+  ["settings_dashboard", "Settings: Dashboard"],
+  ["settings_preferences", "Settings: Preferences"],
+  ["settings_health_profiles", "Settings: Health Profiles"],
+  ["settings_food_database", "Settings: Food Database"],
+  ["settings_data", "Settings: Data"],
+  ["settings_privacy", "Settings: Privacy"],
+  ["settings_reminders", "Settings: Reminders"],
+  ["other", "Other"],
+  ["unknown", "Unknown"],
+]);
+
+const FEATURE_LABEL_MAP: ReadonlyMap<string, string> = new Map<string, string>([
+  ...APP_ANALYTICS_FEATURE_CATALOGUE.map((f) => [f.key, f.label] as const),
+  ["auth_sign_out", "Account Sign-Out"],
+  ["error_shown", "Error Shown"],
+]);
 
 const DIAGNOSTICS_SCHEMA_STATEMENTS = [
   `CREATE TABLE IF NOT EXISTS analytics_events (
@@ -790,6 +828,214 @@ function formatUtcDate(ms: number): string {
   return new Date(ms).toISOString().slice(0, 10);
 }
 
+function formatTitleCase(raw: string, separatorRe: RegExp): string {
+  const words = raw
+    .split(separatorRe)
+    .map((part) => part.trim())
+    .filter((part) => part.length > 0)
+    .map((part) => part.charAt(0).toUpperCase() + part.slice(1));
+  return words.length > 0 ? words.join(" ") : raw;
+}
+
+function extractScreenIdFromEvent(paramsJson: unknown, screenCol: unknown): string {
+  if (typeof paramsJson === "string" && paramsJson.length > 0) {
+    try {
+      const parsed = JSON.parse(paramsJson) as Record<string, unknown> | null;
+      if (parsed && typeof parsed === "object" && typeof parsed.screen_id === "string") {
+        const trimmed = parsed.screen_id.trim();
+        if (trimmed.length > 0) {
+          return trimmed;
+        }
+      }
+    } catch {
+      // Ignore malformed params_json and fall back to the screen column.
+    }
+  }
+  if (typeof screenCol === "string") {
+    const trimmed = screenCol.trim();
+    if (trimmed.length > 0) {
+      return trimmed;
+    }
+  }
+  return "unknown";
+}
+
+function clampSessionDurationMs(ms: number): number {
+  if (!Number.isFinite(ms) || ms <= 0) return 0;
+  return Math.min(SESSION_PATTERN_MAX_DURATION_MS, Math.round(ms));
+}
+
+function computeMedianInt(values: readonly number[]): number {
+  if (values.length === 0) return 0;
+  const sorted = [...values].sort((a, b) => a - b);
+  const mid = Math.floor(sorted.length / 2);
+  if (sorted.length % 2 === 1) {
+    return Math.round(sorted[mid] ?? 0);
+  }
+  return Math.round(((sorted[mid - 1] ?? 0) + (sorted[mid] ?? 0)) / 2);
+}
+
+function computeMeanInt(values: readonly number[]): number {
+  if (values.length === 0) return 0;
+  let sum = 0;
+  for (const v of values) {
+    sum += v;
+  }
+  return Math.round(sum / values.length);
+}
+
+interface CollapsedSessionStep {
+  key: string;
+  label: string;
+  kind: "screen" | "action";
+  startTsMs: number;
+  endTsMs: number;
+}
+
+interface SessionPatternAccumulator {
+  installIds: Set<string>;
+  sessionCount: number;
+  totalDurationsMs: number[];
+  stepMeta: Array<{ key: string; label: string; kind: "screen" | "action" }>;
+  stepDurationsMs: number[][];
+}
+
+function aggregateTopSessionPatterns(rows: ReadonlyArray<Record<string, unknown>>): DiagnosticsSessionPatternRow[] {
+  const sessions = new Map<string, { installId: string; steps: CollapsedSessionStep[] }>();
+
+  for (const row of rows) {
+    const eventName = String(row.event_name ?? "");
+    if (SESSION_PATTERN_EXCLUDED_EVENTS.has(eventName)) {
+      continue;
+    }
+
+    const installId = String(row.install_id ?? "");
+    const sessionId = String(row.session_id ?? "");
+    const sessionKey = `${installId}\0${sessionId}`;
+    const eventTsMs = Number(row.event_ts_ms ?? 0);
+
+    let key: string;
+    let label: string;
+    let kind: "screen" | "action";
+
+    if (eventName === "screen_view") {
+      const screenId = extractScreenIdFromEvent(row.params_json, row.screen);
+      key = `screen:${screenId}`;
+      label = SCREEN_LABEL_MAP.get(screenId) ?? formatTitleCase(screenId, /_+/g);
+      kind = "screen";
+    } else {
+      const rawFeatureKey = typeof row.feature_key === "string" ? row.feature_key.trim() : "";
+      key = rawFeatureKey.length > 0 ? rawFeatureKey : eventName;
+      label = FEATURE_LABEL_MAP.get(key) ?? formatTitleCase(key, /[:_]+/g);
+      kind = "action";
+    }
+
+    let session = sessions.get(sessionKey);
+    if (!session) {
+      session = { installId, steps: [] };
+      sessions.set(sessionKey, session);
+    }
+
+    const lastStep = session.steps[session.steps.length - 1];
+    if (lastStep && lastStep.key === key) {
+      lastStep.endTsMs = eventTsMs;
+    } else {
+      session.steps.push({
+        key,
+        label,
+        kind,
+        startTsMs: eventTsMs,
+        endTsMs: eventTsMs,
+      });
+    }
+  }
+
+  const totalAnalyzedSessions = sessions.size;
+  if (totalAnalyzedSessions === 0) {
+    return [];
+  }
+
+  const patternsByKey = new Map<string, SessionPatternAccumulator>();
+
+  for (const session of sessions.values()) {
+    const keptSteps = session.steps.slice(0, SESSION_PATTERN_MAX_STEPS);
+
+    // JSON-encode step keys so arbitrary client screen_ids (e.g. containing ">") cannot collide.
+    const patternKey = JSON.stringify(keptSteps.map((s) => s.key));
+    let acc = patternsByKey.get(patternKey);
+    if (!acc) {
+      acc = {
+        installIds: new Set<string>(),
+        sessionCount: 0,
+        totalDurationsMs: [],
+        stepMeta: keptSteps.map((s) => ({ key: s.key, label: s.label, kind: s.kind })),
+        stepDurationsMs: keptSteps.map(() => []),
+      };
+      patternsByKey.set(patternKey, acc);
+    }
+
+    acc.installIds.add(session.installId);
+    acc.sessionCount += 1;
+
+    const firstStep = keptSteps[0]!;
+    const lastStep = keptSteps[keptSteps.length - 1]!;
+    acc.totalDurationsMs.push(clampSessionDurationMs(lastStep.endTsMs - firstStep.startTsMs));
+
+    for (let i = 0; i < keptSteps.length; i++) {
+      const step = keptSteps[i]!;
+      // Look up the next step in the un-truncated session so a capped 8th step still uses step 9's start time.
+      const nextStep = session.steps[i + 1];
+      let durationMs: number | null;
+      if (nextStep) {
+        durationMs = clampSessionDurationMs(nextStep.startTsMs - step.startTsMs);
+      } else if (step.endTsMs > step.startTsMs) {
+        durationMs = clampSessionDurationMs(step.endTsMs - step.startTsMs);
+      } else {
+        durationMs = null;
+      }
+
+      if (durationMs !== null) {
+        acc.stepDurationsMs[i]!.push(durationMs);
+      }
+    }
+  }
+
+  const patterns: DiagnosticsSessionPatternRow[] = [];
+  for (const [patternKey, acc] of patternsByKey.entries()) {
+    const pctOfSessions = Math.min(
+      100,
+      Math.max(0, Math.round((acc.sessionCount / totalAnalyzedSessions) * 1000) / 10),
+    );
+    const steps: DiagnosticsSessionPatternStep[] = acc.stepMeta.map((meta, idx) => {
+      const durations = acc.stepDurationsMs[idx] ?? [];
+      return {
+        key: meta.key,
+        label: meta.label,
+        kind: meta.kind,
+        medianDurationMs: durations.length > 0 ? computeMedianInt(durations) : null,
+        avgDurationMs: durations.length > 0 ? computeMeanInt(durations) : null,
+      };
+    });
+
+    patterns.push({
+      patternKey,
+      uniqueUsers: acc.installIds.size,
+      sessionCount: acc.sessionCount,
+      pctOfSessions,
+      medianTotalDurationMs: computeMedianInt(acc.totalDurationsMs),
+      steps,
+    });
+  }
+
+  patterns.sort((a, b) => {
+    if (b.uniqueUsers !== a.uniqueUsers) return b.uniqueUsers - a.uniqueUsers;
+    if (b.sessionCount !== a.sessionCount) return b.sessionCount - a.sessionCount;
+    return a.patternKey.localeCompare(b.patternKey);
+  });
+
+  return patterns.slice(0, SESSION_PATTERN_TOP_LIMIT);
+}
+
 export async function getDiagnosticsSummary(
   client: Client,
   window: DiagnosticsSummaryWindow,
@@ -836,6 +1082,7 @@ export async function getDiagnosticsSummary(
     aiLedgerWindowResult,
     unrecognisedBarcodesResult,
     activeCuratedBarcodesResult,
+    sessionEventsResult,
   ] = await client.batch(
     [
       {
@@ -1036,6 +1283,27 @@ export async function getDiagnosticsSummary(
               FROM curated_foods
               WHERE archived = 0 AND barcode IS NOT NULL AND TRIM(barcode) != ''`,
         args: [],
+      },
+      {
+        sql: `SELECT
+                install_id,
+                session_id,
+                event_name,
+                feature_key,
+                screen,
+                params_json,
+                event_ts_ms
+              FROM analytics_events
+              WHERE event_ts_ms >= ?
+                AND event_name NOT IN ('app_open', 'sync_complete', 'sync_error')
+              ORDER BY
+                install_id ASC,
+                session_id ASC,
+                sequence_index IS NULL ASC,
+                sequence_index ASC,
+                event_ts_ms ASC,
+                rowid ASC`,
+        args: [windowCutoffMs],
       },
     ],
     "read",
@@ -1329,6 +1597,10 @@ export async function getDiagnosticsSummary(
     items: unrecognisedItems,
   };
 
+  const topSessionPatterns = aggregateTopSessionPatterns(
+    (sessionEventsResult?.rows ?? []) as unknown as ReadonlyArray<Record<string, unknown>>,
+  );
+
   const summary: DiagnosticsSummaryResponse = {
     ok: true,
     window,
@@ -1356,6 +1628,7 @@ export async function getDiagnosticsSummary(
     recentErrors,
     slowSpans: slowSpans.slice(0, 15),
     unrecognisedBarcodes,
+    topSessionPatterns,
     aiUsage,
   };
 
