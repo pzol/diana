@@ -54,20 +54,26 @@ import {
   buildSelectedBatchMealTitle,
   collectSelectedBatchStoragePhotos,
   computeEditableItemMacros,
+  computeInitialExpandedAiItemIds,
   countInvalidSelectedAiItems,
   detectAiLocale,
   formatCreditsRemainingCaption,
   formatHiddenCalorieChipLabel,
+  formatReviewBatchCapacityBadge,
+  formatWholeMealScaleCaption,
   getEditableAiItemValidationError,
   groupEditableItemsByPhoto,
   hasEnoughCreditsForBatch,
+  isEditableAiItemExpanded,
   mergeBatchRecognitionResults,
   parseEditableGrams,
   pickBoundedPictureSize,
   pickDefaultBatchPhotoIdForManualItem,
+  reconcileExpandedAiItemIdsOnSelectToggle,
   remainingBatchPhotoSlots,
   removeBatchPhoto,
   resolveAiSheetView,
+  resolveSinglePhotoReviewThumbnail,
   shouldDeleteSourcePhotoUri,
   summarizeSelectedAiItems,
   toggleEditableAiItemSelected,
@@ -120,6 +126,12 @@ const useSt = themedStyles((c) => ({
   scrollContent: {
     padding: space.lg,
     gap: space.md,
+    paddingBottom: space.xl,
+  },
+  reviewScrollContent: {
+    paddingHorizontal: space.lg,
+    paddingVertical: space.md,
+    gap: space.sm,
     paddingBottom: space.xl,
   },
   cameraBox: {
@@ -288,8 +300,28 @@ const useSt = themedStyles((c) => ({
     backgroundColor: c.warningBg,
     gap: space.xs,
   },
-  itemCard: {
+  reviewSummaryCard: {
+    padding: space.md,
+    gap: space.xs,
+  },
+  reviewSummaryHeader: {
+    flexDirection: "row",
+    alignItems: "center",
+    justifyContent: "space-between",
     gap: space.sm,
+  },
+  reviewSummaryThumb: {
+    width: 44,
+    height: 44,
+    borderRadius: radius.md,
+    borderWidth: 1,
+    borderColor: c.borderStrong,
+    backgroundColor: c.surfaceMuted,
+  },
+  itemCard: {
+    paddingVertical: space.xs + 2,
+    paddingHorizontal: space.md,
+    gap: space.xs,
   },
   itemCardUnselected: {
     opacity: 0.55,
@@ -297,8 +329,48 @@ const useSt = themedStyles((c) => ({
   itemCardWarning: {
     borderColor: c.warning,
   },
-  compactCard: {
+  itemSummaryCol: {
+    flex: 1,
+    minWidth: 0,
+    gap: 2,
+  },
+  itemTitleRow: {
+    flexDirection: "row",
+    alignItems: "baseline",
+    justifyContent: "space-between",
+    gap: space.xs,
+  },
+  itemBadgeRow: {
+    flexDirection: "row",
+    flexWrap: "wrap",
+    alignItems: "center",
+    gap: space.xs,
+    marginTop: 2,
+  },
+  itemEditToggle: {
+    flexDirection: "row",
+    alignItems: "center",
+    gap: 2,
+    paddingHorizontal: space.sm,
+    paddingVertical: 5,
+    borderRadius: radius.pill,
+    borderWidth: 1,
+    borderColor: c.borderStrong,
+    backgroundColor: c.surfaceMuted,
+  },
+  itemEditToggleExpanded: {
+    borderColor: c.primaryTint,
+    backgroundColor: c.primarySoft,
+  },
+  itemDrawer: {
+    borderTopWidth: 1,
+    borderTopColor: c.border,
+    paddingTop: space.sm,
     gap: space.sm,
+  },
+  compactCard: {
+    padding: space.md,
+    gap: space.xs,
   },
   sectionHeaderRow: {
     flexDirection: "row",
@@ -451,6 +523,7 @@ function AiFoodPhotoSheetContent({
   const [requestCardOpen, setRequestCardOpen] = useState(false);
   const [appliedScale, setAppliedScale] = useState<AiPortionScale>(1);
   const [portionScale, setPortionScale] = useState<AiPortionScale | null>(1);
+  const [expandedItemIds, setExpandedItemIds] = useState<Record<string, boolean>>({});
   const [appendReviewSnapshot, setAppendReviewSnapshot] = useState<ReviewSnapshot | null>(null);
   const [viewState, setViewState] = useState<ViewState>(() =>
     creditsRemaining === 0 ? { kind: "out_of_credits" } : { kind: "camera" },
@@ -821,6 +894,13 @@ function AiFoodPhotoSheetContent({
         if (!existingReview) {
           setAppliedScale(1);
           setPortionScale(1);
+          setExpandedItemIds(computeInitialExpandedAiItemIds(finalItems));
+        } else if (merged.newItemCount > 0) {
+          const newlyAddedItems = finalItems.slice(Math.max(0, finalItems.length - merged.newItemCount));
+          const newlyExpanded = computeInitialExpandedAiItemIds(newlyAddedItems);
+          if (Object.keys(newlyExpanded).length > 0) {
+            setExpandedItemIds((prev) => ({ ...prev, ...newlyExpanded }));
+          }
         }
         setAppendReviewSnapshot(null);
         setBatchPhotos(merged.batchPhotos);
@@ -1060,7 +1140,15 @@ function AiFoodPhotoSheetContent({
     setBatchNotice(null);
   };
 
+  const handleToggleItemExpanded = (itemId: string, currentlyExpanded: boolean) => {
+    setExpandedItemIds((prev) => ({
+      ...prev,
+      [itemId]: !currentlyExpanded,
+    }));
+  };
+
   const handleSelectPortionScale = (scale: AiPortionScale) => {
+    if (checkedItemCount === 0) return;
     setAppliedScale(scale);
     setPortionScale(scale);
     setViewState((prev) => {
@@ -1108,6 +1196,7 @@ function AiFoodPhotoSheetContent({
         setAppendReviewSnapshot(null);
         setAppliedScale(1);
         setPortionScale(1);
+        setExpandedItemIds({});
         setBatchPhotos([]);
         setViewState({ kind: "camera" });
       },
@@ -1177,6 +1266,15 @@ function AiFoodPhotoSheetContent({
     viewState.kind === "review" &&
     remainingBatchPhotoSlots(viewState.batchPhotos.length) > 0 &&
     (creditsRemaining === null || creditsRemaining > 0);
+  const singlePhotoThumbBase64 =
+    viewState.kind === "review"
+      ? resolveSinglePhotoReviewThumbnail(reviewPhotoGroups, viewState.failedPhotos.length)
+      : null;
+  const batchCapacityBadge =
+    viewState.kind === "review"
+      ? formatReviewBatchCapacityBadge(viewState.batchPhotos.length, MAX_AI_BATCH_PHOTOS)
+      : null;
+  const scaleDisabled = checkedItemCount === 0;
 
   const creditsCaption = formatCreditsRemainingCaption(creditsRemaining, {
     loading: creditsLoading,
@@ -1386,16 +1484,23 @@ function AiFoodPhotoSheetContent({
           </Card>
         </View>
       ) : resolvedView === "review" && viewState.kind === "review" ? (
-        <ScrollView contentContainerStyle={st.scrollContent} keyboardShouldPersistTaps="handled">
-          <Card tone="brand" style={{ gap: space.sm }}>
-            <View
-              style={{ flexDirection: "row", justifyContent: "space-between", alignItems: "center", gap: space.sm }}
-            >
+        <ScrollView contentContainerStyle={st.reviewScrollContent} keyboardShouldPersistTaps="handled">
+          <Card tone="brand" style={st.reviewSummaryCard}>
+            <View style={st.reviewSummaryHeader}>
+              {singlePhotoThumbBase64 ? (
+                <Image
+                  source={{ uri: toJpegDataUri(singlePhotoThumbBase64) }}
+                  style={st.reviewSummaryThumb}
+                  resizeMode="cover"
+                />
+              ) : null}
               <Text variant="h2" style={{ flex: 1 }} numberOfLines={2}>
                 {viewState.mealTitle}
               </Text>
               {canAppendPhoto ? (
                 <Button title="+ Photo" icon="camera" variant="secondary" size="sm" onPress={handleStartAppendPhoto} />
+              ) : batchCapacityBadge ? (
+                <Badge label={batchCapacityBadge} tone="neutral" />
               ) : (
                 <Badge label={`${reviewSummary.selectedCount} selected`} tone="primary" />
               )}
@@ -1431,7 +1536,7 @@ function AiFoodPhotoSheetContent({
                 SHARED PLATE / WHOLE MEAL SCALE
               </Text>
               <Text variant="caption" color="textSubtle" tabular>
-                Scales all {checkedItemCount}
+                {formatWholeMealScaleCaption(checkedItemCount)}
               </Text>
             </View>
             <View style={st.chipRow}>
@@ -1442,8 +1547,9 @@ function AiFoodPhotoSheetContent({
                     key={preset.label}
                     label={`Scale meal to ${preset.label}`}
                     selected={active}
+                    disabled={scaleDisabled}
                     onPress={() => handleSelectPortionScale(preset.value)}
-                    style={[st.scaleChip, active ? st.scaleChipActive : null]}
+                    style={[st.scaleChip, active ? st.scaleChipActive : null, scaleDisabled ? st.chipDisabled : null]}
                   >
                     <Text variant="smallStrong" color={active ? "onPrimary" : "text"} tabular>
                       {preset.label}
@@ -1554,12 +1660,12 @@ function AiFoodPhotoSheetContent({
           ) : null}
 
           {reviewPhotoGroups.map((group) => (
-            <View key={group.batchPhotoId || `group-${group.photoNumber}`} style={{ gap: space.sm }}>
+            <View key={group.batchPhotoId || `group-${group.photoNumber}`} style={{ gap: space.xs }}>
               {reviewPhotoGroups.length > 1 || viewState.failedPhotos.length > 0 ? (
                 <View style={st.photoGroupHeader}>
                   {group.imageBase64 ? (
                     <Image
-                      source={{ uri: `data:image/jpeg;base64,${group.imageBase64}` }}
+                      source={{ uri: toJpegDataUri(group.imageBase64) }}
                       style={st.photoGroupThumb}
                       resizeMode="cover"
                     />
@@ -1574,18 +1680,21 @@ function AiFoodPhotoSheetContent({
                 const macros = computeEditableItemMacros(item);
                 const validationError = getEditableAiItemValidationError(item);
                 const showWarningBadge = Boolean(item.atwaterWarning) || item.confidence === "low";
+                const expanded = isEditableAiItemExpanded(item, expandedItemIds);
+                const displayGrams = parseEditableGrams(item.gramsText);
+                const displayName = item.name.trim() || "Unnamed item";
+                const collapseLocked = expanded && Boolean(validationError);
                 const itemGlycemic = (() => {
-                  if (!showGlycemicIndex) return null;
-                  const grams = parseEditableGrams(item.gramsText);
+                  if (!expanded || !showGlycemicIndex) return null;
                   const availableCarbs = computeAvailableCarbs(macros.carbs, macros.fiber, "custom");
                   const resolved = resolveMealItemGi(
                     {
                       name: item.name,
-                      totalGrams: grams,
+                      totalGrams: displayGrams,
                       carbs: macros.carbs,
                       ...(macros.fiber !== undefined ? { fiber: macros.fiber } : {}),
-                      ...(item.per100g.sugars !== undefined && grams > 0
-                        ? { sugars: (item.per100g.sugars * grams) / 100 }
+                      ...(item.per100g.sugars !== undefined && displayGrams > 0
+                        ? { sugars: (item.per100g.sugars * displayGrams) / 100 }
                         : {}),
                       kcal: macros.kcal,
                       protein: macros.protein,
@@ -1615,12 +1724,15 @@ function AiFoodPhotoSheetContent({
                   >
                     <View style={st.itemTopRow}>
                       <Tappable
-                        label={item.selected ? `Uncheck ${item.name}` : `Check ${item.name}`}
-                        onPress={() =>
+                        label={item.selected ? `Uncheck ${displayName}` : `Check ${displayName}`}
+                        hitSlop={8}
+                        onPress={() => {
+                          const nextItem = toggleEditableAiItemSelected(item, appliedScaleRef.current);
                           transformReviewItem(item.id, (cur) =>
                             toggleEditableAiItemSelected(cur, appliedScaleRef.current),
-                          )
-                        }
+                          );
+                          setExpandedItemIds((prev) => reconcileExpandedAiItemIdsOnSelectToggle(nextItem, prev));
+                        }}
                       >
                         <Icon
                           name={item.selected ? "checkCircle" : "circleOutline"}
@@ -1628,13 +1740,52 @@ function AiFoodPhotoSheetContent({
                           color={item.selected ? "primary" : "textMuted"}
                         />
                       </Tappable>
-                      <View style={{ flex: 1 }}>
-                        <Text variant="smallStrong" color="primary" tabular>
-                          {formatKcal(macros.kcal)} kcal · P {formatGrams(macros.protein)}g · F{" "}
-                          {formatGrams(macros.fat)}g · C {formatGrams(macros.carbs)}g
+                      <View style={st.itemSummaryCol}>
+                        <View style={st.itemTitleRow}>
+                          <Text variant="smallStrong" numberOfLines={1} style={{ flex: 1 }}>
+                            {displayName}
+                          </Text>
+                          <Text variant="smallStrong" color="primary" tabular>
+                            {formatGrams(displayGrams)} g · {formatKcal(macros.kcal)} kcal
+                          </Text>
+                        </View>
+                        <Text variant="caption" color="textMuted" tabular>
+                          P {formatGrams(macros.protein)}g · F {formatGrams(macros.fat)}g · C{" "}
+                          {formatGrams(macros.carbs)}g
                           {(macros.fiber ?? 0) > 0 ? ` · Fi ${formatGrams(macros.fiber ?? 0)}g` : ""}
                           {showAlcohol && (macros.alcohol ?? 0) > 0 ? ` · Alc ${roundMacro(macros.alcohol ?? 0)}g` : ""}
                         </Text>
+                        {showWarningBadge ? (
+                          <View style={st.itemBadgeRow}>
+                            <Badge label={item.atwaterWarning ? "Check macros" : "Low confidence"} tone="warning" />
+                          </View>
+                        ) : null}
+                      </View>
+                      <Tappable
+                        label={expanded ? `Done editing ${displayName}` : `Edit ${displayName}`}
+                        expanded={expanded}
+                        hitSlop={8}
+                        disabled={collapseLocked}
+                        onPress={() => handleToggleItemExpanded(item.id, expanded)}
+                        style={[
+                          st.itemEditToggle,
+                          expanded ? st.itemEditToggleExpanded : null,
+                          collapseLocked ? st.chipDisabled : null,
+                        ]}
+                      >
+                        <Text variant="caption" color={expanded ? "primary" : "textMuted"}>
+                          {expanded ? "Done" : "Edit"}
+                        </Text>
+                        <Icon
+                          name={expanded ? "chevronUp" : "chevronDown"}
+                          size={14}
+                          color={expanded ? "primary" : "textMuted"}
+                        />
+                      </Tappable>
+                    </View>
+
+                    {expanded ? (
+                      <View style={st.itemDrawer}>
                         <Text variant="caption" color="textSubtle" tabular>
                           Per 100g: {formatKcal(item.per100g.kcal)} kcal · P {formatGrams(item.per100g.protein)}g · F{" "}
                           {formatGrams(item.per100g.fat)}g · C {formatGrams(item.per100g.carbs)}g
@@ -1643,137 +1794,134 @@ function AiFoodPhotoSheetContent({
                             ? ` · Alc ${roundMacro(item.per100g.alcohol ?? 0)}g`
                             : ""}
                         </Text>
+
+                        {itemGlycemic ? (
+                          <View style={st.macroRow}>
+                            <GlycemicPill
+                              kind="gi"
+                              value={itemGlycemic.gi}
+                              band={itemGlycemic.giBand}
+                              isEstimated
+                              showBandLabel
+                              size="sm"
+                            />
+                            <GlycemicPill
+                              kind="gl"
+                              value={itemGlycemic.gl}
+                              band={itemGlycemic.glBand}
+                              isEstimated
+                              showBandLabel
+                              size="sm"
+                            />
+                          </View>
+                        ) : null}
+
+                        <View style={st.itemEditRow}>
+                          <TextField
+                            label="Food item"
+                            value={item.name}
+                            onChangeText={(next) => transformReviewItem(item.id, (cur) => ({ ...cur, name: next }))}
+                            style={{ flex: 2 }}
+                          />
+                          <TextField
+                            label="Weight"
+                            value={item.gramsText}
+                            onChangeText={(next) => {
+                              transformReviewItem(item.id, (cur) =>
+                                updateEditableItemGramsWithBaseline(cur, next, appliedScaleRef.current),
+                              );
+                              if (portionScale !== null) {
+                                setPortionScale(null);
+                              }
+                            }}
+                            keyboardType="decimal-pad"
+                            suffix="g"
+                            style={{ flex: 1 }}
+                          />
+                        </View>
+
+                        {validationError ? (
+                          <Text variant="caption" color="warning">
+                            {validationError}
+                          </Text>
+                        ) : null}
+
+                        <View style={st.itemMacroEditRow}>
+                          <TextField
+                            label="kcal"
+                            value={item.kcalText}
+                            onChangeText={(next) =>
+                              transformReviewItem(item.id, (cur) => updateEditableItemMacro(cur, "kcal", next))
+                            }
+                            keyboardType="numeric"
+                            style={{ flex: 1 }}
+                          />
+                          <TextField
+                            label="Fiber (g)"
+                            value={item.fiberText}
+                            placeholder="—"
+                            onChangeText={(next) =>
+                              transformReviewItem(item.id, (cur) => updateEditableItemMacro(cur, "fiber", next))
+                            }
+                            keyboardType="decimal-pad"
+                            style={{ flex: 1 }}
+                          />
+                          {showAlcohol ? (
+                            <TextField
+                              label="Alcohol (g)"
+                              value={item.alcoholText}
+                              placeholder="—"
+                              onChangeText={(next) =>
+                                transformReviewItem(item.id, (cur) => updateEditableItemMacro(cur, "alcohol", next))
+                              }
+                              keyboardType="decimal-pad"
+                              style={{ flex: 1 }}
+                            />
+                          ) : null}
+                        </View>
+
+                        <View style={st.itemMacroEditRow}>
+                          <TextField
+                            label="P (g)"
+                            value={item.proteinText}
+                            onChangeText={(next) =>
+                              transformReviewItem(item.id, (cur) => updateEditableItemMacro(cur, "protein", next))
+                            }
+                            keyboardType="decimal-pad"
+                            style={{ flex: 1 }}
+                          />
+                          <TextField
+                            label="F (g)"
+                            value={item.fatText}
+                            onChangeText={(next) =>
+                              transformReviewItem(item.id, (cur) => updateEditableItemMacro(cur, "fat", next))
+                            }
+                            keyboardType="decimal-pad"
+                            style={{ flex: 1 }}
+                          />
+                          <TextField
+                            label="C (g)"
+                            value={item.carbsText}
+                            onChangeText={(next) =>
+                              transformReviewItem(item.id, (cur) => updateEditableItemMacro(cur, "carbs", next))
+                            }
+                            keyboardType="decimal-pad"
+                            style={{ flex: 1 }}
+                          />
+                        </View>
+
+                        {item.notes ? (
+                          <Text variant="caption" color="textMuted">
+                            Note: {item.notes}
+                          </Text>
+                        ) : null}
+
+                        {item.atwaterWarning ? (
+                          <Text variant="caption" color="warning">
+                            {item.atwaterWarning}
+                          </Text>
+                        ) : null}
                       </View>
-                      {showWarningBadge ? (
-                        <Badge label={item.atwaterWarning ? "Check macros" : "Low confidence"} tone="warning" />
-                      ) : null}
-                    </View>
-
-                    {itemGlycemic ? (
-                      <View style={st.macroRow}>
-                        <GlycemicPill
-                          kind="gi"
-                          value={itemGlycemic.gi}
-                          band={itemGlycemic.giBand}
-                          isEstimated
-                          showBandLabel
-                          size="sm"
-                        />
-                        <GlycemicPill
-                          kind="gl"
-                          value={itemGlycemic.gl}
-                          band={itemGlycemic.glBand}
-                          isEstimated
-                          showBandLabel
-                          size="sm"
-                        />
-                      </View>
-                    ) : null}
-
-                    <View style={st.itemEditRow}>
-                      <TextField
-                        label="Food item"
-                        value={item.name}
-                        onChangeText={(next) => transformReviewItem(item.id, (cur) => ({ ...cur, name: next }))}
-                        style={{ flex: 2 }}
-                      />
-                      <TextField
-                        label="Weight"
-                        value={item.gramsText}
-                        onChangeText={(next) => {
-                          transformReviewItem(item.id, (cur) =>
-                            updateEditableItemGramsWithBaseline(cur, next, appliedScaleRef.current),
-                          );
-                          if (portionScale !== null) {
-                            setPortionScale(null);
-                          }
-                        }}
-                        keyboardType="decimal-pad"
-                        suffix="g"
-                        style={{ flex: 1 }}
-                      />
-                    </View>
-
-                    {validationError ? (
-                      <Text variant="caption" color="warning">
-                        {validationError}
-                      </Text>
-                    ) : null}
-
-                    <View style={st.itemMacroEditRow}>
-                      <TextField
-                        label="kcal"
-                        value={item.kcalText}
-                        onChangeText={(next) =>
-                          transformReviewItem(item.id, (cur) => updateEditableItemMacro(cur, "kcal", next))
-                        }
-                        keyboardType="numeric"
-                        style={{ flex: 1 }}
-                      />
-                      <TextField
-                        label="Fiber (g)"
-                        value={item.fiberText}
-                        placeholder="—"
-                        onChangeText={(next) =>
-                          transformReviewItem(item.id, (cur) => updateEditableItemMacro(cur, "fiber", next))
-                        }
-                        keyboardType="decimal-pad"
-                        style={{ flex: 1 }}
-                      />
-                      {showAlcohol ? (
-                        <TextField
-                          label="Alcohol (g)"
-                          value={item.alcoholText}
-                          placeholder="—"
-                          onChangeText={(next) =>
-                            transformReviewItem(item.id, (cur) => updateEditableItemMacro(cur, "alcohol", next))
-                          }
-                          keyboardType="decimal-pad"
-                          style={{ flex: 1 }}
-                        />
-                      ) : null}
-                    </View>
-
-                    <View style={st.itemMacroEditRow}>
-                      <TextField
-                        label="P (g)"
-                        value={item.proteinText}
-                        onChangeText={(next) =>
-                          transformReviewItem(item.id, (cur) => updateEditableItemMacro(cur, "protein", next))
-                        }
-                        keyboardType="decimal-pad"
-                        style={{ flex: 1 }}
-                      />
-                      <TextField
-                        label="F (g)"
-                        value={item.fatText}
-                        onChangeText={(next) =>
-                          transformReviewItem(item.id, (cur) => updateEditableItemMacro(cur, "fat", next))
-                        }
-                        keyboardType="decimal-pad"
-                        style={{ flex: 1 }}
-                      />
-                      <TextField
-                        label="C (g)"
-                        value={item.carbsText}
-                        onChangeText={(next) =>
-                          transformReviewItem(item.id, (cur) => updateEditableItemMacro(cur, "carbs", next))
-                        }
-                        keyboardType="decimal-pad"
-                        style={{ flex: 1 }}
-                      />
-                    </View>
-
-                    {item.notes ? (
-                      <Text variant="caption" color="textMuted">
-                        Note: {item.notes}
-                      </Text>
-                    ) : null}
-
-                    {item.atwaterWarning ? (
-                      <Text variant="caption" color="warning">
-                        {item.atwaterWarning}
-                      </Text>
                     ) : null}
                   </Card>
                 );

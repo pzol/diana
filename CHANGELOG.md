@@ -2,6 +2,7 @@
 
 ## Build 71 — unpushed
 
+- Compacted **AI Photo Review** items into collapsible 1-line summary cards with a 1-tap **Edit** toggle (auto-expanding items with validation errors, macro warnings, or low confidence) so a full plate and the **+ Add Hidden Calories** chips fit cleanly on one screen, and added a meal photo thumbnail to single-photo Review, disabled portion scaling when 0 items are selected, and a muted `5/5 max` badge when the photo batch is full.
 - Upgraded **AI Photo Review** with a whole-meal portion scaler (`¼×`–`1.25×`) for shared plates, 1-tap **+ Add Hidden Calories** chips (`Olive Oil`, `Butter`, `Sauce`, and `+ Search`), inline validation for `0g` or blank item names instead of silently dropping rows, a confirmation dialog before **Retake** wipes photos/edits, a non-destructive **+ Photo** button to append extra photos without losing edits, and a tappable inline AI photo thumbnail on **Food Log** meal group headers.
 - Added a daily **Nutri-Score B+** option (e.g. *"Hit Nutri-Score B+ on 5+ days"*) as a 3rd choice in **Weekly Review → Next Week's Focus** whenever Nutri-Score is enabled, with live mid-week progress on the Dashboard's **This Week's Focus** card and automatic Monday grading.
 - Fixed the Dashboard **Alcohol** chart so the `EU ≤20g` / `20g (M)` / `10g (F)` reference labels render behind the bars and automatically flip to the unobstructed side of the chart instead of masking recent bars (e.g. a 28g bar appearing clipped below the 20g line).
