@@ -10,7 +10,7 @@
   },
   "scripts": {
     "typecheck": "tsc --noEmit",
-    "test": "tsx --test \"src/**/*.test.ts\"",
+    "test": "tsx --import ../../scripts/no-network.mjs --test \"src/**/*.test.ts\"",
     "lint": "eslint .",
     "lint:cached": "eslint . --cache --cache-location ../../.cache/eslint/contracts"
   },

@@ -1,14 +1,8 @@
 import { View, type StyleProp, type ViewStyle } from "react-native";
 import type { NutriScoreGrade } from "@diana/contracts";
-import { Tappable, Text, fontFamily, radius, themedStyles } from "@/ui";
+import { Tappable, Text, fixedColors, fontFamily, radius, themedStyles } from "@/ui";
 
-const GRADE_COLORS: Record<NutriScoreGrade, { bg: string; fg: string }> = {
-  A: { bg: "#038141", fg: "#FFFFFF" },
-  B: { bg: "#85BB2F", fg: "#0F2900" },
-  C: { bg: "#FECB02", fg: "#2B2100" },
-  D: { bg: "#EE8100", fg: "#FFFFFF" },
-  E: { bg: "#E63E11", fg: "#FFFFFF" },
-};
+const GRADE_COLORS: Record<NutriScoreGrade, { bg: string; fg: string }> = fixedColors.nutriScore;
 
 const useSt = themedStyles(() => ({
   badge: {

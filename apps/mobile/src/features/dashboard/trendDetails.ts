@@ -1,8 +1,9 @@
 import { daysBetweenDateKeys, type BowelEntry, type DateKey, type WeightSource } from "@diana/contracts";
+import { fixedColors } from "@/ui/tokens";
 import { formatShortDate } from "./formatters";
 
-export const BOWEL_DOT_COLOR = "#A46B39";
-export const BOWEL_DOT_HALO_COLOR = "rgba(164, 107, 57, 0.28)";
+export const BOWEL_DOT_COLOR = fixedColors.bowelDot;
+export const BOWEL_DOT_HALO_COLOR = fixedColors.bowelDotHalo;
 export const BOWEL_STRIP_HEIGHT = 16;
 export const BOWEL_STRIP_BASELINE_OFFSET = 22;
 

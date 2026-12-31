@@ -20,9 +20,7 @@ packages/contracts ── Zod 4 schemas, arithmetic, Polish normalization, bundl
 | `spec/` | specs, ADRs and indexes | `spec/SPEC.log`, `spec/ADR.log` |
 
 npm workspaces. Install from the root: `npm install`. Add mobile dependencies with
-`npx expo install <pkg>` inside `apps/mobile`, so they match the Expo SDK. Keep `react` and
-`react-dom` at the same version in both apps. Expo native modules break on duplicates;
-`npx expo-doctor` checks this.
+`npx expo install <pkg>` inside `apps/mobile`, so they match the Expo SDK.
 
 # Hard Rule: API & Sync Backwards Compatibility
 
@@ -31,21 +29,12 @@ installed on phones after an API deploy and must continue to sync, authenticate,
 without errors or data loss. Breaking older clients is never acceptable.
 
 - **Sync push (`POST /api/sync/push`):**
-  - Never reject previously released `schemaVersion` values.
-  - Never remove or rename existing `SyncEntityType` values, make previously optional fields
-    required, or add `.strict()` rejection to envelopes/payloads that older clients send.
   - Validation for newly added entity types or fields must be scoped strictly to those new types or
     present fields so legacy client payloads are always accepted.
 - **Sync pull (`GET /api/sync/pull`):**
-  - Gate every newly added `SyncEntityType` behind `syncCaps` (as done for `recipe`, `bowel_entry`,
-    and `food_photo`) so older clients that do not advertise the capability never receive unknown
-    entity types that fail their local schema parsing.
   - Keep payload and response changes strictly additive (optional new fields only; never remove,
     rename, or change the type of existing fields).
-- **HTTP API & DB migrations:**
-  - Keep existing endpoints, query parameters, auth flows, and response contracts additive-only.
-  - All SQLite/Turso schema changes must be idempotent and non-destructive
-    (`CREATE TABLE IF NOT EXISTS`, `CREATE INDEX IF NOT EXISTS`, nullable/defaulted `ALTER TABLE`).
+- **HTTP API:** Keep existing query parameters, auth flows, and response contracts additive-only.
 - **Pre-release gate:** Before deploying `apps/api`, audit all `apps/api` and `packages/contracts`
   diffs since the currently deployed commit against these rules and ensure sync backwards-compat
   tests pass.
@@ -58,26 +47,11 @@ New mobile builds (e.g. Taildrop APKs or TestFlight betas) are frequently instal
 is deployed — users must never see raw 404/405/500 errors, HTML error pages, Zod/JSON parse crashes,
 or cryptic network failures.
 
-- **Client sends required API version on all API calls via the standard wrapper:**
-  - All mobile calls to `apps/api` MUST go through the standard Diana API wrapper (`dianaApiFetch`
-    in `apps/mobile/src/lib/dianaApiFetch.ts`, used directly or via `requestJson` /
-    `requestAuthedJson` in `apps/mobile/src/lib/authedJsonClient.ts`), which always sends
-    `X-Diana-Required-Api-Version` (defaulting to `1` for baseline endpoints).
-  - Whenever a mobile feature adds or depends on a new endpoint, new request/response field, or new
-    server behavior, bump `DIANA_API_VERSION` in `@diana/contracts` and pass `requiredApiVersion`
-    on that call; the wrapper automatically checks `426` and the server's `X-Diana-Api-Version`
-    response header and surfaces a clean user-friendly error if the server is not updated yet.
-- **Graceful mismatch handling on mobile:**
-  - If the deployed API reports an older API version, omits the version header/capability, or
-    returns `404` / `405` / `501` / non-JSON HTML for a newly added route, the mobile client MUST
-    catch it and surface a clear, plain-language message (e.g. *"This feature requires a newer
-    server version. Please try again after the server is updated."*) instead of random technical
-    errors.
-- **Server advertises its API version:**
-  - `apps/api` exposes its current API version (and checks `X-Diana-Required-Api-Version` when
-    present, returning a structured `426 Upgrade Required` / `api_version_unsupported` JSON error if
-    the server is older than required — while still remaining 100% backwards-compatible with older
-    clients that do not send the header).
+- All mobile calls to `apps/api` go through `dianaApiFetch`, directly or via `requestJson` /
+  `requestAuthedJson`. Lint catches the common ways around it, not all of them.
+- Whenever a mobile feature adds or depends on a new endpoint, new request/response field, or new
+  server behavior, bump `DIANA_API_VERSION` in `@diana/contracts` and pass `requiredApiVersion` on
+  that call.
 - **Stage 1–3 gate:** Any spec touching both `apps/mobile` and `apps/api` must include the required
   API version check and tests covering the "new app vs. older un-updated API" fallback path.
 
@@ -216,11 +190,7 @@ Match the test scope to the stage:
 
 - **Building:** run only the tests of the files you changed, and typecheck only the workspace you
   touched. Before committing, run `npm run format` and `npm run lint --workspace @diana/<api|mobile|contracts>`.
-- **Quality gates:** `noUncheckedIndexedAccess`, `noFallthroughCasesInSwitch`, and
-  `noImplicitOverride` are on everywhere. ESLint's type-aware rules (`switch-exhaustiveness-check`,
-  `no-floating-promises`, `no-misused-promises`, `no-explicit-any`, `ban-ts-comment`) fail on new
-  code. Prettier owns formatting (`printWidth: 120`, `quoteProps: "preserve"`). Property tests
-  (`*.property.test.ts`, fast-check) state invariants over generated data and never use the network.
+- **Property tests** (`*.property.test.ts`, fast-check) state invariants over generated data.
 - **Release:** run `npm run typecheck`, `npm run lint`, `npm run format:check`, `npm run test`, and
   `npx expo-doctor` in `apps/mobile`.
 
@@ -251,8 +221,6 @@ repeated full-monorepo checks. Follow these guardrails:
 - **Delivery briefs** live in `spec/NNNN-*.md` (`01xx-mobile-*` for mobile, `02xx-api-*` for API).
 - **ADRs** live in `spec/ADR-NNNN-*.md`. Only the operator may approve a change to an existing ADR.
 - Search indexes before opening documents: `npm run --silent spec:find -- <terms>`.
-- Rebuild `spec/SPEC.log` and `spec/ADR.log` with `npm run --silent spec:index` after adding or
-  renaming a spec or ADR. Check gates with `npm run --silent spec:gate -- NNNN`.
 
 **Build number and changelog.** `build.json` holds the build number; `apps/mobile/app.config.ts`
 carries it as `ios.buildNumber` and `android.versionCode`. Every change adds one plain-language
