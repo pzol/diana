@@ -24,6 +24,7 @@ import {
   EU_ALCOHOL_LOW_RISK_WOMEN_G,
   evaluateAlcoholAvgEuBadge,
   evaluateAlcoholFreeDaysEuBadge,
+  pickEuReferenceLabelSide,
 } from "./euGuidelines";
 import { topRoundedRectPath } from "./weeklyMacrosMath";
 
@@ -273,6 +274,19 @@ export function AlcoholTrendCard({
   const showDualEuLines = scale.maxY <= 60;
   const euMenY = yFor(EU_ALCOHOL_LOW_RISK_MEN_G);
   const euWomenY = yFor(EU_ALCOHOL_LOW_RISK_WOMEN_G);
+  const euMenLabelW = showDualEuLines ? 40 : 44;
+  const euWomenLabelW = 38;
+  const euLabelSide = pickEuReferenceLabelSide(
+    trend.points.map((pt) => pt.alcohol),
+    plotW,
+    barW,
+    euMenLabelW,
+    showDualEuLines ? EU_ALCOHOL_LOW_RISK_WOMEN_G : EU_ALCOHOL_LOW_RISK_MEN_G,
+  );
+  const euLabelAnchor = euLabelSide === "left" ? "start" : "end";
+  const euLabelTextX = euLabelSide === "left" ? PAD_LEFT + 4 : PAD_LEFT + plotW - 3;
+  const euMenPillX = euLabelSide === "left" ? PAD_LEFT + 1 : PAD_LEFT + plotW - (euMenLabelW + 1);
+  const euWomenPillX = euLabelSide === "left" ? PAD_LEFT + 1 : PAD_LEFT + plotW - (euWomenLabelW + 1);
 
   const handleSelectIdx = (idx: number) => {
     setSelection({ anchor: endDateKey, window: windowDays, idx });
@@ -341,7 +355,7 @@ export function AlcoholTrendCard({
                     strokeWidth={1}
                   />
                   <SvgText x={PAD_LEFT - 6} y={y + 3} fontSize={9.5} fill={c.textSubtle} textAnchor="end">
-                    {tick}g
+                    {`${tick}g`}
                   </SvgText>
                 </G>
               );
@@ -372,6 +386,72 @@ export function AlcoholTrendCard({
                 strokeWidth={1}
               />
             ) : null}
+
+            {showDualEuLines ? (
+              <G>
+                <Line
+                  x1={PAD_LEFT}
+                  y1={euWomenY}
+                  x2={PAD_LEFT + plotW}
+                  y2={euWomenY}
+                  stroke={c.success}
+                  strokeOpacity={0.75}
+                  strokeWidth={1}
+                  strokeDasharray="3,3"
+                />
+                <Rect
+                  x={euWomenPillX}
+                  y={euWomenY - 12}
+                  width={euWomenLabelW}
+                  height={11}
+                  rx={3}
+                  fill={c.page}
+                  fillOpacity={0.88}
+                />
+                <SvgText
+                  x={euLabelTextX}
+                  y={euWomenY - 3.5}
+                  fontSize={8.5}
+                  fontWeight="600"
+                  fill={c.success}
+                  textAnchor={euLabelAnchor}
+                >
+                  10g (F)
+                </SvgText>
+              </G>
+            ) : null}
+
+            <G>
+              <Line
+                x1={PAD_LEFT}
+                y1={euMenY}
+                x2={PAD_LEFT + plotW}
+                y2={euMenY}
+                stroke={c.warning}
+                strokeOpacity={0.8}
+                strokeWidth={1}
+                strokeDasharray="4,3"
+              />
+              <Rect
+                x={euMenPillX}
+                y={Math.min(baseY - 13, euMenY - 12)}
+                width={euMenLabelW}
+                height={11}
+                rx={3}
+                fill={c.page}
+                fillOpacity={0.88}
+              />
+              <SvgText
+                x={euLabelTextX}
+                y={Math.min(baseY - 4.5, euMenY - 3.5)}
+                fontSize={8.5}
+                fontWeight="600"
+                fill={c.warning}
+                textAnchor={euLabelAnchor}
+              >
+                {showDualEuLines ? "20g (M)" : "EU ≤20g"}
+              </SvgText>
+            </G>
 
             {trend.points.map((pt, idx) => {
               const cx = PAD_LEFT + step * idx + step / 2;
@@ -405,72 +485,6 @@ export function AlcoholTrendCard({
                 />
               );
             })}
-
-            {showDualEuLines ? (
-              <G>
-                <Line
-                  x1={PAD_LEFT}
-                  y1={euWomenY}
-                  x2={PAD_LEFT + plotW}
-                  y2={euWomenY}
-                  stroke={c.success}
-                  strokeOpacity={0.75}
-                  strokeWidth={1}
-                  strokeDasharray="3,3"
-                />
-                <Rect
-                  x={PAD_LEFT + plotW - 39}
-                  y={euWomenY - 12}
-                  width={38}
-                  height={11}
-                  rx={3}
-                  fill={c.page}
-                  fillOpacity={0.88}
-                />
-                <SvgText
-                  x={PAD_LEFT + plotW - 3}
-                  y={euWomenY - 3.5}
-                  fontSize={8.5}
-                  fontWeight="600"
-                  fill={c.success}
-                  textAnchor="end"
-                >
-                  10g (F)
-                </SvgText>
-              </G>
-            ) : null}
-
-            <G>
-              <Line
-                x1={PAD_LEFT}
-                y1={euMenY}
-                x2={PAD_LEFT + plotW}
-                y2={euMenY}
-                stroke={c.warning}
-                strokeOpacity={0.8}
-                strokeWidth={1}
-                strokeDasharray="4,3"
-              />
-              <Rect
-                x={PAD_LEFT + plotW - (showDualEuLines ? 41 : 45)}
-                y={Math.min(baseY - 13, euMenY - 12)}
-                width={showDualEuLines ? 40 : 44}
-                height={11}
-                rx={3}
-                fill={c.page}
-                fillOpacity={0.88}
-              />
-              <SvgText
-                x={PAD_LEFT + plotW - 3}
-                y={Math.min(baseY - 4.5, euMenY - 3.5)}
-                fontSize={8.5}
-                fontWeight="600"
-                fill={c.warning}
-                textAnchor="end"
-              >
-                {showDualEuLines ? "20g (M)" : "EU ≤20g"}
-              </SvgText>
-            </G>
           </Svg>
 
           <View
