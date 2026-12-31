@@ -1,7 +1,7 @@
 ---
 id: 0172-mobile-activity-today-hero-and-details-drawer
 title: Dashboard Activity Today hero tile and averages/daily-log details drawer
-status: spec
+status: built
 created: 2026-12-31
 updated: 2026-12-31
 owner: pzol
@@ -83,12 +83,27 @@ No material cost. Pure mobile UI refactor reusing existing `computeActivityWindo
 
 ## Requirements
 
-<!-- Filled in Stage 2 (build). -->
+- `ActivityCard` hides the two inline average tiles (`Avg Steps` and `Active Burn`) and renders a single full-width tappable **Today** hero tile above the dual-axis chart showing today's steps (`primary`, tabular) and today's active burn kcal (`fat`, tabular) side by side with a vertical divider, live indicator dot, and `Averages & log ›` affordance.
+- Missing today values render as `—` (never `0` or `NaN`), and the footer hints that tapping Today opens averages and daily data.
+- Tapping the Today hero tile opens `ActivityDetailsSheet` (`@/ui` `Sheet`, `variant="bottom"`) with title `Activity` and subtitle `<Source> · <Level> activity` (or `<Source>` when calibration is unavailable).
+- `ActivityDetailsSheet` displays:
+  - A **Today** hero tile with formatted weekday/date (`formatWeekdayShortDate`), `In progress` label, today's steps with optional signed integer `% vs <window>d` delta when both today's steps and the selected window's `avgSteps > 0` are present, and today's active burn kcal.
+  - **Averages (complete days)**: `7D`, `30D`, and `90D` tiles side by side showing average steps, average active kcal, and recorded complete-day count (excluding today, matching `computeActivityWindowSummary`). The selected window initializes from the dashboard card's active `windowDays` when opened and switches on tap.
+  - **Daily log (<window>D)**: reverse-chronological rows for the selected window (Today pinned first with a `Today` badge, followed by days that have recorded steps or active kcal, or a clean empty state when none exist).
+- Pure derivations live in `activityDetails.ts` with unit tests covering multi-window summaries, percentage deltas (positive, negative, zero, missing), and daily-log ordering/filtering.
 
 ## Implementation plan
 
-<!-- Filled in Stage 2 (build). -->
+- [x] **Slice 1 — Activity details derivation helpers & unit tests**
+  - Files: `apps/mobile/src/features/dashboard/activityDetails.ts`, `apps/mobile/src/features/dashboard/activityDetails.test.ts`
+  - Interfaces: `ACTIVITY_WINDOWS`, `ActivityWindowAverage`, `formatStepsOrDash`, `formatActiveKcalOrDash`, `buildActivityWindowAverages(entries, todayKey)`, `computeTodayVsAvgPct(todayValue, avgValue)`, `buildActivityDailyLog(summary)`
+- [x] **Slice 2 — `ActivityTodayMetrics`, `ActivityDetailsSheet` bottom drawer, and `ActivityCard` Today hero refactor**
+  - Files: `apps/mobile/src/features/dashboard/ActivityTodayMetrics.tsx`, `apps/mobile/src/features/dashboard/ActivityDetailsSheet.tsx`, `apps/mobile/src/features/dashboard/ActivityCard.tsx`
+  - Interfaces: `ActivityTodayMetrics(...)`, `ActivityDetailsSheet({ visible, onClose, entries, todayKey, initialWindowDays, sourceLabel, activityLevelLabel })`, updated `ActivityCard({ entries, todayKey })`
 
 ## Shipped
 
-<!-- Filled in Stage 4 (built). -->
+- Replaced the two inline average KPI tiles on Dashboard `ActivityCard` with a single full-width tappable **Today** hero tile showing today's steps and active burn side by side with a live indicator dot and `Averages & log ›` cue, and updated the source footer hint.
+- Added shared `ActivityTodayMetrics` component with single-line auto-fitting typography (`numberOfLines={1} adjustsFontSizeToFit`) for narrow widths and large font scales.
+- Added `ActivityDetailsSheet` bottom drawer opened by tapping Today, displaying today's live steps (with optional signed `% vs <window>d` delta) and active burn, interactive `7D` / `30D` / `90D` complete-day average tiles (defaulting to the dashboard card's active window), and a reverse-chronological daily log with accessible row labels and an empty state when no earlier days are recorded.
+- Added pure helper derivations and 10 unit tests in `activityDetails.ts` and `activityDetails.test.ts`.
