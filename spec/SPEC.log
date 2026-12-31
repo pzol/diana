@@ -72,6 +72,7 @@
 0171-mobile-guided-onboarding	Guided Onboarding Experience for New Users	[mobile, onboarding, goals, auth, health-connect, reminders, health-profiles, ux]	0171-mobile-guided-onboarding.md
 0172-mobile-activity-today-hero-and-details-drawer	Dashboard Activity Today hero tile and averages/daily-log details drawer	[mobile, dashboard, activity, health, ux]	0172-mobile-activity-today-hero-and-details-drawer.md
 0173-mobile-three-donuts-daily-summary-widget	Three-Donut Daily Summary Home Screen Widget (Calories, Steps & Activity, Macros)	[mobile, widgets, ios, android, calories, activity, macros, ux]	0173-mobile-three-donuts-daily-summary-widget.md
+0174-mobile-new-permission-launch-onboarding	Next-Launch Permission Onboarding Prompt & New-Permission Rule	[mobile, permissions, onboarding, whats-new, settings, privacy, ux, rules]	0174-mobile-new-permission-launch-onboarding.md
 0201-api-and-mobile-record-sync	Idempotent record-level sync backend (Turso / SQLite) and Xenia-style mobile sync queue	[api, mobile, contracts, sync, turso, sqlite, tailscale]	0201-api-and-mobile-record-sync.md
 0202-google-auth-and-owner-binding	Google Sign-In authentication and binding ownerId to Google accounts	[api, mobile, contracts, auth, google, sync]	0202-google-auth-and-owner-binding.md
 0203-apple-auth-and-owner-binding	Sign in with Apple authentication and ownerId binding alongside Google Sign-In	[api, mobile, contracts, auth, apple, ios, sync]	0203-apple-auth-and-owner-binding.md
