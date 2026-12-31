@@ -2,6 +2,7 @@
 
 ## Build 71 — unpushed
 
+- Expanded **Food Log** AI meal group headers with a photo into a full-row tap target (`44pt` tall) with a subtle photo-zoom cue so tapping anywhere on the thumbnail or meal title opens the full-size photo lightbox (while keeping non-photo meal labels static and disabling photo taps during multi-select).
 - Upgraded **AI Photo Review** with a whole-meal portion scaler (`¼×`–`1.25×`) for shared plates, 1-tap **+ Add Hidden Calories** chips (`Olive Oil`, `Butter`, `Sauce`, and `+ Search`), inline validation for `0g` or blank item names instead of silently dropping rows, a confirmation dialog before **Retake** wipes photos/edits, a non-destructive **+ Photo** button to append extra photos without losing edits, and a tappable inline AI photo thumbnail on **Food Log** meal group headers.
 - Added a daily **Nutri-Score B+** option (e.g. *"Hit Nutri-Score B+ on 5+ days"*) as a 3rd choice in **Weekly Review → Next Week's Focus** whenever Nutri-Score is enabled, with live mid-week progress on the Dashboard's **This Week's Focus** card and automatic Monday grading.
 - Fixed the Dashboard **Alcohol** chart so the `EU ≤20g` / `20g (M)` / `10g (F)` reference labels render behind the bars and automatically flip to the unobstructed side of the chart instead of masking recent bars (e.g. a 28g bar appearing clipped below the 20g line).
