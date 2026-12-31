@@ -1448,7 +1448,7 @@ describe("SyncEngine", () => {
     assert.equal(engine.getQueueSize(), 3, "401 must never drop queued records");
 
     mode = "split-400";
-    await engine.flush({ drainAll: true });
+    await engine.flush({ drainAll: true, manual: true });
     assert.equal(engine.getQueueSize(), 0);
     assert.deepEqual(accepted.sort(), ["good-1", "good-2"]);
     engine.dispose();
@@ -3874,6 +3874,173 @@ describe("SyncEngine offline gating", () => {
     await engine.flush();
     assert.equal(pushCount, 1);
     assert.equal(engine.getQueueSize(), 0);
+    engine.dispose();
+  });
+
+  it("requireAuth gates push, pull, reconnect, and lifecycle flushes until authenticated while keeping local queue durable", async () => {
+    const storage = createMemoryStorage();
+    let fetchCalls = 0;
+    const syncErrors: unknown[] = [];
+
+    const engine = new SyncEngine({
+      storage,
+      serverUrl: () => "https://sync.example",
+      requireAuth: true,
+      platform: "ios",
+      randomUUID: makeCounterId("uuid"),
+      idleDebounceMs: 20,
+      maxWaitMs: 50,
+      backoffStepsMs: [20],
+      onSyncError: (info) => syncErrors.push(info),
+      fetchFn: (async (url, init) => {
+        fetchCalls += 1;
+        const urlStr = String(url);
+        if (urlStr.includes("/api/sync/pull")) {
+          return new Response(JSON.stringify({ ownerId: "canon-1", serverSeq: 5, records: [], hasMore: false }), {
+            status: 200,
+          });
+        }
+        const body = JSON.parse(String(init?.body)) as SyncPushRequest;
+        return new Response(
+          JSON.stringify({
+            ok: true,
+            ownerId: body.ownerId,
+            serverSeq: 6,
+            applied: body.records.length,
+            ignoredStale: 0,
+            ackedMutationIds: body.records.map((r) => r.mutationId),
+            serverTime: "2026-12-31T08:00:00.000Z",
+          }),
+          { status: 200 },
+        );
+      }) as typeof fetch,
+    });
+
+    await engine.init();
+    engine.enqueue([
+      makeEnvelope({
+        ownerId: engine.getOwnerId(),
+        entityType: "food_entry",
+        recordId: "e-local-1",
+        mutationId: "m-1",
+      }),
+    ]);
+
+    await engine.flush({ drainAll: true });
+    await engine.pullIfNewer(() => 0, { force: true });
+    await engine.handleOnline(() => 0);
+    engine.onAppStateChange("background");
+    engine.onAppStateChange("active");
+    engine.onWebVisibilityChange(true);
+    engine.onWebVisibilityChange(false);
+
+    await new Promise((r) => setTimeout(r, 40));
+
+    assert.equal(fetchCalls, 0, "must never fire sync HTTP requests when signed out");
+    assert.equal(syncErrors.length, 0, "must not emit sync_error analytics while signed out");
+    assert.equal(engine.getStatus().lastError, null);
+    assert.equal(engine.getQueueSize(), 1, "local mutations must remain durably queued");
+
+    // Once authenticated, queued records flush and pull succeeds.
+    await engine.adoptAuthenticatedOwner("canon-1", "diana_sess_valid");
+    await engine.flush({ drainAll: true });
+    const pullRes = await engine.pullIfNewer(() => 0, { force: true });
+    assert.equal(engine.getQueueSize(), 0);
+    assert.equal(pullRes.serverSeq, 5);
+    assert.equal(fetchCalls, 2);
+
+    // Signing out stops further syncs and clears stale status while preserving local queue.
+    engine.clearAuthToken();
+    engine.enqueue([
+      makeEnvelope({ ownerId: "canon-1", entityType: "food_entry", recordId: "e-local-2", mutationId: "m-2" }),
+    ]);
+    await engine.flush({ drainAll: true });
+    await engine.pullIfNewer(() => 0, { force: true });
+    assert.equal(fetchCalls, 2, "must not fire sync requests after clearAuthToken");
+    assert.equal(engine.getQueueSize(), 1);
+    assert.equal(engine.getStatus().lastError, null);
+    assert.equal(engine.getStatus().lastStatus, null);
+    engine.dispose();
+  });
+
+  it("stops automatic backoff loops and unforced pulls on 401/403 until auth is refreshed", async () => {
+    const storage = createMemoryStorage();
+    let fetchCalls = 0;
+    let rejectAuth = true;
+
+    const engine = new SyncEngine({
+      storage,
+      serverUrl: () => "https://sync.example",
+      requireAuth: true,
+      platform: "android",
+      randomUUID: makeCounterId("uuid"),
+      idleDebounceMs: 15,
+      maxWaitMs: 30,
+      backoffStepsMs: [15],
+      fetchFn: (async (url, init) => {
+        fetchCalls += 1;
+        if (rejectAuth) {
+          return new Response("Session expired", { status: 401 });
+        }
+        const urlStr = String(url);
+        if (urlStr.includes("/api/sync/pull")) {
+          return new Response(JSON.stringify({ ownerId: "canon-2", serverSeq: 2, records: [], hasMore: false }), {
+            status: 200,
+          });
+        }
+        const body = JSON.parse(String(init?.body)) as SyncPushRequest;
+        return new Response(
+          JSON.stringify({
+            ok: true,
+            ownerId: body.ownerId,
+            serverSeq: 2,
+            applied: body.records.length,
+            ignoredStale: 0,
+            ackedMutationIds: body.records.map((r) => r.mutationId),
+            serverTime: "2026-12-31T08:05:00.000Z",
+          }),
+          { status: 200 },
+        );
+      }) as typeof fetch,
+    });
+
+    await engine.adoptAuthenticatedOwner("canon-2", "expired_token");
+    engine.enqueue([
+      makeEnvelope({ ownerId: "canon-2", entityType: "food_entry", recordId: "e-exp-1", mutationId: "m-exp-1" }),
+    ]);
+
+    await engine.flush({ drainAll: true });
+    assert.equal(fetchCalls, 1);
+    assert.equal(engine.getQueueSize(), 1, "401 must keep queued record");
+    assert.equal(engine.getStatus().lastStatus, 401);
+    assert.equal(engine.getStatus().lastError, "HTTP 401");
+
+    // Wait longer than backoffStepsMs and trigger enqueue/lifecycle/pull/reconnect — must NOT retry automatically.
+    engine.enqueue([
+      makeEnvelope({ ownerId: "canon-2", entityType: "food_entry", recordId: "e-exp-2", mutationId: "m-exp-2" }),
+    ]);
+    engine.onAppStateChange("background");
+    engine.onAppStateChange("active");
+    engine.onWebVisibilityChange(true);
+    engine.onWebVisibilityChange(false);
+    await new Promise((r) => setTimeout(r, 45));
+    await engine.pullIfNewer(() => 0);
+    await engine.handleOnline(() => 0);
+    assert.equal(fetchCalls, 1, "must not spin on 401 via backoff, enqueue, app state, web visibility, or pull");
+
+    // Explicit manual flush is still allowed through.
+    await engine.flush({ drainAll: true, manual: true });
+    assert.equal(fetchCalls, 2, "manual flush must be allowed even after 401");
+
+    // Re-authenticating clears 401 status and allows push + pull to succeed.
+    rejectAuth = false;
+    await engine.adoptAuthenticatedOwner("canon-2", "fresh_token");
+    assert.equal(engine.getStatus().lastStatus, null);
+    assert.equal(engine.getStatus().lastError, null);
+
+    await engine.flush({ drainAll: true });
+    assert.equal(engine.getQueueSize(), 0);
+    assert.equal(fetchCalls, 3);
     engine.dispose();
   });
 });

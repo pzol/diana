@@ -722,19 +722,21 @@ describe("aiFoodClient", () => {
       assert.equal(called, false);
     });
 
-    it("maps HTTP 401 to AUTH_REQUIRED", async () => {
-      const fakeFetch: typeof fetch = async () => jsonResponse({ error: "Unauthorized" }, 401);
-      await assert.rejects(
-        () =>
-          recognizeNutritionLabel({
-            sessionToken: TOKEN,
-            imageBase64: SAMPLE_BASE64,
-            mimeType: "image/jpeg",
-            baseUrl: BASE_URL,
-            fetchImpl: fakeFetch,
-          }),
-        (err: unknown) => err instanceof AiFoodClientError && err.code === "AUTH_REQUIRED" && err.status === 401,
-      );
+    it("maps HTTP 401 and 403 to AUTH_REQUIRED", async () => {
+      for (const status of [401, 403]) {
+        const fakeFetch: typeof fetch = async () => jsonResponse({ error: "Unauthorized" }, status);
+        await assert.rejects(
+          () =>
+            recognizeNutritionLabel({
+              sessionToken: TOKEN,
+              imageBase64: SAMPLE_BASE64,
+              mimeType: "image/jpeg",
+              baseUrl: BASE_URL,
+              fetchImpl: fakeFetch,
+            }),
+          (err: unknown) => err instanceof AiFoodClientError && err.code === "AUTH_REQUIRED" && err.status === status,
+        );
+      }
     });
 
     it("maps HTTP 429 to RATE_LIMITED", async () => {

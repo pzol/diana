@@ -72,6 +72,7 @@ function getEngine(): SyncEngine {
       },
       serverUrl: getSyncApiUrl,
       syncToken: resolveSyncToken,
+      requireAuth: true,
       platform: resolveRuntimePlatform(),
       appVersion: Constants.expoConfig?.version,
       build: (() => {
@@ -164,8 +165,12 @@ export function pullAllFromServer(
   return getEngine().pullIfNewer(applyRecords, { force: true, forceFullPull: true });
 }
 
+export function hasConfiguredSyncToken(): boolean {
+  return Boolean(resolveSyncToken());
+}
+
 export function triggerSyncNow(): Promise<void> {
-  return getEngine().flush({ drainAll: true });
+  return getEngine().flush({ drainAll: true, manual: true });
 }
 
 export function handleSyncOnline(

@@ -53,12 +53,26 @@ export function parseStoredAuthSession(raw: string, nowMs = Date.now()): StoredA
   return parsed.data;
 }
 
-export function buildAuthExchangeHeaders(sessionToken: string | null): Record<string, string> {
+export function buildAuthExchangeHeaders(
+  sessionToken: string | null,
+  opts?: { includeSessionAuth?: boolean },
+): Record<string, string> {
   const headers: Record<string, string> = { "Content-Type": "application/json" };
-  if (sessionToken) {
+  if (sessionToken && opts?.includeSessionAuth !== false) {
     headers.Authorization = `Bearer ${sessionToken}`;
   }
   return headers;
+}
+
+export function checkReauthOwnerMismatch(
+  previousOwnerId: string | null,
+  nextOwnerId: string,
+  mode: "signin" | "link",
+): string | null {
+  if (mode === "signin" && previousOwnerId && previousOwnerId !== nextOwnerId) {
+    return "This sign-in belongs to a different Diana account. Sign out first to switch accounts.";
+  }
+  return null;
 }
 
 export function buildAppleExchangeRequest(

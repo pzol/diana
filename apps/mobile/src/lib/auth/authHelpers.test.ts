@@ -4,6 +4,7 @@ import { AppleAuthExchangeRequestSchema, type AuthUser } from "@diana/contracts"
 import {
   buildAppleExchangeRequest,
   buildAuthExchangeHeaders,
+  checkReauthOwnerMismatch,
   formatAppleFullName,
   formatAuthExchangeError,
   getAuthDisplayLabel,
@@ -85,6 +86,26 @@ describe("buildAuthExchangeHeaders", () => {
       "Content-Type": "application/json",
       Authorization: "Bearer diana_sess_abc1234567890",
     });
+  });
+
+  it("omits Authorization during re-authentication when includeSessionAuth is false", () => {
+    assert.deepEqual(buildAuthExchangeHeaders("diana_sess_expired_token", { includeSessionAuth: false }), {
+      "Content-Type": "application/json",
+    });
+  });
+});
+
+describe("checkReauthOwnerMismatch", () => {
+  it("allows fresh sign-in, same-owner re-auth, and link mode", () => {
+    assert.equal(checkReauthOwnerMismatch(null, "owner-1", "signin"), null);
+    assert.equal(checkReauthOwnerMismatch("owner-1", "owner-1", "signin"), null);
+    assert.equal(checkReauthOwnerMismatch("owner-1", "owner-2", "link"), null);
+  });
+
+  it("blocks re-authentication into a different owner while signed in", () => {
+    const err = checkReauthOwnerMismatch("owner-1", "owner-2", "signin");
+    assert.ok(err);
+    assert.match(err, /different Diana account/i);
   });
 });
 

@@ -1598,11 +1598,6 @@ function AddFoodSheetContent({
           }
         }}
         onClose={() => setAiPhotoOpen(false)}
-        onRequestSignIn={() => {
-          setAiPhotoOpen(false);
-          closeAddFoodModal();
-          router.push("/settings/sync");
-        }}
         onConfirmItems={(stagedItems, mealTitle, confirmMode, storagePhotosById) => {
           if (stagedItems.length === 0) return;
           const { items: mappedItems, photos: mappedPhotos } = mapStagedItemsToCanonicalPhotos(

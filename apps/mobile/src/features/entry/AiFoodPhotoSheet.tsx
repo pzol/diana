@@ -20,11 +20,13 @@ import {
 } from "@diana/contracts";
 import { track } from "@/features/analytics";
 import { AiCreditsRequestCard } from "@/features/shared/AiCreditsRequestCard";
+import { AuthSignInButtons } from "@/features/shared/AuthSignInButtons";
 import { confirmDestructiveAction } from "@/features/shared/confirmDestructiveAction";
 import { DictationButton, DictationStatusLine } from "@/features/shared/DictationButton";
 import { GlycemicPill } from "@/features/shared/GlycemicPill";
 import { useVoiceDictation } from "@/features/shared/useVoiceDictation";
 import { AiFoodClientError, fetchAndCacheAiCredits, recognizeFoodPhoto } from "@/lib/aiFoodClient";
+import { useNetworkState } from "@/lib/networkState";
 import { getSyncApiUrl } from "@/lib/runtimeInfo";
 import type { StagedMealItem } from "@/store/foodLogEngine";
 import { useFoodLog } from "@/store/foodLogStore";
@@ -373,6 +375,15 @@ const useSt = themedStyles((c) => ({
     flexWrap: "wrap",
     gap: space.xs,
   },
+  authErrorBox: {
+    width: "100%",
+    borderRadius: radius.sm,
+    paddingHorizontal: space.sm,
+    paddingVertical: space.xs,
+    backgroundColor: c.dangerBg,
+    borderWidth: 1,
+    borderColor: c.danger,
+  },
 }));
 
 type ViewState =
@@ -403,7 +414,6 @@ export type AiFoodPhotoSheetProps = {
   showGlycemicIndex?: boolean;
   onCreditsChange: (balance: number) => void;
   onClose: () => void;
-  onRequestSignIn: () => void;
   onConfirmItems: (
     items: StagedMealItem[],
     mealTitle: string,
@@ -427,11 +437,11 @@ function AiFoodPhotoSheetContent({
   showGlycemicIndex = false,
   onCreditsChange,
   onClose,
-  onRequestSignIn,
   onConfirmItems,
 }: AiFoodPhotoSheetProps) {
   const st = useSt();
   const c = useColors();
+  const { isOnline } = useNetworkState();
   const { state: foodLogState } = useFoodLog();
   const { showAlcohol, standardDrinkGrams, storeAiFoodPhotos } = foodLogState;
   const privacyDisclosure = storeAiFoodPhotos ? PRIVACY_DISCLOSURE_STORED : PRIVACY_DISCLOSURE_DISCARDED;
@@ -449,6 +459,9 @@ function AiFoodPhotoSheetContent({
   const [creditsFetchDoneKey, setCreditsFetchDoneKey] = useState<string | null>(null);
   const creditsLoading = Boolean(creditsFetchKey) && creditsFetchDoneKey !== creditsFetchKey;
   const [requestCardOpen, setRequestCardOpen] = useState(false);
+  const [sessionExpiredInSheet, setSessionExpiredInSheet] = useState(false);
+  const [signInError, setSignInError] = useState<string | null>(null);
+  const [previewSignInOpen, setPreviewSignInOpen] = useState(false);
   const [appliedScale, setAppliedScale] = useState<AiPortionScale>(1);
   const [portionScale, setPortionScale] = useState<AiPortionScale | null>(1);
   const [appendReviewSnapshot, setAppendReviewSnapshot] = useState<ReviewSnapshot | null>(null);
@@ -815,6 +828,11 @@ function AiFoodPhotoSheetContent({
         } else {
           track("ai_photo_scan", { result: "error" });
         }
+        if (authErrorMessage) {
+          setSessionExpiredInSheet(true);
+          setSignInError(null);
+          setPreviewSignInOpen(false);
+        }
         const finalItems = existingReview
           ? applyScaleToNewItems(merged.items, merged.newItemCount, appliedScaleRef.current)
           : merged.items;
@@ -843,7 +861,10 @@ function AiFoodPhotoSheetContent({
       }
       if (authErrorMessage) {
         track("ai_photo_scan", { result: "auth_required" });
-        setViewState({ kind: "retry", message: authErrorMessage });
+        setSessionExpiredInSheet(true);
+        setSignInError(null);
+        setPreviewSignInOpen(false);
+        setViewState({ kind: "preview" });
         return;
       }
 
@@ -1133,6 +1154,40 @@ function AiFoodPhotoSheetContent({
     setViewState(snapshot);
   };
 
+  const handleInSheetSignInSuccess = () => {
+    setSessionExpiredInSheet(false);
+    setSignInError(null);
+    setPreviewSignInOpen(false);
+    setRefreshNonce((n) => n + 1);
+  };
+
+  const handleInSheetSignInError = (message: string) => {
+    setSignInError(message || null);
+  };
+
+  const renderInSheetSignIn = (size: "sm" | "md" = "md") => (
+    <>
+      <AuthSignInButtons
+        size={size}
+        disabled={!isOnline}
+        onSuccess={handleInSheetSignInSuccess}
+        onError={handleInSheetSignInError}
+      />
+      {!isOnline ? (
+        <Text variant="caption" color="warning" align="center">
+          Connect to the internet to sign in.
+        </Text>
+      ) : null}
+      {signInError ? (
+        <View style={st.authErrorBox}>
+          <Text variant="caption" color="danger" align="center">
+            {signInError}
+          </Text>
+        </View>
+      ) : null}
+    </>
+  );
+
   const handleAskAi = () => {
     const snapshot = appendReviewSnapshotRef.current;
     if (snapshot) {
@@ -1327,7 +1382,7 @@ function AiFoodPhotoSheetContent({
               Every Diana account includes {AI_DEFAULT_INITIAL_FREE_CREDITS} free AI credits to snap plates and estimate
               itemized calories and macros.
             </Text>
-            <Button title="Sign In / Account Settings" icon="cloud" fullWidth onPress={onRequestSignIn} />
+            {renderInSheetSignIn("md")}
             <Button title="Not Now" variant="ghost" onPress={onClose} />
           </Card>
         </View>
@@ -1517,26 +1572,43 @@ function AiFoodPhotoSheetContent({
                   ) : null}
                 </>
               ) : null}
-              <Button
-                title={`Retry failed (${viewState.failedPhotos.length} ${viewState.failedPhotos.length === 1 ? "credit" : "credits"})`}
-                icon="refresh"
-                variant="secondary"
-                size="sm"
-                disabled={
-                  creditsRemaining === 0 || !hasEnoughCreditsForBatch(creditsRemaining, viewState.failedPhotos.length)
-                }
-                onPress={() =>
-                  void runBatchAnalysis(
-                    viewState.failedPhotos.map((f) => ({ photo: f.photo, index: f.index })),
-                    {
-                      items: viewState.items,
-                      warnings: viewState.warnings,
-                      photoMetaById: viewState.photoMetaById,
-                      batchPhotos: viewState.batchPhotos,
-                    },
-                  )
-                }
-              />
+              {sessionExpiredInSheet || viewState.failedPhotos.some((f) => f.reason === "auth") ? (
+                previewSignInOpen ? (
+                  <View style={{ gap: space.sm }}>{renderInSheetSignIn("sm")}</View>
+                ) : (
+                  <Button
+                    title="Sign in to retry failed"
+                    icon="cloud"
+                    size="sm"
+                    disabled={!isOnline}
+                    onPress={() => {
+                      setSignInError(null);
+                      setPreviewSignInOpen(true);
+                    }}
+                  />
+                )
+              ) : (
+                <Button
+                  title={`Retry failed (${viewState.failedPhotos.length} ${viewState.failedPhotos.length === 1 ? "credit" : "credits"})`}
+                  icon="refresh"
+                  variant="secondary"
+                  size="sm"
+                  disabled={
+                    creditsRemaining === 0 || !hasEnoughCreditsForBatch(creditsRemaining, viewState.failedPhotos.length)
+                  }
+                  onPress={() =>
+                    void runBatchAnalysis(
+                      viewState.failedPhotos.map((f) => ({ photo: f.photo, index: f.index })),
+                      {
+                        items: viewState.items,
+                        warnings: viewState.warnings,
+                        photoMetaById: viewState.photoMetaById,
+                        batchPhotos: viewState.batchPhotos,
+                      },
+                    )
+                  }
+                />
+              )}
             </Card>
           ) : null}
 
@@ -1909,7 +1981,16 @@ function AiFoodPhotoSheetContent({
             </Card>
           ) : null}
 
-          {viewState.kind === "retry" ? (
+          {sessionExpiredInSheet ? (
+            <Card style={st.warningCard}>
+              <View style={{ flexDirection: "row", alignItems: "center", gap: space.xs }}>
+                <Badge label="Session Expired" tone="warning" />
+              </View>
+              <Text variant="small" color="warning">
+                Your session expired. Sign in to analyze — your photos and notes are kept intact.
+              </Text>
+            </Card>
+          ) : viewState.kind === "retry" ? (
             <Card style={{ gap: space.sm }}>
               <Badge label={viewState.isEmpty ? "No Food Detected" : "Try Again"} tone="warning" />
               <Text variant="small" color="textBody">
@@ -1951,13 +2032,30 @@ function AiFoodPhotoSheetContent({
             </Card>
           ) : null}
 
-          <Button
-            title={previewPhotoCount === 1 ? "Ask AI (1 credit)" : `Ask AI (${previewPhotoCount} credits)`}
-            icon="sparkle"
-            fullWidth
-            disabled={capturing || creditsRemaining === 0 || !enoughCreditsForBatch}
-            onPress={handleAskAi}
-          />
+          {sessionExpiredInSheet ? (
+            previewSignInOpen ? (
+              <Card style={{ gap: space.sm }}>{renderInSheetSignIn("sm")}</Card>
+            ) : (
+              <Button
+                title="Sign in to analyze"
+                icon="cloud"
+                fullWidth
+                disabled={capturing || !isOnline}
+                onPress={() => {
+                  setSignInError(null);
+                  setPreviewSignInOpen(true);
+                }}
+              />
+            )
+          ) : (
+            <Button
+              title={previewPhotoCount === 1 ? "Ask AI (1 credit)" : `Ask AI (${previewPhotoCount} credits)`}
+              icon="sparkle"
+              fullWidth
+              disabled={capturing || creditsRemaining === 0 || !enoughCreditsForBatch}
+              onPress={handleAskAi}
+            />
+          )}
 
           <View style={st.creditsCaptionRow}>
             <Text variant="caption" color={creditsCaption.tone === "warning" ? "warning" : "textMuted"} tabular>

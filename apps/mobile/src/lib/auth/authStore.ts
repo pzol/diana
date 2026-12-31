@@ -8,6 +8,7 @@ import {
   type DeleteAccountResponse,
   type GoogleAuthExchangeRequest,
 } from "@diana/contracts";
+import { track } from "@/features/analytics";
 import {
   applyAuthSessionToSync,
   clearAuthSessionFromSync,
@@ -35,6 +36,7 @@ import { weeklyCheckInStoreActions } from "@/store/weeklyCheckInStore";
 import {
   buildAppleExchangeRequest,
   buildAuthExchangeHeaders,
+  checkReauthOwnerMismatch,
   formatAppleFullName,
   formatAuthExchangeError,
   getAuthDisplayLabel,
@@ -187,10 +189,11 @@ export function hydrateAuthSession(): Promise<void> {
 async function exchangeProviderToken(
   path: "/api/auth/google" | "/api/auth/apple",
   body: GoogleAuthExchangeRequest | AppleAuthExchangeRequest,
+  mode: "signin" | "link" = "signin",
 ): Promise<AuthUser> {
   const res = await dianaApiFetch(`${getSyncApiUrl()}${path}`, {
     method: "POST",
-    headers: buildAuthExchangeHeaders(authState.sessionToken),
+    headers: buildAuthExchangeHeaders(authState.sessionToken, { includeSessionAuth: mode === "link" }),
     body: JSON.stringify(body),
   });
 
@@ -211,6 +214,11 @@ async function exchangeProviderToken(
     throw new Error("Unexpected auth response format from server.");
   }
 
+  const mismatchError = checkReauthOwnerMismatch(authState.user?.ownerId ?? null, parsed.data.user.ownerId, mode);
+  if (mismatchError) {
+    throw new Error(mismatchError);
+  }
+
   const session: StoredAuthSession = {
     sessionToken: parsed.data.sessionToken,
     expiresAt: parsed.data.expiresAt,
@@ -219,6 +227,7 @@ async function exchangeProviderToken(
 
   await AsyncStorage.setItem(AUTH_SESSION_STORAGE_KEY, JSON.stringify(session));
   await AsyncStorage.removeItem(DELETE_ATTEMPTED_KEY).catch(() => {});
+  track("auth_sign_in", { provider: path === "/api/auth/apple" ? "apple" : "google" });
   setAuthState({
     loading: false,
     user: session.user,
@@ -233,7 +242,10 @@ async function exchangeProviderToken(
   return session.user;
 }
 
-export async function exchangeGoogleIdToken(idToken: string): Promise<AuthUser> {
+export async function exchangeGoogleIdToken(
+  idToken: string,
+  options?: { mode?: "signin" | "link" },
+): Promise<AuthUser> {
   await completePendingAccountWipeIfNeeded();
   await initMobileSync();
 
@@ -244,10 +256,13 @@ export async function exchangeGoogleIdToken(idToken: string): Promise<AuthUser> 
     platform: getSyncPlatform(),
   };
 
-  return exchangeProviderToken("/api/auth/google", body);
+  return exchangeProviderToken("/api/auth/google", body, options?.mode ?? "signin");
 }
 
-export async function exchangeAppleIdentityToken(input: AppleIdentityTokenInput): Promise<AuthUser> {
+export async function exchangeAppleIdentityToken(
+  input: AppleIdentityTokenInput,
+  options?: { mode?: "signin" | "link" },
+): Promise<AuthUser> {
   await completePendingAccountWipeIfNeeded();
   await initMobileSync();
 
@@ -257,7 +272,7 @@ export async function exchangeAppleIdentityToken(input: AppleIdentityTokenInput)
     platform: getSyncPlatform(),
   });
 
-  return exchangeProviderToken("/api/auth/apple", body);
+  return exchangeProviderToken("/api/auth/apple", body, options?.mode ?? "signin");
 }
 
 export async function signOutAccount(): Promise<void> {

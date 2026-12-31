@@ -1,36 +1,50 @@
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import { Platform, View } from "react-native";
-import * as AppleAuthentication from "expo-apple-authentication";
-import * as Google from "expo-auth-session/providers/google";
-import * as Crypto from "expo-crypto";
-import * as WebBrowser from "expo-web-browser";
 import type { AuthUser } from "@diana/contracts";
 import { track } from "@/features/analytics";
 import {
-  exchangeAppleIdentityToken,
-  exchangeGoogleIdToken,
-  formatAppleFullName,
-  getAuthDisplayLabel,
-  getGoogleAuthClientIds,
-  signOutAccount,
-  useAuthSession,
-  type GoogleAuthClientIds,
-} from "@/lib/auth/authStore";
+  AppleSignInButton,
+  AuthSignInButtons,
+  GoogleSignInButton,
+  hasConfiguredGoogleClientId,
+  useAppleSignInAvailable,
+} from "@/features/shared/AuthSignInButtons";
+import { getAuthDisplayLabel, getGoogleAuthClientIds, signOutAccount, useAuthSession } from "@/lib/auth/authStore";
 import { checkIsOnlineNow, useNetworkState } from "@/lib/networkState";
 import {
   enqueueFullBackfill,
+  hasConfiguredSyncToken,
   pullAllFromServer,
   pullSyncIfNewer,
   triggerSyncNow,
   useSyncStatus,
 } from "@/lib/sync/syncClient";
+import { formatSyncLastSyncedSummary, isAuthExpiredStatus, resolveSyncDisplayState } from "@/lib/sync/syncStatusCore";
 import { applyPulledSyncRecords, getFoodLogStateSnapshot } from "@/store/foodLogStore";
-import { Badge, Button, Card, Heading, Text, themedStyles, radius, space, useScheme, type BadgeTone } from "@/ui";
+import { Badge, Button, Card, Icon, Tappable, Text, themedStyles, radius, space } from "@/ui";
 import { DeleteAccountSheet } from "./DeleteAccountSheet";
 
-WebBrowser.maybeCompleteAuthSession();
-
 const useSt = themedStyles((c) => ({
+  stack: {
+    gap: space.md,
+  },
+  bannerCard: {
+    gap: space.sm,
+  },
+  bannerWarning: {
+    backgroundColor: c.warningBg,
+    borderColor: c.warning,
+  },
+  bannerDanger: {
+    backgroundColor: c.dangerBg,
+    borderColor: c.danger,
+  },
+  bannerHeader: {
+    flexDirection: "row",
+    alignItems: "center",
+    justifyContent: "space-between",
+    gap: space.sm,
+  },
   card: {
     gap: space.md,
   },
@@ -40,69 +54,44 @@ const useSt = themedStyles((c) => ({
     justifyContent: "space-between",
     gap: space.md,
   },
-  accountBox: {
-    paddingHorizontal: space.sm,
-    paddingVertical: space.sm,
-    borderRadius: radius.md,
-    backgroundColor: c.surfaceMuted,
-    borderWidth: 1,
-    borderColor: c.border,
+  accountIdentity: {
+    flex: 1,
+    gap: 2,
+  },
+  syncSummary: {
+    flex: 1,
+    gap: 2,
+  },
+  secondaryActionRow: {
+    flexDirection: "row",
     gap: space.sm,
   },
-  accountHeader: {
+  accordionCard: {
+    padding: 0,
+    overflow: "hidden",
+  },
+  accordionHeader: {
     flexDirection: "row",
     alignItems: "center",
     justifyContent: "space-between",
     gap: space.sm,
-    flexWrap: "wrap",
+    paddingHorizontal: space.lg,
+    paddingVertical: space.md,
   },
-  accountIdentity: {
-    gap: 2,
-  },
-  accountActions: {
-    flexDirection: "row",
+  accordionBody: {
+    borderTopWidth: 1,
+    borderTopColor: c.border,
+    paddingHorizontal: space.lg,
+    paddingVertical: space.md,
     gap: space.sm,
-  },
-  accountDivider: {
-    height: 1,
-    backgroundColor: c.border,
-  },
-  signInButtons: {
-    gap: space.sm,
-  },
-  appleButton: {
-    width: "100%",
-    height: 44,
-  },
-  statsRow: {
-    flexDirection: "row",
-    gap: space.sm,
-  },
-  statTile: {
-    flex: 1,
-    paddingHorizontal: space.sm,
-    paddingVertical: space.xs,
-    borderRadius: radius.md,
     backgroundColor: c.surfaceMuted,
-    borderWidth: 1,
-    borderColor: c.border,
-    gap: 2,
-  },
-  detailsBox: {
-    paddingHorizontal: space.sm,
-    paddingVertical: space.sm,
-    borderRadius: radius.md,
-    backgroundColor: c.surfaceMuted,
-    borderWidth: 1,
-    borderColor: c.border,
-    gap: space.xs,
   },
   detailRow: {
     gap: 2,
   },
-  actionRow: {
-    flexDirection: "row",
+  dangerCard: {
     gap: space.sm,
+    borderColor: c.danger,
   },
   successBox: {
     borderRadius: radius.sm,
@@ -111,14 +100,6 @@ const useSt = themedStyles((c) => ({
     backgroundColor: c.successBg,
     borderWidth: 1,
     borderColor: c.success,
-  },
-  warningBox: {
-    borderRadius: radius.sm,
-    paddingHorizontal: space.sm,
-    paddingVertical: space.xs,
-    backgroundColor: c.warningBg,
-    borderWidth: 1,
-    borderColor: c.warning,
   },
   errorBox: {
     borderRadius: radius.sm,
@@ -130,249 +111,19 @@ const useSt = themedStyles((c) => ({
   },
 }));
 
-function formatLastSyncAt(iso: string | null): string {
-  if (!iso) return "Never";
-  const parsed = new Date(iso);
-  if (Number.isNaN(parsed.getTime())) return iso;
-  return parsed.toLocaleString("en-GB", {
-    day: "numeric",
-    month: "short",
-    hour: "2-digit",
-    minute: "2-digit",
-    second: "2-digit",
-  });
-}
-
-function hasConfiguredClientId(clientIds: GoogleAuthClientIds): boolean {
-  if (Platform.OS === "ios") return Boolean(clientIds.iosClientId);
-  if (Platform.OS === "android") return Boolean(clientIds.androidClientId);
-  return Boolean(clientIds.webClientId);
-}
-
-function isAppleCancelError(err: unknown): boolean {
-  return (
-    typeof err === "object" &&
-    err !== null &&
-    "code" in err &&
-    (err as { code?: unknown }).code === "ERR_REQUEST_CANCELED"
-  );
-}
-
-function AppleSignInButton({
-  disabled,
-  mode = "signin",
-  onSuccess,
-  onError,
-}: {
-  disabled: boolean;
-  mode?: "signin" | "link";
-  onSuccess: (user: AuthUser) => void;
-  onError: (message: string) => void;
-}) {
-  const st = useSt();
-  const scheme = useScheme();
-  const [exchanging, setExchanging] = useState(false);
-  const mountedRef = useRef(true);
-
-  useEffect(() => {
-    mountedRef.current = true;
-    return () => {
-      mountedRef.current = false;
-    };
-  }, []);
-
-  const handlePress = async () => {
-    if (disabled || exchanging) return;
-    onError("");
-    setExchanging(true);
-    try {
-      const randomBytes = await Crypto.getRandomBytesAsync(32);
-      const rawNonce = Array.from(randomBytes, (b) => b.toString(16).padStart(2, "0")).join("");
-      const hashedNonce = await Crypto.digestStringAsync(Crypto.CryptoDigestAlgorithm.SHA256, rawNonce);
-
-      const credential = await AppleAuthentication.signInAsync({
-        requestedScopes: [
-          AppleAuthentication.AppleAuthenticationScope.FULL_NAME,
-          AppleAuthentication.AppleAuthenticationScope.EMAIL,
-        ],
-        nonce: hashedNonce,
-      });
-
-      if (!credential.identityToken) {
-        if (mountedRef.current) {
-          onError("Apple sign-in did not return an identity token.");
-        }
-        return;
-      }
-
-      const user = await exchangeAppleIdentityToken({
-        identityToken: credential.identityToken,
-        rawNonce,
-        fullName: formatAppleFullName(credential.fullName),
-      });
-
-      if (mountedRef.current) {
-        onSuccess(user);
-      }
-    } catch (err: unknown) {
-      if (isAppleCancelError(err)) {
-        return;
-      }
-      if (mountedRef.current) {
-        onError(err instanceof Error ? err.message : "Apple sign-in failed.");
-      }
-    } finally {
-      if (mountedRef.current) {
-        setExchanging(false);
-      }
-    }
-  };
-
-  const isDisabled = disabled || exchanging;
-
-  if (mode === "link") {
-    return (
-      <Button
-        title="Link Apple account"
-        variant="secondary"
-        size="sm"
-        loading={exchanging}
-        disabled={isDisabled}
-        onPress={() => void handlePress()}
-      />
-    );
-  }
-
-  return (
-    <AppleAuthentication.AppleAuthenticationButton
-      buttonType={AppleAuthentication.AppleAuthenticationButtonType.SIGN_IN}
-      buttonStyle={
-        scheme === "dark"
-          ? AppleAuthentication.AppleAuthenticationButtonStyle.WHITE
-          : AppleAuthentication.AppleAuthenticationButtonStyle.BLACK
-      }
-      cornerRadius={radius.md}
-      pointerEvents={isDisabled ? "none" : "auto"}
-      style={[st.appleButton, isDisabled ? { opacity: 0.6 } : null]}
-      onPress={() => void handlePress()}
-    />
-  );
-}
-
-function GoogleSignInButton({
-  clientIds,
-  disabled,
-  title = "Sign in with Google",
-  variant = "primary",
-  onSuccess,
-  onError,
-}: {
-  clientIds: GoogleAuthClientIds;
-  disabled: boolean;
-  title?: string;
-  variant?: "primary" | "secondary";
-  onSuccess: (user: AuthUser) => void;
-  onError: (message: string) => void;
-}) {
-  const [exchanging, setExchanging] = useState(false);
-  const mountedRef = useRef(true);
-  const handledResponseRef = useRef<unknown>(null);
-
-  const [request, response, promptAsync] = Google.useIdTokenAuthRequest({
-    webClientId: clientIds.webClientId,
-    androidClientId: clientIds.androidClientId,
-    iosClientId: clientIds.iosClientId,
-    selectAccount: true,
-  });
-
-  useEffect(() => {
-    mountedRef.current = true;
-    return () => {
-      mountedRef.current = false;
-    };
-  }, []);
-
-  useEffect(() => {
-    if (!response || response === handledResponseRef.current) return;
-    handledResponseRef.current = response;
-
-    if (response.type === "error") {
-      onError(response.error?.message || "Google sign-in failed.");
-      return;
-    }
-
-    if (response.type !== "success") return;
-
-    const idToken = response.authentication?.idToken ?? response.params?.id_token;
-    if (!idToken) {
-      onError("Google sign-in did not return an ID token.");
-      void Promise.resolve().then(() => {
-        if (mountedRef.current) {
-          setExchanging(false);
-        }
-      });
-      return;
-    }
-
-    void exchangeGoogleIdToken(idToken)
-      .then((user) => {
-        if (mountedRef.current) {
-          onSuccess(user);
-        }
-      })
-      .catch((err: unknown) => {
-        if (mountedRef.current) {
-          onError(err instanceof Error ? err.message : "Google sign-in failed.");
-        }
-      })
-      .finally(() => {
-        if (mountedRef.current) {
-          setExchanging(false);
-        }
-      });
-  }, [response, onSuccess, onError]);
-
-  const handlePress = () => {
-    onError("");
-    setExchanging(true);
-    void promptAsync()
-      .then((result) => {
-        if (mountedRef.current && result.type !== "success") {
-          setExchanging(false);
-        }
-      })
-      .catch((err: unknown) => {
-        if (mountedRef.current) {
-          setExchanging(false);
-          onError(err instanceof Error ? err.message : "Unable to start Google sign-in.");
-        }
-      });
-  };
-
-  return (
-    <Button
-      title={title}
-      variant={variant}
-      size="sm"
-      loading={exchanging}
-      disabled={disabled || !request || exchanging}
-      onPress={handlePress}
-    />
-  );
-}
-
 export function SyncStatusCard() {
   const st = useSt();
   const status = useSyncStatus();
   const auth = useAuthSession();
   const { isOnline } = useNetworkState();
   const clientIds = getGoogleAuthClientIds();
-  const canSignInWithGoogle = hasConfiguredClientId(clientIds);
+  const canSignInWithGoogle = hasConfiguredGoogleClientId(clientIds);
+  const appleSignInAvailable = useAppleSignInAvailable();
 
-  const [appleSignInAvailable, setAppleSignInAvailable] = useState(false);
   const [busyAction, setBusyAction] = useState<"sync" | "restore" | "backfill" | "signout" | null>(null);
   const [authNotice, setAuthNotice] = useState<string | null>(null);
   const [authError, setAuthError] = useState<string | null>(null);
+  const [diagnosticsOpen, setDiagnosticsOpen] = useState(false);
   const [deleteSheetOpen, setDeleteSheetOpen] = useState(false);
   const mountedRef = useRef(true);
 
@@ -383,49 +134,24 @@ export function SyncStatusCard() {
     };
   }, []);
 
-  useEffect(() => {
-    if (Platform.OS !== "ios") return;
-    let active = true;
-    void AppleAuthentication.isAvailableAsync()
-      .then((available) => {
-        if (active && mountedRef.current) {
-          setAppleSignInAvailable(available);
-        }
-      })
-      .catch(() => {
-        if (active && mountedRef.current) {
-          setAppleSignInAvailable(false);
-        }
-      });
-    return () => {
-      active = false;
-    };
-  }, []);
+  const hasSessionToken = Boolean(auth.sessionToken?.trim()) || hasConfiguredSyncToken();
+  const accountLabel = auth.user ? getAuthDisplayLabel(auth.user) : null;
 
-  const badge: { label: string; tone: BadgeTone } = (() => {
-    if (!isOnline) {
-      return { label: "Offline", tone: "warning" };
-    }
-    if (
-      status.flushing ||
-      status.pulling ||
-      busyAction === "sync" ||
-      busyAction === "restore" ||
-      busyAction === "backfill"
-    ) {
-      return { label: "Syncing…", tone: "primary" };
-    }
-    if (status.lastError) {
-      return { label: "Error", tone: "danger" };
-    }
-    if (status.queueSize > 0) {
-      return { label: `${status.queueSize} pending`, tone: "warning" };
-    }
-    return { label: "Synced", tone: status.lastSyncAt ? "success" : "neutral" };
-  })();
+  const syncDisplay = useMemo(
+    () =>
+      resolveSyncDisplayState({
+        authLoading: auth.loading,
+        hasSessionToken,
+        accountLabel,
+        isOnline,
+        syncStatus: status,
+        busyAction,
+      }),
+    [auth.loading, hasSessionToken, accountLabel, isOnline, status, busyAction],
+  );
 
   const handleSyncNow = async () => {
-    if (busyAction !== null || status.flushing || status.pulling) return;
+    if (!hasSessionToken || busyAction !== null || status.flushing || status.pulling) return;
     setBusyAction("sync");
     try {
       const onlineNow = await checkIsOnlineNow();
@@ -438,7 +164,7 @@ export function SyncStatusCard() {
   };
 
   const handleRestoreFromServer = async () => {
-    if (busyAction !== null || status.flushing || status.pulling) return;
+    if (!hasSessionToken || busyAction !== null || status.flushing || status.pulling) return;
     setBusyAction("restore");
     try {
       const onlineNow = await checkIsOnlineNow();
@@ -450,7 +176,7 @@ export function SyncStatusCard() {
   };
 
   const handleFullBackfill = async () => {
-    if (busyAction !== null || status.flushing || status.pulling) return;
+    if (!hasSessionToken || busyAction !== null || status.flushing || status.pulling) return;
     setBusyAction("backfill");
     try {
       const onlineNow = await checkIsOnlineNow();
@@ -481,13 +207,12 @@ export function SyncStatusCard() {
 
   const handleAuthSuccess = (user: AuthUser, linkedProvider?: "apple" | "google") => {
     setAuthError(null);
-    track("auth_sign_in", { provider: linkedProvider ?? user.provider });
     if (linkedProvider) {
       const providerLabel = linkedProvider === "apple" ? "Apple" : "Google";
       setAuthNotice(`Linked ${providerLabel} account (${getAuthDisplayLabel(user)})`);
       return;
     }
-    setAuthNotice(`Bound ownerId to ${getAuthDisplayLabel(user)}`);
+    setAuthNotice(`Signed in as ${getAuthDisplayLabel(user)}`);
   };
 
   const handleAuthError = (message: string) => {
@@ -502,132 +227,146 @@ export function SyncStatusCard() {
   };
 
   const isBusy = busyAction !== null || status.flushing || status.pulling;
+  const syncActionsDisabled = !hasSessionToken || isBusy || !isOnline;
 
-  const signedInBadgeLabel = auth.user
-    ? `${auth.user.provider === "apple" ? "Apple" : "Google"} · ${getAuthDisplayLabel(auth.user)}`
+  const providerLine = auth.user
+    ? `${auth.user.provider === "apple" ? "Apple" : "Google"} · ${auth.user.email ?? getAuthDisplayLabel(auth.user)}`
     : null;
-  const signedInSecondaryLine = auth.user
-    ? (auth.user.email ?? (auth.user.name ? undefined : getAuthDisplayLabel(auth.user)))
-    : undefined;
+
+  const lastSyncedSummary = formatSyncLastSyncedSummary(
+    status.lastSyncAt,
+    status.queueSize,
+    undefined,
+    status.lastServerSeq,
+  );
+  const showExpiredReauth = hasSessionToken && isAuthExpiredStatus(status.lastStatus);
 
   return (
-    <Card style={st.card}>
-      <View style={st.rowBetween}>
-        <View style={{ flex: 1 }}>
-          <Heading level={3}>Server Sync</Heading>
-          <Text variant="small" color="textMuted">
-            Backs up food logs, weigh-ins, meals, targets, and preferences to your sync server.
-          </Text>
-        </View>
-        <Badge label={badge.label} tone={badge.tone} />
-      </View>
+    <View style={st.stack}>
+      {syncDisplay.banner ? (
+        <Card
+          style={[
+            st.bannerCard,
+            syncDisplay.banner.tone === "warning" ? st.bannerWarning : null,
+            syncDisplay.banner.tone === "danger" ? st.bannerDanger : null,
+          ]}
+        >
+          <View style={st.bannerHeader}>
+            <Text
+              variant="smallStrong"
+              color={
+                syncDisplay.banner.tone === "warning"
+                  ? "warning"
+                  : syncDisplay.banner.tone === "danger"
+                    ? "danger"
+                    : "text"
+              }
+              style={{ flex: 1 }}
+            >
+              {syncDisplay.banner.title}
+            </Text>
+            <Badge label={syncDisplay.statusBadge.label} tone={syncDisplay.statusBadge.tone} />
+          </View>
+          {syncDisplay.banner.detail ? (
+            <Text
+              variant="caption"
+              color={
+                syncDisplay.banner.tone === "warning"
+                  ? "warning"
+                  : syncDisplay.banner.tone === "danger"
+                    ? "danger"
+                    : "textMuted"
+              }
+            >
+              {syncDisplay.banner.detail}
+            </Text>
+          ) : null}
+          {showExpiredReauth ? (
+            <AuthSignInButtons
+              size="sm"
+              restrictProvider={auth.user?.provider}
+              disabled={busyAction !== null || !isOnline}
+              onSuccess={handleAuthSuccess}
+              onError={handleAuthError}
+            />
+          ) : null}
+          {syncDisplay.kind === "error" ? (
+            <Button
+              title="Retry Sync"
+              icon="refresh"
+              variant="secondary"
+              size="sm"
+              fullWidth
+              loading={busyAction === "sync"}
+              disabled={syncActionsDisabled}
+              onPress={() => void handleSyncNow()}
+            />
+          ) : null}
+        </Card>
+      ) : null}
 
-      <View style={st.accountBox}>
-        <View style={st.accountHeader}>
-          <Text variant="caption" color="textMuted">
-            ACCOUNT
-          </Text>
-          {signedInBadgeLabel ? (
-            <Badge label={signedInBadgeLabel} tone="success" />
-          ) : (
-            <Badge label={auth.loading ? "Checking…" : "Not signed in"} tone="neutral" />
-          )}
-        </View>
+      <Card style={st.card}>
+        <Text variant="caption" color="textMuted">
+          ACCOUNT
+        </Text>
 
         {auth.user ? (
           <>
-            <View style={st.accountIdentity}>
-              {auth.user.name ? (
+            <View style={st.rowBetween}>
+              <View style={st.accountIdentity}>
                 <Text variant="bodyStrong" numberOfLines={1}>
-                  {auth.user.name}
+                  {auth.user.name || getAuthDisplayLabel(auth.user)}
                 </Text>
-              ) : null}
-              {signedInSecondaryLine ? (
-                <Text variant="small" color="textMuted" numberOfLines={1}>
-                  {signedInSecondaryLine}
-                </Text>
-              ) : null}
-            </View>
-            <View style={st.signInButtons}>
-              {auth.user.provider === "google" && Platform.OS === "ios" && appleSignInAvailable ? (
-                <AppleSignInButton
-                  mode="link"
-                  disabled={busyAction !== null || !isOnline}
-                  onSuccess={(user) => handleAuthSuccess(user, "apple")}
-                  onError={handleAuthError}
-                />
-              ) : null}
-              {auth.user.provider === "apple" && canSignInWithGoogle ? (
-                <GoogleSignInButton
-                  clientIds={clientIds}
-                  title="Link Google account"
-                  variant="secondary"
-                  disabled={busyAction !== null || !isOnline}
-                  onSuccess={(user) => handleAuthSuccess(user, "google")}
-                  onError={handleAuthError}
-                />
-              ) : null}
-              <View style={st.accountActions}>
-                <Button
-                  title="Sign out"
-                  variant="outline"
-                  size="sm"
-                  loading={busyAction === "signout"}
-                  disabled={busyAction !== null}
-                  style={{ flex: 1 }}
-                  onPress={() => void handleSignOut()}
-                />
-                <Button
-                  title="Delete Account"
-                  icon="trash"
-                  variant="danger"
-                  size="sm"
-                  disabled={busyAction !== null || !isOnline}
-                  style={{ flex: 1 }}
-                  onPress={() => {
-                    setAuthError(null);
-                    setDeleteSheetOpen(true);
-                  }}
-                />
+                {providerLine ? (
+                  <Text variant="small" color="textMuted" numberOfLines={1}>
+                    {providerLine}
+                  </Text>
+                ) : null}
               </View>
+              <Button
+                title="Sign out"
+                variant="outline"
+                size="sm"
+                loading={busyAction === "signout"}
+                disabled={busyAction !== null}
+                onPress={() => void handleSignOut()}
+              />
             </View>
+
+            {auth.user.provider === "google" && Platform.OS === "ios" && appleSignInAvailable ? (
+              <AppleSignInButton
+                mode="link"
+                disabled={busyAction !== null || !isOnline}
+                onSuccess={(user) => handleAuthSuccess(user, "apple")}
+                onError={handleAuthError}
+              />
+            ) : null}
+            {auth.user.provider === "apple" && canSignInWithGoogle ? (
+              <GoogleSignInButton
+                clientIds={clientIds}
+                mode="link"
+                title="Link Google account"
+                variant="secondary"
+                size="sm"
+                disabled={busyAction !== null || !isOnline}
+                onSuccess={(user) => handleAuthSuccess(user, "google")}
+                onError={handleAuthError}
+              />
+            ) : null}
           </>
         ) : (
           <>
             <Text variant="small" color="textMuted">
               {appleSignInAvailable
-                ? "Sign in with Apple or Google to bind this device's Owner ID and sync the same history across devices."
-                : "Sign in with Google to bind this device's Owner ID and sync the same history across devices."}
+                ? "Sign in with Apple or Google to back up your logs and sync across devices."
+                : "Sign in with Google to back up your logs and sync across devices."}
             </Text>
-            <View style={st.signInButtons}>
-              {Platform.OS === "ios" && appleSignInAvailable ? (
-                <AppleSignInButton
-                  disabled={auth.loading || busyAction !== null || !isOnline}
-                  onSuccess={handleAuthSuccess}
-                  onError={handleAuthError}
-                />
-              ) : null}
-              {canSignInWithGoogle ? (
-                <GoogleSignInButton
-                  clientIds={clientIds}
-                  disabled={auth.loading || busyAction !== null || !isOnline}
-                  onSuccess={handleAuthSuccess}
-                  onError={handleAuthError}
-                />
-              ) : (
-                <>
-                  <Button title="Sign in with Google" variant="secondary" size="sm" disabled onPress={() => {}} />
-                  <Text variant="caption" color="textSubtle">
-                    Configure EXPO_PUBLIC_GOOGLE_*_CLIENT_ID to enable Google Sign-In
-                  </Text>
-                </>
-              )}
-            </View>
-            <View style={st.accountDivider} />
-            <Text variant="caption" color="textSubtle">
-              Sign in to delete a cloud account, or use Clear All Logs in Import, Export & Data to clear local food log
-              entries.
-            </Text>
+            <AuthSignInButtons
+              size="sm"
+              disabled={auth.loading || busyAction !== null || !isOnline}
+              onSuccess={handleAuthSuccess}
+              onError={handleAuthError}
+            />
           </>
         )}
 
@@ -646,97 +385,130 @@ export function SyncStatusCard() {
             </Text>
           </View>
         ) : null}
-      </View>
+      </Card>
 
-      <View style={st.statsRow}>
-        <View style={st.statTile}>
-          <Text variant="caption" color="textMuted">
-            QUEUE
-          </Text>
-          <Text variant="bodyStrong" tabular>
-            {status.queueSize} {status.queueSize === 1 ? "record" : "records"}
-          </Text>
-          <Text variant="caption" color="textSubtle" tabular>
-            Pushed: {status.lastSyncedCount} · Pulled: {status.lastPulledCount}
-          </Text>
+      <Card style={st.card}>
+        <View style={st.rowBetween}>
+          <View style={st.syncSummary}>
+            <Text variant="caption" color="textMuted">
+              LAST SYNCED
+            </Text>
+            <Text variant="bodyStrong" tabular numberOfLines={1}>
+              {lastSyncedSummary}
+            </Text>
+          </View>
+          <Badge label={syncDisplay.statusBadge.label} tone={syncDisplay.statusBadge.tone} />
         </View>
-        <View style={st.statTile}>
-          <Text variant="caption" color="textMuted">
-            LAST SYNCED
-          </Text>
-          <Text variant="bodyStrong" tabular numberOfLines={1}>
-            {formatLastSyncAt(status.lastSyncAt)}
-          </Text>
-          <Text variant="caption" color="textSubtle" tabular>
-            {status.lastStatus !== null ? `HTTP ${status.lastStatus}` : "Waiting"} · Seq #{status.lastServerSeq}
-          </Text>
-        </View>
-      </View>
 
-      <View style={st.detailsBox}>
-        <View style={st.detailRow}>
-          <Text variant="caption" color="textMuted">
-            SERVER URL
-          </Text>
-          <Text variant="caption" color="textBody" selectable numberOfLines={2}>
-            {status.serverUrl || "Not configured"}
-          </Text>
-        </View>
-        <View style={st.detailRow}>
-          <Text variant="caption" color="textMuted">
-            OWNER ID
-          </Text>
-          <Text variant="caption" color="textBody" selectable tabular>
-            {status.ownerId || "Initializing…"}
-          </Text>
-        </View>
-      </View>
-
-      {!isOnline ? (
-        <View style={st.warningBox}>
-          <Text variant="caption" color="warning">
-            You&apos;re offline — changes are saved locally and will sync automatically when you&apos;re back online.
-          </Text>
-        </View>
-      ) : status.lastError ? (
-        <View style={st.errorBox}>
-          <Text variant="caption" color="danger">
-            {status.lastError}
-          </Text>
-        </View>
-      ) : null}
-
-      <View style={st.actionRow}>
         <Button
           title="Sync Now"
           icon="refresh"
-          size="sm"
+          fullWidth
           loading={busyAction === "sync" || (status.flushing && busyAction === null)}
-          disabled={isBusy || !isOnline}
-          style={{ flex: 1 }}
+          disabled={syncActionsDisabled}
           onPress={() => void handleSyncNow()}
         />
-        <Button
-          title="Restore"
-          icon="download"
-          variant="secondary"
-          size="sm"
-          loading={busyAction === "restore"}
-          disabled={isBusy || !isOnline}
-          style={{ flex: 1 }}
-          onPress={() => void handleRestoreFromServer()}
-        />
-        <Button
-          title="Backfill"
-          icon="upload"
-          variant="outline"
-          size="sm"
-          loading={busyAction === "backfill"}
-          disabled={isBusy || !isOnline}
-          style={{ flex: 1 }}
-          onPress={() => void handleFullBackfill()}
-        />
-      </View>
+
+        <View style={st.secondaryActionRow}>
+          <Button
+            title="Restore"
+            icon="download"
+            variant="secondary"
+            size="sm"
+            loading={busyAction === "restore"}
+            disabled={syncActionsDisabled}
+            style={{ flex: 1 }}
+            onPress={() => void handleRestoreFromServer()}
+          />
+          <Button
+            title="Backfill"
+            icon="upload"
+            variant="outline"
+            size="sm"
+            loading={busyAction === "backfill"}
+            disabled={syncActionsDisabled}
+            style={{ flex: 1 }}
+            onPress={() => void handleFullBackfill()}
+          />
+        </View>
+      </Card>
+
+      <Card style={st.accordionCard}>
+        <Tappable
+          label={diagnosticsOpen ? "Collapse technical diagnostics" : "Expand technical diagnostics"}
+          onPress={() => setDiagnosticsOpen((open) => !open)}
+          style={st.accordionHeader}
+        >
+          <Text variant="smallStrong" color="textMuted" style={{ flex: 1 }} numberOfLines={1}>
+            Technical diagnostics (URL, Owner ID, Seq)
+          </Text>
+          <Icon name={diagnosticsOpen ? "chevronDown" : "chevronRight"} size={18} color="textSubtle" />
+        </Tappable>
+
+        {diagnosticsOpen ? (
+          <View style={st.accordionBody}>
+            <View style={st.detailRow}>
+              <Text variant="caption" color="textMuted">
+                SERVER URL
+              </Text>
+              <Text variant="caption" color="textBody" selectable numberOfLines={2}>
+                {status.serverUrl || "Not configured"}
+              </Text>
+            </View>
+            <View style={st.detailRow}>
+              <Text variant="caption" color="textMuted">
+                OWNER ID
+              </Text>
+              <Text variant="caption" color="textBody" selectable tabular>
+                {status.ownerId || "Initializing…"}
+              </Text>
+            </View>
+            <View style={st.detailRow}>
+              <Text variant="caption" color="textMuted">
+                DEVICE ID
+              </Text>
+              <Text variant="caption" color="textBody" selectable tabular>
+                {status.deviceId || "Initializing…"}
+              </Text>
+            </View>
+            <View style={st.detailRow}>
+              <Text variant="caption" color="textMuted">
+                SYNC METADATA
+              </Text>
+              <Text variant="caption" color="textBody" tabular>
+                {status.lastStatus !== null ? `HTTP ${status.lastStatus}` : "No requests yet"} · Seq #
+                {status.lastServerSeq} · Queue: {status.queueSize} (Pushed: {status.lastSyncedCount}, Pulled:{" "}
+                {status.lastPulledCount})
+              </Text>
+            </View>
+          </View>
+        ) : null}
+      </Card>
+
+      <Card style={st.dangerCard}>
+        <Text variant="caption" color="danger">
+          DANGER ZONE
+        </Text>
+        {auth.user ? (
+          <Button
+            title="Delete Account & Cloud Data"
+            icon="trash"
+            variant="danger"
+            size="sm"
+            fullWidth
+            disabled={busyAction !== null || !isOnline}
+            onPress={() => {
+              setAuthError(null);
+              setDeleteSheetOpen(true);
+            }}
+          />
+        ) : (
+          <Text variant="caption" color="textMuted">
+            Sign in to delete a cloud account, or use Clear All Logs in Import, Export & Data to clear local food log
+            entries.
+          </Text>
+        )}
+      </Card>
 
       <DeleteAccountSheet
         visible={deleteSheetOpen}
@@ -744,6 +516,6 @@ export function SyncStatusCard() {
         onClose={() => setDeleteSheetOpen(false)}
         onDeleted={handleAccountDeleted}
       />
-    </Card>
+    </View>
   );
 }
