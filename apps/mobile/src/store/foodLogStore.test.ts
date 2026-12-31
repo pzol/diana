@@ -12,6 +12,7 @@ const ACTIVITY_STORE_PATH = "./activityStore";
 const TODAY = toDateKey(new Date());
 
 const calls = { compute: 0, widget: 0, liveUpdate: 0, liveStart: 0, persist: 0, syncDiff: 0 };
+const capturedLocationCalls: { entryIds: string[]; logFoodLocation: boolean }[] = [];
 const native = { widgetOk: true, liveActive: true };
 let lastWidgetJson: string | null = null;
 const disk = new Map<string, string>();
@@ -68,6 +69,17 @@ loader._load = function (id, ...rest) {
   if (id in stubs) return stubs[id];
   if (/foodLogSqlite(\.ts)?$/.test(id)) return { createNativeFoodLogPersistence: () => null };
   if (/lib\/sync\/syncClient(\.ts)?$/.test(id)) return syncClientStub;
+  if (/lib\/foodLocationCapture(\.ts)?$/.test(id)) {
+    return {
+      captureAndAttachFoodLocation: async (input: { entries: readonly { id: string }[]; logFoodLocation: boolean }) => {
+        capturedLocationCalls.push({
+          entryIds: input.entries.map((e) => e.id),
+          logFoodLocation: input.logFoodLocation,
+        });
+        return null;
+      },
+    };
+  }
   const loaded = originalLoad.call(this, id, ...rest);
   if (!/lib\/widgetSnapshot(\.ts)?$/.test(id)) return loaded;
   const real = loaded as typeof WidgetSnapshotModule;
@@ -87,6 +99,7 @@ let store: typeof FoodLogStoreModule;
 
 function resetCalls() {
   Object.assign(calls, { compute: 0, widget: 0, liveUpdate: 0, liveStart: 0, persist: 0, syncDiff: 0 });
+  capturedLocationCalls.length = 0;
 }
 
 /** Lets the Live Activity promise chain drain. */
@@ -460,4 +473,165 @@ test("activity merge updates widget without resetting Live Activity cache, and c
   const afterClear = JSON.parse(lastWidgetJson) as { todaySteps: number | null; todayActiveKcal: number | null };
   assert.equal(afterClear.todaySteps, null);
   assert.equal(afterClear.todayActiveKcal, null);
+});
+
+test("setEntriesLocation batch-sets and batch-clears location in a single persist/sync pass", async () => {
+  quickAdd(250);
+  quickAdd(350);
+  await settle();
+  const ids = store.getFoodLogStateSnapshot().entries.map((e) => e.id);
+  assert.equal(ids.length, 2);
+  resetCalls();
+
+  const cafe = {
+    placeId: "place-costa",
+    name: "Costa Coffee",
+    address: "ul. Mokotowska 1, Warszawa",
+    source: "google-places" as const,
+  };
+  store.foodLogActions.setEntriesLocation(ids, cafe);
+  await settle();
+  assert.equal(calls.persist, 1);
+  assert.equal(calls.syncDiff, 1);
+  assert.ok(store.getFoodLogStateSnapshot().entries.every((e) => e.location?.name === "Costa Coffee"));
+
+  resetCalls();
+  store.foodLogActions.setEntriesLocation(ids, undefined);
+  await settle();
+  assert.equal(calls.persist, 1);
+  assert.equal(calls.syncDiff, 1);
+  assert.ok(store.getFoodLogStateSnapshot().entries.every((e) => e.location === undefined));
+});
+
+test("skipLocationCapture suppresses automatic background location capture on logFoodItem and logMealBatch", async () => {
+  store.foodLogActions.setLogFoodLocation(true);
+  resetCalls();
+
+  const sampleFood = {
+    id: "food-banana",
+    name: "Banana",
+    source: "custom" as const,
+    per100g: { kcal: 89, protein: 1.1, fat: 0.3, carbs: 22.8 },
+    servings: [{ id: "g", label: "g", grams: 1 }],
+    defaultServingId: "g",
+    defaultAmount: 100,
+  };
+
+  store.foodLogActions.logFoodItem({
+    food: sampleFood,
+    date: TODAY,
+    hour: 9,
+    skipLocationCapture: true,
+  });
+  assert.equal(capturedLocationCalls.length, 0);
+
+  store.foodLogActions.logFoodItem({
+    food: sampleFood,
+    date: TODAY,
+    hour: 9,
+  });
+  assert.equal(capturedLocationCalls.length, 1);
+
+  resetCalls();
+  store.foodLogActions.logMealBatch({
+    date: TODAY,
+    hour: 12,
+    items: [
+      { kind: "food", key: "k1", food: sampleFood, servingId: "g", amount: 100, skipLocationCapture: true },
+      { kind: "food", key: "k2", food: sampleFood, servingId: "g", amount: 120 },
+    ],
+  });
+  assert.equal(capturedLocationCalls.length, 1);
+  assert.equal(capturedLocationCalls[0]?.entryIds.length, 1);
+  const allEntries = store.getFoodLogStateSnapshot().entries;
+  const skippedEntry = allEntries[allEntries.length - 2];
+  const capturedEntry = allEntries[allEntries.length - 1];
+  assert.equal(capturedLocationCalls[0]?.entryIds[0], capturedEntry?.id);
+  assert.notEqual(capturedLocationCalls[0]?.entryIds[0], skippedEntry?.id);
+});
+
+test("explicit location passes through logFoodItem and logMealBatch onto saved entries", async () => {
+  const sampleFood = {
+    id: "food-oatmeal",
+    name: "Oatmeal",
+    source: "custom" as const,
+    per100g: { kcal: 389, protein: 16.9, fat: 6.9, carbs: 66.3 },
+    servings: [{ id: "g", label: "g", grams: 1 }],
+    defaultServingId: "g",
+    defaultAmount: 100,
+  };
+  const cafe = {
+    placeId: "place-costa",
+    name: "Costa Coffee",
+    address: "ul. Mokotowska 1, Warszawa",
+    source: "google-places" as const,
+  };
+  const home = {
+    name: "Home",
+    source: "manual" as const,
+  };
+
+  store.foodLogActions.logFoodItem({
+    food: sampleFood,
+    date: TODAY,
+    hour: 8,
+    location: cafe,
+  });
+
+  store.foodLogActions.logMealBatch({
+    date: TODAY,
+    hour: 13,
+    items: [{ kind: "food", key: "k-home", food: sampleFood, servingId: "g", amount: 80, location: home }],
+  });
+
+  const entries = store.getFoodLogStateSnapshot().entries;
+  assert.deepEqual(entries[entries.length - 2]?.location, cafe);
+  assert.deepEqual(entries[entries.length - 1]?.location, home);
+});
+
+test("forceLocationCapture triggers background capture even when global logFoodLocation is false", async () => {
+  store.foodLogActions.setLogFoodLocation(false);
+  resetCalls();
+
+  const sampleFood = {
+    id: "food-apple",
+    name: "Apple",
+    source: "custom" as const,
+    per100g: { kcal: 52, protein: 0.3, fat: 0.2, carbs: 13.8 },
+    servings: [{ id: "g", label: "g", grams: 1 }],
+    defaultServingId: "g",
+    defaultAmount: 100,
+  };
+
+  store.foodLogActions.logFoodItem({
+    food: sampleFood,
+    date: TODAY,
+    hour: 10,
+  });
+  assert.equal(capturedLocationCalls.length, 0);
+
+  store.foodLogActions.logFoodItem({
+    food: sampleFood,
+    date: TODAY,
+    hour: 10,
+    forceLocationCapture: true,
+  });
+  assert.equal(capturedLocationCalls.length, 1);
+  assert.equal(capturedLocationCalls[0]?.logFoodLocation, true);
+
+  resetCalls();
+  store.foodLogActions.logMealBatch({
+    date: TODAY,
+    hour: 14,
+    items: [
+      { kind: "food", key: "k-forced", food: sampleFood, servingId: "g", amount: 150, forceLocationCapture: true },
+      { kind: "food", key: "k-default", food: sampleFood, servingId: "g", amount: 100 },
+    ],
+  });
+  assert.equal(capturedLocationCalls.length, 1);
+  assert.equal(capturedLocationCalls[0]?.logFoodLocation, true);
+  assert.equal(capturedLocationCalls[0]?.entryIds.length, 1);
+  const entries = store.getFoodLogStateSnapshot().entries;
+  const forcedEntry = entries[entries.length - 2];
+  assert.equal(capturedLocationCalls[0]?.entryIds[0], forcedEntry?.id);
 });

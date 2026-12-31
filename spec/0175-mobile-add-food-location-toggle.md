@@ -1,7 +1,7 @@
 ---
 id: 0175-mobile-add-food-location-toggle
 title: Food Log Location UX — Add-Food Toggle, Hour Actions & Open in Google Maps
-status: spec
+status: built
 created: 2026-12-31
 updated: 2026-12-31
 owner: pzol
@@ -91,12 +91,29 @@ No material cost. Reuses existing `PlacePickerModal`, `foodLocationCapture`, and
 
 ## Requirements
 
-*To be written in Stage 2 (`build`) after operator approval.*
+- In `AddFoodSheet`'s Portion view (below the quantity preset chips, above the sticky footer), render a compact **Log place** card with a `Switch` toggle.
+- Default the toggle ON when `logFoodLocation` is enabled and the target date is today; default OFF otherwise.
+- When toggled ON, display the pre-resolved or reused place (reusing a recent meal location from the same date/hour within 20 minutes, or resolving the current nearby venue non-blockingly when permission is granted, showing `Finding place…` while loading, or `Choose place` if none found). Tapping the place row opens `PlacePickerModal` so the user can change/search/pick **Home** or **Office** before logging.
+- Flipping the toggle ON when foreground location permission is not yet granted requests foreground location permission and falls back gracefully to manual `PlacePickerModal` selection if denied.
+- When toggled OFF, show muted copy (`Not logging place for this item`) and explicitly suppress automatic background location capture for that entry (both direct **Log** and via **Add to Meal Plate** → log) without mutating the global `logFoodLocation` setting.
+- In `TimelineScreen`'s populated hour `•••` actions sheet (`HH:00 actions`), include **Change location** (or **Add location** when no item in that hour has a location) and, whenever at least one item in that hour has a location, **Remove location** above **Delete meal**. Selecting a place applies it to all items in that hour in one batch; tapping **Remove location** clears `location` from all items in that hour in one batch.
+- On `TimelineScreen`, tapping a venue location pill (both hoisted hour-header pill and per-entry pill) opens Google Maps via `Linking.openURL` using a pure URL builder (`query_place_id` when `placeId` is present, else `lat,lng`, else `name + address`; bare custom labels without `placeId`, coordinates, or address return `null` and do not launch a generic map search). Per-entry pills use sibling pressables (no nested `<button>` on Web) and do not open `EntryEditSheet`.
 
 ## Implementation plan
 
-*To be written in Stage 2 (`build`) after operator approval.*
+- [x] **Slice 1 — Pure Google Maps URL helper, batch hour-location store action & per-entry location opt-out support**
+  - Files: `apps/mobile/src/features/timeline/locationDisplayHelpers.ts`, `apps/mobile/src/features/timeline/locationDisplayHelpers.test.ts`, `apps/mobile/src/store/foodLogEngine.ts`, `apps/mobile/src/store/foodLogStore.ts`, `apps/mobile/src/store/foodLogStore.test.ts`
+  - Interfaces: `buildGoogleMapsLocationUrl(location)`, `foodLogActions.setEntriesLocation(entryIds, location)` (batch update/clear), `location` / `skipLocationCapture` / `forceLocationCapture` on `logFoodItem` and `StagedMealItem` (`logMealBatch`)
+- [x] **Slice 2 — `AddFoodSheet` inline Location card, toggle & `PlacePickerModal` integration**
+  - Files: `apps/mobile/src/features/entry/AddFoodSheet.tsx`, `apps/mobile/src/features/entry/addFoodLocationHelpers.ts`, `apps/mobile/src/features/entry/addFoodLocationHelpers.test.ts`, `apps/mobile/src/lib/foodLocationCapture.ts`
+  - Interfaces: `resolveInitialAddFoodLocationToggle()`, `formatAddFoodLocationSubtitle()`, `shouldRunAddFoodLocationLookup()`, inline **Log place** card with `Switch`, non-blocking venue preview, `PlacePickerModal` trigger, pairing-stack location state preservation, and `location` / `skipLocationCapture` / `forceLocationCapture` carry-through on **Log** and **Add to Meal Plate**
+- [x] **Slice 3 — `TimelineScreen` Hour Actions (`Change location` / `Remove location`) & tappable Google Maps location pills**
+  - Files: `apps/mobile/src/features/timeline/hourActionsHelpers.ts`, `apps/mobile/src/features/timeline/hourActionsHelpers.test.ts`, `apps/mobile/src/features/timeline/TimelineScreen.tsx`, `apps/mobile/src/ui/Icon.tsx`
+  - Interfaces: `change-location` and `remove-location` hour actions wired to `PlacePickerModal` + `foodLogActions.setEntriesLocation`, shared `LocationPill` for hour-header and per-entry Google Maps pills (sibling `Tappable` for map pills, inline for selection mode & non-map labels, zero nested buttons)
 
 ## Shipped
 
-*To be written in Stage 4 (`built`).*
+- Added `buildGoogleMapsLocationUrl` in `apps/mobile/src/features/timeline/locationDisplayHelpers.ts` (with unit tests) supporting `placeId`, finite coordinates, and address fallbacks while keeping bare custom labels non-map.
+- Added `location`, `skipLocationCapture`, and `forceLocationCapture` support on `logFoodItem` and `StagedMealItem` (`logMealBatch`) in `apps/mobile/src/store/foodLogEngine.ts` and `apps/mobile/src/store/foodLogStore.ts` (with unit tests) and deduplicated GPS-to-Places resolution in `apps/mobile/src/lib/foodLocationCapture.ts`.
+- Added the inline **Log place** card and toggle in `apps/mobile/src/features/entry/AddFoodSheet.tsx` with `apps/mobile/src/features/entry/addFoodLocationHelpers.ts`, non-blocking venue preview, `PlacePickerModal` selection, foreground permission opt-in, and pairing-stack location state preservation.
+- Added bulk **Change location** / **Add location** and **Remove location** actions to Timeline Hour Actions (`apps/mobile/src/features/timeline/hourActionsHelpers.ts`, `apps/mobile/src/features/timeline/TimelineScreen.tsx`) and made hoisted hour-header and per-entry venue pills open Google Maps via a shared `LocationPill` component without nested buttons.

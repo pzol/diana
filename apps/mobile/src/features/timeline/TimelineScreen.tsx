@@ -1,5 +1,13 @@
 import { Fragment, useCallback, useMemo, useRef, useState, type ComponentRef } from "react";
-import { Alert, Image, ScrollView, View, type NativeScrollEvent, type NativeSyntheticEvent } from "react-native";
+import {
+  Alert,
+  Image,
+  Linking,
+  ScrollView,
+  View,
+  type NativeScrollEvent,
+  type NativeSyntheticEvent,
+} from "react-native";
 import { router, useFocusEffect } from "expo-router";
 import {
   SHARE_MAX_ITEMS,
@@ -24,6 +32,7 @@ import {
   type DateKey,
   type DayLogFlag,
   type FoodEntry,
+  type FoodEntryLocation,
   type FoodPhoto,
   type FriendMember,
   type Hour,
@@ -99,7 +108,7 @@ import { FriendLogView } from "./FriendLogView";
 import { formatFriendCopyToast, formatFriendLogLabel } from "./friendCopyHelpers";
 import { FrequentMealsCard } from "./FrequentMealsCard";
 import { buildHourActionItems, type HourActionItem } from "./hourActionsHelpers";
-import { resolveHourLocationDisplay } from "./locationDisplayHelpers";
+import { buildGoogleMapsLocationUrl, resolveHourLocationDisplay } from "./locationDisplayHelpers";
 import { MacroGapSheet } from "./MacroGapSheet";
 import { MacroSummaryCard } from "./MacroSummaryCard";
 import { buildDeleteMealConfirmation, formatDeleteUndoLabel, prepareDeleteSnapshot } from "./mealDeleteHelpers";
@@ -109,6 +118,7 @@ import {
   groupHourPhotosByMealGroup,
   resolveSelectionShareTitle,
 } from "./mealGroupHelpers";
+import { PlacePickerModal } from "./PlacePickerModal";
 import { RepeatDayCard } from "./RepeatDayCard";
 import { areAllDayEntriesSelected, getSelectedDayIds, toggleSelectAllDayEntries } from "./selectionHelpers";
 import { SwipeToDeleteRow } from "./SwipeToDeleteRow";
@@ -356,6 +366,10 @@ const useSt = themedStyles((c) => ({
     maxWidth: 180,
     flexShrink: 1,
   },
+  hourLocationPillTappable: {
+    borderColor: c.primaryTint,
+    backgroundColor: c.primarySoft,
+  },
   hourLocationText: {
     flexShrink: 1,
   },
@@ -363,6 +377,30 @@ const useSt = themedStyles((c) => ({
     flexDirection: "row",
     alignItems: "center",
     gap: 3,
+  },
+  entryLocationFooter: {
+    flexDirection: "row",
+    alignItems: "center",
+    paddingTop: space.xs,
+    borderTopWidth: 1,
+    borderTopColor: c.border,
+  },
+  entryLocationPill: {
+    flexDirection: "row",
+    alignItems: "center",
+    gap: 4,
+    paddingHorizontal: space.xs,
+    paddingVertical: 2,
+    borderRadius: radius.pill,
+    backgroundColor: c.surfaceMuted,
+    borderWidth: 1,
+    borderColor: c.border,
+    maxWidth: "100%",
+    flexShrink: 1,
+  },
+  entryLocationPillTappable: {
+    borderColor: c.primaryTint,
+    backgroundColor: c.primarySoft,
   },
   entryLocationText: {
     flexShrink: 1,
@@ -447,15 +485,18 @@ const useSt = themedStyles((c) => ({
     justifyContent: "center",
   },
   entryCard: {
-    flexDirection: "row",
-    alignItems: "center",
-    gap: space.sm,
     backgroundColor: c.surface,
     borderWidth: 1,
     borderColor: c.border,
     borderRadius: radius.md,
     paddingHorizontal: space.md,
     paddingVertical: space.sm,
+    gap: space.xs,
+  },
+  entryCardMainRow: {
+    flexDirection: "row",
+    alignItems: "center",
+    gap: space.sm,
   },
   entryCardSelected: {
     borderColor: c.primary,
@@ -563,6 +604,52 @@ const useSt = themedStyles((c) => ({
   },
 }));
 
+function LocationPill({
+  location,
+  mapsUrl,
+  onOpenMaps,
+  variant,
+}: {
+  location: FoodEntryLocation;
+  mapsUrl: string | null;
+  onOpenMaps: (location: FoodEntryLocation) => void;
+  variant: "hour" | "entry";
+}) {
+  const st = useSt();
+  const mutedColor = variant === "hour" ? "textMuted" : "textSubtle";
+  const pillStyle = variant === "hour" ? st.hourLocationPill : st.entryLocationPill;
+  const tappableStyle = variant === "hour" ? st.hourLocationPillTappable : st.entryLocationPillTappable;
+  const textStyle = variant === "hour" ? st.hourLocationText : st.entryLocationText;
+  const content = (
+    <>
+      <Icon name="location" size={12} color={mapsUrl ? "primary" : mutedColor} />
+      <Text
+        variant="caption"
+        color={mapsUrl ? "primary" : mutedColor}
+        numberOfLines={1}
+        ellipsizeMode="tail"
+        style={textStyle}
+      >
+        {location.name}
+      </Text>
+      {mapsUrl ? <Icon name="externalLink" size={11} color="primary" /> : null}
+    </>
+  );
+
+  if (mapsUrl) {
+    return (
+      <Tappable
+        label={`Open ${location.name} in Google Maps`}
+        onPress={() => onOpenMaps(location)}
+        style={[pillStyle, tappableStyle]}
+      >
+        {content}
+      </Tappable>
+    );
+  }
+  return <View style={pillStyle}>{content}</View>;
+}
+
 function formatHeaderDate(key: DateKey, todayKey: DateKey): string {
   if (key === todayKey) return "Today";
   if (key === shiftDateKey(todayKey, -1)) return "Yesterday";
@@ -647,6 +734,11 @@ export function TimelineScreen() {
   const [selectedIds, setSelectedIds] = useState<Set<string>>(() => new Set());
   const [dayActionsOpen, setDayActionsOpen] = useState(false);
   const [hourActionsHour, setHourActionsHour] = useState<Hour | null>(null);
+  const [hourLocationPicker, setHourLocationPicker] = useState<{
+    hour: Hour;
+    entryIds: string[];
+    currentLocation?: FoodEntryLocation;
+  } | null>(null);
   const [prevDayPickerHour, setPrevDayPickerHour] = useState<Hour | null>(null);
   const [prevSelectedDate, setPrevSelectedDate] = useState(selectedDate);
   if (selectedDate !== prevSelectedDate) {
@@ -657,6 +749,7 @@ export function TimelineScreen() {
     if (selectedIds.size > 0) setSelectedIds(new Set());
     if (dayActionsOpen) setDayActionsOpen(false);
     if (hourActionsHour !== null) setHourActionsHour(null);
+    if (hourLocationPicker !== null) setHourLocationPicker(null);
     if (prevDayPickerHour !== null) setPrevDayPickerHour(null);
     if (bowelSheet !== null) setBowelSheet(null);
   }
@@ -1054,45 +1147,71 @@ export function TimelineScreen() {
     const metrics = computeHourMetrics(hourActionsHour, hourActionsItems);
     const hasInsights = Boolean(metrics.hourNutriScore || metrics.hourGlycemic || metrics.hourHealthSummary);
     const insightsTab: "primary" | "health" = metrics.hourNutriScore || metrics.hourGlycemic ? "primary" : "health";
+    const locationDisplay = resolveHourLocationDisplay(hourActionsItems);
+    const hasAnyLocation = hourActionsItems.some((e) => Boolean(e.location));
+    const sharedLocation = locationDisplay.headerLocation;
     const actions = buildHourActionItems({
       hour: hourActionsHour,
       itemCount: hourActionsItems.length,
       isSavedMeal: bundle.saved,
       hasInsights,
       insightsTab,
+      hasAnyLocation,
+      sharedLocationName: sharedLocation?.name ?? null,
     });
-    return { hour: hourActionsHour, items: hourActionsItems, bundle, metrics, actions };
+    return { hour: hourActionsHour, items: hourActionsItems, bundle, metrics, actions, sharedLocation };
   }, [hourActionsHour, hourActionsItems, selectedDate, state.savedMeals, computeHourMetrics]);
+
+  const openLocationInGoogleMaps = (location: FoodEntryLocation) => {
+    const url = buildGoogleMapsLocationUrl(location);
+    if (!url) return;
+    void Linking.openURL(url).catch(() => {});
+  };
 
   const handleHourAction = (item: HourActionItem) => {
     if (!hourActionsData) return;
-    const { hour, items, bundle, metrics } = hourActionsData;
+    const { hour, items, bundle, metrics, sharedLocation } = hourActionsData;
     setHourActionsHour(null);
-    scheduleModalHandoff(() => {
-      switch (item.id) {
-        case "share":
-          void handleShareBundle(bundle, `hour:${hour}`);
-          return;
-        case "save-meal":
-          setMealDraft({ kind: "bundle", bundle });
-          return;
-        case "copy-move":
+    switch (item.id) {
+      case "remove-location":
+        foodLogActions.setEntriesLocation(
+          items.map((e) => e.id),
+          undefined,
+        );
+        return;
+      case "share":
+        scheduleModalHandoff(() => void handleShareBundle(bundle, `hour:${hour}`));
+        return;
+      case "save-meal":
+        scheduleModalHandoff(() => setMealDraft({ kind: "bundle", bundle }));
+        return;
+      case "copy-move":
+        scheduleModalHandoff(() =>
           setCopyMoveReq({
             kind: "hour",
             mode: "copy",
             sourceDate: selectedDate,
             sourceHour: hour,
             label: `${formatHour(hour)} (${items.length} ${items.length === 1 ? "item" : "items"})`,
-          });
-          return;
-        case "insights":
-          openMealInsightsForHour(metrics, item.initialTab);
-          return;
-        case "delete":
-          handleDeleteHour(hour, items, metrics.hourTotals.kcal, metrics.hourMealLabel);
-          return;
-      }
-    });
+          }),
+        );
+        return;
+      case "insights":
+        scheduleModalHandoff(() => openMealInsightsForHour(metrics, item.initialTab));
+        return;
+      case "change-location":
+        scheduleModalHandoff(() =>
+          setHourLocationPicker({
+            hour,
+            entryIds: items.map((e) => e.id),
+            ...(sharedLocation ? { currentLocation: sharedLocation } : {}),
+          }),
+        );
+        return;
+      case "delete":
+        scheduleModalHandoff(() => handleDeleteHour(hour, items, metrics.hourTotals.kcal, metrics.hourMealLabel));
+        return;
+    }
   };
 
   const dayActionItems = useMemo(
@@ -1373,18 +1492,16 @@ export function TimelineScreen() {
                                   tone={plannedInHour.length === items.length ? "warning" : "primary"}
                                 />
                                 {hourLocationDisplay.headerLocation ? (
-                                  <View style={st.hourLocationPill}>
-                                    <Icon name="location" size={12} color="textMuted" />
-                                    <Text
-                                      variant="caption"
-                                      color="textMuted"
-                                      numberOfLines={1}
-                                      ellipsizeMode="tail"
-                                      style={st.hourLocationText}
-                                    >
-                                      {hourLocationDisplay.headerLocation.name}
-                                    </Text>
-                                  </View>
+                                  <LocationPill
+                                    location={hourLocationDisplay.headerLocation}
+                                    mapsUrl={
+                                      !selectionMode
+                                        ? buildGoogleMapsLocationUrl(hourLocationDisplay.headerLocation)
+                                        : null
+                                    }
+                                    onOpenMaps={openLocationInGoogleMaps}
+                                    variant="hour"
+                                  />
                                 ) : null}
                                 {hourNutriScore ? (
                                   <NutriScoreBadge
@@ -1575,121 +1692,156 @@ export function TimelineScreen() {
                                           isChecked ? st.entryCardSelected : null,
                                         ]}
                                       >
-                                        <Tappable
-                                          label={`${entry.name}, ${entry.kcal} calories${entryNutriScore ? `, Nutri-Score ${entryNutriScore.grade}${entryNutriScore.isEstimated ? " (estimated)" : ""}` : ""}${isPlanned ? ", planned" : ""}`}
-                                          selected={isChecked}
-                                          onPress={() => {
-                                            if (selectionMode) toggleSelectId(entry.id);
-                                            else setEditingEntry(entry);
-                                          }}
-                                          onLongPress={() => {
-                                            setSelectionMode(true);
-                                            setSelectedIds((prev) => new Set(prev).add(entry.id));
-                                          }}
-                                          style={{ flex: 1, flexDirection: "row", alignItems: "center", gap: space.sm }}
-                                        >
-                                          {selectionMode ? (
-                                            <Icon
-                                              name={isChecked ? "checkCircle" : "circleOutline"}
-                                              size={20}
-                                              color={isChecked ? "primary" : "textSubtle"}
-                                            />
-                                          ) : null}
-                                          {entry.source !== "quick-add"
-                                            ? (() => {
-                                                const thumb = getFoodConceptImageForFood({
-                                                  id: entry.foodId,
-                                                  name: entry.name,
-                                                });
-                                                return thumb ? (
-                                                  <Image source={thumb} resizeMode="cover" style={st.entryThumb} />
-                                                ) : null;
-                                              })()
-                                            : null}
-                                          <View style={st.entryInfo}>
-                                            <View
-                                              style={{
-                                                flexDirection: "row",
-                                                alignItems: "center",
-                                                gap: space.xs,
-                                                flexWrap: "wrap",
-                                              }}
-                                            >
+                                        <View style={st.entryCardMainRow}>
+                                          <Tappable
+                                            label={`${entry.name}, ${entry.kcal} calories${entryNutriScore ? `, Nutri-Score ${entryNutriScore.grade}${entryNutriScore.isEstimated ? " (estimated)" : ""}` : ""}${isPlanned ? ", planned" : ""}`}
+                                            selected={isChecked}
+                                            onPress={() => {
+                                              if (selectionMode) toggleSelectId(entry.id);
+                                              else setEditingEntry(entry);
+                                            }}
+                                            onLongPress={() => {
+                                              setSelectionMode(true);
+                                              setSelectedIds((prev) => new Set(prev).add(entry.id));
+                                            }}
+                                            style={{
+                                              flex: 1,
+                                              flexDirection: "row",
+                                              alignItems: "center",
+                                              gap: space.sm,
+                                            }}
+                                          >
+                                            {selectionMode ? (
+                                              <Icon
+                                                name={isChecked ? "checkCircle" : "circleOutline"}
+                                                size={20}
+                                                color={isChecked ? "primary" : "textSubtle"}
+                                              />
+                                            ) : null}
+                                            {entry.source !== "quick-add"
+                                              ? (() => {
+                                                  const thumb = getFoodConceptImageForFood({
+                                                    id: entry.foodId,
+                                                    name: entry.name,
+                                                  });
+                                                  return thumb ? (
+                                                    <Image source={thumb} resizeMode="cover" style={st.entryThumb} />
+                                                  ) : null;
+                                                })()
+                                              : null}
+                                            <View style={st.entryInfo}>
+                                              <View
+                                                style={{
+                                                  flexDirection: "row",
+                                                  alignItems: "center",
+                                                  gap: space.xs,
+                                                  flexWrap: "wrap",
+                                                }}
+                                              >
+                                                <Text
+                                                  variant="bodyStrong"
+                                                  color={isPlanned ? "textMuted" : "text"}
+                                                  numberOfLines={1}
+                                                  style={{ flexShrink: 1 }}
+                                                >
+                                                  {entry.name}
+                                                </Text>
+                                                {entryNutriScore ? (
+                                                  <NutriScoreBadge
+                                                    grade={entryNutriScore.grade}
+                                                    isEstimated={entryNutriScore.isEstimated}
+                                                    size="sm"
+                                                    accessibilityLabel={`Food Nutri-Score ${entryNutriScore.grade}${entryNutriScore.isEstimated ? " (estimated)" : ""}`}
+                                                  />
+                                                ) : null}
+                                                {isPlanned ? <Badge label="Planned" tone="warning" /> : null}
+                                              </View>
+                                              <Text variant="caption" color="textMuted" numberOfLines={1} tabular>
+                                                {entry.brand ? `${entry.brand} · ` : ""}
+                                                {entry.source === "quick-add"
+                                                  ? "Quick Add"
+                                                  : formatAmountLabel(
+                                                      entry.amount,
+                                                      entry.servingLabel,
+                                                      entry.totalGrams,
+                                                    )}
+                                              </Text>
+                                              {hourLocationDisplay.showPerEntryLocation &&
+                                              entry.location &&
+                                              (selectionMode || buildGoogleMapsLocationUrl(entry.location) === null) ? (
+                                                <View style={st.entryLocationRow}>
+                                                  <Icon name="location" size={12} color="textSubtle" />
+                                                  <Text
+                                                    variant="caption"
+                                                    color="textSubtle"
+                                                    numberOfLines={1}
+                                                    ellipsizeMode="tail"
+                                                    style={st.entryLocationText}
+                                                  >
+                                                    {entry.location.name}
+                                                  </Text>
+                                                </View>
+                                              ) : null}
+                                            </View>
+                                            <View style={st.entryKcalCol}>
                                               <Text
                                                 variant="bodyStrong"
                                                 color={isPlanned ? "textMuted" : "text"}
-                                                numberOfLines={1}
-                                                style={{ flexShrink: 1 }}
+                                                tabular
                                               >
-                                                {entry.name}
+                                                {formatKcal(entry.kcal)} kcal
                                               </Text>
-                                              {entryNutriScore ? (
-                                                <NutriScoreBadge
-                                                  grade={entryNutriScore.grade}
-                                                  isEstimated={entryNutriScore.isEstimated}
-                                                  size="sm"
-                                                  accessibilityLabel={`Food Nutri-Score ${entryNutriScore.grade}${entryNutriScore.isEstimated ? " (estimated)" : ""}`}
-                                                />
-                                              ) : null}
-                                              {isPlanned ? <Badge label="Planned" tone="warning" /> : null}
-                                            </View>
-                                            <Text variant="caption" color="textMuted" numberOfLines={1} tabular>
-                                              {entry.brand ? `${entry.brand} · ` : ""}
-                                              {entry.source === "quick-add"
-                                                ? "Quick Add"
-                                                : formatAmountLabel(entry.amount, entry.servingLabel, entry.totalGrams)}
-                                            </Text>
-                                            {hourLocationDisplay.showPerEntryLocation && entry.location ? (
-                                              <View style={st.entryLocationRow}>
-                                                <Icon name="location" size={12} color="textSubtle" />
-                                                <Text
-                                                  variant="caption"
-                                                  color="textSubtle"
-                                                  numberOfLines={1}
-                                                  ellipsizeMode="tail"
-                                                  style={st.entryLocationText}
-                                                >
-                                                  {entry.location.name}
+                                              <View style={st.macroMiniRow}>
+                                                <Text variant="caption" color="protein" tabular>
+                                                  P{formatGrams(entry.protein)}
                                                 </Text>
+                                                <Text variant="caption" color="fat" tabular>
+                                                  F{formatGrams(entry.fat)}
+                                                </Text>
+                                                <Text variant="caption" color="carbs" tabular>
+                                                  C{formatGrams(entry.carbs)}
+                                                </Text>
+                                                {entry.fiber !== undefined && entry.fiber > 0 ? (
+                                                  <Text variant="caption" color="fiber" tabular>
+                                                    Fi{formatGrams(entry.fiber)}
+                                                  </Text>
+                                                ) : null}
+                                                {state.showAlcohol &&
+                                                entry.alcohol !== undefined &&
+                                                entry.alcohol > 0 ? (
+                                                  <Text variant="caption" color="alcohol" tabular>
+                                                    Alc {roundMacro(entry.alcohol)}g
+                                                  </Text>
+                                                ) : null}
                                               </View>
-                                            ) : null}
-                                          </View>
-                                          <View style={st.entryKcalCol}>
-                                            <Text variant="bodyStrong" color={isPlanned ? "textMuted" : "text"} tabular>
-                                              {formatKcal(entry.kcal)} kcal
-                                            </Text>
-                                            <View style={st.macroMiniRow}>
-                                              <Text variant="caption" color="protein" tabular>
-                                                P{formatGrams(entry.protein)}
-                                              </Text>
-                                              <Text variant="caption" color="fat" tabular>
-                                                F{formatGrams(entry.fat)}
-                                              </Text>
-                                              <Text variant="caption" color="carbs" tabular>
-                                                C{formatGrams(entry.carbs)}
-                                              </Text>
-                                              {entry.fiber !== undefined && entry.fiber > 0 ? (
-                                                <Text variant="caption" color="fiber" tabular>
-                                                  Fi{formatGrams(entry.fiber)}
-                                                </Text>
-                                              ) : null}
-                                              {state.showAlcohol && entry.alcohol !== undefined && entry.alcohol > 0 ? (
-                                                <Text variant="caption" color="alcohol" tabular>
-                                                  Alc {roundMacro(entry.alcohol)}g
-                                                </Text>
-                                              ) : null}
                                             </View>
-                                          </View>
-                                        </Tappable>
-                                        {isPlanned && !isFutureDay && !selectionMode ? (
-                                          <Tappable
-                                            label={`Mark ${entry.name} eaten`}
-                                            onPress={() => foodLogActions.confirmEntriesEaten([entry.id])}
-                                            style={st.confirmItemBtn}
-                                          >
-                                            <Icon name="check" size={18} color="success" />
                                           </Tappable>
-                                        ) : null}
+                                          {isPlanned && !isFutureDay && !selectionMode ? (
+                                            <Tappable
+                                              label={`Mark ${entry.name} eaten`}
+                                              onPress={() => foodLogActions.confirmEntriesEaten([entry.id])}
+                                              style={st.confirmItemBtn}
+                                            >
+                                              <Icon name="check" size={18} color="success" />
+                                            </Tappable>
+                                          ) : null}
+                                        </View>
+                                        {hourLocationDisplay.showPerEntryLocation && entry.location && !selectionMode
+                                          ? (() => {
+                                              const mapsUrl = buildGoogleMapsLocationUrl(entry.location);
+                                              if (!mapsUrl) return null;
+                                              return (
+                                                <View style={st.entryLocationFooter}>
+                                                  <LocationPill
+                                                    location={entry.location}
+                                                    mapsUrl={mapsUrl}
+                                                    onOpenMaps={openLocationInGoogleMaps}
+                                                    variant="entry"
+                                                  />
+                                                </View>
+                                              );
+                                            })()
+                                          : null}
                                       </View>
                                     </SwipeToDeleteRow>
                                   );
@@ -1993,6 +2145,29 @@ export function TimelineScreen() {
                   }),
                 )}
               </ScrollView>
+            </Sheet>
+
+            <Sheet
+              visible={hourLocationPicker !== null && !isViewingFriend && !selectionMode}
+              variant="bottom"
+              onClose={() => setHourLocationPicker(null)}
+              title={hourLocationPicker ? `${formatHour(hourLocationPicker.hour)} location` : "Choose place"}
+              subtitle={
+                hourLocationPicker
+                  ? `${selectedDate} · ${hourLocationPicker.entryIds.length} ${hourLocationPicker.entryIds.length === 1 ? "item" : "items"}`
+                  : undefined
+              }
+            >
+              {hourLocationPicker ? (
+                <PlacePickerModal
+                  currentLocation={hourLocationPicker.currentLocation}
+                  allowDeviceLocation={state.logFoodLocation}
+                  onSelect={(nextLocation) => {
+                    foodLogActions.setEntriesLocation(hourLocationPicker.entryIds, nextLocation);
+                  }}
+                  onClose={() => setHourLocationPicker(null)}
+                />
+              ) : null}
             </Sheet>
           </>
         );

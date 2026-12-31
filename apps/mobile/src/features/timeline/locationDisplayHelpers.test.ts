@@ -3,6 +3,7 @@ import { describe, it } from "node:test";
 import type { FoodEntry, FoodEntryLocation } from "@diana/contracts";
 import {
   areSameFoodEntryLocation,
+  buildGoogleMapsLocationUrl,
   formatDistanceMeters,
   formatPlaceCategory,
   resolveHourLocationDisplay,
@@ -175,5 +176,79 @@ describe("formatPlaceCategory", () => {
   it("humanizes snake_case Google Places categories", () => {
     assert.equal(formatPlaceCategory("grocery_store"), "Grocery store");
     assert.equal(formatPlaceCategory("cafe"), "Cafe");
+  });
+});
+
+describe("buildGoogleMapsLocationUrl", () => {
+  it("returns null for null, undefined, or bare custom labels without placeId, coords, or address", () => {
+    assert.equal(buildGoogleMapsLocationUrl(null), null);
+    assert.equal(buildGoogleMapsLocationUrl(undefined), null);
+    assert.equal(buildGoogleMapsLocationUrl(HOME), null);
+    assert.equal(buildGoogleMapsLocationUrl({ name: "Office", source: "manual" }), null);
+    assert.equal(buildGoogleMapsLocationUrl({ name: "Home", placeId: "   ", address: "   ", source: "manual" }), null);
+  });
+
+  it("prefers query_place_id when placeId is present and falls back to 'Place' for blank names", () => {
+    assert.equal(
+      buildGoogleMapsLocationUrl({
+        ...NAPOLI,
+        lat: 52.2297,
+        lng: 21.0122,
+      }),
+      "https://www.google.com/maps/search/?api=1&query=Pizzeria%20Napoli&query_place_id=place-napoli",
+    );
+    assert.equal(
+      buildGoogleMapsLocationUrl({
+        name: "   ",
+        placeId: " ChIJ123 ",
+        source: "google-places",
+      }),
+      "https://www.google.com/maps/search/?api=1&query=Place&query_place_id=ChIJ123",
+    );
+  });
+
+  it("uses finite lat,lng coordinates when placeId is absent", () => {
+    assert.equal(
+      buildGoogleMapsLocationUrl({
+        name: "Cor Restaurant & Lounge",
+        lat: 52.2297,
+        lng: 21.0122,
+        address: "ul. Mokotowska 12, Warszawa",
+        source: "reverse-geocode",
+      }),
+      "https://www.google.com/maps/search/?api=1&query=52.2297%2C21.0122",
+    );
+  });
+
+  it("falls back to address when coordinates are missing or non-finite (NaN/Infinity)", () => {
+    assert.equal(
+      buildGoogleMapsLocationUrl({
+        name: "Costa Coffee",
+        lat: Number.NaN,
+        lng: 21.0122,
+        address: "ul. Marszałkowska 1, Warszawa",
+        source: "manual",
+      }),
+      `https://www.google.com/maps/search/?api=1&query=${encodeURIComponent("Costa Coffee, ul. Marszałkowska 1, Warszawa")}`,
+    );
+    assert.equal(
+      buildGoogleMapsLocationUrl({
+        name: "   ",
+        lat: 52.2297,
+        lng: Number.POSITIVE_INFINITY,
+        address: "ul. Mokotowska 12, Warszawa",
+        source: "manual",
+      }),
+      `https://www.google.com/maps/search/?api=1&query=${encodeURIComponent("ul. Mokotowska 12, Warszawa")}`,
+    );
+    assert.equal(
+      buildGoogleMapsLocationUrl({
+        name: "Invalid Coords Only",
+        lat: Number.NaN,
+        lng: Number.NaN,
+        source: "manual",
+      }),
+      null,
+    );
   });
 });

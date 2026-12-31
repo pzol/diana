@@ -88,3 +88,35 @@ export function formatPlaceCategory(category?: string): string | null {
   const words = trimmed.replace(/_/g, " ").replace(/\s+/g, " ");
   return words.charAt(0).toUpperCase() + words.slice(1);
 }
+
+/**
+ * Builds a Google Maps search/place deep-link URL for a FoodEntryLocation, or returns `null`
+ * for bare custom labels (like `"Home"` / `"Office"`) that have no `placeId`, valid coordinates,
+ * or street address.
+ */
+export function buildGoogleMapsLocationUrl(location: FoodEntryLocation | null | undefined): string | null {
+  if (!location) return null;
+
+  const placeId = location.placeId?.trim();
+  const name = location.name.trim();
+  const address = location.address?.trim();
+
+  if (placeId) {
+    return `https://www.google.com/maps/search/?api=1&query=${encodeURIComponent(name || "Place")}&query_place_id=${encodeURIComponent(placeId)}`;
+  }
+
+  if (
+    typeof location.lat === "number" &&
+    Number.isFinite(location.lat) &&
+    typeof location.lng === "number" &&
+    Number.isFinite(location.lng)
+  ) {
+    return `https://www.google.com/maps/search/?api=1&query=${encodeURIComponent(`${location.lat},${location.lng}`)}`;
+  }
+
+  if (address) {
+    return `https://www.google.com/maps/search/?api=1&query=${encodeURIComponent(name ? `${name}, ${address}` : address)}`;
+  }
+
+  return null;
+}
