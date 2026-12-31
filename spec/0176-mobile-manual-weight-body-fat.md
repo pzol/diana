@@ -1,7 +1,8 @@
 ---
 id: 0176-mobile-manual-weight-body-fat
 title: Optional Body Fat % Entry When Logging Weight
-status: built
+status: release
+build: 76
 created: 2026-12-31
 updated: 2026-12-31
 owner: pzol

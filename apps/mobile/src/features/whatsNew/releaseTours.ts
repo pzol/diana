@@ -130,6 +130,19 @@ export const RELEASE_TOURS: Readonly<Record<number, readonly WhatsNewTourSlide[]
       },
     },
   ],
+  76: [
+    {
+      id: "build-76-manual-body-fat",
+      badge: "Body Tracking",
+      title: "Log Body Fat % with Weight",
+      body: "Optionally enter your body fat % whenever you log weight manually — from Quick Add or Weight & Health Connect settings — and track your trend on the Dashboard.",
+      icon: "dashboard",
+      action: {
+        label: "View Dashboard",
+        target: "dashboard",
+      },
+    },
+  ],
 };
 
 function extractSlideTitle(body: string, build: number): string {

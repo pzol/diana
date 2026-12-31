@@ -1,6 +1,6 @@
 # Changelog
 
-## Build 76 — unpushed
+## Build 76 — 2026-12-31
 
 - Added an optional **Body fat (%)** field whenever you log weight manually—both in the Quick Add **Log weight** sheet and in **More & Settings → Weight & Health Connect**—saving manual body fat % readings alongside your weigh-in (with automatic cloud sync and Dashboard trend tracking).
 
