@@ -6,13 +6,15 @@ import {
   ACTIVITY_STEPS_CUTOFFS,
   calibrateActivityLevel,
   computeActivityWindowSummary,
-  formatKcal,
   parseDateKey,
   type ActivityWindowDays,
   type DailyActivityEntry,
   type DateKey,
 } from "@diana/contracts";
 import { Badge, Card, Heading, Tappable, Text, radius, space, themedStyles, useColors } from "@/ui";
+import { ActivityDetailsSheet } from "./ActivityDetailsSheet";
+import { ActivityTodayMetrics } from "./ActivityTodayMetrics";
+import { ACTIVITY_WINDOWS, formatStepsOrDash } from "./activityDetails";
 
 const CHART_HEIGHT = 176;
 const PAD_TOP = 16;
@@ -53,17 +55,14 @@ const useSt = themedStyles((c) => ({
   windowBtnActive: {
     backgroundColor: c.surface,
   },
-  kpiRow: {
-    flexDirection: "row",
-    gap: space.sm,
-  },
-  kpiTile: {
-    flex: 1,
-    paddingHorizontal: space.sm,
-    paddingVertical: space.xs,
+  todayHero: {
+    paddingHorizontal: space.md,
+    paddingVertical: space.sm,
     borderRadius: radius.md,
     backgroundColor: c.surfaceMuted,
-    gap: 2,
+    borderWidth: 1,
+    borderColor: c.border,
+    gap: space.sm,
   },
   chartWrap: {
     width: "100%",
@@ -125,6 +124,7 @@ export function ActivityCard({ entries, todayKey }: { entries: readonly DailyAct
   const c = useColors();
   const [windowDays, setWindowDays] = useState<ActivityWindowDays>(30);
   const [chartWidth, setChartWidth] = useState(320);
+  const [detailsOpen, setDetailsOpen] = useState(false);
 
   const summary = useMemo(
     () => computeActivityWindowSummary(entries, todayKey, windowDays),
@@ -191,7 +191,13 @@ export function ActivityCard({ entries, todayKey }: { entries: readonly DailyAct
   const stepTicks = [0, Math.round(maxSteps / 2), maxSteps];
   const kcalTicks = [0, Math.round(maxActiveKcal / 2), maxActiveKcal];
   const thresholdY = yForSteps(ACTIVITY_STEPS_CUTOFFS.moderate);
-  const completeDaysCount = Math.max(summary.stepsRecordedDays, summary.activeKcalRecordedDays);
+  const todayHeroLabel = `Today's activity: ${
+    summary.todaySteps !== null ? `${formatStepsOrDash(summary.todaySteps)} steps` : "no steps recorded"
+  }, ${
+    summary.todayActiveKcal !== null
+      ? `${formatStepsOrDash(summary.todayActiveKcal)} active kilocalories`
+      : "no active burn recorded"
+  }`;
 
   return (
     <Card style={st.card}>
@@ -202,7 +208,7 @@ export function ActivityCard({ entries, todayKey }: { entries: readonly DailyAct
         </View>
 
         <View style={st.windowRow}>
-          {([7, 30, 90] as const).map((days) => {
+          {ACTIVITY_WINDOWS.map((days) => {
             const active = windowDays === days;
             return (
               <Tappable
@@ -221,31 +227,20 @@ export function ActivityCard({ entries, todayKey }: { entries: readonly DailyAct
         </View>
       </View>
 
-      <View style={st.kpiRow}>
-        <View style={st.kpiTile}>
-          <Text variant="caption" color="textMuted">
-            Avg Steps ({windowDays}d)
-          </Text>
-          <Text variant="h2" color="primary" tabular>
-            {summary.avgSteps !== null ? formatKcal(summary.avgSteps) : "—"}
-          </Text>
-          <Text variant="caption" color="textSubtle" tabular>
-            Today: {summary.todaySteps !== null ? formatKcal(summary.todaySteps) : "—"}
-          </Text>
-        </View>
-
-        <View style={st.kpiTile}>
-          <Text variant="caption" color="textMuted">
-            Active Burn ({windowDays}d)
-          </Text>
-          <Text variant="h2" color="fat" tabular>
-            {summary.avgActiveKcal !== null ? `${formatKcal(summary.avgActiveKcal)} kcal` : "—"}
-          </Text>
-          <Text variant="caption" color="textSubtle" tabular>
-            Today: {summary.todayActiveKcal !== null ? `${formatKcal(summary.todayActiveKcal)} kcal` : "—"}
-          </Text>
-        </View>
-      </View>
+      <Tappable
+        label={todayHeroLabel}
+        hint="Opens averages and daily log"
+        onPress={() => setDetailsOpen(true)}
+        style={st.todayHero}
+      >
+        <ActivityTodayMetrics
+          title="Today"
+          trailingLabel="Averages & log ›"
+          trailingColor="primaryText"
+          steps={summary.todaySteps}
+          activeKcal={summary.todayActiveKcal}
+        />
+      </Tappable>
 
       <View
         style={st.chartWrap}
@@ -423,10 +418,19 @@ export function ActivityCard({ entries, todayKey }: { entries: readonly DailyAct
         ) : null}
       </View>
 
-      <Text variant="caption" color="textSubtle" tabular>
-        {sourceLabel} · {completeDaysCount} complete {completeDaysCount === 1 ? "day" : "days"} in {windowDays}d avg
-        (today excluded)
+      <Text variant="caption" color="textSubtle">
+        {sourceLabel} · Tap Today for averages &amp; daily data
       </Text>
+
+      <ActivityDetailsSheet
+        visible={detailsOpen}
+        onClose={() => setDetailsOpen(false)}
+        entries={entries}
+        todayKey={todayKey}
+        initialWindowDays={windowDays}
+        sourceLabel={sourceLabel}
+        activityLevelLabel={calibration ? ACTIVITY_LEVEL_META[calibration.suggestedLevel].label : null}
+      />
     </Card>
   );
 }
