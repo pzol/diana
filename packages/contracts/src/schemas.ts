@@ -25,7 +25,7 @@ export type NutriScoreGrade = z.infer<typeof NutriScoreGradeSchema>;
 export const NutriScoreSystemSchema = z.enum(["satiety", "nutriscore-2023", "off"]);
 export type NutriScoreSystem = z.infer<typeof NutriScoreSystemSchema>;
 
-export const DEFAULT_NUTRI_SCORE_SYSTEM: NutriScoreSystem = "satiety";
+export const DEFAULT_NUTRI_SCORE_SYSTEM: Exclude<NutriScoreSystem, "off"> = "satiety";
 
 export const GlycemicBandSchema = z.enum(["low", "medium", "high"]);
 export type GlycemicBand = z.infer<typeof GlycemicBandSchema>;
