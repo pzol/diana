@@ -34,6 +34,13 @@ describe("buildHourActionItems", () => {
         tone: "default",
       },
       {
+        id: "change-location",
+        icon: "location",
+        title: "Add location",
+        subtitle: "Tag all items in 08:00",
+        tone: "default",
+      },
+      {
         id: "delete",
         icon: "trash",
         title: "Delete meal",
@@ -66,6 +73,13 @@ describe("buildHourActionItems", () => {
       tone: "default",
     });
     assert.deepEqual(items[3], {
+      id: "change-location",
+      icon: "location",
+      title: "Add location",
+      subtitle: "Tag all items in 13:00",
+      tone: "default",
+    });
+    assert.deepEqual(items[4], {
       id: "delete",
       icon: "trash",
       title: "Delete meal",
@@ -84,7 +98,7 @@ describe("buildHourActionItems", () => {
 
     assert.deepEqual(
       items.map((item) => item.id),
-      ["share", "save-meal", "copy-move", "insights", "delete"],
+      ["share", "save-meal", "copy-move", "insights", "change-location", "delete"],
     );
     assert.deepEqual(items[3], {
       id: "insights",
@@ -107,7 +121,7 @@ describe("buildHourActionItems", () => {
 
     assert.deepEqual(
       items.map((item) => item.id),
-      ["share", "save-meal", "copy-move", "insights", "delete"],
+      ["share", "save-meal", "copy-move", "insights", "change-location", "delete"],
     );
     assert.deepEqual(items[3], {
       id: "insights",
@@ -120,5 +134,52 @@ describe("buildHourActionItems", () => {
     const last = items[items.length - 1];
     assert.equal(last?.id, "delete");
     assert.equal(last?.tone, "danger");
+  });
+
+  it("includes Change location and Remove location right above Delete meal when items have a shared or mixed place", () => {
+    const shared = buildHourActionItems({
+      hour: 15,
+      itemCount: 2,
+      isSavedMeal: false,
+      hasInsights: false,
+      hasAnyLocation: true,
+      sharedLocationName: "Costa Coffee",
+    });
+
+    assert.deepEqual(
+      shared.map((item) => item.id),
+      ["share", "save-meal", "copy-move", "change-location", "remove-location", "delete"],
+    );
+    assert.deepEqual(shared[3], {
+      id: "change-location",
+      icon: "location",
+      title: "Change location",
+      subtitle: "Costa Coffee · 2 items",
+      tone: "default",
+    });
+    assert.deepEqual(shared[4], {
+      id: "remove-location",
+      icon: "locationOff",
+      title: "Remove location",
+      subtitle: "Clear place from 15:00",
+      tone: "danger",
+    });
+
+    const mixed = buildHourActionItems({
+      hour: 15,
+      itemCount: 3,
+      isSavedMeal: false,
+      hasInsights: false,
+      hasAnyLocation: true,
+      sharedLocationName: null,
+    });
+    assert.deepEqual(mixed[3], {
+      id: "change-location",
+      icon: "location",
+      title: "Change location",
+      subtitle: "Mixed places · 3 items",
+      tone: "default",
+    });
+    assert.equal(mixed[4]?.id, "remove-location");
   });
 });

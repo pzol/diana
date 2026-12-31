@@ -157,24 +157,104 @@ async function defaultGetCurrentPosition(timeoutMs: number): Promise<LocationCoo
 }
 
 /**
+ * Requests foreground location permission when the user explicitly opts in (e.g., flipping
+ * the per-entry "Log place" switch ON in AddFoodSheet). Never throws.
+ */
+export async function requestForegroundLocationPermission(): Promise<boolean> {
+  const Location = await loadExpoLocation();
+  if (!Location || typeof Location.requestForegroundPermissionsAsync !== "function") {
+    return false;
+  }
+  try {
+    const perm = await Location.requestForegroundPermissionsAsync();
+    return perm.granted === true;
+  } catch {
+    return false;
+  }
+}
+
+async function readForegroundCoordsWithDeps(
+  deps?: Pick<
+    FoodLocationCaptureDeps,
+    "nowMs" | "getForegroundPermissions" | "getLastKnownPosition" | "getCurrentPosition"
+  >,
+): Promise<{ coords: { lat: number; lng: number } | null; permissionGranted: boolean }> {
+  const getPerms = deps?.getForegroundPermissions ?? defaultGetForegroundPermissions;
+  const perm = await getPerms();
+  if (!perm?.granted) {
+    return { coords: null, permissionGranted: false };
+  }
+
+  const nowMs = deps?.nowMs ?? (() => Date.now());
+  const currentNowMs = nowMs();
+  const getLastKnown = deps?.getLastKnownPosition ?? defaultGetLastKnownPosition;
+  const getCurrent = deps?.getCurrentPosition ?? defaultGetCurrentPosition;
+
+  let coords = await getLastKnown(LOCATION_LAST_KNOWN_MAX_AGE_MS);
+  if (coords && coords.timestamp !== undefined && currentNowMs - coords.timestamp > LOCATION_LAST_KNOWN_MAX_AGE_MS) {
+    coords = null;
+  }
+  if (!coords) {
+    coords = await getCurrent(LOCATION_CURRENT_POSITION_TIMEOUT_MS);
+  }
+  return {
+    coords: coords ? { lat: coords.lat, lng: coords.lng } : null,
+    permissionGranted: true,
+  };
+}
+
+/**
+ * Shared GPS-to-Places lookup using existing foreground permission (never prompts).
+ * Used by both AddFoodSheet live resolution and background post-log capture.
+ */
+async function lookupNearbyPlaceForCurrentPosition(
+  deps?: FoodLocationCaptureDeps,
+): Promise<{ location: FoodEntryLocation | null; permissionGranted: boolean }> {
+  const { coords, permissionGranted } = await readForegroundCoordsWithDeps(deps);
+  if (!permissionGranted) {
+    return { location: null, permissionGranted: false };
+  }
+  if (!coords) {
+    return { location: null, permissionGranted: true };
+  }
+
+  const lookupNearby = deps?.lookupNearby ?? ((req: NearbyPlacesRequest) => fetchNearbyPlaces(req));
+  const result = await lookupNearby({ lat: coords.lat, lng: coords.lng });
+  if (!result.ok || !result.data.bestMatch) {
+    return { location: null, permissionGranted: true };
+  }
+
+  const nowMs = deps?.nowMs ?? (() => Date.now());
+  return {
+    location: placeCandidateToFoodEntryLocation(result.data.bestMatch, new Date(nowMs()).toISOString()),
+    permissionGranted: true,
+  };
+}
+
+/**
+ * Resolves the user's current nearby venue non-blockingly using existing foreground permission
+ * (never prompts). Returns `{ location, permissionGranted }` so UI can show manual picker fallback
+ * when permission is missing or no nearby venue is found.
+ */
+export async function resolveCurrentNearbyFoodLocation(
+  nowMs: () => number = () => Date.now(),
+): Promise<{ location: FoodEntryLocation | null; permissionGranted: boolean }> {
+  try {
+    return await lookupNearbyPlaceForCurrentPosition({ nowMs });
+  } catch {
+    return { location: null, permissionGranted: false };
+  }
+}
+
+/**
  * Reads foreground GPS coordinates only if foreground location permission is already granted
  * (never prompts). Reuses a fresh last-known fix (< 2 min) before requesting a balanced fix.
  */
 export async function readGrantedForegroundCoords(
   nowMs: () => number = () => Date.now(),
 ): Promise<{ lat: number; lng: number } | null> {
-  const perm = await defaultGetForegroundPermissions();
-  if (!perm?.granted) return null;
-
-  const currentNowMs = nowMs();
-  let coords = await defaultGetLastKnownPosition(LOCATION_LAST_KNOWN_MAX_AGE_MS);
-  if (coords && coords.timestamp !== undefined && currentNowMs - coords.timestamp > LOCATION_LAST_KNOWN_MAX_AGE_MS) {
-    coords = null;
-  }
-  if (!coords) {
-    coords = await defaultGetCurrentPosition(LOCATION_CURRENT_POSITION_TIMEOUT_MS);
-  }
-  return coords ? { lat: coords.lat, lng: coords.lng } : null;
+  const { coords } = await readForegroundCoordsWithDeps({ nowMs });
+  return coords;
 }
 
 export type CaptureAndAttachFoodLocationInput = {
@@ -239,33 +319,11 @@ export async function captureAndAttachFoodLocation(
       return lastAttached;
     }
 
-    const getPerms = input.deps?.getForegroundPermissions ?? defaultGetForegroundPermissions;
-    const perm = await getPerms();
-    if (!perm?.granted) {
+    const { location } = await lookupNearbyPlaceForCurrentPosition(input.deps);
+    if (!location) {
       return lastAttached;
     }
 
-    const getLastKnown = input.deps?.getLastKnownPosition ?? defaultGetLastKnownPosition;
-    const getCurrent = input.deps?.getCurrentPosition ?? defaultGetCurrentPosition;
-
-    let coords = await getLastKnown(LOCATION_LAST_KNOWN_MAX_AGE_MS);
-    if (coords && coords.timestamp !== undefined && currentNowMs - coords.timestamp > LOCATION_LAST_KNOWN_MAX_AGE_MS) {
-      coords = null;
-    }
-    if (!coords) {
-      coords = await getCurrent(LOCATION_CURRENT_POSITION_TIMEOUT_MS);
-    }
-    if (!coords) {
-      return lastAttached;
-    }
-
-    const lookupNearby = input.deps?.lookupNearby ?? ((req: NearbyPlacesRequest) => fetchNearbyPlaces(req));
-    const result = await lookupNearby({ lat: coords.lat, lng: coords.lng });
-    if (!result.ok || !result.data.bestMatch) {
-      return lastAttached;
-    }
-
-    const location = placeCandidateToFoodEntryLocation(result.data.bestMatch, new Date(nowMs()).toISOString());
     input.onAttach(remainingIds, location);
     return location;
   } catch {

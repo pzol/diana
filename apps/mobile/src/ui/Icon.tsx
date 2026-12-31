@@ -55,6 +55,8 @@ const ICONS = {
   stop: "stop",
   wifiOff: "wifi-off",
   location: "map-marker-outline",
+  locationOff: "map-marker-off-outline",
+  externalLink: "open-in-new",
 } as const satisfies Record<string, Glyph>;
 
 export type IconName = keyof typeof ICONS;

@@ -512,16 +512,18 @@ function markLocationManuallyEdited(entryIds: readonly string[]): void {
 function triggerLocationCaptureForNewEntries(
   entries: readonly FoodEntry[],
   existingEntriesBeforeAdd: readonly FoodEntry[],
+  options?: { force?: boolean },
 ): void {
   if (entries.length === 0) return;
   const state = snapshot.state;
-  if (!state.logFoodLocation) return;
+  const effectiveLogFoodLocation = Boolean(options?.force || state.logFoodLocation);
+  if (!effectiveLogFoodLocation) return;
   const todayDateKey = toDateKey(new Date());
   void captureAndAttachFoodLocation({
     entries,
     todayDateKey,
     existingEntries: existingEntriesBeforeAdd,
-    logFoodLocation: state.logFoodLocation,
+    logFoodLocation: effectiveLogFoodLocation,
     onAttach: (entryIds, location) => {
       const currentEntriesById = new Map(snapshot.state.entries.map((e) => [e.id, e] as const));
       const stillEligibleIds = entryIds.filter((id) => {
@@ -567,6 +569,9 @@ export const foodLogActions = {
     servingId?: string;
     amount?: number;
     photoId?: string;
+    location?: FoodEntryLocation;
+    skipLocationCapture?: boolean;
+    forceLocationCapture?: boolean;
   }) {
     let createdEntry: FoodEntry | undefined;
     let prevEntries: FoodEntry[] = [];
@@ -577,7 +582,13 @@ export const foodLogActions = {
       return res.state;
     });
     if (createdEntry) {
-      triggerLocationCaptureForNewEntries([createdEntry], prevEntries);
+      if (input.skipLocationCapture) {
+        markLocationManuallyEdited([createdEntry.id]);
+      } else {
+        triggerLocationCaptureForNewEntries([createdEntry], prevEntries, {
+          force: Boolean(input.forceLocationCapture),
+        });
+      }
     }
   },
   logMealBatch(input: {
@@ -596,7 +607,28 @@ export const foodLogActions = {
       createdEntries = res.entries;
       return res.state;
     });
-    triggerLocationCaptureForNewEntries(createdEntries, prevEntries);
+    const skippedIds: string[] = [];
+    const forcedEntries: FoodEntry[] = [];
+    const defaultEligibleEntries: FoodEntry[] = [];
+    createdEntries.forEach((entry, index) => {
+      const item = input.items[index];
+      if (item?.kind === "food" && item.skipLocationCapture) {
+        skippedIds.push(entry.id);
+      } else if (item?.kind === "food" && item.forceLocationCapture) {
+        forcedEntries.push(entry);
+      } else {
+        defaultEligibleEntries.push(entry);
+      }
+    });
+    if (skippedIds.length > 0) {
+      markLocationManuallyEdited(skippedIds);
+    }
+    if (forcedEntries.length > 0) {
+      triggerLocationCaptureForNewEntries(forcedEntries, prevEntries, { force: true });
+    }
+    if (defaultEligibleEntries.length > 0) {
+      triggerLocationCaptureForNewEntries(defaultEligibleEntries, prevEntries);
+    }
   },
   addFoodPhoto(photo: FoodPhoto) {
     commit((prev) => engineAddFoodPhoto(prev, photo));

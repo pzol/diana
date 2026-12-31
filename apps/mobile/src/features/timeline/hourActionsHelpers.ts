@@ -11,7 +11,7 @@ type HourActionBase = {
 };
 
 export type HourActionItem =
-  | (HourActionBase & { id: "share" | "save-meal" | "copy-move" | "delete" })
+  | (HourActionBase & { id: "share" | "save-meal" | "copy-move" | "change-location" | "remove-location" | "delete" })
   | (HourActionBase & { id: "insights"; initialTab: "primary" | "health" });
 
 type BuildHourActionItemsInput = {
@@ -20,10 +20,12 @@ type BuildHourActionItemsInput = {
   isSavedMeal: boolean;
   hasInsights: boolean;
   insightsTab?: "primary" | "health";
+  hasAnyLocation?: boolean;
+  sharedLocationName?: string | null;
 };
 
 export function buildHourActionItems(input: BuildHourActionItemsInput): HourActionItem[] {
-  const { hour, itemCount, isSavedMeal, hasInsights, insightsTab } = input;
+  const { hour, itemCount, isSavedMeal, hasInsights, insightsTab, hasAnyLocation = false, sharedLocationName } = input;
   const hourLabel = formatHour(hour);
   const itemLabel = itemCount === 1 ? "item" : "items";
 
@@ -59,6 +61,31 @@ export function buildHourActionItems(input: BuildHourActionItemsInput): HourActi
       subtitle: "Nutri-Score, glycemic load & health",
       tone: "default",
       initialTab: insightsTab ?? "primary",
+    });
+  }
+
+  const trimmedSharedName = sharedLocationName?.trim();
+  const locationSubtitle = trimmedSharedName
+    ? `${trimmedSharedName} · ${itemCount} ${itemLabel}`
+    : hasAnyLocation
+      ? `Mixed places · ${itemCount} ${itemLabel}`
+      : `Tag all items in ${hourLabel}`;
+
+  items.push({
+    id: "change-location",
+    icon: "location",
+    title: hasAnyLocation ? "Change location" : "Add location",
+    subtitle: locationSubtitle,
+    tone: "default",
+  });
+
+  if (hasAnyLocation) {
+    items.push({
+      id: "remove-location",
+      icon: "locationOff",
+      title: "Remove location",
+      subtitle: `Clear place from ${hourLabel}`,
+      tone: "danger",
     });
   }
 

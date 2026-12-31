@@ -265,6 +265,7 @@ export function logFoodItem(
     id?: string;
     nowIso?: string;
     photoId?: string;
+    location?: FoodEntryLocation;
   },
 ): { state: FoodLogState; entry: FoodEntry } {
   const serving = resolveServing(input.food, input.servingId);
@@ -284,6 +285,7 @@ export function logFoodItem(
     source: input.food.source,
     ...(input.food.aiRecognized ? { aiRecognized: true } : {}),
     ...(input.photoId ? { photoId: input.photoId } : {}),
+    ...(input.location ? { location: input.location } : {}),
     servingId: serving.id,
     servingLabel: serving.label,
     servingGrams: serving.grams,
@@ -391,6 +393,9 @@ export type StagedMealItem =
       servingId: string;
       amount: number;
       photoId?: string;
+      location?: FoodEntryLocation;
+      skipLocationCapture?: boolean;
+      forceLocationCapture?: boolean;
     }
   | {
       kind: "quick";
@@ -446,6 +451,7 @@ export function logMealBatch(
         amount: item.amount,
         nowIso,
         ...(photoId ? { photoId } : {}),
+        ...(item.location ? { location: item.location } : {}),
       }).entry;
       touches.push({ food: item.food, servingId: entry.servingId, amount: entry.amount, nowIso });
     } else {

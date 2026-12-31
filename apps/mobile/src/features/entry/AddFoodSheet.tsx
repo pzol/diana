@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore, type ComponentRef } from "react";
-import { ActivityIndicator, Image, Keyboard, Platform, ScrollView, TextInput, View } from "react-native";
+import { ActivityIndicator, Image, Keyboard, Platform, ScrollView, Switch, TextInput, View } from "react-native";
 import { router } from "expo-router";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 import {
@@ -27,6 +27,7 @@ import {
   sumMacros,
   toAnalyticsCountBucket,
   type DateKey,
+  type FoodEntryLocation,
   type FoodEntrySource,
   type FoodItem,
   type FoodPairingSuggestion,
@@ -66,6 +67,11 @@ import { useAuthSession } from "@/lib/auth/authStore";
 import { useCuratedFoodsOverlay } from "@/lib/curatedFoodsCache";
 import { getFoodConceptImageForFood } from "@/lib/foodConceptAssets";
 import { hydrateFoodGraphCache, refreshFoodGraph, useFoodGraphSnapshot } from "@/lib/foodGraphCache";
+import {
+  findReusableMealLocation,
+  requestForegroundLocationPermission,
+  resolveCurrentNearbyFoodLocation,
+} from "@/lib/foodLocationCapture";
 import { lookupBarcodePolish, searchLocalPolishCatalog, searchRemotePolishFoods } from "@/lib/foodSearch";
 import { buildLoggedFoodCatalog, searchLoggedFoods } from "@/lib/historicFoods";
 import { getSyncApiUrl } from "@/lib/runtimeInfo";
@@ -98,7 +104,13 @@ import {
   space,
 } from "@/ui";
 import { LogRecipeSheet } from "@/features/recipes/LogRecipeSheet";
+import { PlacePickerModal } from "@/features/timeline/PlacePickerModal";
 import { AiFoodPhotoSheet } from "./AiFoodPhotoSheet";
+import {
+  formatAddFoodLocationSubtitle,
+  resolveInitialAddFoodLocationToggle,
+  shouldRunAddFoodLocationLookup,
+} from "./addFoodLocationHelpers";
 import { mapStagedItemsToCanonicalPhotos } from "./aiFoodHelpers";
 import type { PreparedStoragePhoto } from "./aiPhotoPrep";
 import { BarcodeScannerSheet } from "./BarcodeScannerSheet";
@@ -443,6 +455,30 @@ const useSt = themedStyles((c) => ({
     paddingVertical: space.sm,
     gap: space.sm,
   },
+  locationCard: {
+    flexDirection: "row",
+    alignItems: "center",
+    justifyContent: "space-between",
+    gap: space.sm,
+    paddingHorizontal: space.md,
+    paddingVertical: space.sm,
+    borderRadius: radius.md,
+    borderWidth: 1,
+    borderColor: c.border,
+    backgroundColor: c.surface,
+  },
+  locationRowMain: {
+    flex: 1,
+    minWidth: 0,
+    flexDirection: "row",
+    alignItems: "center",
+    gap: space.sm,
+  },
+  locationTextCol: {
+    flex: 1,
+    minWidth: 0,
+    gap: 1,
+  },
 }));
 
 function parseOptionalNutrient(text: string, roundFn: (value: number) => number = roundMacro): number | undefined {
@@ -673,7 +709,7 @@ function AddFoodSheetContent({
   initialOpenAiPhoto,
   initialOpenLabelScanner,
 }: AddFoodSheetContentProps) {
-  const { state: logState } = useFoodLog();
+  const { state: logState, todayDate } = useFoodLog();
   const {
     entries,
     recents,
@@ -687,6 +723,7 @@ function AddFoodSheetContent({
     nutriScoreSystem,
     healthPreferences,
     storeAiFoodPhotos,
+    logFoodLocation,
   } = logState;
   const curatedOverlay = useCuratedFoodsOverlay();
   const foodGraph = useFoodGraphSnapshot();
@@ -781,27 +818,177 @@ function AddFoodSheetContent({
     });
   }, [authSession.sessionToken, authOwnerId]);
 
+  type SelectedFoodLocationState = {
+    logPlaceEnabled: boolean;
+    selectedLocation: FoodEntryLocation | null;
+    locationLookupAttempted: boolean;
+  };
   type SelectedFood = {
     food: FoodItem;
     servingId: string;
     amountText: string;
     source: FoodEntrySource;
   };
+  type SelectedFoodStackItem = SelectedFood & {
+    locationState: SelectedFoodLocationState;
+  };
   const [selectedFood, setSelectedFoodState] = useState<SelectedFood | null>(null);
-  const [selectedFoodStack, setSelectedFoodStack] = useState<SelectedFood[]>([]);
+  const [selectedFoodStack, setSelectedFoodStack] = useState<SelectedFoodStackItem[]>([]);
   const [portionTab, setPortionTab] = useState<HealthTabKey>("primary");
   const [detailPairingPins, setDetailPairingPins] = useState<PairingGridPins>(EMPTY_PAIRING_GRID_PINS);
   const [platePairingPins, setPlatePairingPins] = useState<PairingGridPins>(EMPTY_PAIRING_GRID_PINS);
 
-  const setSelectedFood = (next: SelectedFood | null, options?: { preserveStack?: boolean }) => {
+  const [logPlaceEnabled, setLogPlaceEnabled] = useState<boolean>(() =>
+    resolveInitialAddFoodLocationToggle({ logFoodLocation, targetDate: date, todayDateKey: todayDate }),
+  );
+  const [selectedLocation, setSelectedLocation] = useState<FoodEntryLocation | null>(null);
+  const [locationLookupAttempted, setLocationLookupAttempted] = useState(false);
+  const [locationLoading, setLocationLoading] = useState(false);
+  const [locationPermissionMissing, setLocationPermissionMissing] = useState(false);
+  const [permissionRequestInFlight, setPermissionRequestInFlight] = useState(false);
+  const [placePickerOpen, setPlacePickerOpen] = useState(false);
+  const locationResolveSeqRef = useRef(0);
+
+  const hasSelectedFood = selectedFood !== null;
+  const selectedFoodKey = selectedFood ? `${selectedFood.source}:${selectedFood.food.id}` : null;
+  const effectiveLocation = logPlaceEnabled ? selectedLocation : null;
+
+  useEffect(() => {
+    if (
+      !shouldRunAddFoodLocationLookup({
+        hasSelectedFood,
+        enabled: logPlaceEnabled,
+        isToday: date === todayDate,
+        hasSelectedLocation: selectedLocation !== null,
+        lookupAttempted: locationLookupAttempted,
+        permissionRequestInFlight,
+      })
+    ) {
+      return;
+    }
+
+    let cancelled = false;
+    const seq = ++locationResolveSeqRef.current;
+
+    const resolveNearby = async () => {
+      const reusable = findReusableMealLocation(entries, date, targetHour, Date.now());
+      if (reusable) {
+        if (cancelled || locationResolveSeqRef.current !== seq) return;
+        setSelectedLocation(reusable);
+        setLocationLookupAttempted(true);
+        setLocationLoading(false);
+        setLocationPermissionMissing(false);
+        return;
+      }
+
+      setLocationLoading(true);
+      const res = await resolveCurrentNearbyFoodLocation();
+      if (cancelled || locationResolveSeqRef.current !== seq) return;
+      setLocationLoading(false);
+      setLocationLookupAttempted(true);
+      setLocationPermissionMissing(!res.permissionGranted);
+      if (res.location) {
+        setSelectedLocation(res.location);
+      }
+    };
+
+    void resolveNearby();
+    return () => {
+      cancelled = true;
+    };
+  }, [
+    hasSelectedFood,
+    selectedFoodKey,
+    logPlaceEnabled,
+    date,
+    todayDate,
+    targetHour,
+    entries,
+    selectedLocation,
+    locationLookupAttempted,
+    permissionRequestInFlight,
+  ]);
+
+  const handleToggleLogPlace = async (next: boolean) => {
+    if (!next) {
+      locationResolveSeqRef.current += 1;
+      setPermissionRequestInFlight(false);
+      setLocationLoading(false);
+      setLogPlaceEnabled(false);
+      setLocationPermissionMissing(false);
+      return;
+    }
+
+    if (selectedLocation) {
+      setLogPlaceEnabled(true);
+      setLocationPermissionMissing(false);
+      return;
+    }
+
+    const reusable = findReusableMealLocation(entries, date, targetHour, Date.now());
+    if (reusable) {
+      setSelectedLocation(reusable);
+      setLocationLookupAttempted(true);
+      setLocationLoading(false);
+      setLocationPermissionMissing(false);
+      setLogPlaceEnabled(true);
+      return;
+    }
+
+    if (date !== todayDate) {
+      setLogPlaceEnabled(true);
+      return;
+    }
+
+    const seq = ++locationResolveSeqRef.current;
+    setPermissionRequestInFlight(true);
+    setLogPlaceEnabled(true);
+    setLocationLookupAttempted(false);
+    setLocationPermissionMissing(false);
+    setLocationLoading(true);
+
+    const granted = await requestForegroundLocationPermission();
+    if (locationResolveSeqRef.current !== seq) return;
+
+    setPermissionRequestInFlight(false);
+    if (!granted) {
+      setLocationLoading(false);
+      setLocationLookupAttempted(true);
+      setLocationPermissionMissing(true);
+    }
+  };
+
+  const setSelectedFood = (
+    next: SelectedFood | null,
+    options?: { preserveStack?: boolean; restoreLocationState?: SelectedFoodLocationState },
+  ) => {
     if (!options?.preserveStack) {
       setSelectedFoodStack([]);
     }
+    const nextKey = next ? `${next.source}:${next.food.id}` : null;
     if (next === null || next.food.id !== selectedFood?.food.id) {
       setPortionTab("primary");
       setDetailPairingPins(EMPTY_PAIRING_GRID_PINS);
       clearPortionBlurTimer();
       setPortionInputFocused(false);
+    }
+    if (nextKey !== selectedFoodKey) {
+      locationResolveSeqRef.current += 1;
+      if (options?.restoreLocationState) {
+        setLogPlaceEnabled(options.restoreLocationState.logPlaceEnabled);
+        setSelectedLocation(options.restoreLocationState.selectedLocation);
+        setLocationLookupAttempted(options.restoreLocationState.locationLookupAttempted);
+      } else {
+        setLogPlaceEnabled(
+          resolveInitialAddFoodLocationToggle({ logFoodLocation, targetDate: date, todayDateKey: todayDate }),
+        );
+        setSelectedLocation(null);
+        setLocationLookupAttempted(false);
+      }
+      setLocationLoading(false);
+      setLocationPermissionMissing(false);
+      setPermissionRequestInFlight(false);
+      setPlacePickerOpen(false);
     }
     setSelectedFoodState(next);
   };
@@ -809,8 +996,9 @@ function AddFoodSheetContent({
   const exitSelectedFood = () => {
     const previous = selectedFoodStack[selectedFoodStack.length - 1];
     if (previous) {
+      const { locationState, ...previousFood } = previous;
       setSelectedFoodStack((stack) => stack.slice(0, -1));
-      setSelectedFood(previous, { preserveStack: true });
+      setSelectedFood(previousFood, { preserveStack: true, restoreLocationState: locationState });
       return;
     }
     setSelectedFood(null);
@@ -1202,7 +1390,12 @@ function AddFoodSheetContent({
     servingId?: string,
     amount?: number,
     source: FoodEntrySource = "search",
-    options?: { focusSearch?: boolean },
+    options?: {
+      focusSearch?: boolean;
+      location?: FoodEntryLocation;
+      skipLocationCapture?: boolean;
+      forceLocationCapture?: boolean;
+    },
   ) => {
     searchDictation.abort();
     const serving = resolveServing(food, servingId ?? food.defaultServingId);
@@ -1217,6 +1410,9 @@ function AddFoodSheetContent({
         food,
         servingId: serving.id,
         amount: qty,
+        ...(options?.location ? { location: options.location } : {}),
+        ...(options?.skipLocationCapture ? { skipLocationCapture: true } : {}),
+        ...(options?.forceLocationCapture ? { forceLocationCapture: true } : {}),
       },
     ]);
     // Clear search & keep focus on the bottom entry box so user can immediately add the next food!
@@ -1230,7 +1426,17 @@ function AddFoodSheetContent({
 
   const inspectPairingFood = (suggestion: FoodPairingSuggestion) => {
     if (selectedFood !== null) {
-      setSelectedFoodStack((prev) => [...prev, selectedFood]);
+      setSelectedFoodStack((prev) => [
+        ...prev,
+        {
+          ...selectedFood,
+          locationState: {
+            logPlaceEnabled,
+            selectedLocation,
+            locationLookupAttempted,
+          },
+        },
+      ]);
       setSelectedFood(
         {
           food: suggestion.food,
@@ -1336,6 +1542,7 @@ function AddFoodSheetContent({
     servingId: string,
     amount: number,
     source: FoodEntrySource = "search",
+    locationOptions?: { location?: FoodEntryLocation; skipLocationCapture?: boolean; forceLocationCapture?: boolean },
   ) => {
     foodLogActions.logFoodItem({
       food,
@@ -1343,6 +1550,9 @@ function AddFoodSheetContent({
       hour: targetHour,
       servingId,
       amount,
+      ...(locationOptions?.location ? { location: locationOptions.location } : {}),
+      ...(locationOptions?.skipLocationCapture ? { skipLocationCapture: true } : {}),
+      ...(locationOptions?.forceLocationCapture ? { forceLocationCapture: true } : {}),
     });
     track("food_entry_add", {
       source,
@@ -1644,6 +1854,39 @@ function AddFoodSheetContent({
     );
   }
 
+  if (placePickerOpen) {
+    return (
+      <Sheet
+        visible
+        variant="bottom"
+        onClose={() => setPlacePickerOpen(false)}
+        title="Choose place"
+        subtitle={`${date} · ${formatHour(targetHour)}`}
+      >
+        <PlacePickerModal
+          currentLocation={effectiveLocation ?? undefined}
+          allowDeviceLocation={logPlaceEnabled && date === todayDate}
+          onSelect={(nextLoc) => {
+            locationResolveSeqRef.current += 1;
+            setPermissionRequestInFlight(false);
+            setLocationLoading(false);
+            setLocationLookupAttempted(true);
+            if (nextLoc) {
+              setSelectedLocation(nextLoc);
+              setLogPlaceEnabled(true);
+              setLocationPermissionMissing(false);
+            } else {
+              setSelectedLocation(null);
+              setLogPlaceEnabled(false);
+              setLocationPermissionMissing(false);
+            }
+          }}
+          onClose={() => setPlacePickerOpen(false)}
+        />
+      </Sheet>
+    );
+  }
+
   if (selectedFood) {
     const { food, servingId, amountText, source } = selectedFood;
     const serving = resolveServing(food, servingId);
@@ -1664,6 +1907,17 @@ function AddFoodSheetContent({
     const hasDangerChip = compactHealth?.hasDanger ?? false;
     const collapsePortionHero = keyboardOpen || portionInputFocused;
     const presets = serving.id === "g" ? [50, 100, 150, 200, 250] : [0.5, 1, 1.5, 2, 3];
+    const locationSubtitle = formatAddFoodLocationSubtitle({
+      enabled: logPlaceEnabled,
+      location: effectiveLocation,
+      loading: locationLoading,
+      permissionMissing: locationPermissionMissing,
+    });
+    const entryLocationOptions = !logPlaceEnabled
+      ? { skipLocationCapture: true }
+      : effectiveLocation
+        ? { location: effectiveLocation }
+        : { forceLocationCapture: true };
 
     return (
       <Sheet
@@ -1680,7 +1934,10 @@ function AddFoodSheetContent({
               icon="plus"
               style={{ flex: 1 }}
               onPress={() => {
-                stageFoodItem(food, serving.id, amount, source, { focusSearch: selectedFoodStack.length === 0 });
+                stageFoodItem(food, serving.id, amount, source, {
+                  focusSearch: selectedFoodStack.length === 0,
+                  ...entryLocationOptions,
+                });
                 exitSelectedFood();
               }}
             />
@@ -1690,7 +1947,7 @@ function AddFoodSheetContent({
               variant="secondary"
               accessibilityLabel={`Log ${food.name} directly (${formatKcal(nutrition.kcal)} kcal)`}
               style={{ paddingHorizontal: space.md }}
-              onPress={() => handleLogFoodDirectly(food, serving.id, amount, source)}
+              onPress={() => handleLogFoodDirectly(food, serving.id, amount, source, entryLocationOptions)}
             />
           </View>
         }
@@ -1883,6 +2140,47 @@ function AddFoodSheetContent({
                     );
                   })}
                 </View>
+              </View>
+
+              <View style={st.locationCard}>
+                <Tappable
+                  label={
+                    logPlaceEnabled
+                      ? `Log place: ${locationSubtitle}. Tap to choose or change place`
+                      : "Not logging place for this item"
+                  }
+                  disabled={!logPlaceEnabled}
+                  onPress={() => setPlacePickerOpen(true)}
+                  style={st.locationRowMain}
+                >
+                  <Icon name="location" size={18} color={logPlaceEnabled ? "primary" : "textSubtle"} />
+                  <View style={st.locationTextCol}>
+                    <Text variant="smallStrong" color={logPlaceEnabled ? "text" : "textMuted"}>
+                      Log place
+                    </Text>
+                    <Text
+                      variant="caption"
+                      color={logPlaceEnabled ? (effectiveLocation ? "primary" : "textMuted") : "textSubtle"}
+                      numberOfLines={1}
+                    >
+                      {locationSubtitle}
+                    </Text>
+                  </View>
+                  {logPlaceEnabled ? (
+                    locationLoading ? (
+                      <ActivityIndicator size="small" color={c.primary} />
+                    ) : (
+                      <Icon name="chevronRight" size={16} color="textSubtle" />
+                    )
+                  ) : null}
+                </Tappable>
+                <Switch
+                  value={logPlaceEnabled}
+                  onValueChange={(next) => void handleToggleLogPlace(next)}
+                  trackColor={{ false: c.borderStrong, true: c.primary }}
+                  thumbColor={c.surface}
+                  accessibilityLabel="Log place for this item"
+                />
               </View>
 
               {!collapsePortionHero && selectedFoodPairings !== null ? (
