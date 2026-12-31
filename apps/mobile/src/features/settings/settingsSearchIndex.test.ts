@@ -22,13 +22,18 @@ const ALL_SETTINGS_ROUTES: readonly SettingsRoute[] = [
   "/settings/privacy",
   "/settings/food-database",
   "/settings/data",
+  "/onboarding?replay=1",
 ];
 
 describe("settingsSearchIndex", () => {
-  it("covers all 12 settings routes with unique item IDs", () => {
+  it("covers all settings routes with unique item IDs and valid targets", () => {
     const routes = new Set(SETTINGS_SEARCH_ITEMS.map((item) => item.route));
     for (const route of ALL_SETTINGS_ROUTES) {
       assert.ok(routes.has(route), `Missing route in SETTINGS_SEARCH_ITEMS: ${route}`);
+    }
+
+    for (const item of SETTINGS_SEARCH_ITEMS) {
+      assert.ok(item.route || item.action, `Search item must define a route or action: ${item.id}`);
     }
 
     const ids = SETTINGS_SEARCH_ITEMS.map((item) => item.id);
@@ -116,6 +121,24 @@ describe("settingsSearchIndex", () => {
     assert.equal(searchSettings("copy meals")[0]?.route, "/settings/friends");
     assert.equal(searchSettings("reorder dashboard")[0]?.route, "/settings/dashboard");
     assert.deepEqual(searchSettings("Żółć"), searchSettings("zolc"));
+  });
+
+  it("matches Guided Setup and What's New Tour queries", () => {
+    const guidedSetup = searchSettings("guided setup");
+    assert.equal(guidedSetup[0]?.id, "help-guided-setup");
+    assert.equal(guidedSetup[0]?.route, "/onboarding?replay=1");
+
+    const onboarding = searchSettings("onboarding");
+    assert.equal(onboarding[0]?.id, "help-guided-setup");
+    assert.equal(onboarding[0]?.route, "/onboarding?replay=1");
+
+    const whatsNew = searchSettings("what's new");
+    assert.equal(whatsNew[0]?.id, "help-whats-new-tour");
+    assert.equal(whatsNew[0]?.action, "open-whats-new");
+
+    const changelog = searchSettings("changelog");
+    assert.equal(changelog[0]?.id, "help-whats-new-tour");
+    assert.equal(changelog[0]?.action, "open-whats-new");
   });
 
   it("evaluates pull-down reveal threshold for active iOS drag, Android pullDeltaY, and alreadyOpen", () => {

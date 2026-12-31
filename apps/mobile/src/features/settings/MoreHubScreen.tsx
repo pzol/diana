@@ -9,8 +9,13 @@ import {
   formatHour,
   formatKcal,
 } from "@diana/contracts";
-import { searchSettings, shouldRevealSettingsSearch } from "@/features/settings/settingsSearchIndex";
+import {
+  searchSettings,
+  shouldRevealSettingsSearch,
+  type SettingsSearchItem,
+} from "@/features/settings/settingsSearchIndex";
 import { formatOnlineFoodSources } from "@/features/shared/mealFormHelpers";
+import { openWhatsNewTour } from "@/features/whatsNew/whatsNewStore";
 import { fetchAndCacheAiCredits, getCachedAiCredits, subscribeAiCreditsCache } from "@/lib/aiFoodClient";
 import { getAuthDisplayLabel, useAuthSession } from "@/lib/auth/authStore";
 import { useNetworkState } from "@/lib/networkState";
@@ -278,13 +283,25 @@ export function MoreHubScreen() {
     setSearchOpen(false);
   }, []);
 
+  const handleOpenSearchItem = useCallback((item: SettingsSearchItem) => {
+    Keyboard.dismiss();
+    if (item.action === "open-whats-new") {
+      openWhatsNewTour();
+      return;
+    }
+    if (item.route) {
+      router.push(item.route);
+    }
+  }, []);
+
   const handleSearchSubmit = useCallback(() => {
     const topMatch = searchMatches[0];
-    Keyboard.dismiss();
     if (topMatch) {
-      router.push(topMatch.route);
+      handleOpenSearchItem(topMatch);
+    } else {
+      Keyboard.dismiss();
     }
-  }, [searchMatches]);
+  }, [handleOpenSearchItem, searchMatches]);
 
   useFocusEffect(
     useCallback(() => {
@@ -484,10 +501,7 @@ export function MoreHubScreen() {
                         subtitle={`${item.section} · ${item.description}`}
                         badge={index === 0 ? "↵ Enter" : undefined}
                         highlighted={index === 0}
-                        onPress={() => {
-                          Keyboard.dismiss();
-                          router.push(item.route);
-                        }}
+                        onPress={() => handleOpenSearchItem(item)}
                       />
                     </Fragment>
                   ))}
@@ -625,6 +639,27 @@ export function MoreHubScreen() {
                     title="Import, Export & Data"
                     subtitle={dataSubtitle}
                     onPress={() => router.push("/settings/data")}
+                  />
+                </Card>
+              </View>
+
+              <View style={st.section}>
+                <Text variant="caption" color="textMuted" style={st.sectionLabel}>
+                  HELP & SETUP
+                </Text>
+                <Card style={st.groupCard}>
+                  <HubRow
+                    icon="sparkle"
+                    title="Guided Setup"
+                    subtitle="Set up logging, daily target & optional integrations"
+                    onPress={() => router.push("/onboarding?replay=1")}
+                  />
+                  <View style={st.divider} />
+                  <HubRow
+                    icon="sparkle"
+                    title="What's New Tour"
+                    subtitle="Replay the guided tour of recent features"
+                    onPress={() => openWhatsNewTour()}
                   />
                 </Card>
               </View>
