@@ -1,5 +1,9 @@
 # Changelog
 
+## Build 72 — unpushed
+
+- Cleaned up populated **Food Log** hour headers by hiding the inline `? Check` health pill (keeping full health and allergen details inside **Meal insights**) and collapsing secondary hour actions (**Share**, **Save/Edit meal**, **Copy or move**, **Meal insights**, and **Delete**) into a compact `•••` menu beside the `+` button.
+
 ## Build 71 — 2026-12-31
 
 - Fixed a nested `<button>` error on Expo Web when scrolling down the **Food Log** timeline with a daily Nutri-Score badge (removing the red React error toast that covered the bottom tab bar) by rendering the summary card's score badges and scroll-to-top tap area as sibling controls while keeping the exact layout and full-height tap target.

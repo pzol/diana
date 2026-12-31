@@ -1,0 +1,124 @@
+import assert from "node:assert/strict";
+import { describe, it } from "node:test";
+import { buildHourActionItems } from "./hourActionsHelpers";
+
+describe("buildHourActionItems", () => {
+  it("builds default actions for an unsaved meal without insights and uses singular item grammar", () => {
+    const items = buildHourActionItems({
+      hour: 8,
+      itemCount: 1,
+      isSavedMeal: false,
+      hasInsights: false,
+    });
+
+    assert.deepEqual(items, [
+      {
+        id: "share",
+        icon: "share",
+        title: "Share meal",
+        subtitle: "Share 08:00 meal",
+        tone: "default",
+      },
+      {
+        id: "save-meal",
+        icon: "bookmark",
+        title: "Save as meal",
+        subtitle: "Save 08:00 to My Meals",
+        tone: "default",
+      },
+      {
+        id: "copy-move",
+        icon: "copy",
+        title: "Copy or move meal",
+        subtitle: "Copy or move 1 item",
+        tone: "default",
+      },
+      {
+        id: "delete",
+        icon: "trash",
+        title: "Delete meal",
+        subtitle: "Remove 1 item from 08:00",
+        tone: "danger",
+      },
+    ]);
+  });
+
+  it("uses bookmarkCheck, Edit saved meal, and plural item grammar for a saved meal", () => {
+    const items = buildHourActionItems({
+      hour: 13,
+      itemCount: 3,
+      isSavedMeal: true,
+      hasInsights: false,
+    });
+
+    assert.deepEqual(items[1], {
+      id: "save-meal",
+      icon: "bookmarkCheck",
+      title: "Edit saved meal",
+      subtitle: "Update this saved meal in My Meals",
+      tone: "default",
+    });
+    assert.deepEqual(items[2], {
+      id: "copy-move",
+      icon: "copy",
+      title: "Copy or move meal",
+      subtitle: "Copy or move 3 items",
+      tone: "default",
+    });
+    assert.deepEqual(items[3], {
+      id: "delete",
+      icon: "trash",
+      title: "Delete meal",
+      subtitle: "Remove all 3 items from 13:00",
+      tone: "danger",
+    });
+  });
+
+  it("includes insights with default initialTab 'primary' when hasInsights is true", () => {
+    const items = buildHourActionItems({
+      hour: 18,
+      itemCount: 2,
+      isSavedMeal: false,
+      hasInsights: true,
+    });
+
+    assert.deepEqual(
+      items.map((item) => item.id),
+      ["share", "save-meal", "copy-move", "insights", "delete"],
+    );
+    assert.deepEqual(items[3], {
+      id: "insights",
+      icon: "sparkle",
+      title: "Meal insights",
+      subtitle: "Nutri-Score, glycemic load & health",
+      tone: "default",
+      initialTab: "primary",
+    });
+  });
+
+  it("respects explicit insightsTab 'health' and keeps delete last with danger tone", () => {
+    const items = buildHourActionItems({
+      hour: 7,
+      itemCount: 4,
+      isSavedMeal: true,
+      hasInsights: true,
+      insightsTab: "health",
+    });
+
+    assert.deepEqual(
+      items.map((item) => item.id),
+      ["share", "save-meal", "copy-move", "insights", "delete"],
+    );
+    assert.deepEqual(items[3], {
+      id: "insights",
+      icon: "sparkle",
+      title: "Meal insights",
+      subtitle: "Nutri-Score, glycemic load & health",
+      tone: "default",
+      initialTab: "health",
+    });
+    const last = items[items.length - 1];
+    assert.equal(last?.id, "delete");
+    assert.equal(last?.tone, "danger");
+  });
+});
