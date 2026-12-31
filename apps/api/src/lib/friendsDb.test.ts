@@ -450,6 +450,49 @@ describe("friendsDb", () => {
     );
   });
 
+  it("omits food entry location metadata from friend food log responses", async () => {
+    await seedFoodRecords(client, anna.ownerId, [
+      {
+        mutationId: "m-loc-1",
+        entityType: "food_entry",
+        recordId: "entry-with-location",
+        op: "upsert",
+        dateKey: "2026-12-30",
+        updatedAt: "2026-12-30T12:30:00.000Z",
+        payload: makeFoodEntryPayload({
+          id: "entry-with-location",
+          hour: 12,
+          name: "Pizza Margherita",
+          loggedAt: "2026-12-30T12:30:00.000Z",
+          location: {
+            placeId: "ChIJsecretPlaceId",
+            name: "Pizzeria Napoli",
+            address: "ul. Marszałkowska 10, Warszawa",
+            category: "restaurant",
+            lat: 52.2297,
+            lng: 21.0122,
+            source: "google-places",
+            resolvedAt: "2026-12-30T12:30:05.000Z",
+          },
+        }),
+      },
+    ]);
+
+    const inv = await inviteFriendByEmail(client, piotr, "anna@example.com", true);
+    await respondToFriendInvite(client, anna.ownerId, inv.invite!.friendshipId, "accept", true);
+
+    const log = await getFriendFoodLogForDate(client, piotr.ownerId, anna.ownerId, "2026-12-30");
+    expect(log.entries).toHaveLength(1);
+    expect(log.entries[0]?.id).toBe("entry-with-location");
+    expect("location" in (log.entries[0] as Record<string, unknown>)).toBe(false);
+
+    const serialized = JSON.stringify(log.entries);
+    expect(serialized).not.toContain("ChIJsecretPlaceId");
+    expect(serialized).not.toContain("Pizzeria Napoli");
+    expect(serialized).not.toContain("52.2297");
+    expect(serialized).not.toContain("21.0122");
+  });
+
   it("purges all friendships and invites when an account is deleted", async () => {
     const inv1 = await inviteFriendByEmail(client, piotr, "anna@example.com", true);
     await respondToFriendInvite(client, anna.ownerId, inv1.invite!.friendshipId, "accept", true);

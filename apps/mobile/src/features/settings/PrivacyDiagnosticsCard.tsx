@@ -1,5 +1,6 @@
 import { useMemo, useState } from "react";
-import { Switch, View } from "react-native";
+import * as Location from "expo-location";
+import { Linking, Platform, Switch, View } from "react-native";
 import { flushAnalytics, useAnalyticsDebugSnapshot } from "@/features/analytics";
 import { estimateBase64ByteSize, formatPhotoStorageSize } from "@/features/entry/aiPhotoPrepCore";
 import { confirmDestructiveAction } from "@/features/shared/confirmDestructiveAction";
@@ -69,12 +70,14 @@ export function PrivacyDiagnosticsCard() {
   const c = useColors();
   const privacy = usePrivacyPrefs();
   const { state: foodLogState } = useFoodLog();
-  const { storeAiFoodPhotos, foodPhotos } = foodLogState;
+  const { storeAiFoodPhotos, logFoodLocation, foodPhotos } = foodLogState;
   const analyticsDebug = useAnalyticsDebugSnapshot();
   const telemetryDebug = useTelemetryDebugSnapshot();
 
   const [debugExpanded, setDebugExpanded] = useState(false);
   const [flushingNow, setFlushingNow] = useState(false);
+  const [requestingLocation, setRequestingLocation] = useState(false);
+  const [locationPermNote, setLocationPermNote] = useState<{ text: string; openSettings: boolean } | null>(null);
 
   const showDebugFooter = isDiagnosticsFooterVisible();
 
@@ -93,6 +96,40 @@ export function PrivacyDiagnosticsCard() {
       confirmLabel: "Delete All",
       onConfirm: () => foodLogActions.deleteAllFoodPhotos(),
     });
+  };
+
+  const handleToggleLogFoodLocation = async (value: boolean) => {
+    if (!value) {
+      setLocationPermNote(null);
+      foodLogActions.setLogFoodLocation(false);
+      return;
+    }
+    if (requestingLocation) return;
+    setRequestingLocation(true);
+    setLocationPermNote(null);
+    try {
+      const perm = await Location.requestForegroundPermissionsAsync();
+      if (perm.granted) {
+        foodLogActions.setLogFoodLocation(true);
+      } else {
+        foodLogActions.setLogFoodLocation(false);
+        const canOpenSettings = Platform.OS !== "web" && perm.canAskAgain === false;
+        setLocationPermNote({
+          text: canOpenSettings
+            ? "Location access is denied. Enable When In Use location in system settings to tag food places."
+            : "Location access was not granted. Allow foreground location to tag food places.",
+          openSettings: canOpenSettings,
+        });
+      }
+    } catch {
+      foodLogActions.setLogFoodLocation(false);
+      setLocationPermNote({
+        text: "Location access is unavailable on this device.",
+        openSettings: false,
+      });
+    } finally {
+      setRequestingLocation(false);
+    }
   };
 
   const handleFlushNow = async () => {
@@ -164,6 +201,42 @@ export function PrivacyDiagnosticsCard() {
           onValueChange={(value) => foodLogActions.setStoreAiFoodPhotos(value)}
           trackColor={{ false: c.borderStrong, true: c.primary }}
         />
+      </View>
+
+      <View style={st.divider} />
+
+      <View style={{ gap: space.xs }}>
+        <View style={st.rowBetween}>
+          <View style={{ flex: 1, gap: 2 }}>
+            <Text variant="bodyStrong">Log Food Location</Text>
+            <Text variant="small" color="textMuted">
+              Tag today&apos;s eaten foods with the nearby restaurant or place. Foreground-only; never shared with
+              friends.
+            </Text>
+          </View>
+          <Switch
+            accessibilityLabel="Log Food Location"
+            value={logFoodLocation}
+            disabled={requestingLocation}
+            onValueChange={(value) => void handleToggleLogFoodLocation(value)}
+            trackColor={{ false: c.borderStrong, true: c.primary }}
+          />
+        </View>
+        {locationPermNote ? (
+          <View style={st.rowBetween}>
+            <Text variant="caption" color="warning" style={{ flex: 1 }}>
+              {locationPermNote.text}
+            </Text>
+            {locationPermNote.openSettings ? (
+              <Button
+                title="Open Settings"
+                variant="outline"
+                size="sm"
+                onPress={() => void Linking.openSettings().catch(() => {})}
+              />
+            ) : null}
+          </View>
+        ) : null}
       </View>
 
       <View style={st.divider} />

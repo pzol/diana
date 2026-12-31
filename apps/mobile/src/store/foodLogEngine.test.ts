@@ -9,6 +9,7 @@ import {
   DEFAULT_DASHBOARD_CARD_ORDER,
   DEFAULT_DASHBOARD_LAYOUT,
   DEFAULT_HEALTH_PREFERENCES,
+  DEFAULT_LOG_FOOD_LOCATION,
   DEFAULT_NUTRI_SCORE_SYSTEM,
   DEFAULT_SHOW_BOWEL_TRACKING,
   DEFAULT_SHOW_GLYCEMIC_INDEX,
@@ -21,6 +22,7 @@ import {
   type BakersRecipe,
   type DateKey,
   type FoodEntry,
+  type FoodEntryLocation,
   type FoodItem,
   type FoodPhoto,
   type Hour,
@@ -95,6 +97,8 @@ import {
   setDayFlag,
   setHealthPreferences,
   setStoreAiFoodPhotos,
+  setLogFoodLocation,
+  setEntriesLocation,
   setLeaderboardSettings,
   setNutriScoreSystem,
   setShowGlycemicIndex,
@@ -3075,5 +3079,43 @@ describe("foodLogEngine", () => {
     assert.equal(p1.amount, 1.25);
     assert.equal(p1.totalGrams, Math.round(eggServing.grams * 1.25 * 10) / 10);
     assert.equal(p1.kcal, Math.round(e1.kcal * (p1.totalGrams / e1.totalGrams)));
+  });
+
+  test("setLogFoodLocation toggles default-false preference and setEntriesLocation attaches/clears entry location", () => {
+    const initial = createInitialFoodLogState();
+    assert.equal(initial.logFoodLocation, DEFAULT_LOG_FOOD_LOCATION);
+    assert.equal(initial.logFoodLocation, false);
+
+    let state = setLogFoodLocation(initial, false);
+    assert.equal(state, initial);
+    state = setLogFoodLocation(initial, true);
+    assert.equal(state.logFoodLocation, true);
+
+    const logged = logFoodItem(state, { food: skyr, date: "2026-12-31", hour: 12, id: "e-loc-1" });
+    const loc: FoodEntryLocation = {
+      placeId: "place-1",
+      name: "Cafe Roma",
+      address: "ul. Mokotowska 1",
+      category: "cafe",
+      lat: 52.22,
+      lng: 21.02,
+      source: "google-places",
+      resolvedAt: "2026-12-31T12:01:00.000Z",
+    };
+
+    const withLoc = setEntriesLocation(logged.state, ["e-loc-1"], loc);
+    assert.deepEqual(withLoc.entries[0]?.location, loc);
+
+    // Copying strips location so copied entries do not inherit an old venue
+    const copied = copyEntries(withLoc, ["e-loc-1"], "2026-12-31", 18, {
+      todayKey: "2026-12-31",
+      currentHour: 18,
+    });
+    assert.equal(copied.entries.length, 2);
+    assert.equal(copied.entries[1]?.location, undefined);
+
+    const cleared = setEntriesLocation(withLoc, ["e-loc-1"], undefined);
+    assert.equal(cleared.entries[0]?.location, undefined);
+    assert.equal(setEntriesLocation(cleared, ["e-loc-1"], undefined), cleared);
   });
 });

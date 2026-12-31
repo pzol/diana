@@ -1055,6 +1055,42 @@ describe("syncDb", () => {
     expect(afterOptIn.records[0]?.payload).toEqual({ showAllHours: true, storeAiFoodPhotos: true });
   });
 
+  it("preserves existing logFoodLocation opt-in when older clients push preferences without it", async () => {
+    await applySyncPush(
+      client,
+      makePushRequest("owner-loc-privacy", [
+        {
+          mutationId: "pref-loc-opt-in",
+          ownerId: "owner-loc-privacy",
+          entityType: "preferences",
+          recordId: "singleton",
+          op: "upsert",
+          updatedAt: "2026-12-31T10:00:00.000Z",
+          payload: { showAllHours: true, logFoodLocation: true },
+        },
+      ]),
+    );
+
+    await applySyncPush(
+      client,
+      makePushRequest("owner-loc-privacy", [
+        {
+          mutationId: "pref-loc-legacy",
+          ownerId: "owner-loc-privacy",
+          entityType: "preferences",
+          recordId: "singleton",
+          op: "upsert",
+          updatedAt: "2026-12-31T11:00:00.000Z",
+          payload: { showAllHours: false },
+        },
+      ]),
+    );
+
+    const afterLegacy = await pullSyncRecords(client, { ownerId: "owner-loc-privacy", entityType: "preferences" });
+    expect(afterLegacy.records).toHaveLength(1);
+    expect(afterLegacy.records[0]?.payload).toEqual({ showAllHours: false, logFoodLocation: true });
+  });
+
   it("paginates large food_photo batches across multiple pages under maxBytes without deadlocking", async () => {
     const chunkBase64 = "/9j/" + "A".repeat(400);
     await applySyncPush(

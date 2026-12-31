@@ -2,6 +2,7 @@
 
 ## Build 75 — unpushed
 
+- Added opt-in **Food Log location tagging** powered by **Google Places**: enable **Log Food Location** in **More & Settings → Privacy & Diagnostics** to automatically tag today's eaten meals with the restaurant, cafe, or shop name on the **Food Log** timeline (hoisted onto the hour header when all items share a place, or shown per row when places differ), with an inline **Location** picker in the **Entry Edit Sheet** to switch nearby venues, search Google Places, pick quick **Home** / **Office** or custom labels, or remove a place (foreground-only, never shared with friends).
 - Upgraded the Dashboard **Activity** card to highlight **Today's** steps and active burn in a full-width tappable hero tile (hiding the inline average tiles), and added a bottom drawer on tap showing `7D` / `30D` / `90D` complete-day averages alongside a scrollable daily log.
 
 ## Build 74 — 2026-12-31

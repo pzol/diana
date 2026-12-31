@@ -23,6 +23,8 @@ import {
   saveRecipe,
   setDashboardCardVisible,
   setLeaderboardSettings,
+  setLogFoodLocation,
+  setEntriesLocation,
   setNutriScoreSystem,
   setShowGlycemicIndex,
   setShowAlcohol,
@@ -1558,6 +1560,44 @@ describe("foodLogSqliteCore", () => {
     const restoredUnlinked = reloaded.state.entries.find((e) => e.id === "e-pre-plan");
     assert.equal(restoredUnlinked?.planWeekKey, undefined);
     assert.equal(restoredUnlinked?.planSlotId, undefined);
+    db.close();
+  });
+
+  it("persists logFoodLocation in kv_meta and entry.location in entries.location column", async () => {
+    const db = new DatabaseSync(":memory:");
+    const { adapter } = createNodeSqliteAdapter(db);
+    const legacy = makeLegacyBridge(null).bridge;
+    const store1 = createSqliteFoodLogPersistence(adapter, legacy);
+    assert.equal((await store1.loadState()).status, "empty");
+
+    const food = POLISH_FOOD_STAPLES[0]!;
+    let state = setLogFoodLocation(createInitialFoodLogState(), true);
+    state = logFoodItem(state, { food, date: "2026-12-31", hour: 13, id: "e-loc-sql" }).state;
+    const location = {
+      placeId: "place-sql-1",
+      name: "Bistro Warszawa",
+      address: "ul. Złota 5",
+      category: "restaurant",
+      lat: 52.23,
+      lng: 21.01,
+      source: "google-places" as const,
+      resolvedAt: "2026-12-31T13:02:00.000Z",
+    };
+    state = setEntriesLocation(state, ["e-loc-sql"], location);
+    await store1.persistState(state);
+
+    const store2 = createSqliteFoodLogPersistence(adapter, legacy);
+    const reloaded = await store2.loadState();
+    assert.equal(reloaded.status, "ok");
+    assert.equal(reloaded.state.logFoodLocation, true);
+    assert.deepEqual(reloaded.state.entries.find((e) => e.id === "e-loc-sql")?.location, location);
+
+    // Clearing location persists cleanly as NULL
+    const cleared = setEntriesLocation(reloaded.state, ["e-loc-sql"], undefined);
+    await store2.persistState(cleared);
+    const reloadedCleared = await createSqliteFoodLogPersistence(adapter, legacy).loadState();
+    assert.equal(reloadedCleared.status, "ok");
+    assert.equal(reloadedCleared.state.entries.find((e) => e.id === "e-loc-sql")?.location, undefined);
     db.close();
   });
 });

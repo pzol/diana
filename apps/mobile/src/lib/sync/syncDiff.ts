@@ -26,6 +26,7 @@ type SyncPreferencesPayload = {
   alcoholTrackingStartDate: DateKey | null;
   showBowelTracking: boolean;
   storeAiFoodPhotos: boolean;
+  logFoodLocation: boolean;
   dashboardLayout: FoodLogState["dashboardLayout"];
   hiddenMealSignatures: string[];
   dayFlags: Record<DateKey, DayLogFlag>;
@@ -79,6 +80,7 @@ function extractPreferences(state: FoodLogState): SyncPreferencesPayload {
     alcoholTrackingStartDate: state.alcoholTrackingStartDate,
     showBowelTracking: state.showBowelTracking,
     storeAiFoodPhotos: state.storeAiFoodPhotos,
+    logFoodLocation: state.logFoodLocation,
     dashboardLayout: {
       order: [...state.dashboardLayout.order],
       hidden: [...state.dashboardLayout.hidden],

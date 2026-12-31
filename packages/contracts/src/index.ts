@@ -38,3 +38,4 @@ export * from "./sharedShoppingList";
 export * from "./friends";
 export * from "./notifications";
 export * from "./pushNotifications";
+export * from "./places";

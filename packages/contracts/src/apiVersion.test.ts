@@ -7,6 +7,7 @@ import {
   DIANA_API_VERSION_HEADER,
   DIANA_MIN_API_VERSION,
   DIANA_REQUIRED_API_VERSION_HEADER,
+  PLACES_REQUIRED_API_VERSION,
   PUSH_TOKENS_REQUIRED_API_VERSION,
   isApiVersionUnsupported,
   parseApiVersionHeader,
@@ -15,8 +16,9 @@ import {
 describe("apiVersion contracts", () => {
   test("exports expected constants", () => {
     assert.equal(DIANA_MIN_API_VERSION, 1);
-    assert.equal(DIANA_API_VERSION, 2);
+    assert.equal(DIANA_API_VERSION, 3);
     assert.equal(PUSH_TOKENS_REQUIRED_API_VERSION, 2);
+    assert.equal(PLACES_REQUIRED_API_VERSION, 3);
     assert.equal(DIANA_API_VERSION_HEADER, "X-Diana-Api-Version");
     assert.equal(DIANA_REQUIRED_API_VERSION_HEADER, "X-Diana-Required-Api-Version");
     assert.equal(API_VERSION_UNSUPPORTED_CODE, "api_version_unsupported");

@@ -104,6 +104,7 @@ const ROUTES_BY_API_VERSION: Record<number, string[]> = {
     "GET /api/sync/status",
   ],
   2: ["DELETE /api/push/tokens", "POST /api/push/tokens"],
+  3: ["POST /api/places/nearby", "POST /api/places/search"],
 };
 
 const LegacyPushResponseSchema = z.object({

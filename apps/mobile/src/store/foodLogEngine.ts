@@ -13,6 +13,7 @@ import {
   DEFAULT_DAILY_TARGETS,
   DEFAULT_DASHBOARD_LAYOUT,
   DEFAULT_HEALTH_PREFERENCES,
+  DEFAULT_LOG_FOOD_LOCATION,
   DEFAULT_NUTRI_SCORE_SYSTEM,
   DEFAULT_SHOW_BOWEL_TRACKING,
   DEFAULT_SHOW_GLYCEMIC_INDEX,
@@ -57,6 +58,7 @@ import {
   type DietaryTag,
   type EntryStatus,
   type FoodEntry,
+  type FoodEntryLocation,
   type FoodItem,
   type FoodPhoto,
   type GoalPlan,
@@ -110,6 +112,7 @@ export type FoodLogState = {
   alcoholTrackingStartDate: DateKey | null;
   showBowelTracking: boolean;
   storeAiFoodPhotos: boolean;
+  logFoodLocation: boolean;
   dashboardLayout: DashboardLayout;
   bowelEntries: BowelEntry[];
   weightEntries: WeightEntry[];
@@ -159,6 +162,7 @@ export function createInitialFoodLogState(): FoodLogState {
     alcoholTrackingStartDate: null,
     showBowelTracking: DEFAULT_SHOW_BOWEL_TRACKING,
     storeAiFoodPhotos: DEFAULT_STORE_AI_FOOD_PHOTOS,
+    logFoodLocation: DEFAULT_LOG_FOOD_LOCATION,
     dashboardLayout: normalizeDashboardLayout(DEFAULT_DASHBOARD_LAYOUT),
     bowelEntries: [],
     weightEntries: [],
@@ -659,6 +663,13 @@ export function stripPhotoId<T extends { photoId?: string }>(item: T): T {
   return rest as T;
 }
 
+export function stripLocation<T extends { location?: FoodEntryLocation }>(item: T): T {
+  if (item.location === undefined) return item;
+  const { location: _location, ...rest } = item;
+  void _location;
+  return rest as T;
+}
+
 export function stripPlanLink<T extends { planWeekKey?: DateKey; planSlotId?: string }>(item: T): T {
   if (item.planWeekKey === undefined && item.planSlotId === undefined) return item;
   const { planWeekKey: _planWeekKey, planSlotId: _planSlotId, ...rest } = item;
@@ -783,6 +794,39 @@ export function setStoreAiFoodPhotos(state: FoodLogState, enabled: boolean): Foo
   return {
     ...state,
     storeAiFoodPhotos: enabled,
+  };
+}
+
+export function setLogFoodLocation(state: FoodLogState, enabled: boolean): FoodLogState {
+  if (state.logFoodLocation === enabled) return state;
+  return {
+    ...state,
+    logFoodLocation: enabled,
+  };
+}
+
+export function setEntriesLocation(
+  state: FoodLogState,
+  entryIds: readonly string[],
+  location: FoodEntryLocation | undefined,
+): FoodLogState {
+  if (entryIds.length === 0) return state;
+  const idSet = new Set(entryIds);
+  let changed = false;
+  const nextEntries = state.entries.map((entry) => {
+    if (!idSet.has(entry.id)) return entry;
+    if (location === undefined) {
+      if (entry.location === undefined) return entry;
+      changed = true;
+      return stripLocation(entry);
+    }
+    changed = true;
+    return { ...entry, location };
+  });
+  if (!changed) return state;
+  return {
+    ...state,
+    entries: nextEntries,
   };
 }
 
@@ -966,7 +1010,7 @@ export function copyEntriesWithIds(
       }
     }
     clones.push({
-      ...stripPlanLink(stripPhotoId(entry)),
+      ...stripLocation(stripPlanLink(stripPhotoId(entry))),
       id: makeId(),
       ...(nextMealId ? { mealId: nextMealId } : {}),
       date: targetDate,

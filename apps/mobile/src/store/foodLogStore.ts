@@ -35,6 +35,7 @@ import {
   type DateKey,
   type DayLogFlag,
   type FoodEntry,
+  type FoodEntryLocation,
   type FoodItem,
   type FoodPhoto,
   type GoalPlan,
@@ -54,6 +55,7 @@ import {
   type WeightEntry,
 } from "@diana/contracts";
 import { z } from "zod";
+import { captureAndAttachFoodLocation } from "@/lib/foodLocationCapture";
 import { enqueueStateDiff, setFoodPhotoPayloadResolver } from "@/lib/sync/syncClient";
 import { applyServerSyncRecords, filterValidDateKeyRecord } from "@/lib/sync/syncPull";
 import type { WeightReplaceWindow } from "@/lib/weightSync";
@@ -81,7 +83,6 @@ import {
   confirmHourEaten as engineConfirmHourEaten,
   copyDayWithIds as engineCopyDayWithIds,
   copyEntriesWithIds as engineCopyEntriesWithIds,
-  copyHour as engineCopyHour,
   createInitialFoodLogState,
   deleteAllFoodPhotos as engineDeleteAllFoodPhotos,
   deleteBowelEntry as engineDeleteBowelEntry,
@@ -122,9 +123,11 @@ import {
   setDashboardCardVisible as engineSetDashboardCardVisible,
   setDashboardLayout as engineSetDashboardLayout,
   setDayFlag as engineSetDayFlag,
+  setEntriesLocation as engineSetEntriesLocation,
   setHealthConnectEnabled as engineSetHealthConnectEnabled,
   setLeaderboardSettings as engineSetLeaderboardSettings,
   setLiveActivityEnabled as engineSetLiveActivityEnabled,
+  setLogFoodLocation as engineSetLogFoodLocation,
   setNutriScoreSystem as engineSetNutriScoreSystem,
   setShowGlycemicIndex as engineSetShowGlycemicIndex,
   setShowAlcohol as engineSetShowAlcohol,
@@ -238,6 +241,7 @@ function parsePersistedStateDefensively(rawJson: unknown): FoodLogState | null {
     alcoholTrackingStartDate,
     showBowelTracking: typeof obj.showBowelTracking === "boolean" ? obj.showBowelTracking : base.showBowelTracking,
     storeAiFoodPhotos: typeof obj.storeAiFoodPhotos === "boolean" ? obj.storeAiFoodPhotos : base.storeAiFoodPhotos,
+    logFoodLocation: typeof obj.logFoodLocation === "boolean" ? obj.logFoodLocation : base.logFoodLocation,
     dashboardLayout: normalizeDashboardLayout(obj.dashboardLayout),
     bowelEntries: filterValidItems(obj.bowelEntries, BowelEntrySchema),
     weightEntries: filterValidItems(obj.weightEntries, WeightEntrySchema),
@@ -494,10 +498,55 @@ export function resetDatesToToday(now: Date = new Date()): void {
   emit();
 }
 
+const locationEditedEntryIds = new Set<string>();
+
+function markLocationManuallyEdited(entryIds: readonly string[]): void {
+  if (locationEditedEntryIds.size > 500) {
+    locationEditedEntryIds.clear();
+  }
+  for (const id of entryIds) {
+    locationEditedEntryIds.add(id);
+  }
+}
+
+function triggerLocationCaptureForNewEntries(
+  entries: readonly FoodEntry[],
+  existingEntriesBeforeAdd: readonly FoodEntry[],
+): void {
+  if (entries.length === 0) return;
+  const state = snapshot.state;
+  if (!state.logFoodLocation) return;
+  const todayDateKey = toDateKey(new Date());
+  void captureAndAttachFoodLocation({
+    entries,
+    todayDateKey,
+    existingEntries: existingEntriesBeforeAdd,
+    logFoodLocation: state.logFoodLocation,
+    onAttach: (entryIds, location) => {
+      const currentEntriesById = new Map(snapshot.state.entries.map((e) => [e.id, e] as const));
+      const stillEligibleIds = entryIds.filter((id) => {
+        if (locationEditedEntryIds.has(id)) return false;
+        const current = currentEntriesById.get(id);
+        if (!current) return false;
+        if (current.location !== undefined) return false;
+        if (current.date !== todayDateKey) return false;
+        if ((current.status ?? "eaten") !== "eaten") return false;
+        return true;
+      });
+      if (stillEligibleIds.length === 0) return;
+      commit((prev) => engineSetEntriesLocation(prev, stillEligibleIds, location));
+    },
+  }).catch(() => {
+    // Non-fatal: location capture never blocks or throws.
+  });
+}
+
 function commitCopyWithIds(runCopy: (prev: FoodLogState) => { state: FoodLogState; createdIds: string[] }): string[] {
   let createdEntries: FoodEntry[] = [];
+  let prevEntries: FoodEntry[] = [];
   commit(
     (prev) => {
+      prevEntries = prev.entries;
       const res = runCopy(prev);
       const idSet = new Set(res.createdIds);
       createdEntries = res.state.entries.filter((e) => idSet.has(e.id));
@@ -505,6 +554,7 @@ function commitCopyWithIds(runCopy: (prev: FoodLogState) => { state: FoodLogStat
     },
     (prev) => (createdEntries.length > 0 ? engineRestoreEntries(prev, createdEntries) : runCopy(prev).state),
   );
+  triggerLocationCaptureForNewEntries(createdEntries, prevEntries);
   return createdEntries.map((e) => e.id);
 }
 
@@ -518,7 +568,17 @@ export const foodLogActions = {
     amount?: number;
     photoId?: string;
   }) {
-    commit((prev) => engineLogFoodItem(prev, input).state);
+    let createdEntry: FoodEntry | undefined;
+    let prevEntries: FoodEntry[] = [];
+    commit((prev) => {
+      prevEntries = prev.entries;
+      const res = engineLogFoodItem(prev, input);
+      createdEntry = res.entry;
+      return res.state;
+    });
+    if (createdEntry) {
+      triggerLocationCaptureForNewEntries([createdEntry], prevEntries);
+    }
   },
   logMealBatch(input: {
     date: DateKey;
@@ -528,7 +588,15 @@ export const foodLogActions = {
     photoId?: string;
     photos?: readonly FoodPhoto[];
   }) {
-    commit((prev) => engineLogMealBatch(prev, input).state);
+    let createdEntries: FoodEntry[] = [];
+    let prevEntries: FoodEntry[] = [];
+    commit((prev) => {
+      prevEntries = prev.entries;
+      const res = engineLogMealBatch(prev, input);
+      createdEntries = res.entries;
+      return res.state;
+    });
+    triggerLocationCaptureForNewEntries(createdEntries, prevEntries);
   },
   addFoodPhoto(photo: FoodPhoto) {
     commit((prev) => engineAddFoodPhoto(prev, photo));
@@ -541,6 +609,13 @@ export const foodLogActions = {
   },
   setStoreAiFoodPhotos(enabled: boolean) {
     commit((prev) => engineSetStoreAiFoodPhotos(prev, enabled));
+  },
+  setLogFoodLocation(enabled: boolean) {
+    commit((prev) => engineSetLogFoodLocation(prev, enabled));
+  },
+  setEntriesLocation(entryIds: readonly string[], location: FoodEntryLocation | undefined) {
+    markLocationManuallyEdited(entryIds);
+    commit((prev) => engineSetEntriesLocation(prev, entryIds, location));
   },
   planMealBundle(input: { date: DateKey; bundle: FrequentMealBundle; hour?: Hour }): string[] {
     let createdEntries: FoodEntry[] = [];
@@ -613,14 +688,22 @@ export const foodLogActions = {
   },
   addCopiedEntries(entries: readonly FoodEntry[]): string[] {
     if (entries.length === 0) return [];
-    commit((prev) => engineAddCopiedEntries(prev, entries));
+    let prevEntries: FoodEntry[] = [];
+    commit((prev) => {
+      prevEntries = prev.entries;
+      return engineAddCopiedEntries(prev, entries);
+    });
+    triggerLocationCaptureForNewEntries(entries, prevEntries);
     return entries.map((e) => e.id);
   },
   copyEntries(entryIds: readonly string[], targetDate: DateKey, targetHour: Hour | "keep"): string[] {
     return commitCopyWithIds((prev) => engineCopyEntriesWithIds(prev, entryIds, targetDate, targetHour));
   },
   copyHour(sourceDate: DateKey, sourceHour: Hour, targetDate: DateKey, targetHour: Hour) {
-    commit((prev) => engineCopyHour(prev, sourceDate, sourceHour, targetDate, targetHour));
+    commitCopyWithIds((prev) => {
+      const ids = prev.entries.filter((e) => e.date === sourceDate && e.hour === sourceHour).map((e) => e.id);
+      return engineCopyEntriesWithIds(prev, ids, targetDate, targetHour);
+    });
   },
   moveHour(sourceDate: DateKey, sourceHour: Hour, targetDate: DateKey, targetHour: Hour) {
     commit((prev) => engineMoveHour(prev, sourceDate, sourceHour, targetDate, targetHour));
@@ -648,8 +731,10 @@ export const foodLogActions = {
   },
   logRecipe(input: LogRecipeInput): FoodEntry[] {
     let createdEntries: FoodEntry[] = [];
+    let prevEntries: FoodEntry[] = [];
     commit(
       (prev) => {
+        prevEntries = prev.entries;
         const res = engineLogRecipe(prev, input);
         createdEntries = res.entries;
         return res.state;
@@ -657,6 +742,7 @@ export const foodLogActions = {
       (prev) =>
         createdEntries.length > 0 ? engineRestoreEntries(prev, createdEntries) : engineLogRecipe(prev, input).state,
     );
+    triggerLocationCaptureForNewEntries(createdEntries, prevEntries);
     return createdEntries;
   },
   hideFrequentMeal(signature: string) {
@@ -679,11 +765,16 @@ export const foodLogActions = {
     alsoSave?: boolean;
   }): { entryCount: number; saved: boolean } {
     let summary = { entryCount: 0, saved: false };
+    let createdEntries: FoodEntry[] = [];
+    let prevEntries: FoodEntry[] = [];
     commit((prev) => {
+      prevEntries = prev.entries;
       const res = engineImportSharedMeal(prev, input);
+      createdEntries = res.entries;
       summary = { entryCount: res.entries.length, saved: Boolean(res.savedMeal) };
       return res.state;
     });
+    triggerLocationCaptureForNewEntries(createdEntries, prevEntries);
     return summary;
   },
   updateTargets(targets: DailyTargets) {

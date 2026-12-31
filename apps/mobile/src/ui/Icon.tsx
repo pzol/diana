@@ -54,6 +54,7 @@ const ICONS = {
   microphone: "microphone-outline",
   stop: "stop",
   wifiOff: "wifi-off",
+  location: "map-marker-outline",
 } as const satisfies Record<string, Glyph>;
 
 export type IconName = keyof typeof ICONS;

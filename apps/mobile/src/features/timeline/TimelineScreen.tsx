@@ -99,6 +99,7 @@ import { FriendLogView } from "./FriendLogView";
 import { formatFriendCopyToast, formatFriendLogLabel } from "./friendCopyHelpers";
 import { FrequentMealsCard } from "./FrequentMealsCard";
 import { buildHourActionItems, type HourActionItem } from "./hourActionsHelpers";
+import { resolveHourLocationDisplay } from "./locationDisplayHelpers";
 import { MacroGapSheet } from "./MacroGapSheet";
 import { MacroSummaryCard } from "./MacroSummaryCard";
 import { buildDeleteMealConfirmation, formatDeleteUndoLabel, prepareDeleteSnapshot } from "./mealDeleteHelpers";
@@ -341,6 +342,30 @@ const useSt = themedStyles((c) => ({
     flexDirection: "row",
     alignItems: "center",
     gap: 4,
+  },
+  hourLocationPill: {
+    flexDirection: "row",
+    alignItems: "center",
+    gap: 3,
+    paddingHorizontal: space.xs,
+    paddingVertical: 2,
+    borderRadius: radius.pill,
+    backgroundColor: c.surfaceMuted,
+    borderWidth: 1,
+    borderColor: c.border,
+    maxWidth: 180,
+    flexShrink: 1,
+  },
+  hourLocationText: {
+    flexShrink: 1,
+  },
+  entryLocationRow: {
+    flexDirection: "row",
+    alignItems: "center",
+    gap: 3,
+  },
+  entryLocationText: {
+    flexShrink: 1,
   },
   mealGroupPhotoThumbImage: {
     width: "100%",
@@ -1281,6 +1306,7 @@ export function TimelineScreen() {
                 }
                 const hourGroups = items.length > 0 ? groupHourEntriesByMealLabel(items) : [];
                 const photosByGroupKey = groupHourPhotosByMealGroup(hourGroups, hourPhotos);
+                const hourLocationDisplay = resolveHourLocationDisplay(items);
                 const isCurrentHour = selectedDate === todayKey && hour === currentHour;
                 const inferredCopySuggestion =
                   !selectionMode && items.length === 0 ? inferredMealCopyByHour.get(hour) : undefined;
@@ -1346,6 +1372,20 @@ export function TimelineScreen() {
                                   label={`${formatKcal(hourTotals?.kcal ?? 0)} kcal`}
                                   tone={plannedInHour.length === items.length ? "warning" : "primary"}
                                 />
+                                {hourLocationDisplay.headerLocation ? (
+                                  <View style={st.hourLocationPill}>
+                                    <Icon name="location" size={12} color="textMuted" />
+                                    <Text
+                                      variant="caption"
+                                      color="textMuted"
+                                      numberOfLines={1}
+                                      ellipsizeMode="tail"
+                                      style={st.hourLocationText}
+                                    >
+                                      {hourLocationDisplay.headerLocation.name}
+                                    </Text>
+                                  </View>
+                                ) : null}
                                 {hourNutriScore ? (
                                   <NutriScoreBadge
                                     grade={hourNutriScore.grade}
@@ -1599,6 +1639,20 @@ export function TimelineScreen() {
                                                 ? "Quick Add"
                                                 : formatAmountLabel(entry.amount, entry.servingLabel, entry.totalGrams)}
                                             </Text>
+                                            {hourLocationDisplay.showPerEntryLocation && entry.location ? (
+                                              <View style={st.entryLocationRow}>
+                                                <Icon name="location" size={12} color="textSubtle" />
+                                                <Text
+                                                  variant="caption"
+                                                  color="textSubtle"
+                                                  numberOfLines={1}
+                                                  ellipsizeMode="tail"
+                                                  style={st.entryLocationText}
+                                                >
+                                                  {entry.location.name}
+                                                </Text>
+                                              </View>
+                                            ) : null}
                                           </View>
                                           <View style={st.entryKcalCol}>
                                             <Text variant="bodyStrong" color={isPlanned ? "textMuted" : "text"} tabular>

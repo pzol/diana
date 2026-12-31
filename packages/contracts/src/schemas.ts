@@ -38,6 +38,23 @@ export const DEFAULT_SHOW_BOWEL_TRACKING = false;
 
 export const DEFAULT_STORE_AI_FOOD_PHOTOS = true;
 
+export const DEFAULT_LOG_FOOD_LOCATION = false;
+
+export const FoodEntryLocationSourceSchema = z.enum(["google-places", "manual", "reverse-geocode"]);
+export type FoodEntryLocationSource = z.infer<typeof FoodEntryLocationSourceSchema>;
+
+export const FoodEntryLocationSchema = z.object({
+  placeId: z.string().trim().min(1).max(256).optional(),
+  name: z.string().trim().min(1).max(160),
+  address: z.string().trim().min(1).max(240).optional(),
+  category: z.string().trim().min(1).max(80).optional(),
+  lat: z.number().finite().min(-90).max(90).optional(),
+  lng: z.number().finite().min(-180).max(180).optional(),
+  source: FoodEntryLocationSourceSchema,
+  resolvedAt: z.string().min(1).max(64).optional(),
+});
+export type FoodEntryLocation = z.infer<typeof FoodEntryLocationSchema>;
+
 export const FOOD_PHOTO_MAX_EDGE = 480;
 export const FOOD_PHOTO_STORAGE_QUALITY = 0.65;
 export const FOOD_PHOTO_MAX_BASE64_LENGTH = 110_000;
@@ -236,6 +253,7 @@ export const FoodEntrySchema = z.object({
   traces: z.array(AllergenIdSchema).optional(),
   dietaryTags: z.array(DietaryTagSchema).optional(),
   ingredientMetadataSource: IngredientMetadataSourceSchema.optional(),
+  location: FoodEntryLocationSchema.optional().catch(undefined),
   loggedAt: z.string().min(1),
 });
 export type FoodEntry = z.infer<typeof FoodEntrySchema>;
