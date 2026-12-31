@@ -1,5 +1,9 @@
 # Changelog
 
+## Build 75 — unpushed
+
+- Upgraded the Dashboard **Activity** card to highlight **Today's** steps and active burn in a full-width tappable hero tile (hiding the inline average tiles), and added a bottom drawer on tap showing `7D` / `30D` / `90D` complete-day averages alongside a scrollable daily log.
+
 ## Build 74 — 2026-12-31
 
 - Added two new Home Screen widgets on iOS and Android alongside the existing widgets: **Diana Daily Summary** (three donuts side by side for **Activity** steps & active burn, **Calories**, and **Macros**, plus quick AI Snap, Barcode Scan, and Search shortcuts) and **Diana Calories & Steps** (a variation of **Diana Calories** with an inner steps progress ring inside the calorie donut), both refreshing automatically whenever Apple Health or Health Connect syncs.
