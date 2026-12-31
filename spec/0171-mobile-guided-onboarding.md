@@ -11,68 +11,79 @@ tags: [mobile, onboarding, goals, auth, health-connect, reminders, health-profil
 # Guided Onboarding Experience for New Users
 
 ADRs: [ADR-0001](./ADR-0001-monorepo-and-local-first-data.md)
-Related specs: [0106-mobile-health-steps-activity-calibration.md](./0106-mobile-health-steps-activity-calibration.md), [0109-mobile-smart-local-reminders.md](./0109-mobile-smart-local-reminders.md), [0128-mobile-meal-health-profiles-and-allergens.md](./0128-mobile-meal-health-profiles-and-allergens.md), [0156-mobile-honest-sync-states-and-clean-sync-settings.md](./0156-mobile-honest-sync-states-and-clean-sync-settings.md)
+Related specs: [0106-mobile-health-steps-activity-calibration.md](./0106-mobile-health-steps-activity-calibration.md), [0109-mobile-smart-local-reminders.md](./0109-mobile-smart-local-reminders.md), [0128-mobile-meal-health-profiles-and-allergens.md](./0128-mobile-meal-health-profiles-and-allergens.md), [0156-mobile-honest-sync-states-and-clean-sync-settings.md](./0156-mobile-honest-sync-states-and-clean-sync-settings.md), [0157-mobile-time-aware-habitual-meal-fast-log.md](./0157-mobile-time-aware-habitual-meal-fast-log.md)
 
 ## Brief
 
 ### Why
 
-- **First-time users land directly on an unconfigured Dashboard with generic default targets.** Until they hunt down `Goal Plan`, daily calorie and macro rings show arbitrary defaults (`2000 kcal`) while weight trend, Dynamic TDEE, and compliance charts sit empty with no guidance on where to start.
+- **First-time users land on an empty, unconfigured Dashboard before experiencing how fast logging is.** Diana's core daily loop is logging meals quickly (via AI Snap or Fast Log) and watching the Dashboard track calories, macros, and trends — yet new users are dropped straight into empty charts with generic `2000 kcal` defaults and no guidance.
 - **Returning users on a new device have no upfront sign-in path.** Google and Apple Sign-In live inside `More → Cloud Sync & Account`, so returning users risk logging locally under a fresh anonymous ID before restoring their synced history, while brand-new users never learn that Diana works fully local-first and offline without an account.
-- **High-value setup options and core logging workflows are scattered across Settings subscreens.** Apple Health / Health Connect sync, smart reminders, dietary health profiles & allergens, and fast logging entry points (AI photo capture, barcode scan, hourly timeline) go undiscovered on day one.
+- **High-frequency logging tools and low-frequency setup controls are equally buried.** AI photo capture, 1-tap Fast Log / barcode search, goal target setup, Apple Health / Health Connect sync, smart reminders, and dietary health profiles & allergens are scattered across tabs and Settings subscreens with no frequency-based introduction.
 
 ### What
 
-Add a fast, skippable, 5-step **Guided Onboarding** flow in `apps/mobile` that launches automatically once for genuinely new users, never interrupts existing users, and can be re-opened anytime from **More → Guided Setup**.
+Add a fast, skippable, 4-step **Guided Onboarding** flow in `apps/mobile` organized by **frequency of use** — introducing **Log Food (AI Snap & Fast Log)** first, then **See Your Dashboard & Daily Target**, and finishing with optional **Set-Once** integrations and dietary alerts. It launches automatically once for genuinely new users, never interrupts existing users, and can be re-opened anytime from **More → Guided Setup**.
 
 ```text
-STEP 1: WELCOME & SIGN-IN         STEP 2: GOAL & TARGETS (LIVE)     STEP 3: HEALTH & ALLERGENS
+STEP 1: WELCOME (ENTRY)           STEP 2: LOG FOOD (3-5x / DAY)     STEP 3: DASHBOARD (1x / DAY)
 ┌───────────────────────────┐     ┌───────────────────────────┐     ┌───────────────────────────┐
-│ ○ ● ○ ○ ○          [Skip] │     │ ‹ Back   ● ● ○ ○ ○ [Skip] │     │ ‹ Back   ● ● ● ○ ○ [Skip] │
+│ ● ○ ○ ○            [Skip] │     │ ‹ Back   ● ● ○ ○   [Skip] │     │ ‹ Back   ● ● ● ○   [Skip] │
 │                           │     │                           │     │                           │
-│   Welcome to Diana        │     │   Set your daily target   │     │   Health & Allergens      │
-│   Local-first calorie &   │     │   [Lose] [Maintain][Gain] │     │   Optional meal ratings   │
-│   macro tracking.         │     │                           │     │   & allergen alerts.      │
-│                           │     │   Current: [ 82.0 ] kg    │     │                           │
-│   • Offline food DB       │     │   Target:  [ 76.0 ] kg    │     │   [ ] Hashimoto's         │
-│   • AI photo & barcode    │     │   Pace: +8w  +12w  +16w   │     │   [ ] Insulin Resistance  │
-│   • Adaptive TDEE         │     │   Activity: [Moderate ▾]  │     │   [ ] IBS  [ ] Celiac ... │
-│                           │     │   Style: [High Protein ▾] │     │                           │
-│  [    Get Started     ]   │     │ ┌───────────────────────┐ │     │   Allergens:              │
-│                           │     │ │ 2,120 kcal · -0.5kg/w │ │     │   (Gluten) (Dairy) ...    │
-│  Already use Diana?       │     │ │ P 174g · F 59g · C223g│ │     │                           │
-│  [Continue with Apple/G]  │     │ └───────────────────────┘ │     │  [      Continue      ]   │
-└───────────────────────────┘     │  [   Save & Continue  ]   │     └───────────────────────────┘
-                                  └───────────────────────────┘
+│   Welcome to Diana        │     │   Log meals in seconds    │     │   See your Dashboard      │
+│   Local-first calorie &   │     │   Highest-frequency habit │     │   Live view of today      │
+│   macro tracking.         │     │                           │     │                           │
+│                           │     │ ┌───────────────────────┐ │     │ ┌───────────────────────┐ │
+│   1. Log food fast        │     │ │ 📷 AI Snap            │ │     │ │ Today: 480 / 2,120    │ │
+│   2. See your dashboard   │     │ │ Snap a plate -> instant│ │     │ │ ████░░░░░░░░  1,640   │ │
+│   3. Set once & forget    │     │ │ macros   [Snap a Meal]│ │     │ │ P 38g · F 16g · C 44g │ │
+│                           │     │ └───────────────────────┘ │     │ └───────────────────────┘ │
+│  [    Get Started     ]   │     │ ┌───────────────────────┐ │     │   Personalize your target │
+│                           │     │ │ ⚡ Fast Log           │ │     │   [Lose] [Maintain][Gain] │
+│  Already use Diana?       │     │ │ 1-tap recents, barcode│ │     │   82 -> 76 kg · Moderate  │
+│  [Continue with Apple/G]  │     │ │ & search  [Fast Log]  │ │     │   Style: [High Protein]   │
+└───────────────────────────┘     │ └───────────────────────┘ │     │                           │
+                                  │  [Continue to Dashboard]  │     │  [   Save & Continue  ]   │
+                                  └───────────────────────────┘     └───────────────────────────┘
 
-STEP 4: CONNECT & REMINDERS       STEP 5: READY TO LOG
-┌───────────────────────────┐     ┌───────────────────────────┐
-│ ‹ Back   ● ● ● ● ○ [Skip] │     │ ‹ Back   ● ● ● ● ●        │
-│                           │     │                           │
-│   Stay in sync (optional) │     │   You're all set!         │
-│                           │     │                           │
-│ ┌───────────────────────┐ │     │ ┌───────────────────────┐ │
-│ │ Apple Health /        │ │     │ │ Daily Target          │ │
-│ │ Health Connect        │ │     │ │ 2,120 kcal · 174g P   │ │
-│ │ Auto-import weight &  │ │     │ └───────────────────────┘ │
-│ │ steps     [ Connect ] │ │     │                           │
-│ └───────────────────────┘ │     │   3 fast ways to log:     │
-│ ┌───────────────────────┐ │     │   • Snap a meal (AI)      │
-│ │ Smart Reminders       │ │     │   • Scan barcode / search │
-│ │ Gentle meal & evening │ │     │   • Tap + on the timeline │
-│ │ nudges     [ Enable ] │ │     │                           │
-│ └───────────────────────┘ │     │  [  Log My First Meal ]   │
-│                           │     │  [   Go to Dashboard  ]   │
-│  [      Continue      ]   │     └───────────────────────────┘
+STEP 4: SET ONCE (OPTIONAL)
+┌───────────────────────────┐
+│ ‹ Back   ● ● ● ●          │
+│                           │
+│   Set once & forget       │
+│   Optional automations    │
+│                           │
+│ ┌───────────────────────┐ │
+│ │ Apple Health / HC     │ │
+│ │ Weight & steps [Sync] │ │
+│ └───────────────────────┘ │
+│ ┌───────────────────────┐ │
+│ │ Smart Reminders       │ │
+│ │ Meal nudges  [Enable] │ │
+│ └───────────────────────┘ │
+│ ┌───────────────────────┐ │
+│ │ Health & Allergens    │ │
+│ │ 5 profiles · 10 tags  │ │
+│ │ (off by default) [▾]  │ │
+│ └───────────────────────┘ │
+│                           │
+│  [   Open Dashboard   ]   │
+│  [   Go to Food Log   ]   │
 └───────────────────────────┘
 ```
 
-1. **Five-step guided flow (completable in under 90 seconds, Back & Skip on every optional step):**
-   - **Step 1 — Welcome & Returning-User Fast Path:** Introduces Diana's local-first, offline-capable tracking and gives returning users an immediate **Sign in to restore** section powered by the existing `AuthSignInButtons` (Google / Apple). If signing in pulls existing cloud data (entries or a goal plan), onboarding completes automatically with a restored confirmation and routes straight to the Dashboard; if the signed-in account is brand new, onboarding continues to Step 2.
-   - **Step 2 — Goal & Starting Targets:** Lets users pick a goal direction (**Lose**, **Maintain**, **Gain**), enter current weight (and target weight + timeframe preset when losing/gaining), choose an activity level (`ACTIVITY_LEVEL_META`), and select a macro style (`GOAL_PRIORITY_META`). Displays a live target preview computed via `computeGoalPlan(...)` (kcal, P/F/C, fiber, weekly pace, safety-clamped to `1200–5000 kcal`). Continuing applies the goal plan (`foodLogActions.applyGoalPlan`) and logs today's starting weight (`foodLogActions.logManualWeight`).
-   - **Step 3 — Health Profiles & Allergens (Optional):** Offers quick opt-in toggles for Diana's 5 health profiles (`HEALTH_PROFILE_IDS`) and 10 allergen chips (`ALLERGEN_IDS`), accompanied by the standard `HEALTH_GUIDANCE_DISCLAIMER`. All remain off by default; any selection saves via `foodLogActions.setHealthPreferences`.
-   - **Step 4 — Health Sync & Smart Reminders (Optional, platform-aware):** On iOS/Android, offers two one-tap opt-in cards: connecting **Apple Health / Health Connect** (`requestAndSyncHealthConnect`) for weight & steps, and enabling **Smart Reminders** (`requestNotificationPermission` + `remindersStoreActions`). Both show inline granted/skipped state and never block progression. On web, this step is skipped automatically so web users go cleanly from Step 3 to Step 5.
-   - **Step 5 — Summary & First-Meal Launch:** Summarizes the configured daily target and enabled integrations, highlights Diana's 3 fastest logging methods (AI Photo, Barcode/Search, Hourly Timeline), and ends with **Log My First Meal** (marks onboarding complete, navigates to Food Log, and opens `AddFoodSheet` for the current hour) or **Go to Dashboard** (marks onboarding complete and opens Dashboard).
+1. **Four-step frequency-ordered flow (completable in ~60–90 seconds, Back & Skip on every optional step):**
+   - **Step 1 — Welcome & Returning-User Fast Path:** Introduces Diana's local-first, offline-capable tracking and previews the 3-tier rhythm (Log Food → See Dashboard → Set Once). Embeds the existing `AuthSignInButtons` (Google / Apple) so returning users can sign in upfront; if `pullSyncIfNewer` restores existing entries or a goal plan, onboarding completes immediately and routes straight to the Dashboard.
+   - **Step 2 — Log Food (3–5×/day): AI Snap & Fast Log:** Puts Diana's highest-frequency action first with two clear, actionable cards:
+     - **AI Snap:** Explains taking a meal photo for instant macro estimation (calling out starter free AI credits) with a **Snap a Meal** button that launches `AddFoodSheet` directly into AI photo capture.
+     - **Fast Log:** Explains 1-tap habitual/recent meals, barcode scanning, and offline Polish & EU food search on the hourly timeline, with a **Fast Log a Meal** button that opens `AddFoodSheet` for the current hour.
+     - Logging a meal returns seamlessly to Step 2 with a live logged confirmation pill (e.g., `✓ Logged 480 kcal`), ready to advance to Step 3 — or users can tap **Continue without logging** to preview Step 3 right away.
+   - **Step 3 — See Your Dashboard & Daily Target (1×/day):** Shows a compact live **Today's Dashboard** card reflecting any meal just logged in Step 2 (or a clear zero-state ready for today's first meal) right above quick **Goal & Target** calibration: goal direction (**Lose**, **Maintain**, **Gain**), current & target weight, timeframe preset, activity level (`ACTIVITY_LEVEL_META`), and macro style (`GOAL_PRIORITY_META`). Adjusting any option updates the Dashboard card's calorie & P/F/C/Fiber bars live via `computeGoalPlan(...)` (safety-clamped to `1200–5000 kcal`). Continuing applies the goal plan (`foodLogActions.applyGoalPlan`) and logs today's starting weight (`foodLogActions.logManualWeight`).
+   - **Step 4 — Set Once & Forget (Optional):** Consolidates all low-frequency, optional setup onto one clean screen:
+     - **Apple Health / Health Connect** (`requestAndSyncHealthConnect`, iOS/Android only) for automatic weight & step calibration.
+     - **Smart Reminders** (`requestNotificationPermission` + `remindersStoreActions`, iOS/Android only) for gentle, adherence-neutral meal and evening close-out nudges.
+     - **Health Profiles & Allergens** (expandable section, all off by default, displaying `HEALTH_GUIDANCE_DISCLAIMER` when opened) for the 5 health profiles (`HEALTH_PROFILE_IDS`) and 10 allergens (`ALLERGEN_IDS`), saving via `foodLogActions.setHealthPreferences`.
+     - Finishes with **Open Dashboard** (marks onboarding complete and lands on `/(tabs)`) or **Go to Food Log** (lands on `/(tabs)/food-log`).
 
 2. **Strict new-user eligibility & clean startup coordination:**
    - Local completion state is persisted in AsyncStorage (`diana.onboardingCompleted.v1`).
@@ -82,11 +93,11 @@ STEP 4: CONNECT & REMINDERS       STEP 5: READY TO LOG
    - Incoming deep links (`/friends/invite/...`, `/share/...`) bypass auto-launch so invite and meal-share flows are never hijacked.
 
 3. **Replayable from Settings:**
-   - Add a **Guided Setup** entry in `MoreHubScreen` (and `settingsSearchIndex.ts`) so any user can re-run onboarding to recalibrate their goal, health preferences, or integrations; replay mode pre-fills current values and returns cleanly when dismissed or finished.
+   - Add a **Guided Setup** entry in `MoreHubScreen` (and `settingsSearchIndex.ts`) so any user can re-run onboarding anytime; replay mode pre-fills current goal and health preferences and returns cleanly when dismissed or finished.
 
 ### What it costs
 
-No material cost. Pure client-side mobile feature in `apps/mobile` reusing existing `@diana/contracts` math and metadata (`computeGoalPlan`, `ACTIVITY_LEVEL_META`, `GOAL_PRIORITY_META`, `HEALTH_PROFILE_META`, `ALLERGEN_META`), `AuthSignInButtons`, `requestAndSyncHealthConnect`, `remindersStoreActions`, and `foodLogActions`. Zero API changes, zero contract or sync schema changes, zero new native dependencies, and 100% backwards-compatible with existing local state and older clients.
+No material cost. Pure client-side mobile feature in `apps/mobile` reusing existing `@diana/contracts` math and metadata (`computeGoalPlan`, `ACTIVITY_LEVEL_META`, `GOAL_PRIORITY_META`, `HEALTH_PROFILE_META`, `ALLERGEN_META`), `AddFoodSheet`, `AuthSignInButtons`, `requestAndSyncHealthConnect`, `remindersStoreActions`, and `foodLogActions`. Zero API changes, zero contract or sync schema changes, zero new native dependencies, and 100% backwards-compatible with existing local state and older clients.
 
 ## Requirements
 
