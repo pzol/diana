@@ -2,6 +2,7 @@
 
 ## Build 71 — unpushed
 
+- Fixed a nested `<button>` error on Expo Web when scrolling down the **Food Log** timeline with a daily Nutri-Score badge (removing the red React error toast that covered the bottom tab bar) by rendering the summary card's score badges and scroll-to-top tap area as sibling controls while keeping the exact layout and full-height tap target.
 - Expanded **Food Log** AI meal group headers with a photo into a full-row tap target (`44pt` tall) with a subtle photo-zoom cue so tapping anywhere on the thumbnail or meal title opens the full-size photo lightbox (while keeping non-photo meal labels static and disabling photo taps during multi-select).
 - Upgraded the **AI Photo Review** header and edge states with a tappable `40×40` rounded meal photo thumbnail (`AI` badge) that opens an inline photo preview lightbox without losing edits, disabled whole-meal scale chips with `"Check an item to scale"` copy when zero items are checked, and a muted status pill (`5/5 max` or `0 credits`) when `+ Photo` is unavailable.
 - Compacted **AI Photo Review** items into collapsible 1-line summary cards with a 1-tap **Edit** toggle (auto-expanding items with validation errors, macro warnings, or low confidence) so a full plate and the **+ Add Hidden Calories** chips fit cleanly on one screen, and added a meal photo thumbnail to single-photo Review, disabled portion scaling when 0 items are selected, and a muted `5/5 max` badge when the photo batch is full.
