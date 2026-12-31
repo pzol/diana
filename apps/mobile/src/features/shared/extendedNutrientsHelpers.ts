@@ -13,6 +13,7 @@ import {
 
 export type FormatExtendedNutrientsOptions = {
   showAlcohol?: boolean;
+  omitFiber?: boolean;
 };
 
 export function formatCompactAlcohol(alcohol: number | undefined, showAlcohol: boolean): string | null {
@@ -28,7 +29,7 @@ export function formatExtendedNutrientsSummary(
   options?: FormatExtendedNutrientsOptions,
 ): string | null {
   const parts: string[] = [];
-  if (nutrients.fiber !== undefined) parts.push(`Fiber ${formatGrams(nutrients.fiber)}g`);
+  if (!options?.omitFiber && nutrients.fiber !== undefined) parts.push(`Fiber ${formatGrams(nutrients.fiber)}g`);
   if (nutrients.sugars !== undefined) parts.push(`Sugars ${formatGrams(nutrients.sugars)}g`);
   if (nutrients.saturatedFat !== undefined) parts.push(`Sat. fat ${formatGrams(nutrients.saturatedFat)}g`);
   if (nutrients.salt !== undefined) parts.push(`Salt ${roundSalt(nutrients.salt)}g`);

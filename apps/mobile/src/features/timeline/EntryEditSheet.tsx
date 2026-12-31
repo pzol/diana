@@ -14,6 +14,8 @@ import {
   pickFoodHealthMetadata,
   roundKcal,
   roundMacro,
+  shiftDateKey,
+  type DateKey,
   type FoodEntry,
   type FoodItem,
   type Hour,
@@ -21,8 +23,8 @@ import {
   type ServingOption,
 } from "@diana/contracts";
 import { track } from "@/features/analytics";
-import { estimateBase64ByteSize, formatPhotoStorageSize, toJpegDataUri } from "@/features/entry/aiPhotoPrepCore";
-import { CompactHealthStrip, HealthSegmentedTabs, type HealthTabKey } from "@/features/shared/CompactHealthTabs";
+import { toJpegDataUri } from "@/features/entry/aiPhotoPrepCore";
+import { HealthSegmentedTabs, type HealthTabKey } from "@/features/shared/CompactHealthTabs";
 import { confirmDestructiveAction } from "@/features/shared/confirmDestructiveAction";
 import { FoodPhotoLightbox } from "@/features/shared/FoodPhotoLightbox";
 import {
@@ -33,17 +35,48 @@ import { parseOptionalGlycemicIndex, resolveEntryGlycemicIndex } from "@/feature
 import { GlycemicPill } from "@/features/shared/GlycemicPill";
 import { buildCompactHealthSignals, evaluateSingleEntryHealth } from "@/features/shared/healthHelpers";
 import { HealthInsightsSection } from "@/features/shared/HealthInsightsSection";
-import {
-  buildServingOptions,
-  DAYTIME_HOURS,
-  formatServingChipLabel,
-  isGramServing,
-  useAutoCenterHourStrip,
-} from "@/features/shared/mealFormHelpers";
+import { buildServingOptions, formatServingChipLabel, isGramServing } from "@/features/shared/mealFormHelpers";
 import { getFoodConceptImageForFood } from "@/lib/foodConceptAssets";
 import type { EntryUpdatePatch } from "@/store/foodLogEngine";
 import { foodLogActions, useFoodLog } from "@/store/foodLogStore";
-import { Badge, Button, Card, Sheet, Tappable, Text, TextField, themedStyles, radius, space } from "@/ui";
+import {
+  Badge,
+  Button,
+  Card,
+  fixedColors,
+  Icon,
+  layout,
+  radius,
+  Sheet,
+  space,
+  Tappable,
+  Text,
+  TextField,
+  themedStyles,
+} from "@/ui";
+import {
+  buildEntryPortionChips,
+  ENTRY_EDIT_MEAL_SCALE_PRESETS,
+  findMealGroupSiblings,
+  formatEntryDateLabel,
+  scaleMacroValueFromRate,
+  validateManualEntryEdits,
+  type NaturalPortionChip,
+} from "./entryEditHelpers";
+
+const ALL_HOURS: readonly Hour[] = [
+  0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23,
+];
+
+type MacroFieldKey = "kcal" | "protein" | "fat" | "carbs";
+
+type EditedMacroBaseline = {
+  grams: number;
+  kcal: number;
+  protein: number;
+  fat: number;
+  carbs: number;
+};
 
 const useSt = themedStyles((c) => ({
   pinnedTop: {
@@ -70,24 +103,53 @@ const useSt = themedStyles((c) => ({
     flexDirection: "row",
     alignItems: "center",
     justifyContent: "space-between",
-    gap: space.md,
+    gap: space.sm,
   },
   summaryLeft: {
     flexDirection: "row",
     alignItems: "center",
     gap: space.sm,
-    flexShrink: 1,
+    flex: 1,
     minWidth: 0,
   },
   summaryThumb: {
-    width: 46,
-    height: 46,
+    width: 44,
+    height: 44,
     borderRadius: radius.sm,
     backgroundColor: c.surfaceMuted,
     flexShrink: 0,
   },
+  heroPhotoWrap: {
+    width: 44,
+    height: 44,
+    borderRadius: radius.sm,
+    overflow: "hidden",
+    backgroundColor: c.surfaceMuted,
+    borderWidth: 1,
+    borderColor: c.borderStrong,
+    position: "relative",
+    flexShrink: 0,
+  },
+  heroPhotoImage: {
+    width: "100%",
+    height: "100%",
+  },
+  heroAiBadge: {
+    position: "absolute",
+    right: 2,
+    bottom: 2,
+    paddingHorizontal: 4,
+    paddingVertical: 1,
+    borderRadius: radius.xs,
+    backgroundColor: c.overlay,
+  },
+  heroAiBadgeText: {
+    color: fixedColors.onCamera,
+    fontSize: 9,
+    lineHeight: 11,
+  },
   summaryMetrics: {
-    flexShrink: 1,
+    flex: 1,
     minWidth: 0,
     gap: 2,
   },
@@ -106,14 +168,38 @@ const useSt = themedStyles((c) => ({
   macroBadges: {
     flexDirection: "row",
     justifyContent: "flex-end",
-    flexShrink: 1,
+    maxWidth: 148,
+    flexShrink: 0,
     gap: space.xs,
     flexWrap: "wrap",
+  },
+  sectionCard: {
+    gap: space.sm,
+  },
+  amountHeaderRow: {
+    flexDirection: "row",
+    alignItems: "center",
+    justifyContent: "space-between",
+    gap: space.sm,
+  },
+  scaleMealLink: {
+    flexDirection: "row",
+    alignItems: "center",
+    gap: 2,
+    paddingVertical: 2,
+  },
+  scaleMealPanel: {
+    backgroundColor: c.surfaceMuted,
+    borderWidth: 1,
+    borderColor: c.border,
+    borderRadius: radius.md,
+    padding: space.sm,
+    gap: space.sm,
   },
   presetRow: {
     flexDirection: "row",
     flexWrap: "wrap",
-    gap: space.sm,
+    gap: space.xs,
   },
   chip: {
     paddingHorizontal: space.md,
@@ -127,43 +213,128 @@ const useSt = themedStyles((c) => ({
     borderColor: c.primary,
     backgroundColor: c.primarySoft,
   },
-  actionRow: {
-    flexDirection: "row",
-    gap: space.sm,
-  },
-  hourScroll: {
-    flexDirection: "row",
-    gap: space.xs,
-  },
-  photoCard: {
-    gap: space.xs,
-  },
-  photoBox: {
-    height: 140,
-    borderRadius: radius.lg,
-    overflow: "hidden",
-    backgroundColor: c.surfaceMuted,
+  accordionCard: {
+    borderRadius: radius.md,
     borderWidth: 1,
-    borderColor: c.borderStrong,
-    position: "relative",
+    borderColor: c.border,
+    backgroundColor: c.surface,
+    overflow: "hidden",
   },
-  photoImage: {
-    width: "100%",
-    height: "100%",
-  },
-  photoOverlayBadge: {
-    position: "absolute",
-    right: space.xs,
-    bottom: space.xs,
-    paddingHorizontal: space.sm,
-    paddingVertical: 4,
-    borderRadius: radius.pill,
-    backgroundColor: c.overlay,
-  },
-  photoMetaRow: {
+  accordionHeader: {
+    minHeight: layout.touch,
+    paddingHorizontal: space.md,
+    paddingVertical: space.sm,
     flexDirection: "row",
     alignItems: "center",
     justifyContent: "space-between",
+    gap: space.sm,
+  },
+  accordionHeaderLeft: {
+    flexDirection: "row",
+    alignItems: "center",
+    gap: space.xs,
+    flex: 1,
+    minWidth: 0,
+  },
+  accordionHeaderRight: {
+    flexDirection: "row",
+    alignItems: "center",
+    gap: space.xs,
+    flexShrink: 0,
+  },
+  accordionBody: {
+    paddingHorizontal: space.md,
+    paddingBottom: space.md,
+    paddingTop: space.xs,
+    gap: space.sm,
+    borderTopWidth: 1,
+    borderTopColor: c.border,
+  },
+  macroGridRow: {
+    flexDirection: "row",
+    gap: space.xs,
+  },
+  pickerPillRow: {
+    flexDirection: "row",
+    gap: space.sm,
+  },
+  pickerPill: {
+    flex: 1,
+    minHeight: layout.touch,
+    paddingHorizontal: space.md,
+    paddingVertical: space.xs,
+    borderRadius: radius.md,
+    borderWidth: 1,
+    borderColor: c.borderStrong,
+    backgroundColor: c.surface,
+    flexDirection: "row",
+    alignItems: "center",
+    justifyContent: "space-between",
+    gap: space.xs,
+  },
+  pickerPillActive: {
+    borderColor: c.primary,
+    backgroundColor: c.primarySoft,
+  },
+  pickerPillLeft: {
+    flexDirection: "row",
+    alignItems: "center",
+    gap: space.xs,
+    flexShrink: 1,
+    minWidth: 0,
+  },
+  pickerPanel: {
+    backgroundColor: c.surfaceMuted,
+    borderWidth: 1,
+    borderColor: c.border,
+    borderRadius: radius.md,
+    padding: space.sm,
+    gap: space.sm,
+  },
+  dateStepperRow: {
+    flexDirection: "row",
+    alignItems: "center",
+    justifyContent: "space-between",
+    gap: space.sm,
+  },
+  dateStepperBtn: {
+    width: layout.touch,
+    height: layout.touch,
+    borderRadius: radius.sm,
+    borderWidth: 1,
+    borderColor: c.borderStrong,
+    backgroundColor: c.surface,
+    alignItems: "center",
+    justifyContent: "center",
+  },
+  dateStepperCenter: {
+    flex: 1,
+    alignItems: "center",
+    gap: 1,
+  },
+  hourGrid: {
+    flexDirection: "row",
+    flexWrap: "wrap",
+    gap: space.xs,
+  },
+  hourCell: {
+    width: "23.5%",
+    minHeight: 34,
+    paddingHorizontal: space.xs,
+    paddingVertical: space.xs,
+    borderRadius: radius.sm,
+    borderWidth: 1,
+    borderColor: c.borderStrong,
+    backgroundColor: c.surface,
+    alignItems: "center",
+    justifyContent: "center",
+  },
+  hourCellActive: {
+    borderColor: c.primary,
+    backgroundColor: c.primarySoft,
+  },
+  actionRow: {
+    flexDirection: "row",
     gap: space.sm,
   },
 }));
@@ -175,8 +346,8 @@ type EntryEditProps = {
   showGlycemicIndex?: boolean;
   onClose: () => void;
   onSave: (entryId: string, patch: EntryUpdatePatch) => void;
+  onScaleMeal?: (entryIds: readonly string[], multiplier: number) => void;
   onCopy: (entry: FoodEntry) => void;
-  onMove: (entry: FoodEntry) => void;
   onDelete: (entryId: string) => void;
 };
 
@@ -192,12 +363,12 @@ function EntryEditSheetContent({
   showGlycemicIndex = false,
   onClose,
   onSave,
+  onScaleMeal,
   onCopy,
-  onMove,
   onDelete,
 }: EntryEditProps) {
   const st = useSt();
-  const { state: foodLogState } = useFoodLog();
+  const { state: foodLogState, todayDate: todayKey } = useFoodLog();
   const showAlcohol = foodLogState.showAlcohol;
   const entryPhoto = useMemo(
     () => (entry.photoId ? foodLogState.foodPhotos.find((p) => p.id === entry.photoId) : undefined),
@@ -230,10 +401,17 @@ function EntryEditSheetContent({
       },
     });
   };
+
   const servingOptions = useMemo(() => buildServingOptions(entry, recents, customFoods), [entry, recents, customFoods]);
+  const mealSiblings = useMemo(() => findMealGroupSiblings(foodLogState.entries, entry), [foodLogState.entries, entry]);
+
   const [selectedServingId, setSelectedServingId] = useState(entry.servingId);
   const [amountText, setAmountText] = useState(String(entry.amount));
+  const [date, setDate] = useState<DateKey>(entry.date);
   const [hour, setHour] = useState<Hour>(entry.hour);
+  const [openPicker, setOpenPicker] = useState<"date" | "hour" | null>(null);
+  const [scaleMealOpen, setScaleMealOpen] = useState(false);
+  const [mealScaleFactor, setMealScaleFactor] = useState(1);
   const [activeTab, setActiveTab] = useState<HealthTabKey>("primary");
   const [keyboardVisible, setKeyboardVisible] = useState(false);
 
@@ -248,8 +426,10 @@ function EntryEditSheetContent({
     };
   }, []);
 
-  const visibleHours = entry.hour < 6 ? [entry.hour, ...DAYTIME_HOURS] : DAYTIME_HOURS;
   const [name, setName] = useState(entry.name);
+  const [editMacrosExpanded, setEditMacrosExpanded] = useState(false);
+  const [macrosTouched, setMacrosTouched] = useState(false);
+  const [editedBaseline, setEditedBaseline] = useState<EditedMacroBaseline | null>(null);
   const [kcalText, setKcalText] = useState(String(entry.kcal));
   const [proteinText, setProteinText] = useState(String(entry.protein));
   const [fatText, setFatText] = useState(String(entry.fat));
@@ -262,8 +442,12 @@ function EntryEditSheetContent({
   const [alcoholTouched, setAlcoholTouched] = useState(false);
 
   const isQuickAdd = entry.source === "quick-add";
-  const activeServing = servingOptions.find((s) => s.id === selectedServingId) ??
-    servingOptions[0] ?? { id: entry.servingId, label: entry.servingLabel, grams: entry.servingGrams };
+  const activeServing = useMemo(
+    () =>
+      servingOptions.find((s) => s.id === selectedServingId) ??
+      servingOptions[0] ?? { id: entry.servingId, label: entry.servingLabel, grams: entry.servingGrams },
+    [servingOptions, selectedServingId, entry.servingId, entry.servingLabel, entry.servingGrams],
+  );
 
   const rawParsedAmount = Number(amountText.trim().replace(",", "."));
   const isAmountValid = Number.isFinite(rawParsedAmount) && rawParsedAmount > 0;
@@ -273,12 +457,46 @@ function EntryEditSheetContent({
   const nextTotalGrams = Math.max(0.1, computeTotalGrams(activeServing.grams, parsedAmount));
   const ratio = entry.totalGrams > 0 ? nextTotalGrams / entry.totalGrams : 1;
 
-  const previewKcal = isQuickAdd ? roundKcal(Number(kcalText.replace(",", ".")) || 0) : roundKcal(entry.kcal * ratio);
-  const previewP = isQuickAdd
-    ? roundMacro(Number(proteinText.replace(",", ".")) || 0)
-    : roundMacro(entry.protein * ratio);
-  const previewF = isQuickAdd ? roundMacro(Number(fatText.replace(",", ".")) || 0) : roundMacro(entry.fat * ratio);
-  const previewC = isQuickAdd ? roundMacro(Number(carbsText.replace(",", ".")) || 0) : roundMacro(entry.carbs * ratio);
+  const autoScaledKcal = roundKcal(entry.kcal * ratio);
+  const autoScaledP = roundMacro(entry.protein * ratio);
+  const autoScaledF = roundMacro(entry.fat * ratio);
+  const autoScaledC = roundMacro(entry.carbs * ratio);
+
+  const displayedKcalText = isQuickAdd || macrosTouched ? kcalText : String(autoScaledKcal);
+  const displayedProteinText = isQuickAdd || macrosTouched ? proteinText : String(autoScaledP);
+  const displayedFatText = isQuickAdd || macrosTouched ? fatText : String(autoScaledF);
+  const displayedCarbsText = isQuickAdd || macrosTouched ? carbsText : String(autoScaledC);
+
+  const manualValidation = validateManualEntryEdits({
+    name,
+    kcalText: displayedKcalText,
+    proteinText: displayedProteinText,
+    fatText: displayedFatText,
+    carbsText: displayedCarbsText,
+  });
+
+  const parseFallbackNumber = (text: string, rounder: (n: number) => number) => {
+    const n = Number(text.trim().replace(",", "."));
+    return Number.isFinite(n) && n >= 0 ? rounder(n) : 0;
+  };
+
+  const previewKcal =
+    isQuickAdd || macrosTouched
+      ? (manualValidation.parsed?.kcal ?? parseFallbackNumber(displayedKcalText, roundKcal))
+      : autoScaledKcal;
+  const previewP =
+    isQuickAdd || macrosTouched
+      ? (manualValidation.parsed?.protein ?? parseFallbackNumber(displayedProteinText, roundMacro))
+      : autoScaledP;
+  const previewF =
+    isQuickAdd || macrosTouched
+      ? (manualValidation.parsed?.fat ?? parseFallbackNumber(displayedFatText, roundMacro))
+      : autoScaledF;
+  const previewC =
+    isQuickAdd || macrosTouched
+      ? (manualValidation.parsed?.carbs ?? parseFallbackNumber(displayedCarbsText, roundMacro))
+      : autoScaledC;
+
   const scaledFiber = !isQuickAdd && entry.fiber !== undefined ? roundMacro(entry.fiber * ratio) : entry.fiber;
   const displayedFiberText = fiberTouched ? fiberText : scaledFiber !== undefined ? String(scaledFiber) : "";
   const trimmedFiberText = fiberText.trim().replace(",", ".");
@@ -318,8 +536,12 @@ function EntryEditSheetContent({
     ...(fiberTouched ? { fiber: previewFiber } : {}),
     ...(alcoholTouched ? { alcohol: previewAlcohol } : {}),
   };
-  const previewExtendedSummary = formatExtendedNutrientsSummary(previewExtended, { showAlcohol });
+  const previewExtendedSummary = formatExtendedNutrientsSummary(previewExtended, {
+    showAlcohol,
+    omitFiber: previewFiber !== undefined,
+  });
 
+  const liveName = name.trim() || entry.name;
   const parsedGi = parseOptionalGlycemicIndex(giText);
   const giInvalid = giTouched && !parsedGi.valid;
   const previewGiValue = giTouched ? parsedGi.value : entry.glycemicIndex;
@@ -327,7 +549,7 @@ function EntryEditSheetContent({
     if (!showGlycemicIndex) return null;
     const previewEntry = {
       foodId: entry.foodId,
-      name: isQuickAdd ? name.trim() || entry.name : entry.name,
+      name: liveName,
       totalGrams: nextTotalGrams,
       kcal: previewKcal,
       protein: previewP,
@@ -354,7 +576,7 @@ function EntryEditSheetContent({
   const previewHealth = evaluateSingleEntryHealth({
     item: {
       foodId: entry.foodId,
-      name: isQuickAdd ? name.trim() || entry.name : entry.name,
+      name: liveName,
       ...(entry.brand ? { brand: entry.brand } : {}),
       source: entry.source,
       totalGrams: nextTotalGrams,
@@ -378,15 +600,96 @@ function EntryEditSheetContent({
   const compactHealth = previewHealth !== null ? buildCompactHealthSignals(previewHealth) : null;
   const currentTab: HealthTabKey = previewHealth !== null ? activeTab : "primary";
   const hasDangerChip = compactHealth?.hasDanger ?? false;
-  const hasValidationError = fiberInvalid || giInvalid || alcoholInvalid;
+  const amountInvalid = !isQuickAdd && !isAmountValid;
+  const manualEditsInvalid = !manualValidation.valid;
+  const hasValidationError = amountInvalid || manualEditsInvalid || fiberInvalid || giInvalid || alcoholInvalid;
 
-  const { setScrollView, onStripLayout, onContentSizeChange, getChipOnLayout } = useAutoCenterHourStrip(
-    hour,
-    currentTab === "primary",
+  const hasUnsavedEdits =
+    date !== entry.date ||
+    hour !== entry.hour ||
+    name.trim() !== entry.name ||
+    macrosTouched ||
+    fiberTouched ||
+    giTouched ||
+    alcoholTouched ||
+    selectedServingId !== entry.servingId ||
+    Math.abs(parsedAmount - entry.amount) >= 0.01;
+
+  const portionChips = useMemo(
+    () => buildEntryPortionChips(activeServing, servingOptions, parsedAmount),
+    [activeServing, servingOptions, parsedAmount],
   );
 
-  const isGramUnit = isGramServing(activeServing);
-  const presets = isGramUnit ? [50, 100, 150, 200, 250] : [0.5, 1, 1.5, 2, 3];
+  const dateLabel = formatEntryDateLabel(date, todayKey);
+  const subtitleParts = [
+    entryPhoto ? "AI Photo Meal" : entry.brand?.trim() || null,
+    dateLabel,
+    formatHour(hour),
+  ].filter((part): part is string => Boolean(part));
+  const sheetSubtitle = subtitleParts.join(" · ");
+
+  const currentMealKcal = useMemo(() => mealSiblings.reduce((sum, item) => sum + item.kcal, 0), [mealSiblings]);
+  const scaledMealKcal = useMemo(
+    () => mealSiblings.reduce((sum, item) => sum + roundKcal(item.kcal * mealScaleFactor), 0),
+    [mealSiblings, mealScaleFactor],
+  );
+
+  const syncManualMacrosForGrams = (nextGrams: number) => {
+    if (!macrosTouched || !editedBaseline) return;
+    setKcalText(String(scaleMacroValueFromRate(editedBaseline.kcal, editedBaseline.grams, nextGrams, roundKcal)));
+    setProteinText(
+      String(scaleMacroValueFromRate(editedBaseline.protein, editedBaseline.grams, nextGrams, roundMacro)),
+    );
+    setFatText(String(scaleMacroValueFromRate(editedBaseline.fat, editedBaseline.grams, nextGrams, roundMacro)));
+    setCarbsText(String(scaleMacroValueFromRate(editedBaseline.carbs, editedBaseline.grams, nextGrams, roundMacro)));
+  };
+
+  const handleManualMacroChange = (field: MacroFieldKey, text: string) => {
+    const nextKcalText = field === "kcal" ? text : displayedKcalText;
+    const nextProteinText = field === "protein" ? text : displayedProteinText;
+    const nextFatText = field === "fat" ? text : displayedFatText;
+    const nextCarbsText = field === "carbs" ? text : displayedCarbsText;
+
+    setMacrosTouched(true);
+    setKcalText(nextKcalText);
+    setProteinText(nextProteinText);
+    setFatText(nextFatText);
+    setCarbsText(nextCarbsText);
+
+    const parsedCheck = validateManualEntryEdits({
+      name: liveName,
+      kcalText: nextKcalText,
+      proteinText: nextProteinText,
+      fatText: nextFatText,
+      carbsText: nextCarbsText,
+    });
+    if (parsedCheck.parsed) {
+      setEditedBaseline({
+        grams: nextTotalGrams,
+        kcal: parsedCheck.parsed.kcal,
+        protein: parsedCheck.parsed.protein,
+        fat: parsedCheck.parsed.fat,
+        carbs: parsedCheck.parsed.carbs,
+      });
+    } else if (!editedBaseline) {
+      setEditedBaseline({
+        grams: nextTotalGrams,
+        kcal: autoScaledKcal,
+        protein: autoScaledP,
+        fat: autoScaledF,
+        carbs: autoScaledC,
+      });
+    }
+  };
+
+  const handleAmountChange = (text: string) => {
+    setAmountText(text);
+    const parsed = Number(text.trim().replace(",", "."));
+    if (Number.isFinite(parsed) && parsed > 0) {
+      const nextGrams = Math.max(0.1, computeTotalGrams(activeServing.grams, Math.max(0.1, parsed)));
+      syncManualMacrosForGrams(nextGrams);
+    }
+  };
 
   const handleSelectServing = (next: ServingOption) => {
     if (next.id === activeServing.id) return;
@@ -395,10 +698,30 @@ function EntryEditSheetContent({
     const rounded = nextIsGram ? Math.max(1, Math.round(converted)) : Math.max(0.1, Math.round(converted * 10) / 10);
     setSelectedServingId(next.id);
     setAmountText(String(rounded));
+    const nextGrams = Math.max(0.1, computeTotalGrams(next.grams, rounded));
+    syncManualMacrosForGrams(nextGrams);
+  };
+
+  const handleSelectPortionChip = (chip: NaturalPortionChip) => {
+    if (chip.servingId !== activeServing.id) {
+      setSelectedServingId(chip.servingId);
+    }
+    setAmountText(String(chip.amount));
+    syncManualMacrosForGrams(chip.grams);
+  };
+
+  const handleApplyMealScale = () => {
+    if (!onScaleMeal || mealSiblings.length < 2 || mealScaleFactor === 1 || hasUnsavedEdits) return;
+    onScaleMeal(
+      mealSiblings.map((item) => item.id),
+      mealScaleFactor,
+    );
+    track("food_entry_edit", {});
+    onClose();
   };
 
   const handleSave = () => {
-    if (fiberInvalid || giInvalid || alcoholInvalid) return;
+    if (hasValidationError || !manualValidation.parsed) return;
     let fiberPatch: number | null | undefined;
     if (fiberTouched) {
       if (trimmedFiberText === "") {
@@ -426,10 +749,13 @@ function EntryEditSheetContent({
       }
     }
 
+    const trimmedName = manualValidation.parsed.name;
+
     if (isQuickAdd) {
       onSave(entry.id, {
+        date,
         hour,
-        name: name.trim() || entry.name,
+        name: trimmedName,
         kcal: previewKcal,
         protein: previewP,
         fat: previewF,
@@ -444,7 +770,17 @@ function EntryEditSheetContent({
         servingId: activeServing.id,
         servingLabel: activeServing.label,
         servingGrams: activeServing.grams,
+        date,
         hour,
+        name: trimmedName,
+        ...(macrosTouched
+          ? {
+              kcal: previewKcal,
+              protein: previewP,
+              fat: previewF,
+              carbs: previewC,
+            }
+          : {}),
         ...(fiberPatch !== undefined ? { fiber: fiberPatch } : {}),
         ...(giPatch !== undefined ? { glycemicIndex: giPatch } : {}),
         ...(alcoholPatch !== undefined ? { alcohol: alcoholPatch } : {}),
@@ -454,31 +790,62 @@ function EntryEditSheetContent({
     onClose();
   };
 
+  const quickDatePresets = [
+    { label: "Today", value: todayKey },
+    { label: "Yesterday", value: shiftDateKey(todayKey, -1) },
+    { label: "−2d", value: shiftDateKey(todayKey, -2) },
+  ] as const;
+
+  const heroSubtitleText = !isQuickAdd
+    ? entryPhoto
+      ? `${formatAmountLabel(parsedAmount, activeServing.label, nextTotalGrams)} · Tap photo to zoom`
+      : formatAmountLabel(parsedAmount, activeServing.label, nextTotalGrams)
+    : entryPhoto
+      ? "Tap photo to zoom"
+      : null;
+
   return (
     <Sheet
       visible
       onClose={lightboxOpen ? () => setLightboxOpen(false) : onClose}
-      title={entry.name}
-      subtitle={entry.brand ? `${entry.brand} · ${formatHour(entry.hour)}` : formatHour(entry.hour)}
+      title={liveName}
+      subtitle={sheetSubtitle}
       footer={<Button title="Save Changes" icon="check" fullWidth disabled={hasValidationError} onPress={handleSave} />}
     >
       <View style={st.pinnedTop}>
         <Card tone="muted" style={st.summaryCard}>
           <View style={st.summaryRow}>
             <View style={st.summaryLeft}>
-              {!isQuickAdd
-                ? (() => {
-                    const thumb = getFoodConceptImageForFood({ id: entry.foodId, name: entry.name });
-                    return thumb ? <Image source={thumb} resizeMode="cover" style={st.summaryThumb} /> : null;
-                  })()
-                : null}
+              {entryPhoto ? (
+                <Tappable
+                  label={`Expand meal photo for ${liveName}`}
+                  onPress={() => setLightboxOpen(true)}
+                  style={st.heroPhotoWrap}
+                >
+                  <Image
+                    source={{ uri: toJpegDataUri(entryPhoto.imageBase64) }}
+                    resizeMode="cover"
+                    style={st.heroPhotoImage}
+                  />
+                  <View style={st.heroAiBadge}>
+                    <Text variant="caption" style={st.heroAiBadgeText}>
+                      AI
+                    </Text>
+                  </View>
+                </Tappable>
+              ) : !isQuickAdd ? (
+                (() => {
+                  const thumb = getFoodConceptImageForFood({ id: entry.foodId, name: entry.name });
+                  return thumb ? <Image source={thumb} resizeMode="cover" style={st.summaryThumb} /> : null;
+                })()
+              ) : null}
               <View style={st.summaryMetrics}>
-                <Text variant="metric" tabular>
+                <Text variant="metric" tabular numberOfLines={1} adjustsFontSizeToFit minimumFontScale={0.8}>
                   {formatKcal(previewKcal)} kcal
                 </Text>
-                {!isQuickAdd ? (
-                  <Text variant="small" color="textMuted" tabular>
-                    {formatAmountLabel(parsedAmount, activeServing.label, nextTotalGrams)}
+                {heroSubtitleText ? (
+                  <Text variant="small" color="textMuted" tabular numberOfLines={1}>
+                    {heroSubtitleText}
                   </Text>
                 ) : null}
               </View>
@@ -522,9 +889,6 @@ function EntryEditSheetContent({
               ) : null}
             </View>
           ) : null}
-          {!keyboardVisible && compactHealth !== null ? (
-            <CompactHealthStrip chips={compactHealth.chips} onPressHealth={() => setActiveTab("health")} />
-          ) : null}
         </Card>
 
         {previewHealth !== null ? (
@@ -557,34 +921,6 @@ function EntryEditSheetContent({
           />
         ) : (
           <>
-            {entryPhoto ? (
-              <View style={st.photoCard}>
-                <Tappable
-                  label={`Expand meal photo for ${entry.name}`}
-                  onPress={() => setLightboxOpen(true)}
-                  style={st.photoBox}
-                >
-                  <Image
-                    source={{ uri: toJpegDataUri(entryPhoto.imageBase64) }}
-                    style={st.photoImage}
-                    resizeMode="cover"
-                  />
-                  <View style={st.photoOverlayBadge}>
-                    <Text variant="caption" color="onPrimary" tabular>
-                      {entryPhoto.width}×{entryPhoto.height} ·{" "}
-                      {formatPhotoStorageSize(estimateBase64ByteSize(entryPhoto.imageBase64))} · Expand
-                    </Text>
-                  </View>
-                </Tappable>
-                <View style={st.photoMetaRow}>
-                  <Text variant="caption" color="textMuted">
-                    {linkedEntryCount > 1 ? `Linked to ${linkedEntryCount} items` : "Saved AI meal photo"}
-                  </Text>
-                  <Button title="Remove photo" icon="trash" variant="outline" size="sm" onPress={confirmRemovePhoto} />
-                </View>
-              </View>
-            ) : null}
-
             {isQuickAdd ? (
               <View style={{ gap: space.md }}>
                 <TextField label="Label" value={name} onChangeText={setName} />
@@ -612,61 +948,210 @@ function EntryEditSheetContent({
                     style={{ flex: 1 }}
                   />
                 </View>
+                {manualValidation.nameError ? (
+                  <Text variant="caption" color="danger">
+                    {manualValidation.nameError}
+                  </Text>
+                ) : null}
+                {manualValidation.macroError ? (
+                  <Text variant="caption" color="danger">
+                    {manualValidation.macroError}
+                  </Text>
+                ) : null}
               </View>
             ) : (
-              <View style={{ gap: space.sm }}>
-                {servingOptions.length > 1 ? (
-                  <View style={{ gap: space.xs }}>
-                    <Text variant="smallStrong" color="textMuted">
-                      SERVING / UNIT
-                    </Text>
-                    <View style={st.presetRow}>
-                      {servingOptions.map((opt) => {
-                        const active = opt.id === activeServing.id;
-                        const chipLabel = formatServingChipLabel(opt);
-                        return (
-                          <Tappable
-                            key={opt.id}
-                            label={`Switch unit to ${chipLabel}`}
-                            selected={active}
-                            onPress={() => handleSelectServing(opt)}
-                            style={[st.chip, active ? st.chipActive : null]}
-                          >
-                            <Text variant="smallStrong" color={active ? "primary" : "textBody"} tabular>
-                              {chipLabel}
-                            </Text>
-                          </Tappable>
-                        );
-                      })}
+              <>
+                <View style={st.sectionCard}>
+                  {servingOptions.length > 1 ? (
+                    <View style={{ gap: space.xs }}>
+                      <Text variant="smallStrong" color="textMuted">
+                        SERVING / UNIT
+                      </Text>
+                      <View style={st.presetRow}>
+                        {servingOptions.map((opt) => {
+                          const active = opt.id === activeServing.id;
+                          const chipLabel = formatServingChipLabel(opt);
+                          return (
+                            <Tappable
+                              key={opt.id}
+                              label={`Switch unit to ${chipLabel}`}
+                              selected={active}
+                              onPress={() => handleSelectServing(opt)}
+                              style={[st.chip, active ? st.chipActive : null]}
+                            >
+                              <Text variant="smallStrong" color={active ? "primary" : "textBody"} tabular>
+                                {chipLabel}
+                              </Text>
+                            </Tappable>
+                          );
+                        })}
+                      </View>
                     </View>
-                  </View>
-                ) : null}
-                <TextField
-                  label={`Amount (${activeServing.label})`}
-                  value={amountText}
-                  onChangeText={setAmountText}
-                  keyboardType="decimal-pad"
-                  suffix={activeServing.label}
-                />
-                <View style={st.presetRow}>
-                  {presets.map((val) => {
-                    const active = Math.abs(parsedAmount - val) < 0.01;
-                    return (
+                  ) : null}
+
+                  <View style={st.amountHeaderRow}>
+                    <Text variant="smallStrong" color="textMuted">
+                      {`AMOUNT (${activeServing.label.toUpperCase()})`}
+                    </Text>
+                    {mealSiblings.length >= 2 && onScaleMeal ? (
                       <Tappable
-                        key={val}
-                        label={`Set amount to ${val} ${activeServing.label}`}
-                        selected={active}
-                        onPress={() => setAmountText(String(val))}
-                        style={[st.chip, active ? st.chipActive : null]}
+                        label={`Scale whole meal (${mealSiblings.length} items)`}
+                        selected={scaleMealOpen}
+                        hitSlop={8}
+                        onPress={() => setScaleMealOpen((prev) => !prev)}
+                        style={st.scaleMealLink}
                       >
-                        <Text variant="smallStrong" color={active ? "primary" : "textBody"} tabular>
-                          {val} {isGramUnit ? "g" : "×"}
+                        <Text variant="smallStrong" color="primary" tabular>
+                          {`Scale whole meal (${mealSiblings.length})`}
                         </Text>
+                        <Icon name={scaleMealOpen ? "chevronDown" : "chevronRight"} size={16} color="primary" />
                       </Tappable>
-                    );
-                  })}
+                    ) : null}
+                  </View>
+
+                  {scaleMealOpen && mealSiblings.length >= 2 && onScaleMeal ? (
+                    <View style={st.scaleMealPanel}>
+                      <Text variant="smallStrong" color="text" tabular>
+                        {`${formatKcal(currentMealKcal)} kcal → ${formatKcal(scaledMealKcal)} kcal · ${mealSiblings.length} items`}
+                      </Text>
+                      <View style={st.presetRow}>
+                        {ENTRY_EDIT_MEAL_SCALE_PRESETS.map((preset) => {
+                          const active = Math.abs(mealScaleFactor - preset.factor) < 0.001;
+                          return (
+                            <Tappable
+                              key={preset.label}
+                              label={`Scale whole meal by ${preset.label}`}
+                              selected={active}
+                              onPress={() => setMealScaleFactor(preset.factor)}
+                              style={[st.chip, active ? st.chipActive : null]}
+                            >
+                              <Text variant="smallStrong" color={active ? "primary" : "textBody"} tabular>
+                                {preset.label}
+                              </Text>
+                            </Tappable>
+                          );
+                        })}
+                      </View>
+                      <Button
+                        title={`Apply to all ${mealSiblings.length} items`}
+                        icon="check"
+                        size="sm"
+                        disabled={mealScaleFactor === 1 || hasUnsavedEdits}
+                        onPress={handleApplyMealScale}
+                      />
+                      {hasUnsavedEdits ? (
+                        <Text variant="caption" color="textMuted">
+                          Save or revert entry edits before scaling the whole meal.
+                        </Text>
+                      ) : null}
+                    </View>
+                  ) : null}
+
+                  <TextField
+                    accessibilityLabel={`Amount (${activeServing.label})`}
+                    value={amountText}
+                    onChangeText={handleAmountChange}
+                    keyboardType="decimal-pad"
+                    suffix={activeServing.label}
+                  />
+                  {amountInvalid ? (
+                    <Text variant="caption" color="danger">
+                      Enter a positive amount.
+                    </Text>
+                  ) : null}
+
+                  <View style={st.presetRow}>
+                    {portionChips.map((chip) => {
+                      const active = chip.servingId === activeServing.id && Math.abs(parsedAmount - chip.amount) < 0.01;
+                      return (
+                        <Tappable
+                          key={chip.key}
+                          label={`Set amount to ${chip.label}`}
+                          selected={active}
+                          onPress={() => handleSelectPortionChip(chip)}
+                          style={[st.chip, active ? st.chipActive : null]}
+                        >
+                          <Text variant="smallStrong" color={active ? "primary" : "textBody"} tabular>
+                            {chip.label}
+                          </Text>
+                        </Tappable>
+                      );
+                    })}
+                  </View>
                 </View>
-              </View>
+
+                <View style={st.accordionCard}>
+                  <Tappable
+                    label={editMacrosExpanded ? "Collapse Edit Name and Macros" : "Expand Edit Name and Macros"}
+                    selected={editMacrosExpanded}
+                    onPress={() => setEditMacrosExpanded((prev) => !prev)}
+                    style={st.accordionHeader}
+                  >
+                    <View style={st.accordionHeaderLeft}>
+                      <Icon name="pencil" size={16} color="primary" />
+                      <Text variant="smallStrong" color="text" numberOfLines={1}>
+                        Edit Name & Macros
+                      </Text>
+                    </View>
+                    <View style={st.accordionHeaderRight}>
+                      {entryPhoto ? <Badge label="Keeps AI photo" tone="primary" /> : null}
+                      <Icon name={editMacrosExpanded ? "chevronUp" : "chevronDown"} size={18} color="textMuted" />
+                    </View>
+                  </Tappable>
+
+                  {editMacrosExpanded ? (
+                    <View style={st.accordionBody}>
+                      <TextField label="Name" value={name} onChangeText={setName} />
+                      <View style={st.macroGridRow}>
+                        <TextField
+                          label="kcal"
+                          value={displayedKcalText}
+                          onChangeText={(text) => handleManualMacroChange("kcal", text)}
+                          keyboardType="decimal-pad"
+                          style={{ flex: 1 }}
+                        />
+                        <TextField
+                          label="P (g)"
+                          value={displayedProteinText}
+                          onChangeText={(text) => handleManualMacroChange("protein", text)}
+                          keyboardType="decimal-pad"
+                          style={{ flex: 1 }}
+                        />
+                        <TextField
+                          label="F (g)"
+                          value={displayedFatText}
+                          onChangeText={(text) => handleManualMacroChange("fat", text)}
+                          keyboardType="decimal-pad"
+                          style={{ flex: 1 }}
+                        />
+                        <TextField
+                          label="C (g)"
+                          value={displayedCarbsText}
+                          onChangeText={(text) => handleManualMacroChange("carbs", text)}
+                          keyboardType="decimal-pad"
+                          style={{ flex: 1 }}
+                        />
+                      </View>
+                      {manualValidation.nameError ? (
+                        <Text variant="caption" color="danger">
+                          {manualValidation.nameError}
+                        </Text>
+                      ) : null}
+                      {manualValidation.macroError ? (
+                        <Text variant="caption" color="danger">
+                          {manualValidation.macroError}
+                        </Text>
+                      ) : null}
+                    </View>
+                  ) : manualEditsInvalid ? (
+                    <View style={st.accordionBody}>
+                      <Text variant="caption" color="danger">
+                        {manualValidation.nameError ?? manualValidation.macroError}
+                      </Text>
+                    </View>
+                  ) : null}
+                </View>
+              </>
             )}
 
             <View style={{ gap: 4 }}>
@@ -729,49 +1214,124 @@ function EntryEditSheetContent({
             </View>
 
             <View style={{ gap: space.xs }}>
-              <Text variant="smallStrong" color="textMuted">
-                TIMELINE HOUR
-              </Text>
-              <ScrollView
-                ref={setScrollView}
-                horizontal
-                showsHorizontalScrollIndicator={false}
-                contentContainerStyle={st.hourScroll}
-                onLayout={onStripLayout}
-                onContentSizeChange={onContentSizeChange}
-              >
-                {visibleHours.map((h) => {
-                  const active = hour === h;
-                  return (
-                    <View key={h} onLayout={getChipOnLayout(h)}>
-                      <Tappable
-                        label={`Move to ${formatHour(h)}`}
-                        selected={active}
-                        onPress={() => setHour(h)}
-                        style={[st.chip, active ? st.chipActive : null]}
-                      >
-                        <Text variant="smallStrong" color={active ? "primary" : "textBody"} tabular>
-                          {formatHour(h)}
-                        </Text>
-                      </Tappable>
+              <View style={st.pickerPillRow}>
+                <Tappable
+                  label={`Change date, currently ${dateLabel}`}
+                  selected={openPicker === "date"}
+                  onPress={() => setOpenPicker((prev) => (prev === "date" ? null : "date"))}
+                  style={[st.pickerPill, openPicker === "date" ? st.pickerPillActive : null]}
+                >
+                  <View style={st.pickerPillLeft}>
+                    <Icon name="calendar" size={16} color={openPicker === "date" ? "primary" : "textMuted"} />
+                    <Text variant="smallStrong" color={openPicker === "date" ? "primary" : "text"} numberOfLines={1}>
+                      {dateLabel}
+                    </Text>
+                  </View>
+                  <Icon
+                    name={openPicker === "date" ? "chevronUp" : "chevronDown"}
+                    size={16}
+                    color={openPicker === "date" ? "primary" : "textMuted"}
+                  />
+                </Tappable>
+
+                <Tappable
+                  label={`Change hour, currently ${formatHour(hour)}`}
+                  selected={openPicker === "hour"}
+                  onPress={() => setOpenPicker((prev) => (prev === "hour" ? null : "hour"))}
+                  style={[st.pickerPill, openPicker === "hour" ? st.pickerPillActive : null]}
+                >
+                  <View style={st.pickerPillLeft}>
+                    <Icon name="timeline" size={16} color={openPicker === "hour" ? "primary" : "textMuted"} />
+                    <Text variant="smallStrong" color={openPicker === "hour" ? "primary" : "text"} tabular>
+                      {formatHour(hour)}
+                    </Text>
+                  </View>
+                  <Icon
+                    name={openPicker === "hour" ? "chevronUp" : "chevronDown"}
+                    size={16}
+                    color={openPicker === "hour" ? "primary" : "textMuted"}
+                  />
+                </Tappable>
+              </View>
+
+              {openPicker === "date" ? (
+                <View style={st.pickerPanel}>
+                  <View style={st.presetRow}>
+                    {quickDatePresets.map((preset) => {
+                      const active = date === preset.value;
+                      return (
+                        <Tappable
+                          key={preset.label}
+                          label={`Set date to ${preset.label}`}
+                          selected={active}
+                          onPress={() => {
+                            setDate(preset.value);
+                            setOpenPicker(null);
+                          }}
+                          style={[st.chip, active ? st.chipActive : null]}
+                        >
+                          <Text variant="smallStrong" color={active ? "primary" : "textBody"}>
+                            {preset.label}
+                          </Text>
+                        </Tappable>
+                      );
+                    })}
+                  </View>
+                  <View style={st.dateStepperRow}>
+                    <Tappable
+                      label="Previous day"
+                      onPress={() => setDate((prev) => shiftDateKey(prev, -1))}
+                      style={st.dateStepperBtn}
+                    >
+                      <Icon name="chevronLeft" size={18} color="text" />
+                    </Tappable>
+                    <View style={st.dateStepperCenter}>
+                      <Text variant="smallStrong" color="text" tabular>
+                        {dateLabel}
+                      </Text>
+                      <Text variant="caption" color="textMuted" tabular>
+                        {date}
+                      </Text>
                     </View>
-                  );
-                })}
-              </ScrollView>
+                    <Tappable
+                      label="Next day"
+                      onPress={() => setDate((prev) => shiftDateKey(prev, 1))}
+                      style={st.dateStepperBtn}
+                    >
+                      <Icon name="chevronRight" size={18} color="text" />
+                    </Tappable>
+                  </View>
+                </View>
+              ) : null}
+
+              {openPicker === "hour" ? (
+                <View style={st.pickerPanel}>
+                  <View style={st.hourGrid}>
+                    {ALL_HOURS.map((h) => {
+                      const active = hour === h;
+                      return (
+                        <Tappable
+                          key={h}
+                          label={`Set hour to ${formatHour(h)}`}
+                          selected={active}
+                          onPress={() => {
+                            setHour(h);
+                            setOpenPicker(null);
+                          }}
+                          style={[st.hourCell, active ? st.hourCellActive : null]}
+                        >
+                          <Text variant="smallStrong" color={active ? "primary" : "textBody"} tabular>
+                            {formatHour(h)}
+                          </Text>
+                        </Tappable>
+                      );
+                    })}
+                  </View>
+                </View>
+              ) : null}
             </View>
 
             <View style={st.actionRow}>
-              <Button
-                title="Move"
-                icon="move"
-                variant="outline"
-                size="sm"
-                style={{ flex: 1 }}
-                onPress={() => {
-                  onClose();
-                  onMove(entry);
-                }}
-              />
               <Button
                 title="Copy"
                 icon="copy"
@@ -803,7 +1363,7 @@ function EntryEditSheetContent({
         <FoodPhotoLightbox
           inline
           photo={entryPhoto}
-          title={entry.name}
+          title={liveName}
           onClose={() => setLightboxOpen(false)}
           onRemove={confirmRemovePhoto}
         />
