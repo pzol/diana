@@ -1,7 +1,8 @@
 ---
 id: 0173-mobile-three-donuts-daily-summary-widget
 title: Three-Donut Daily Summary Home Screen Widget (Calories, Steps & Activity, Macros)
-status: built
+status: release
+build: 74
 created: 2026-12-31
 updated: 2026-12-31
 owner: pzol

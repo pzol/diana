@@ -62,6 +62,17 @@ export const RELEASE_TOURS: Readonly<Record<number, readonly WhatsNewTourSlide[]
   ],
   74: [
     {
+      id: "build-74-home-widgets",
+      badge: "Widgets",
+      title: "New Activity & Three-Donut Widgets",
+      body: "Add the new Diana Daily Summary widget for Activity steps, Calories, and Macros in three donuts, or pick Diana Calories & Steps with an inner steps ring.",
+      icon: "dashboard",
+      action: {
+        label: "Open Dashboard",
+        target: "dashboard",
+      },
+    },
+    {
       id: "build-74-guided-setup",
       badge: "New",
       title: "Faster Setup for Daily Logging",
