@@ -1,7 +1,7 @@
 ---
 id: 0168-mobile-timeline-hour-header-cleanup
 title: Hide Timeline health check pills and collapse hour actions into overflow menu
-status: spec
+status: built
 created: 2026-12-31
 updated: 2026-12-31
 owner: pzol
@@ -71,12 +71,28 @@ AFTER:
 
 ## Requirements
 
-TBD in Stage 2 (`build`).
+- **R1 — Hide `MealHealthPill` on populated hour headers:** `TimelineScreen` does not render `MealHealthPill` (such as `? Check`, `? <Allergen>`, `✓ Fit`, etc.) inline in `hourPopulatedHeader`. `hourHealthSummary` remains computed and passed to `MealInsightsSheet` so users can still inspect health profile and allergen details from Meal Insights.
+- **R2 — Compact hour header actions (`•••` and `+`):** In `hourTools` (when `!selectionMode`), `TimelineScreen` renders only the `•••` (`dots`) overflow button and the `+` (`plus`) add-food button on the right (plus the existing `Eaten` confirmation chip when `plannedInHour.length > 0 && !isFutureDay`). The `+` button remains anchored at the rightmost position.
+- **R3 — Hour actions overflow `Sheet`:** Tapping `•••` opens a `Sheet` titled `"<HH:00> actions"` (e.g. `"08:00 actions"`) displaying tappable rows for:
+  1. **Share meal** (`share`) — opens `ShareMealSheet` for the hour's meal bundle.
+  2. **Save as meal** / **Edit saved meal** (`bookmark` / `bookmarkCheck`, reflecting `bundle.saved`) — opens `EditMealSheet` for the hour's meal bundle.
+  3. **Copy or move meal** (`copy`) — opens `CopyMoveSheet` for the hour.
+  4. **Meal insights** (`sparkle`, shown only when Nutri-Score, GL, or health summary is available) — opens `MealInsightsSheet` (defaulting to `"health"` when only health summary is available, otherwise `"primary"`).
+  5. **Delete meal** (`trash`, danger tint) — runs `handleDeleteHour` (preserving single-item undo and multi-item confirmation dialog).
+  Selecting any action closes the hour actions sheet first. Changing `selectedDate`, entering `selectionMode`, or switching to a friend's log also closes the sheet.
+- **R4 — Pure helper tests & zero regressions:** Hour overflow menu items, labels, icons, tones, and conditional `Meal insights` visibility are driven by a pure helper covered by unit tests; swipe-to-delete on the hour header, `selectionMode`, and nested-button invariants continue passing without API or contract changes.
 
 ## Implementation plan
 
-TBD in Stage 2 (`build`).
+- [x] **Slice 1 — Add `hourActionsHelpers` pure helper and unit tests.**
+  - *Files:* `apps/mobile/src/features/timeline/hourActionsHelpers.ts`, `apps/mobile/src/features/timeline/hourActionsHelpers.test.ts`
+  - *Interfaces:* `HourActionItem` discriminated union (`share` | `save-meal` | `copy-move` | `insights` | `delete`) and `buildHourActionItems({ hour, itemCount, isSavedMeal, hasInsights, insightsTab })`
+- [x] **Slice 2 — Hide `MealHealthPill` in `TimelineScreen` hour header, collapse `hourTools` to `•••` + `+`, and wire the hour actions `Sheet`.**
+  - *Files:* `apps/mobile/src/features/timeline/TimelineScreen.tsx`
+  - *Interfaces:* remove `MealHealthPill` import/render in `hourPopulatedHeader`; replace inline share/bookmark/copy/trash buttons in `hourTools` with a `dots` overflow button + `plus` button; add `hourActionsTarget` state and `Sheet` rendering `buildHourActionItems(...)` rows with danger styling on `delete`
 
 ## Shipped
 
-TBD in Stage 4 (`built`).
+- Removed inline `MealHealthPill` (`? Check`, etc.) rendering from populated Food Log hour headers in `TimelineScreen`, while keeping health profile evaluation accessible inside `MealInsightsSheet`.
+- Collapsed inline populated-hour header actions to a `•••` overflow button and rightmost `+` button (preserving the `Eaten` chip for planned hours on non-future days).
+- Added pure helper `hourActionsHelpers.ts` (with unit tests) and wired the `<HH:00> actions` overflow `Sheet` for **Share meal**, **Save as meal / Edit saved meal**, **Copy or move meal**, conditional **Meal insights**, and danger-tinted **Delete meal**, using `useModalHandoff` for reliable iOS sheet transitions and resetting menu state if the hour becomes empty.
