@@ -1,7 +1,7 @@
 ---
 id: 0165-mobile-ai-photo-review-compact-rows-and-polish
 title: AI Photo Review — Compact Collapsible Item Rows, Above-the-Fold Hidden Calories & Review Polish
-status: spec
+status: built
 created: 2026-12-31
 updated: 2026-12-31
 owner: pzol
@@ -90,12 +90,25 @@ No material cost. Pure client-side mobile UX change (`apps/mobile`); zero API, c
 
 ## Requirements
 
-_To be written in Stage 2 (`build`)._
+1. **Compact collapsible AI item rows in Review:**
+   - Every recognized item renders collapsed by default as a compact card showing: check/uncheck toggle, single-line dish name (`numberOfLines={1}`), tabular weight and calories (`<grams> g · <kcal> kcal`), compact macro summary (`P / F / C`, plus `Fi` / `Alc` when > 0), any warning badge (`Check macros` / `Low confidence`), and an `Edit` toggle (`Edit ▾` when collapsed, `Done ▴` when expanded).
+   - Expanding a row reveals the full editor (`Per 100g` line, optional GI/GL pills, `Food item`, `Weight (g)`, `kcal`, `Fiber (g)`, optional `Alcohol (g)`, `P (g)`, `F (g)`, `C (g)`, `Note`, and `atwaterWarning`).
+   - Rows with a validation error (`<=0g` or blank name while checked), an `atwaterWarning`, or `confidence === "low"` auto-expand on initial Review entry (and when newly appended). Rows with an active validation error always stay expanded so invalid fields are never hidden.
+   - Items added via `+ Add Hidden Calories` chips start collapsed and can be expanded in 1 tap.
+2. **Above-the-fold `+ ADD HIDDEN CALORIES` reachability:**
+   - The Review summary card, whole-meal scaler, compact collapsible item list, and `+ ADD HIDDEN CALORIES TO THIS MEAL` chip bar (directly below the compact list) fit cleanly on a `390×844` viewport for typical 1–5 item plates without multi-screen scrolling.
+3. **Single-photo Review thumbnail, zero-selected scale guard, and batch-full badge:**
+   - When `reviewPhotoGroups.length === 1`, `failedPhotos.length === 0`, and `imageBase64` is present, display a `44×44` rounded thumbnail at the left of the Review summary card beside the meal title.
+   - When `checkedItemCount === 0`, disable all whole-meal scale preset chips (muted styling, non-interactive) and display `"Select an item to scale"` instead of `"Scales all 0"`.
+   - When `batchPhotos.length >= MAX_AI_BATCH_PHOTOS`, display a muted `5/5 max` badge in the Review summary card header where `+ Photo` would otherwise appear.
 
 ## Implementation plan
 
-_To be written in Stage 2 (`build`)._
+- [x] **Slice 1 — Pure Review expansion & polish helpers + unit tests** (`Files`: `apps/mobile/src/features/entry/aiFoodHelpers.ts`, `apps/mobile/src/features/entry/aiFoodHelpers.test.ts`; `Interfaces`: `shouldAutoExpandEditableAiItem`, `computeInitialExpandedAiItemIds`, `isEditableAiItemExpanded`, `resolveSinglePhotoReviewThumbnail`, `formatWholeMealScaleCaption`, `formatReviewBatchCapacityBadge`).
+- [x] **Slice 2 — Compact collapsible item rows & Review polish in `AiFoodPhotoSheet`** (`Files`: `apps/mobile/src/features/entry/AiFoodPhotoSheet.tsx`; `Interfaces`: `expandedItemIds` state + toggle, compact collapsed card with `Edit ▾` / `Done ▴` drawer, `44×44` single-photo summary thumbnail, disabled zero-selected scale strip, and muted `5/5 max` batch-full badge).
 
 ## Shipped
 
-_To be filled in Stage 4 (`built`)._
+- Added pure Review expansion and polish helpers (`shouldAutoExpandEditableAiItem`, `computeInitialExpandedAiItemIds`, `isEditableAiItemExpanded`, `reconcileExpandedAiItemIdsOnSelectToggle`, `resolveSinglePhotoReviewThumbnail`, `formatWholeMealScaleCaption`, `formatReviewBatchCapacityBadge`) with 59 unit tests in `apps/mobile/src/features/entry/aiFoodHelpers.ts` and `apps/mobile/src/features/entry/aiFoodHelpers.test.ts`.
+- Upgraded `AiFoodPhotoSheet` Review (`apps/mobile/src/features/entry/AiFoodPhotoSheet.tsx`) so recognized items render as compact collapsible summary rows (`checkbox`, dish name, `grams · kcal`, `P/F/C` line, warning badge, and 1-tap `Edit ▾` / `Done ▴` drawer toggle with `hitSlop` and `accessibilityState.expanded` via `Tappable`), auto-expanding rows with validation errors, Atwater warnings, or low confidence and keeping `+ ADD HIDDEN CALORIES TO THIS MEAL` above the fold on `390×844` plates.
+- Added Review summary and edge-state polish in `AiFoodPhotoSheet`: a `44×44` single-photo meal thumbnail in the Review summary card, disabled whole-meal scale chips with `"Select an item to scale"` when 0 items are selected, and a muted `5/5 max` badge when the photo batch is full.

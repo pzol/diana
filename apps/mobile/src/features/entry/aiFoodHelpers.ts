@@ -500,6 +500,71 @@ export function countInvalidSelectedAiItems(items: readonly EditableAiFoodItem[]
   return count;
 }
 
+export function shouldAutoExpandEditableAiItem(item: EditableAiFoodItem): boolean {
+  return Boolean(getEditableAiItemValidationError(item)) || Boolean(item.atwaterWarning) || item.confidence === "low";
+}
+
+export function computeInitialExpandedAiItemIds(items: readonly EditableAiFoodItem[]): Record<string, boolean> {
+  const expanded: Record<string, boolean> = {};
+  for (const item of items) {
+    if (shouldAutoExpandEditableAiItem(item)) {
+      expanded[item.id] = true;
+    }
+  }
+  return expanded;
+}
+
+export function isEditableAiItemExpanded(
+  item: EditableAiFoodItem,
+  expandedById: Readonly<Record<string, boolean>>,
+): boolean {
+  return Boolean(expandedById[item.id]) || Boolean(getEditableAiItemValidationError(item));
+}
+
+export function reconcileExpandedAiItemIdsOnSelectToggle(
+  nextItem: EditableAiFoodItem,
+  expandedById: Readonly<Record<string, boolean>>,
+): Record<string, boolean> {
+  if (getEditableAiItemValidationError(nextItem) !== null && !expandedById[nextItem.id]) {
+    return { ...expandedById, [nextItem.id]: true };
+  }
+  return expandedById as Record<string, boolean>;
+}
+
+export function resolveSinglePhotoReviewThumbnail(
+  groups: readonly EditableAiPhotoGroup[],
+  failedPhotoCount: number,
+): string | null {
+  if (groups.length !== 1 || failedPhotoCount !== 0) {
+    return null;
+  }
+  const trimmed = groups[0]?.imageBase64.trim() ?? "";
+  return trimmed ? trimmed : null;
+}
+
+export function formatWholeMealScaleCaption(checkedItemCount: number): string {
+  const safeCount = Number.isFinite(checkedItemCount) ? Math.floor(checkedItemCount) : 0;
+  if (safeCount <= 0) {
+    return "Select an item to scale";
+  }
+  return `Scales all ${safeCount}`;
+}
+
+export function formatReviewBatchCapacityBadge(
+  batchPhotoCount: number,
+  maxPhotos = MAX_AI_BATCH_PHOTOS,
+): string | null {
+  if (!Number.isFinite(batchPhotoCount) || !Number.isFinite(maxPhotos) || maxPhotos <= 0) {
+    return null;
+  }
+  const safeCount = Math.floor(batchPhotoCount);
+  const safeMax = Math.floor(maxPhotos);
+  if (safeMax <= 0 || safeCount < safeMax) {
+    return null;
+  }
+  return `${safeCount}/${safeMax} max`;
+}
+
 export function updateEditableItemMacro(
   item: EditableAiFoodItem,
   field: EditableAiMacroField,

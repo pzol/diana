@@ -17,6 +17,7 @@ export function Tappable({
   onLongPress,
   disabled,
   selected,
+  expanded,
   hitSlop,
   style,
 }: {
@@ -28,6 +29,7 @@ export function Tappable({
   onLongPress?: (event: GestureResponderEvent) => void;
   disabled?: boolean;
   selected?: boolean;
+  expanded?: boolean;
   hitSlop?: Insets | number;
   style?: StyleProp<ViewStyle>;
 }) {
@@ -36,7 +38,11 @@ export function Tappable({
       accessibilityRole={role}
       accessibilityLabel={label}
       accessibilityHint={hint}
-      accessibilityState={{ disabled: Boolean(disabled), selected: Boolean(selected) }}
+      accessibilityState={{
+        disabled: Boolean(disabled),
+        selected: Boolean(selected),
+        ...(expanded !== undefined ? { expanded } : {}),
+      }}
       disabled={disabled}
       hitSlop={hitSlop}
       onPress={onPress}

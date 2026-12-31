@@ -15,22 +15,29 @@ import {
   collectSelectedBatchStoragePhotos,
   computeDownscaleResize,
   computeEditableItemMacros,
+  computeInitialExpandedAiItemIds,
   countInvalidSelectedAiItems,
   formatCreditsRemainingCaption,
   formatHiddenCalorieChipLabel,
+  formatReviewBatchCapacityBadge,
+  formatWholeMealScaleCaption,
   getEditableAiItemValidationError,
   groupEditableItemsByPhoto,
   hasEnoughCreditsForBatch,
   HIDDEN_CALORIE_PRESETS,
+  isEditableAiItemExpanded,
   mapStagedItemsToCanonicalPhotos,
   MAX_AI_BATCH_PHOTOS,
   mergeBatchRecognitionResults,
   pickBoundedPictureSize,
   pickDefaultBatchPhotoIdForManualItem,
+  reconcileExpandedAiItemIdsOnSelectToggle,
   remainingBatchPhotoSlots,
   removeBatchPhoto,
   resolveAiSheetView,
   resolvePhotoDimensions,
+  resolveSinglePhotoReviewThumbnail,
+  shouldAutoExpandEditableAiItem,
   shouldDeleteSourcePhotoUri,
   summarizeSelectedAiItems,
   toggleEditableAiItemSelected,
@@ -39,6 +46,7 @@ import {
   updateEditableItemGramsWithBaseline,
   updateEditableItemMacro,
   type AiBatchPhoto,
+  type EditableAiPhotoGroup,
 } from "./aiFoodHelpers";
 import type { PreparedStoragePhoto } from "./aiPhotoPrepCore";
 
@@ -1087,6 +1095,159 @@ describe("aiFoodHelpers", () => {
         2,
       );
       assert.equal(countInvalidSelectedAiItems([valid]), 0);
+    });
+  });
+
+  describe("compact review expansion & polish helpers (Spec 0165)", () => {
+    it("auto-expands only items with validation errors, Atwater warnings, or low confidence", () => {
+      const [highClean, mediumClean] = buildEditableAiItems(SAMPLE_ITEMS);
+      assert.ok(highClean && mediumClean);
+
+      assert.equal(shouldAutoExpandEditableAiItem(highClean), false);
+      assert.equal(shouldAutoExpandEditableAiItem(mediumClean), false);
+
+      const lowConfidence = { ...highClean, id: "low-1", confidence: "low" as const };
+      assert.equal(shouldAutoExpandEditableAiItem(lowConfidence), true);
+
+      const withAtwater = { ...highClean, id: "atwater-1", atwaterWarning: "Calories diverge from macros" };
+      assert.equal(shouldAutoExpandEditableAiItem(withAtwater), true);
+
+      const invalidZeroGrams = { ...updateEditableItemGrams(highClean, "0"), id: "zero-1" };
+      assert.equal(shouldAutoExpandEditableAiItem(invalidZeroGrams), true);
+
+      const invalidBlankName = { ...highClean, id: "blank-1", name: "   " };
+      assert.equal(shouldAutoExpandEditableAiItem(invalidBlankName), true);
+
+      // Unchecked items with 0g or blank name have no validation error -> stay collapsed unless risky
+      const uncheckedZeroGrams = { ...invalidZeroGrams, id: "unchecked-zero", selected: false };
+      assert.equal(shouldAutoExpandEditableAiItem(uncheckedZeroGrams), false);
+
+      const uncheckedBlankName = { ...invalidBlankName, id: "unchecked-blank", selected: false };
+      assert.equal(shouldAutoExpandEditableAiItem(uncheckedBlankName), false);
+
+      // Unchecked low-confidence or Atwater-warning item still returns true
+      assert.equal(shouldAutoExpandEditableAiItem({ ...lowConfidence, selected: false }), true);
+      assert.equal(shouldAutoExpandEditableAiItem({ ...withAtwater, selected: false }), true);
+
+      // Hidden calorie preset starts trusted/clean -> stays collapsed
+      const hiddenOil = buildHiddenCalorieEditableItem("olive_oil", { id: "oil-1" });
+      assert.equal(shouldAutoExpandEditableAiItem(hiddenOil), false);
+
+      const initialExpanded = computeInitialExpandedAiItemIds([
+        highClean,
+        mediumClean,
+        lowConfidence,
+        withAtwater,
+        invalidZeroGrams,
+        invalidBlankName,
+        uncheckedZeroGrams,
+        hiddenOil,
+      ]);
+      assert.deepEqual(initialExpanded, {
+        "low-1": true,
+        "atwater-1": true,
+        "zero-1": true,
+        "blank-1": true,
+      });
+    });
+
+    it("supports manual expand/collapse while forcing invalid checked items open", () => {
+      const [clean] = buildEditableAiItems([SAMPLE_ITEMS[0]!]);
+      assert.ok(clean);
+
+      // Clean item: follows expandedById
+      assert.equal(isEditableAiItemExpanded(clean, {}), false);
+      assert.equal(isEditableAiItemExpanded(clean, { [clean.id]: false }), false);
+      assert.equal(isEditableAiItemExpanded(clean, { [clean.id]: true }), true);
+
+      // Low-confidence / Atwater item: can be manually collapsed once reviewed
+      const lowConfidence = { ...clean, id: "low-2", confidence: "low" as const };
+      assert.equal(isEditableAiItemExpanded(lowConfidence, { "low-2": true }), true);
+      assert.equal(isEditableAiItemExpanded(lowConfidence, { "low-2": false }), false);
+      assert.equal(isEditableAiItemExpanded(lowConfidence, {}), false);
+
+      const atwater = { ...clean, id: "atw-2", atwaterWarning: "Mismatch" };
+      assert.equal(isEditableAiItemExpanded(atwater, { "atw-2": false }), false);
+
+      // Invalid checked items stay expanded even when expandedById is false or empty
+      const zeroGrams = { ...updateEditableItemGrams(clean, "0"), id: "bad-grams" };
+      assert.equal(isEditableAiItemExpanded(zeroGrams, {}), true);
+      assert.equal(isEditableAiItemExpanded(zeroGrams, { "bad-grams": false }), true);
+
+      const blankName = { ...clean, id: "bad-name", name: "" };
+      assert.equal(isEditableAiItemExpanded(blankName, { "bad-name": false }), true);
+
+      // Unchecking an invalid item allows it to collapse again
+      assert.equal(isEditableAiItemExpanded({ ...zeroGrams, selected: false }, { "bad-grams": false }), false);
+    });
+
+    it("resolves single-photo review thumbnail only when 1 group, 0 failed photos, and non-empty base64", () => {
+      const rows = buildEditableAiItems(SAMPLE_ITEMS);
+      const makeGroup = (id: string, imageBase64: string): EditableAiPhotoGroup => ({
+        batchPhotoId: id,
+        photoNumber: 1,
+        mealTitle: "Lunch",
+        imageBase64,
+        items: rows,
+      });
+
+      assert.equal(resolveSinglePhotoReviewThumbnail([makeGroup("p1", "  abc123==  ")], 0), "abc123==");
+      assert.equal(resolveSinglePhotoReviewThumbnail([makeGroup("p1", "abc123==")], 1), null);
+      assert.equal(resolveSinglePhotoReviewThumbnail([makeGroup("p1", "img1"), makeGroup("p2", "img2")], 0), null);
+      assert.equal(resolveSinglePhotoReviewThumbnail([], 0), null);
+      assert.equal(resolveSinglePhotoReviewThumbnail([makeGroup("p1", "")], 0), null);
+      assert.equal(resolveSinglePhotoReviewThumbnail([makeGroup("p1", "   ")], 0), null);
+    });
+
+    it("formats whole-meal scale caption for 0, non-finite, negative, and positive checked counts", () => {
+      assert.equal(formatWholeMealScaleCaption(0), "Select an item to scale");
+      assert.equal(formatWholeMealScaleCaption(-2), "Select an item to scale");
+      assert.equal(formatWholeMealScaleCaption(Number.NaN), "Select an item to scale");
+      assert.equal(formatWholeMealScaleCaption(Number.POSITIVE_INFINITY), "Select an item to scale");
+      assert.equal(formatWholeMealScaleCaption(0.5), "Select an item to scale");
+      assert.equal(formatWholeMealScaleCaption(1), "Scales all 1");
+      assert.equal(formatWholeMealScaleCaption(5), "Scales all 5");
+      assert.equal(formatWholeMealScaleCaption(3.9), "Scales all 3");
+    });
+
+    it("formats review batch capacity badge only when batch is at or above maxPhotos", () => {
+      assert.equal(formatReviewBatchCapacityBadge(0), null);
+      assert.equal(formatReviewBatchCapacityBadge(4), null);
+      assert.equal(formatReviewBatchCapacityBadge(5), "5/5 max");
+      assert.equal(formatReviewBatchCapacityBadge(6), "6/5 max");
+      assert.equal(formatReviewBatchCapacityBadge(3, 3), "3/3 max");
+      assert.equal(formatReviewBatchCapacityBadge(2, 3), null);
+      assert.equal(formatReviewBatchCapacityBadge(5, 0), null);
+      assert.equal(formatReviewBatchCapacityBadge(5, -1), null);
+      assert.equal(formatReviewBatchCapacityBadge(Number.NaN), null);
+      assert.equal(formatReviewBatchCapacityBadge(5, Number.NaN), null);
+    });
+
+    it("reconcileExpandedAiItemIdsOnSelectToggle keeps editor open while typing after re-checking an invalid item", () => {
+      const [base] = buildEditableAiItems([
+        {
+          name: "Eggs",
+          estimatedGrams: 100,
+          per100g: { kcal: 150, protein: 13, fat: 11, carbs: 1 },
+          confidence: "high",
+        },
+      ]);
+      // Clear name -> uncheck -> collapse -> re-check -> type first character
+      const uncheckedBlank = { ...base!, name: "", selected: false };
+      let expandedById: Record<string, boolean> = {};
+      const rechecked = toggleEditableAiItemSelected(uncheckedBlank, 1);
+      expandedById = reconcileExpandedAiItemIdsOnSelectToggle(rechecked, expandedById);
+      assert.equal(isEditableAiItemExpanded(rechecked, expandedById), true);
+
+      const afterFirstChar = { ...rechecked, name: "E" };
+      assert.equal(getEditableAiItemValidationError(afterFirstChar), null);
+      assert.equal(isEditableAiItemExpanded(afterFirstChar, expandedById), true);
+
+      // Clean re-check should not force-expand
+      const cleanUnchecked = { ...base!, selected: false };
+      const cleanRechecked = toggleEditableAiItemSelected(cleanUnchecked, 1);
+      const unchanged = reconcileExpandedAiItemIdsOnSelectToggle(cleanRechecked, {});
+      assert.equal(isEditableAiItemExpanded(cleanRechecked, unchanged), false);
     });
   });
 });
