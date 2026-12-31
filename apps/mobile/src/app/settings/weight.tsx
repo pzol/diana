@@ -9,6 +9,7 @@ export default function WeightSettingsRoute() {
     <SettingsSubscreen title="Weight & Health Connect">
       <HealthConnectCard
         weightEntries={state.weightEntries}
+        bodyFatEntries={state.bodyFatEntries}
         healthConnectEnabled={state.healthConnectEnabled}
         lastSyncedAt={state.healthConnectLastSyncedAt}
         hasGoalPlan={Boolean(state.goalPlan)}

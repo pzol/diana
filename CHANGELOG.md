@@ -1,5 +1,9 @@
 # Changelog
 
+## Build 76 — unpushed
+
+- Added an optional **Body fat (%)** field whenever you log weight manually—both in the Quick Add **Log weight** sheet and in **More & Settings → Weight & Health Connect**—saving manual body fat % readings alongside your weigh-in (with automatic cloud sync and Dashboard trend tracking).
+
 ## Build 75 — 2026-12-31
 
 - Upgraded **Food Log** location controls: added an inline **Log place** card and toggle inside the **Add Food** portion view (showing the detected or chosen venue with a quick picker before logging and per-item opt-out), added bulk **Change location** and **Remove location** actions to each hour's `•••` actions sheet, and made venue location pills on the timeline open directly in **Google Maps**.

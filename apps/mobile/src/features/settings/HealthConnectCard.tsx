@@ -1,9 +1,17 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { AppState, Platform, Switch, View } from "react-native";
+import { useCallback, useEffect, useMemo, useRef, useState, type ComponentRef } from "react";
+import { AppState, Platform, Switch, View, type TextInput } from "react-native";
 import { useIsFocused } from "expo-router";
-import { ACTIVITY_LEVEL_META, calibrateActivityLevel, formatKcal, toDateKey, type WeightEntry } from "@diana/contracts";
+import {
+  ACTIVITY_LEVEL_META,
+  calibrateActivityLevel,
+  formatKcal,
+  toDateKey,
+  type BodyFatEntry,
+  type WeightEntry,
+} from "@diana/contracts";
 import { track } from "@/features/analytics";
 import { formatSignedKg } from "@/features/dashboard/formatters";
+import { computeBodyFatTrend, parseOptionalManualBodyFatPct } from "@/lib/bodyCompositionSync";
 import {
   getAutoSyncControlState,
   getMissingHealthPermissionLabels,
@@ -51,6 +59,7 @@ const useSt = themedStyles((c) => ({
   },
   manualRow: {
     flexDirection: "row",
+    flexWrap: "wrap",
     alignItems: "flex-end",
     gap: space.sm,
   },
@@ -76,11 +85,13 @@ function formatSyncedAt(iso?: string): string {
 
 export function HealthConnectCard({
   weightEntries,
+  bodyFatEntries,
   healthConnectEnabled,
   lastSyncedAt,
   hasGoalPlan,
 }: {
   weightEntries: readonly WeightEntry[];
+  bodyFatEntries: readonly BodyFatEntry[];
   healthConnectEnabled: boolean;
   lastSyncedAt?: string;
   hasGoalPlan: boolean;
@@ -97,10 +108,13 @@ export function HealthConnectCard({
   const [busy, setBusy] = useState(false);
   const [feedback, setFeedback] = useState<string | null>(null);
   const [manualWeightText, setManualWeightText] = useState("");
+  const [manualBodyFatText, setManualBodyFatText] = useState("");
 
   const mountedRef = useRef(true);
   const statusSeqRef = useRef(0);
+  const manualBodyFatInputRef = useRef<ComponentRef<typeof TextInput>>(null);
   const trend = useMemo(() => computeWeightTrend(weightEntries), [weightEntries]);
+  const bfTrend = useMemo(() => computeBodyFatTrend(bodyFatEntries), [bodyFatEntries]);
   const activity = useActivityStore();
   const todayKey = toDateKey(new Date());
   const activityCalibration = useMemo(
@@ -254,23 +268,37 @@ export function HealthConnectCard({
 
   const handleLogManual = () => {
     if (busy) return;
-    const parsed = parseManualWeightKg(manualWeightText);
-    if (!parsed.ok) {
-      setFeedback(parsed.error);
+    const parsedWeight = parseManualWeightKg(manualWeightText);
+    if (!parsedWeight.ok) {
+      setFeedback(parsedWeight.error);
+      return;
+    }
+    const parsedBodyFat = parseOptionalManualBodyFatPct(manualBodyFatText);
+    if (!parsedBodyFat.ok) {
+      setFeedback(parsedBodyFat.error);
       return;
     }
     setBusy(true);
     setFeedback(null);
-    void logManualWeightAndSync(parsed.weightKg)
-      .then(({ entry, syncedToHealthConnect }) => {
+    void logManualWeightAndSync(parsedWeight.weightKg, { bodyFatPct: parsedBodyFat.bodyFatPct })
+      .then(({ entry, bodyFatEntry, syncedToHealthConnect }) => {
         if (!mountedRef.current) return;
         track("weight_log", { source: "manual" });
         setManualWeightText("");
-        setFeedback(
-          syncedToHealthConnect
-            ? `Logged ${entry.weightKg.toFixed(1)} kg & saved to ${platformLabel}.`
-            : `Logged ${entry.weightKg.toFixed(1)} kg.`,
-        );
+        setManualBodyFatText("");
+        if (bodyFatEntry) {
+          setFeedback(
+            syncedToHealthConnect
+              ? `Logged ${entry.weightKg.toFixed(1)} kg & ${bodyFatEntry.percentage.toFixed(1)}% body fat (weight saved to ${platformLabel}).`
+              : `Logged ${entry.weightKg.toFixed(1)} kg & ${bodyFatEntry.percentage.toFixed(1)}% body fat.`,
+          );
+        } else {
+          setFeedback(
+            syncedToHealthConnect
+              ? `Logged ${entry.weightKg.toFixed(1)} kg & saved to ${platformLabel}.`
+              : `Logged ${entry.weightKg.toFixed(1)} kg.`,
+          );
+        }
       })
       .catch((err: unknown) => {
         if (mountedRef.current) {
@@ -472,13 +500,28 @@ export function HealthConnectCard({
 
       <View style={st.manualRow}>
         <TextField
-          label="Log Manual Weight"
+          label="Manual Weight"
           value={manualWeightText}
           onChangeText={setManualWeightText}
           keyboardType="decimal-pad"
           placeholder={trend.latestScaleKg ? trend.latestScaleKg.toFixed(1) : "78.5"}
           suffix="kg"
-          style={{ flex: 1 }}
+          style={{ flex: 1.15, minWidth: 112 }}
+          returnKeyType="next"
+          submitBehavior="submit"
+          onSubmitEditing={() => manualBodyFatInputRef.current?.focus()}
+        />
+        <TextField
+          label="Body fat (opt.)"
+          value={manualBodyFatText}
+          onChangeText={setManualBodyFatText}
+          keyboardType="decimal-pad"
+          placeholder={bfTrend.latestPct !== null ? bfTrend.latestPct.toFixed(1) : "18.0"}
+          suffix="%"
+          style={{ flex: 1, minWidth: 100 }}
+          inputRef={manualBodyFatInputRef}
+          returnKeyType="done"
+          onSubmitEditing={handleLogManual}
         />
         <Button title="Log" icon="plus" size="sm" disabled={busy} onPress={handleLogManual} />
       </View>

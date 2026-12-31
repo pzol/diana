@@ -5,6 +5,7 @@ import { clampHour, toDateKey, type DateKey, type Hour } from "@diana/contracts"
 import { BowelLogSheet } from "@/features/bowel/BowelLogSheet";
 import { EditMealSheet, type EditMealDraft } from "@/features/plan/EditMealSheet";
 import { EditRecipeSheet, type EditRecipeDraft } from "@/features/recipes/EditRecipeSheet";
+import { computeBodyFatTrend } from "@/lib/bodyCompositionSync";
 import { computeWeightTrend } from "@/lib/weightSync";
 import { openAddFoodModal } from "@/store/addFoodModalStore";
 import { foodLogActions, useFoodLog } from "@/store/foodLogStore";
@@ -46,6 +47,11 @@ export function QuickAddMenuHost() {
   const latestScaleKg = useMemo(
     () => (activeSheet === "weight" ? computeWeightTrend(state.weightEntries).latestScaleKg : null),
     [activeSheet, state.weightEntries],
+  );
+
+  const latestBodyFatPct = useMemo(
+    () => (activeSheet === "weight" ? computeBodyFatTrend(state.bodyFatEntries).latestPct : null),
+    [activeSheet, state.bodyFatEntries],
   );
 
   const handleCloseActiveSheet = useCallback(() => {
@@ -118,6 +124,7 @@ export function QuickAddMenuHost() {
       <LogWeightSheet
         visible={activeSheet === "weight"}
         latestScaleKg={latestScaleKg}
+        latestBodyFatPct={latestBodyFatPct}
         onClose={handleCloseActiveSheet}
       />
 

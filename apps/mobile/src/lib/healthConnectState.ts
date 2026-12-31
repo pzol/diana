@@ -1,3 +1,6 @@
+import type { BodyFatEntry, DateKey, WeightEntry } from "@diana/contracts";
+import { mapHealthConnectRecords, type RawHealthConnectWeightRecord } from "./weightSync";
+
 export type HealthConnectionStatus = {
   isSupportedPlatform: boolean;
   moduleAvailable: boolean;
@@ -224,4 +227,57 @@ export function formatMissingHealthPermissionsPromptBody(
   }
 
   return `Diana can also ${actionPhrase} ${purposePhrase}`;
+}
+
+export type ManualWeightSyncDeps = {
+  logManualWeight: (input: { weightKg: number }) => WeightEntry;
+  logManualBodyFat: (input: { percentage: number; date: DateKey; recordedAt: string }) => BodyFatEntry;
+  isNativeHealthSyncSupported: () => boolean;
+  isHealthConnectEnabled: () => boolean;
+  hasWritePermission: () => Promise<boolean>;
+  writeWeightRecord: (weightKg: number, recordedAt: string) => Promise<RawHealthConnectWeightRecord | null>;
+  mergeWeightEntries: (entries: readonly WeightEntry[]) => void;
+  recordError: (error: unknown) => void;
+};
+
+export async function executeManualWeightAndSync(
+  weightKg: number,
+  options: { bodyFatPct?: number | null } | undefined,
+  deps: ManualWeightSyncDeps,
+): Promise<{ entry: WeightEntry; bodyFatEntry: BodyFatEntry | null; syncedToHealthConnect: boolean }> {
+  const entry = deps.logManualWeight({ weightKg });
+  const bodyFatEntry =
+    options?.bodyFatPct != null
+      ? deps.logManualBodyFat({
+          percentage: options.bodyFatPct,
+          date: entry.date,
+          recordedAt: entry.recordedAt,
+        })
+      : null;
+
+  if (!deps.isNativeHealthSyncSupported()) {
+    return { entry, bodyFatEntry, syncedToHealthConnect: false };
+  }
+
+  try {
+    if (!deps.isHealthConnectEnabled()) {
+      return { entry, bodyFatEntry, syncedToHealthConnect: false };
+    }
+    if (!(await deps.hasWritePermission())) {
+      return { entry, bodyFatEntry, syncedToHealthConnect: false };
+    }
+    const written = await deps.writeWeightRecord(entry.weightKg, entry.recordedAt);
+    if (written) {
+      const mapped = mapHealthConnectRecords([written]);
+      if (mapped.length > 0) {
+        // Reconcile the newly written HC record so future HC edits/deletes stay in sync.
+        deps.mergeWeightEntries(mapped);
+        return { entry: mapped[0]!, bodyFatEntry, syncedToHealthConnect: true };
+      }
+    }
+    return { entry, bodyFatEntry, syncedToHealthConnect: written !== null };
+  } catch (error) {
+    deps.recordError(error);
+    return { entry, bodyFatEntry, syncedToHealthConnect: false };
+  }
 }

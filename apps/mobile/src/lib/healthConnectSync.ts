@@ -1,5 +1,5 @@
 import { AppState, Platform } from "react-native";
-import { shiftDateKey, toDateKey, type ActivitySource, type WeightEntry } from "@diana/contracts";
+import { shiftDateKey, toDateKey, type ActivitySource, type BodyFatEntry, type WeightEntry } from "@diana/contracts";
 import { track } from "@/features/analytics";
 import { recordErrorLog } from "@/features/telemetry";
 import { activityStoreActions } from "@/store/activityStore";
@@ -30,6 +30,7 @@ import {
 } from "./bodyCompositionSync";
 import {
   AUTO_HEALTH_SYNC_MIN_INTERVAL_MS,
+  executeManualWeightAndSync,
   normalizePlatformHealthPermissions,
   shouldRunAutoHealthSync,
 } from "./healthConnectState";
@@ -369,36 +370,18 @@ export async function maybeAutoSyncHealthConnectWeights(options?: { assumeActive
 
 export async function logManualWeightAndSync(
   weightKg: number,
-): Promise<{ entry: WeightEntry; syncedToHealthConnect: boolean }> {
-  const entry = foodLogActions.logManualWeight({ weightKg });
-
-  if (!isNativeHealthSyncSupported()) {
-    return { entry, syncedToHealthConnect: false };
-  }
-
-  try {
-    const state = getFoodLogStateSnapshot();
-    if (!state.healthConnectEnabled) {
-      return { entry, syncedToHealthConnect: false };
-    }
-    const perms = await hasWeightPermissions();
-    if (!perms.write) {
-      return { entry, syncedToHealthConnect: false };
-    }
-    const written = await writeWeightRecord(entry.weightKg, entry.recordedAt);
-    if (written) {
-      const mapped = mapHealthConnectRecords([written]);
-      if (mapped.length > 0) {
-        // Reconcile the newly written HC record so future HC edits/deletes stay in sync.
-        foodLogActions.mergeWeightEntries(mapped);
-        return { entry: mapped[0]!, syncedToHealthConnect: true };
-      }
-    }
-    return { entry, syncedToHealthConnect: written !== null };
-  } catch (error) {
-    recordErrorLog(error, { screenId: "settings_weight", isFatal: false });
-    return { entry, syncedToHealthConnect: false };
-  }
+  options?: { bodyFatPct?: number | null },
+): Promise<{ entry: WeightEntry; bodyFatEntry: BodyFatEntry | null; syncedToHealthConnect: boolean }> {
+  return executeManualWeightAndSync(weightKg, options, {
+    logManualWeight: (input) => foodLogActions.logManualWeight(input),
+    logManualBodyFat: (input) => foodLogActions.logManualBodyFat(input),
+    isNativeHealthSyncSupported,
+    isHealthConnectEnabled: () => getFoodLogStateSnapshot().healthConnectEnabled,
+    hasWritePermission: async () => (await hasWeightPermissions()).write,
+    writeWeightRecord,
+    mergeWeightEntries: (entries) => foodLogActions.mergeWeightEntries(entries),
+    recordError: (error) => recordErrorLog(error, { screenId: "settings_weight", isFatal: false }),
+  });
 }
 
 export { openHealthConnectSettings };
