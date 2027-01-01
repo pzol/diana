@@ -76,6 +76,7 @@
 0175-mobile-add-food-location-toggle	Food Log Location UX — Add-Food Toggle, Hour Actions & Open in Google Maps	[mobile, add-food, location, places, timeline, maps, ux, privacy]	0175-mobile-add-food-location-toggle.md
 0176-mobile-manual-weight-body-fat	Optional Body Fat % Entry When Logging Weight	[mobile, weight, body-fat, entry, settings, dashboard, ux]	0176-mobile-manual-weight-body-fat.md
 0177-mobile-ai-photo-per-photo-portion-scaling	AI Photo Review — Per-Photo Overflow Scaling, Swipe-to-Delete & Photo Gallery	[mobile, ai-photo, review, food-log, scaling, gallery, ux]	0177-mobile-ai-photo-per-photo-portion-scaling.md
+0178-mobile-macro-compliance-top-food-contributors	Macro Compliance — Tap-to-Inspect Top Contributing Foods	[mobile, dashboard, macro-compliance, analytics, ux]	0178-mobile-macro-compliance-top-food-contributors.md
 0201-api-and-mobile-record-sync	Idempotent record-level sync backend (Turso / SQLite) and Xenia-style mobile sync queue	[api, mobile, contracts, sync, turso, sqlite, tailscale]	0201-api-and-mobile-record-sync.md
 0202-google-auth-and-owner-binding	Google Sign-In authentication and binding ownerId to Google accounts	[api, mobile, contracts, auth, google, sync]	0202-google-auth-and-owner-binding.md
 0203-apple-auth-and-owner-binding	Sign in with Apple authentication and ownerId binding alongside Google Sign-In	[api, mobile, contracts, auth, apple, ios, sync]	0203-apple-auth-and-owner-binding.md
