@@ -2,6 +2,7 @@
 
 ## Build 77 — unpushed
 
+- Extended the Dashboard **Weight & Trend** chart and **Scale Weight** detail chart to **today** with a horizontal dotted **Carried forward** line from your last known `7d Trend (EMA)` weight whenever your latest weigh-in is older than today, keeping stats based solely on actual weigh-ins while aligning recent bowel-log dots up to today.
 - Added tap-to-inspect **Macro Contributors** drill-down on the Dashboard **Macro Compliance** card: tap any macro header (**Protein**, **Fat**, **Carbs**, **Fiber**, or **Caloric Split %**) to see the ranked foods that contributed most across your active `7d` / `30d` / `90d` compliance window or for the currently selected day/week bar, with `% of intake`, `% of target`, log frequency, and a shortcut to open that day in the Food Log.
 - Upgraded **AI Food Photo Review** for multi-photo meals: added per-photo dish scaling tucked behind a compact `•••` menu on each photo header (with live calorie subtotals, active scale badges, expanded `¼×`–`2×` presets, and custom `×…` multipliers), added swipe-to-delete with an **Undo** bar on individual recognized items, and made every photo thumbnail open the swipeable photo gallery.
 - Fixed **AI Food Photo** missing alcohol values on alcoholic drinks (such as sangria, wine, beer, and cocktails) by requiring `alcohol` and `fiber` in the AI recognition schema and adding an automatic English/Polish `% ABV` fallback that populates alcohol grams and eliminates false macro mismatch warnings.

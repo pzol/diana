@@ -1,7 +1,7 @@
 ---
 id: 0179-mobile-weight-graph-dotted-carry-forward
 title: Weight Graph Dotted Carry-Forward Line to Today
-status: spec
+status: built
 created: 2027-01-01
 updated: 2027-01-01
 owner: pzol
@@ -64,12 +64,29 @@ No material cost. Pure client-side SVG geometry update in `apps/mobile` (`Weight
 
 ## Requirements
 
-_To be written in Stage 2 (`build`)._
+1. **Carry-forward geometry (`computeTrendChartGeometry`):**
+   - Accepts an optional `extendToDate?: DateKey`.
+   - When `extendToDate` is strictly after the latest point's `date`, scales all point x-coordinates across `daysBetweenDateKeys(firstDate, extendToDate)`, formats `lastDateLabel` from `extendToDate`, and returns `carryForward = { x1: lastCoord.x, x2: padLeft + innerW, y: lastCoord.trendY }`.
+   - When `extendToDate` is omitted or `<= lastDate`, `lastDateLabel` stays on `lastDate` and `carryForward === null` (identical to existing behavior).
+2. **Bowel strip alignment (`computeBowelStripLayout`):**
+   - Accepts an optional `extendToDate?: DateKey` and uses the same `axisEndDate = extendToDate && extendToDate > lastDate ? extendToDate : lastDate` for dot filtering, x-positioning, and `getBowelDotRadii` day-span calculation.
+3. **Dashboard `WeightTrendCard` and `ScaleWeightTrendSheet` rendering:**
+   - `DashboardScreen` passes `todayDate={todayKey}` to `WeightTrendCard`, which forwards it to `ScaleWeightTrendSheet` and `TrendRangeCard` (defaulting to `toDateKey(new Date())` if omitted).
+   - `WeightTrendCard` reuses `computeTrendChartGeometry` instead of duplicating chart geometry math.
+   - When `chartGeometry.carryForward` is present, both charts render a horizontal dotted SVG line (`strokeDasharray="2 4"`, `strokeLinecap="round"`, trend stroke color at `0.82` opacity) from `(x1, y)` to `(x2, y)`, keep the solid highlight dot at the last real trend point, highlight the right-hand x-axis label for today, show a compact `Carried forward` dotted legend item, and include `"carried forward to <date>"` in the chart `accessibilityLabel`.
+   - Summary tiles, 7d delta, window stats (`LOW`/`HIGH`/`AVG`/`CHANGE`), and recent history rows remain computed solely from actual recorded weigh-ins.
 
 ## Implementation plan
 
-_To be written in Stage 2 (`build`)._
+- [x] **Slice 1 — Shared carry-forward geometry & bowel-strip alignment with unit tests**
+  - Files: `apps/mobile/src/features/dashboard/trendDetails.ts`, `apps/mobile/src/features/dashboard/trendDetails.test.ts`
+  - Interfaces: `TrendChartCarryForward`, `computeTrendChartGeometry({ ..., extendToDate?: DateKey })`, `computeBowelStripLayout({ ..., extendToDate?: DateKey })`
+- [x] **Slice 2 — Render dotted carry-forward on `WeightTrendCard` and `ScaleWeightTrendSheet`**
+  - Files: `apps/mobile/src/features/dashboard/DashboardScreen.tsx`, `apps/mobile/src/features/dashboard/WeightTrendCard.tsx`, `apps/mobile/src/features/dashboard/ScaleWeightTrendSheet.tsx`, `apps/mobile/src/features/dashboard/TrendDetailSections.tsx`
+  - Interfaces: `WeightTrendCard({ ..., todayDate?: DateKey })`, `ScaleWeightTrendSheet({ ..., todayDate?: DateKey })`, `TrendRangeCard({ ..., extendToDate?: DateKey })`
 
 ## Shipped
 
-_To be filled in Stage 4 (`built`)._
+- Extended `computeTrendChartGeometry` and `computeBowelStripLayout` in `apps/mobile/src/features/dashboard/trendDetails.ts` with optional `extendToDate` support (sharing a single `resolveAxisEndDate` helper) to scale x-coordinates through today, compute horizontal carry-forward line coordinates when the latest reading precedes today, and align bowel dots across the extended span.
+- Updated `DashboardScreen`, `WeightTrendCard`, `ScaleWeightTrendSheet`, and `TrendDetailSections` to pass `todayDate`, reuse `computeTrendChartGeometry` without duplicated chart math, render the dotted carry-forward trend line via shared `CarryForwardLineSvg` and `CarryForwardLegendSwatch`, highlight today's x-axis label, and annotate carry-forward accessibility labels.
+- Added unit tests in `apps/mobile/src/features/dashboard/trendDetails.test.ts` covering carry-forward geometry, no-op equal/earlier dates, and extended bowel strip dot alignment.

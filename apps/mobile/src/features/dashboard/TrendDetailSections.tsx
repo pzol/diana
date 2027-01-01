@@ -14,6 +14,7 @@ import {
   getSignedDeltaColor,
   type BowelDotCoord,
   type BowelDotRadii,
+  type TrendChartCarryForward,
   type TrendHistoryItem,
   type TrendRangeDays,
   type TrendSeriesPoint,
@@ -129,6 +130,44 @@ export function getBowelLegendLabel(dots: readonly BowelDotCoord[]): string {
   return dots.some((dot) => dot.count >= 2) ? "Bowel log (ring = 2+)" : "Bowel log";
 }
 
+const CARRY_FORWARD_STROKE_OPACITY = 0.82;
+const CARRY_FORWARD_STROKE_WIDTH = 2.5;
+const CARRY_FORWARD_DASHARRAY = "2 4";
+
+export function CarryForwardLineSvg({ carryForward, color }: { carryForward: TrendChartCarryForward; color: string }) {
+  return (
+    <Line
+      x1={carryForward.x1}
+      y1={carryForward.y}
+      x2={carryForward.x2}
+      y2={carryForward.y}
+      stroke={color}
+      strokeOpacity={CARRY_FORWARD_STROKE_OPACITY}
+      strokeWidth={CARRY_FORWARD_STROKE_WIDTH}
+      strokeDasharray={CARRY_FORWARD_DASHARRAY}
+      strokeLinecap="round"
+    />
+  );
+}
+
+export function CarryForwardLegendSwatch({ color }: { color: string }) {
+  return (
+    <Svg width={15} height={4}>
+      <Line
+        x1={1}
+        y1={2}
+        x2={14}
+        y2={2}
+        stroke={color}
+        strokeOpacity={CARRY_FORWARD_STROKE_OPACITY}
+        strokeWidth={CARRY_FORWARD_STROKE_WIDTH}
+        strokeDasharray={CARRY_FORWARD_DASHARRAY}
+        strokeLinecap="round"
+      />
+    </Svg>
+  );
+}
+
 export function BowelStripSvg({
   dots,
   radii,
@@ -175,6 +214,7 @@ export function TrendRangeCard({
   formatValue,
   formatDelta,
   bowelCountsByDate,
+  extendToDate,
 }: {
   range: TrendRangeDays;
   onSelectRange: (next: TrendRangeDays) => void;
@@ -189,6 +229,7 @@ export function TrendRangeCard({
   formatValue: (val: number) => string;
   formatDelta: (delta: number | null) => string;
   bowelCountsByDate?: Readonly<Record<DateKey, number>>;
+  extendToDate?: DateKey;
 }) {
   const st = useSt();
   const c = useColors();
@@ -202,6 +243,7 @@ export function TrendRangeCard({
     basePadBottom: PAD_BOTTOM,
     padLeft,
     padRight: PAD_RIGHT,
+    extendToDate,
   });
 
   const chartGeometry = computeTrendChartGeometry({
@@ -214,6 +256,7 @@ export function TrendRangeCard({
     padRight: PAD_RIGHT,
     clampMinZero,
     formatAxisLabel: formatValue,
+    extendToDate,
   });
 
   const resolvedAccessibilityLabel = bowelStrip.hasStrip
@@ -297,6 +340,10 @@ export function TrendRangeCard({
                   strokeLinejoin="round"
                 />
 
+                {chartGeometry.carryForward ? (
+                  <CarryForwardLineSvg carryForward={chartGeometry.carryForward} color={lineColor} />
+                ) : null}
+
                 <Circle
                   cx={chartGeometry.lastCoord.x}
                   cy={chartGeometry.lastCoord.trendY}
@@ -323,7 +370,8 @@ export function TrendRangeCard({
                 <SvgText
                   x={chartWidth - PAD_RIGHT}
                   y={bowelStrip.chartHeight - 4}
-                  fill={c.textSubtle}
+                  fill={chartGeometry.carryForward ? lineColor : c.textSubtle}
+                  fontWeight={chartGeometry.carryForward ? "600" : "400"}
                   fontSize={10}
                   textAnchor="end"
                 >
@@ -344,6 +392,14 @@ export function TrendRangeCard({
                     Scale reading
                   </Text>
                 </View>
+                {chartGeometry.carryForward ? (
+                  <View style={st.legendItem}>
+                    <CarryForwardLegendSwatch color={lineColor} />
+                    <Text variant="caption" color="textMuted">
+                      Carried forward
+                    </Text>
+                  </View>
+                ) : null}
                 {bowelStrip.hasStrip ? (
                   <View style={st.legendItem}>
                     <View style={[st.legendDot, { backgroundColor: BOWEL_DOT_COLOR }]} />

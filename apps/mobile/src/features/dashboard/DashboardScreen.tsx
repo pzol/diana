@@ -505,6 +505,7 @@ export function DashboardScreen() {
             lastSyncedAt={state.healthConnectLastSyncedAt}
             bowelWeightCorrelation={bowelWeightCorrelation}
             bowelCountsByDate={bowelCountsByDate}
+            todayDate={todayKey}
             onPressManage={() => router.push("/settings/weight")}
           />
         );
