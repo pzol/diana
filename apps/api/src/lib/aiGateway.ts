@@ -179,7 +179,7 @@ const FOOD_RECOGNITION_RESPONSE_SCHEMA = {
           estimatedGrams: { type: "NUMBER" },
           per100g: {
             type: "OBJECT",
-            required: ["kcal", "protein", "fat", "carbs"],
+            required: ["kcal", "protein", "fat", "carbs", "fiber", "alcohol"],
             properties: {
               kcal: { type: "NUMBER" },
               protein: { type: "NUMBER" },
@@ -210,7 +210,7 @@ function buildNutritionPrompt(locale?: "pl" | "en", note?: string): string {
     "You are a nutrition analysis assistant for a calorie and macro tracking app.",
     "Analyze the food photo and return an itemized breakdown of each visible food component.",
     langInstruction,
-    "For each item, estimate a realistic portion weight in grams (estimatedGrams) and accurate nutritional values per 100g (kcal, protein, fat, carbs, fiber, alcohol) consistent with Atwater factors (4*P + 9*F + 4*C + 7*A ≈ kcal). Estimate dietary fiber in grams per 100g (use 0 for pure animal foods, oils, and fats without plant ingredients). Estimate alcohol (pure ethanol) in grams per 100g (use 0 for non-alcoholic foods; for alcoholic beverages estimate from ABV% × 0.789, e.g. 5% beer ≈ 3.9 g/100g, 13% wine ≈ 10.3 g/100g) and ensure kcal includes 7 kcal/g from alcohol.",
+    "For each item, estimate a realistic portion weight in grams (estimatedGrams) and accurate nutritional values per 100g (kcal, protein, fat, carbs, fiber, alcohol) consistent with Atwater factors (4*P + 9*F + 4*C + 7*A ≈ kcal). Estimate dietary fiber in grams per 100g (use 0 for pure animal foods, oils, and fats without plant ingredients). Always populate per100g.alcohol (pure ethanol in grams per 100g): use 0 for non-alcoholic foods and drinks; for any alcoholic beverage (wine, sangria, beer, cider, cocktails, spirits) compute from ABV% × 0.789 (e.g. 5% beer ≈ 3.9 g/100g, 7% sangria ≈ 5.5 g/100g, 13% wine ≈ 10.3 g/100g) and ensure kcal includes 7 kcal/g from alcohol.",
     "Also estimate glycemicIndex as an integer from 0 to 100 for each item (use 0 for zero-carb foods like meat, fish, eggs, and oils; omit if genuinely uncertain).",
     "Include short notes when helpful (e.g. estimated cooking oil, dressing, or preparation assumptions).",
     "Set confidence ('high', 'medium', or 'low') honestly. Add concise warnings if portion size, hidden fats/sauces, or image clarity make estimates uncertain.",

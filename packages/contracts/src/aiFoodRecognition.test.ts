@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
 import fc from "fast-check";
+import { inferMissingAlcoholFromAbv } from "./alcoholEstimation";
 import {
   AI_CREDIT_LOW_THRESHOLD,
   AI_CREDIT_MAX_GRANT_AMOUNT,
@@ -532,6 +533,211 @@ describe("AI food photo recognition contracts", () => {
     assert.equal(items[1]?.atwaterWarning, undefined);
     assert.equal(items[2]?.per100g.alcohol, 0);
     assert.equal("alcohol" in (items[3]?.per100g ?? {}), false);
+  });
+
+  it("backfills missing or zero per100g.alcohol from explicit % ABV when kcal surplus confirms ethanol", () => {
+    // 1. Exact production red sangria case (~7% ABV in notes, alcohol omitted)
+    const sangriaItems = normalizeAiRecognizedItems([
+      {
+        name: "Red sangria",
+        estimatedGrams: 350,
+        per100g: { kcal: 75, protein: 0.1, fat: 0, carbs: 9, fiber: 0.1 },
+        confidence: "medium",
+        notes:
+          "Assumes red wine mixed with citrus juice/sweetener and ice melt (~7% ABV). Ice is excluded from weight.",
+      },
+    ]);
+    assert.equal(sangriaItems.length, 1);
+    assert.equal(sangriaItems[0]?.per100g.alcohol, 5.5);
+    assert.equal(sangriaItems[0]?.atwaterWarning, undefined);
+
+    // 2. Decimal/comma ABV in notes or name (`4,5% vol`, `5.5% ABV`)
+    const decimalItems = normalizeAiRecognizedItems([
+      {
+        name: "Cider 4,5% vol",
+        estimatedGrams: 330,
+        per100g: { kcal: 45, protein: 0, fat: 0, carbs: 4.5 },
+        confidence: "high",
+      },
+      {
+        name: "Craft IPA",
+        estimatedGrams: 500,
+        per100g: { kcal: 50, protein: 0.5, fat: 0, carbs: 4.2 },
+        confidence: "high",
+        notes: "Standard 5.5% ABV pale ale",
+      },
+    ]);
+    assert.equal(decimalItems[0]?.per100g.alcohol, 3.6);
+    assert.equal(decimalItems[0]?.atwaterWarning, undefined);
+    assert.equal(decimalItems[1]?.per100g.alcohol, 4.3);
+    assert.equal(decimalItems[1]?.atwaterWarning, undefined);
+
+    // 3. Explicit per100g.alcohol === 0 with ~7% ABV and surplus kcal -> backfills 5.5
+    const zeroAlcoholSangria = normalizeAiRecognizedItems([
+      {
+        name: "Red sangria",
+        estimatedGrams: 350,
+        per100g: { kcal: 75, protein: 0.1, fat: 0, carbs: 9, fiber: 0.1, alcohol: 0 },
+        confidence: "medium",
+        notes: "Red wine punch (~7% ABV)",
+      },
+    ]);
+    assert.equal(zeroAlcoholSangria[0]?.per100g.alcohol, 5.5);
+    assert.equal(zeroAlcoholSangria[0]?.atwaterWarning, undefined);
+
+    // 4. Non-alcoholic markers (0.0% ABV, alcohol-free, bezalkoholowe) -> does NOT backfill
+    const nonAlcoholicItems = normalizeAiRecognizedItems([
+      {
+        name: "Zero beer 0.0% ABV",
+        estimatedGrams: 500,
+        per100g: { kcal: 45, protein: 0.2, fat: 0, carbs: 5, alcohol: 0 },
+        confidence: "high",
+      },
+      {
+        name: "Alcohol-free sangria",
+        estimatedGrams: 300,
+        per100g: { kcal: 75, protein: 0.1, fat: 0, carbs: 9 },
+        confidence: "medium",
+        notes: "Normally 7% ABV, this version is alcohol-free",
+      },
+      {
+        name: "Piwo bezalkoholowe",
+        estimatedGrams: 500,
+        per100g: { kcal: 45, protein: 0.2, fat: 0, carbs: 5 },
+        confidence: "high",
+        notes: "0,0% vol",
+      },
+    ]);
+    assert.equal(nonAlcoholicItems[0]?.per100g.alcohol, 0);
+    assert.equal(nonAlcoholicItems[1]?.per100g.alcohol, undefined);
+    assert.equal(nonAlcoholicItems[2]?.per100g.alcohol, undefined);
+
+    // 5. Already-present non-zero per100g.alcohol -> preserved untouched
+    const existingAlcoholItems = normalizeAiRecognizedItems([
+      {
+        name: "Red wine 13% ABV",
+        estimatedGrams: 150,
+        per100g: { kcal: 85, protein: 0.1, fat: 0, carbs: 2.6, alcohol: 9.8 },
+        confidence: "high",
+        notes: "Estimated 13% ABV dry red wine",
+      },
+    ]);
+    assert.equal(existingAlcoholItems[0]?.per100g.alcohol, 9.8);
+    assert.equal(
+      inferMissingAlcoholFromAbv({
+        name: "Red wine 13% ABV",
+        notes: "13% ABV",
+        kcal: 85,
+        protein: 0.1,
+        fat: 0,
+        carbs: 2.6,
+        alcohol: 9.8,
+      }),
+      undefined,
+    );
+
+    // 6. Mentions ABV but NO calorie surplus (kcal already explained by macros) -> does NOT backfill
+    const noSurplusItems = normalizeAiRecognizedItems([
+      {
+        name: "Rum cake",
+        estimatedGrams: 100,
+        per100g: { kcal: 320, protein: 5, fat: 12, carbs: 48 },
+        confidence: "medium",
+        notes: "Baked with 40% alc rum (ethanol baked off)",
+      },
+    ]);
+    assert.equal(noSurplusItems[0]?.per100g.alcohol, undefined);
+    assert.equal(noSurplusItems[0]?.atwaterWarning, undefined);
+
+    // 7. Polish and label-first ABV wording all backfill accurately
+    const polishAndLabelFirstNotes = [
+      "Szacowana moc: 7% alk.",
+      "Czerwona sangria, ok. 7% alkoholu",
+      "Wino z owocami (7% obj.)",
+      "Zawartość alkoholu ok. 7%",
+      "Sangria, ABV ~7%",
+      "Red wine punch, alc. 7%",
+    ];
+    for (const notes of polishAndLabelFirstNotes) {
+      const [item] = normalizeAiRecognizedItems([
+        {
+          name: "Czerwona sangria",
+          estimatedGrams: 350,
+          per100g: { kcal: 75, protein: 0.1, fat: 0, carbs: 9, fiber: 0.1, alcohol: 0 },
+          confidence: "medium",
+          notes,
+        },
+      ]);
+      assert.equal(item?.per100g.alcohol, 5.5, `Expected 5.5 g/100g for note: ${notes}`);
+      assert.equal(item?.atwaterWarning, undefined, `Expected no Atwater warning for note: ${notes}`);
+    }
+
+    // 8. "bez alkoholu" (with space) is treated as non-alcoholic even if note mentions another drink's ABV
+    const [piwoBezAlkoholu] = normalizeAiRecognizedItems([
+      {
+        name: "Piwo bez alkoholu",
+        estimatedGrams: 500,
+        per100g: { kcal: 45, protein: 0.2, fat: 0, carbs: 5, alcohol: 0 },
+        confidence: "high",
+        notes: "zwykłe ma 5% vol",
+      },
+    ]);
+    assert.equal(piwoBezAlkoholu?.per100g.alcohol, 0);
+
+    // 9. Surplus cap: diluted sangria citing 12% ABV wine caps at surplus-supported ethanol (5.5 g, not 9.5 g)
+    const [dilutedSangria] = normalizeAiRecognizedItems([
+      {
+        name: "Red sangria",
+        estimatedGrams: 350,
+        per100g: { kcal: 75, protein: 0.1, fat: 0, carbs: 9 },
+        confidence: "medium",
+        notes: "Made with 12% ABV red wine, diluted with juice",
+      },
+    ]);
+    assert.equal(dilutedSangria?.per100g.alcohol, 5.5);
+    assert.equal(dilutedSangria?.atwaterWarning, undefined);
+
+    // 10. 50% surplus threshold: 7% ABV implies 5.5g ethanol = 38.5 kcal; 50% threshold = 19.25 kcal
+    assert.equal(
+      inferMissingAlcoholFromAbv({
+        name: "Drink",
+        notes: "7% ABV",
+        kcal: 55, // macroKcal = 36, surplus = 19 < 19.25 -> rejected
+        protein: 0,
+        fat: 0,
+        carbs: 9,
+      }),
+      undefined,
+    );
+    assert.equal(
+      inferMissingAlcoholFromAbv({
+        name: "Drink",
+        notes: "7% ABV",
+        kcal: 56, // macroKcal = 36, surplus = 20 >= 19.25 -> capped to 20/7 = 2.9 g
+        protein: 0,
+        fat: 0,
+        carbs: 9,
+      }),
+      2.9,
+    );
+
+    // 11. ABV bounds: 0.4% and 81% rejected; 0.5% and 80% accepted when surplus confirms
+    assert.equal(
+      inferMissingAlcoholFromAbv({ name: "Kombucha", notes: "0.4% ABV", kcal: 30, protein: 0, fat: 0, carbs: 2 }),
+      undefined,
+    );
+    assert.equal(
+      inferMissingAlcoholFromAbv({ name: "Low-ABV beer", notes: "0.5% ABV", kcal: 25, protein: 0, fat: 0, carbs: 5 }),
+      0.4,
+    );
+    assert.equal(
+      inferMissingAlcoholFromAbv({ name: "Spirit", notes: "80% ABV", kcal: 450, protein: 0, fat: 0, carbs: 0 }),
+      63.1,
+    );
+    assert.equal(
+      inferMissingAlcoholFromAbv({ name: "Overproof", notes: "81% ABV", kcal: 460, protein: 0, fat: 0, carbs: 0 }),
+      undefined,
+    );
   });
 
   it("computes AI profit and unit economics safely including zero/edge cases", () => {

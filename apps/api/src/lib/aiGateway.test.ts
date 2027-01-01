@@ -141,6 +141,7 @@ describe("aiGateway", () => {
               items: {
                 properties: {
                   per100g: {
+                    required: string[];
                     properties: Record<string, { type: string }>;
                   };
                   glycemicIndex?: { type: string };
@@ -155,7 +156,16 @@ describe("aiGateway", () => {
     expect(promptText).toContain("fiber");
     expect(promptText).toContain("glycemicIndex");
     expect(promptText).toContain("alcohol");
+    expect(promptText).toContain("sangria");
     expect(promptText).toContain("7*A");
+    expect(requestBody.generationConfig.responseSchema.properties.items.items.properties.per100g.required).toEqual([
+      "kcal",
+      "protein",
+      "fat",
+      "carbs",
+      "fiber",
+      "alcohol",
+    ]);
     expect(
       requestBody.generationConfig.responseSchema.properties.items.items.properties.per100g.properties.fiber,
     ).toEqual({
@@ -542,6 +552,55 @@ describe("aiGateway", () => {
     expect(result.items[0]?.atwaterWarning).toBeUndefined();
     expect(result.items[1]?.per100g.alcohol).toBeUndefined();
     expect("alcohol" in (result.items[1]?.per100g ?? {})).toBe(false);
+  });
+
+  it("backfills missing per100g.alcohol from explicit % ABV notes for sangria without Atwater warning", async () => {
+    const mockFetch: typeof fetch = vi.fn(
+      async () =>
+        new Response(
+          JSON.stringify({
+            candidates: [
+              {
+                content: {
+                  parts: [
+                    {
+                      text: JSON.stringify({
+                        mealTitle: "Red sangria",
+                        confidence: "medium",
+                        warnings: [],
+                        items: [
+                          {
+                            name: "Red sangria",
+                            estimatedGrams: 350,
+                            per100g: { kcal: 75, protein: 0.1, fat: 0, carbs: 9, fiber: 0.1 },
+                            confidence: "medium",
+                            notes:
+                              "Assumes red wine mixed with citrus juice/sweetener and ice melt (~7% ABV). Ice is excluded from weight.",
+                          },
+                        ],
+                      }),
+                    },
+                  ],
+                },
+              },
+            ],
+            usageMetadata: {
+              promptTokenCount: 500,
+              candidatesTokenCount: 150,
+            },
+          }),
+          { status: 200, headers: { "Content-Type": "application/json" } },
+        ),
+    );
+
+    const result = await recognizeFoodWithGemini(
+      { imageBase64: SAMPLE_IMAGE_BASE64, mimeType: "image/jpeg", locale: "en" },
+      { fetchImpl: mockFetch },
+    );
+
+    expect(result.items).toHaveLength(1);
+    expect(result.items[0]?.per100g.alcohol).toBe(5.5);
+    expect(result.items[0]?.atwaterWarning).toBeUndefined();
   });
 
   it("maps mid-body timeout during response.json() to 504 AI_TIMEOUT", async () => {

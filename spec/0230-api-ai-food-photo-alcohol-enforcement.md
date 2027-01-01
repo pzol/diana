@@ -1,7 +1,7 @@
 ---
 id: 0230-api-ai-food-photo-alcohol-enforcement
 title: AI Food Photo — Require Alcohol & Fiber in Schema and Backfill ABV Fallback
-status: spec
+status: built
 created: 2027-01-01
 updated: 2027-01-01
 owner: pzol
@@ -28,9 +28,9 @@ Apply a backwards-compatible, two-layer fix across `apps/api` and `packages/cont
    - Update `per100g.required` from `["kcal", "protein", "fat", "carbs"]` to `["kcal", "protein", "fat", "carbs", "fiber", "alcohol"]`.
    - Reinforce the prompt instruction that alcoholic drinks (beer, wine, sangria, cocktails, spirits, cider) must populate `per100g.alcohol` as `ABV% × 0.789` (and non-alcoholic foods use `0`).
 2. **Deterministic `% ABV` alcohol fallback in `normalizeAiRecognizedItems` (`packages/contracts/src/aiFoodRecognition.ts`):**
-   - When an AI item omits `per100g.alcohol` or returns `0`, check `notes` and `name` for an explicit `% ABV` / `% alc` pattern (e.g. `~7% ABV`, `5.5% ABV`, `12% alc`, `4,5% vol`, bounded to `0.5%`–`80%` and ignoring non-alcoholic indicators like `0% ABV` / `alcohol-free` / `non-alcoholic` / `bezalkoholowe`).
+   - When an AI item omits `per100g.alcohol` or returns `0`, check `notes` and `name` for an explicit `% ABV` / `% alc` / `% alk.` / `% alkoholu` / `% obj.` / `% vol` pattern (value-first or label-first, bounded to `0.5%`–`80%` and ignoring non-alcoholic indicators shared with `alcoholEstimation.ts`, including `bez alkoholu`, `bezalkoholowe`, `alcohol-free`, `0% ABV`).
    - Compute `impliedAlcohol = roundMacro(abv * 0.789)` and `macroKcal = 4*P + 9*F + 4*C`.
-   - Only backfill `per100g.alcohol` when `kcal > macroKcal` and the unexplained calorie surplus (`kcal - macroKcal`) is at least `50%` of `7 * impliedAlcohol` (confirming the model actually baked ethanol calories into `kcal` while forgetting `alcohol`). Cap the backfilled ethanol so `7 * alcohol` never exceeds `kcal - macroKcal + 15`.
+   - Only backfill `per100g.alcohol` when `kcal > macroKcal` and the unexplained calorie surplus (`kcal - macroKcal`) is at least `50%` of `7 * impliedAlcohol` (confirming the model actually baked ethanol calories into `kcal` while forgetting `alcohol`). Cap the backfilled ethanol to `roundMacro(surplusKcal / 7)` so diluted drinks mentioning an ingredient's ABV cannot overshoot the calorie surplus.
    - Recompute `computeAtwaterWarning(per100g)` **after** the backfill so valid alcoholic drinks no longer trigger false `Check macros` warnings.
 
 #### Worked Example
@@ -50,12 +50,25 @@ No material cost. Zero breaking API changes (strictly additive on existing optio
 
 ## Requirements
 
-<!-- Filled in at Stage 2 (build). -->
+1. **Require `fiber` and `alcohol` in Gemini structured output schema:**
+   - `FOOD_RECOGNITION_RESPONSE_SCHEMA` in `apps/api/src/lib/aiGateway.ts` lists `["kcal", "protein", "fat", "carbs", "fiber", "alcohol"]` in `per100g.required`.
+   - `buildNutritionPrompt` explicitly reminds the model to always populate `per100g.alcohol` (`0` for non-alcoholic foods; `ABV% × 0.789` for alcoholic drinks like wine, sangria, beer, cocktails, cider, spirits).
+2. **Deterministic `% ABV` alcohol backfill in `normalizeAiRecognizedItems`:**
+   - In `packages/contracts/src/alcoholEstimation.ts` (called by `normalizeAiRecognizedItems` in `aiFoodRecognition.ts`), when a recognized item has `per100g.alcohol` missing or `0`, parse explicit `% ABV` / `% alc` / `% alk.` / `% alkoholu` / `% obj.` / `% vol` mentions (value-first or label-first) from `notes` or `name` (in `[0.5, 80]`, skipping shared zero-alcohol markers including `bez alkoholu`).
+   - Backfill `per100g.alcohol` only when `kcal - (4*P + 9*F + 4*C)` is at least `50%` of `7 * roundMacro(abv * 0.789)`, capping ethanol at `roundMacro(surplusKcal / 7)`.
+   - Compute `computeAtwaterWarning(per100g)` after the backfill so accurately backfilled alcoholic drinks do not emit false Atwater warnings.
+   - Preserve existing non-zero `per100g.alcohol` values untouched and remain 100% backwards-compatible with existing mobile clients.
 
 ## Implementation plan
 
-<!-- Filled in at Stage 2 (build). -->
+- [x] **Slice 1 — Deterministic `% ABV` alcohol backfill in `@diana/contracts` + unit tests**
+  - Files: `packages/contracts/src/alcoholEstimation.ts`, `packages/contracts/src/aiFoodRecognition.ts`, `packages/contracts/src/aiFoodRecognition.test.ts`
+  - Interfaces: Added exported `inferMissingAlcoholFromAbv` in `alcoholEstimation.ts` (sharing zero-alcohol markers and `abvToAlcoholGramsPer100ml`), called inside `normalizeAiRecognizedItems` before `computeAtwaterWarning`, with unit tests covering English/Polish/label-first ABV forms, `bez alkoholu` and other non-alcoholic guardrails, surplus cap, 50% threshold, and 0.5–80% ABV bounds.
+- [x] **Slice 2 — Require `fiber` and `alcohol` in `FOOD_RECOGNITION_RESPONSE_SCHEMA` + prompt reinforcement + API tests**
+  - Files: `apps/api/src/lib/aiGateway.ts`, `apps/api/src/lib/aiGateway.test.ts` (or existing gateway/route test file)
+  - Interfaces: Update `FOOD_RECOGNITION_RESPONSE_SCHEMA.properties.items.items.properties.per100g.required` to include `"fiber"` and `"alcohol"`, tighten prompt wording for alcoholic beverages, and add/verify unit test assertions for the schema and prompt.
 
 ## Shipped
 
-<!-- Filled in at Stage 4 (built). -->
+- Added `"fiber"` and `"alcohol"` to `per100g.required` in `FOOD_RECOGNITION_RESPONSE_SCHEMA` and reinforced `buildNutritionPrompt` in `apps/api/src/lib/aiGateway.ts` to always populate `per100g.alcohol` for alcoholic beverages (with schema, prompt, and end-to-end sangria tests in `aiGateway.test.ts`).
+- Consolidated `inferMissingAlcoholFromAbv` into `packages/contracts/src/alcoholEstimation.ts` (sharing zero-alcohol markers including `bez alkoholu`, supporting English & Polish value-first/label-first ABV phrasing, and capping backfilled ethanol to the calorie surplus) and wired it into `normalizeAiRecognizedItems` in `packages/contracts/src/aiFoodRecognition.ts` before `computeAtwaterWarning`, backed by comprehensive unit tests in `aiFoodRecognition.test.ts`.

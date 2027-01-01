@@ -30,7 +30,7 @@ const EXCLUDE_CATEGORY_RE =
 // Non-alcoholic markers checked on normalized text (no percentage patterns, since normalization
 // turns "5,0%" into "5 0%").
 const ZERO_ALCOHOL_TEXT_RE =
-  /(bezalkohol|bazalkohol|non[\s-]?alcoholic|alcohol[\s-]?free|alkohol[\s-]?frei|\bvirgin\b|\bfree!|\blech\s+free\b|\bokocim\s+0\b)/i;
+  /(bez\s*alkohol\w*|bazalkohol\w*|non[\s-]?alcoholic|alcohol[\s-]?free|alkohol[\s-]?frei|\bvirgin\b|\bfree!|\blech\s+free\b|\bokocim\s+0\b)/i;
 
 // Raw-text-only percentage check with negative lookbehind so "5,0%", "12.0%", "40.0%" never match,
 // and negative lookahead so "0% cukru" / "0% sugar" / "0% fat" never mark real alcohol as 0%.
@@ -75,6 +75,71 @@ const BREWERY_BRAND_RE =
   /\b(heineken|tyskie|lech|zywiec|warka|okocim|lomza|zubr|harnas|carlsberg|desperados|somersby|guinness|kozel|namyslow|perla\s+(?:chmielow\w*|export|miodow\w*|kozl\w*|porter|jasn\w*|piwo|winter|summer|bezalkohol\w*)|browar\w*\s+lubelski\w*|redd s|redds|kasztelan|tatra|zatecky|ksiazece|specjal|bosman|miloslaw|komes|pinta|browar\w*|brewery|brewing|kompania piwowarska|van pur|paulaner|franziskaner|erdinger|pilsner urquell|staropramen|budweiser|stella artois|corona extra|kronenbourg|leffe|hoegaarden|grimbergen|becks|bitburger|warsteiner|krombacher|tuborg|efes|asahi|sapporo|kirin|tsingtao|estrella|mahou|san miguel|moretti|peroni|brewdog|brooklyn brewery|lagunitas|strongbow|kopparberg)\b/;
 
 const ALCOHOL_CAT_RE = /(alcohol|beer|wine|spirit|piwo|piwa|wino|wina|alkohol|likier|liqueur|cider|cydr)/;
+
+// Explicit ABV% in AI notes/names: supports both value-first ("7% ABV", "7% alk.", "7% alkoholu",
+// "7% obj.", "4,5% vol") and label-first ("ABV ~7%", "alc. 7%", "Zawartość alkoholu ok. 7%").
+// Uses Unicode letter class (\p{L}) instead of ASCII-only \b so Polish letters work safely.
+const LABELED_ABV_VALUE_FIRST_RE =
+  /(?<![\d.,])(\d{1,2}(?:[.,]\d{1,2})?)\s*%\s*(?:abv|alc\.?|alcohol|alk\.?|alkoholu|alkohol|vol\.?|obj\.?)(?![\p{L}\d])/iu;
+const LABELED_ABV_LABEL_FIRST_RE =
+  /(?:^|[^\p{L}\d])(?:abv|alc\.?|alcohol|alk\.?|alkoholu|alkohol)\s*(?::|=|ok\.?|około|okolo|approx\.?|about|ca\.?)?\s*~?\s*(\d{1,2}(?:[.,]\d{1,2})?)\s*%/iu;
+const MIN_INFERRED_ABV = 0.5;
+const MAX_INFERRED_ABV = 80;
+
+function extractLabeledAbv(text: string): number | undefined {
+  const match = LABELED_ABV_VALUE_FIRST_RE.exec(text) ?? LABELED_ABV_LABEL_FIRST_RE.exec(text);
+  if (!match?.[1]) return undefined;
+  const abv = Number(match[1].replace(",", "."));
+  if (!Number.isFinite(abv) || abv < MIN_INFERRED_ABV || abv > MAX_INFERRED_ABV) {
+    return undefined;
+  }
+  return abv;
+}
+
+/**
+ * Deterministic fallback for AI-recognized items when `per100g.alcohol` is omitted or 0 despite
+ * citing an explicit `% ABV` / `% alk.` / `% alkoholu` / `% obj.` / `% vol` in notes or name
+ * and baking ethanol calories into `kcal`.
+ */
+export function inferMissingAlcoholFromAbv(params: {
+  name: string;
+  notes?: string;
+  kcal: number;
+  protein: number;
+  fat: number;
+  carbs: number;
+  alcohol?: number;
+}): number | undefined {
+  const { name, notes = "", kcal, protein, fat, carbs, alcohol } = params;
+  if (alcohol !== undefined && alcohol > 0) {
+    return undefined;
+  }
+
+  const rawCombined = `${notes} ${name}`;
+  const normCombined = normalizePolish(rawCombined);
+  if (
+    ZERO_ALCOHOL_TEXT_RE.test(rawCombined) ||
+    ZERO_ALCOHOL_TEXT_RE.test(normCombined) ||
+    ZERO_PERCENT_RAW_RE.test(rawCombined)
+  ) {
+    return undefined;
+  }
+
+  const abv = extractLabeledAbv(notes) ?? extractLabeledAbv(name);
+  if (abv === undefined) {
+    return undefined;
+  }
+
+  const impliedAlcohol = abvToAlcoholGramsPer100ml(abv);
+  const macroKcal = 4 * protein + 9 * fat + 4 * carbs;
+  const surplusKcal = kcal - macroKcal;
+  if (surplusKcal < 0.5 * (ALCOHOL_KCAL_PER_GRAM * impliedAlcohol)) {
+    return undefined;
+  }
+
+  const maxAlcoholFromSurplus = roundMacro(surplusKcal / ALCOHOL_KCAL_PER_GRAM);
+  return roundMacro(Math.min(impliedAlcohol, maxAlcoholFromSurplus));
+}
 
 function classifyDrink(
   nameNorm: string,
