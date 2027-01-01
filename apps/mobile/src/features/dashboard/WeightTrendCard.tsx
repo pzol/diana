@@ -2,7 +2,7 @@ import { useEffect, useMemo, useState } from "react";
 import { Platform, View } from "react-native";
 import Svg, { Circle, Line, Path, Text as SvgText } from "react-native-svg";
 import {
-  daysBetweenDateKeys,
+  toDateKey,
   type BodyFatEntry,
   type BowelWeightCorrelation,
   type DateKey,
@@ -14,9 +14,21 @@ import { computeWeightTrend } from "@/lib/weightSync";
 import { Badge, Card, Heading, Tappable, Text, themedStyles, useColors, radius, space } from "@/ui";
 import { BodyFatTrendSheet } from "./BodyFatTrendSheet";
 import { ScaleWeightTrendSheet } from "./ScaleWeightTrendSheet";
-import { BowelStripSvg, getBowelLegendLabel } from "./TrendDetailSections";
+import {
+  BowelStripSvg,
+  CarryForwardLegendSwatch,
+  CarryForwardLineSvg,
+  getBowelLegendLabel,
+} from "./TrendDetailSections";
 import { formatRelativeTime, formatShortDate, formatSignedKg } from "./formatters";
-import { BOWEL_DOT_COLOR, computeBowelStripLayout, formatWeightSourceLabel, getSignedDeltaColor } from "./trendDetails";
+import {
+  BOWEL_DOT_COLOR,
+  computeBowelStripLayout,
+  computeTrendChartGeometry,
+  formatWeightSourceLabel,
+  getSignedDeltaColor,
+  type TrendSeriesPoint,
+} from "./trendDetails";
 
 const CHART_HEIGHT = 128;
 const PAD_TOP = 14;
@@ -116,6 +128,7 @@ export function WeightTrendCard({
   lastSyncedAt,
   bowelWeightCorrelation,
   bowelCountsByDate,
+  todayDate,
   onPressManage,
 }: {
   weightEntries: readonly WeightEntry[];
@@ -125,10 +138,12 @@ export function WeightTrendCard({
   lastSyncedAt?: string;
   bowelWeightCorrelation?: BowelWeightCorrelation;
   bowelCountsByDate?: Readonly<Record<DateKey, number>>;
+  todayDate?: DateKey;
   onPressManage: () => void;
 }) {
   const st = useSt();
   const c = useColors();
+  const resolvedTodayDate = todayDate ?? toDateKey(new Date());
   const [chartWidth, setChartWidth] = useState(0);
   const [bodyFatSheetOpen, setBodyFatSheetOpen] = useState(false);
   const [scaleWeightSheetOpen, setScaleWeightSheetOpen] = useState(false);
@@ -144,7 +159,12 @@ export function WeightTrendCard({
     return () => clearInterval(id);
   }, [lastSyncedAt]);
 
-  const chartPoints = trend.points.slice(-30);
+  const seriesPoints: TrendSeriesPoint[] = trend.points.slice(-30).map((pt) => ({
+    date: pt.date,
+    value: pt.scaleWeightKg,
+    trend: pt.trendWeightKg,
+    source: pt.source,
+  }));
 
   if (trend.latestScaleKg === null || trend.latestTrendKg === null || !trend.latestEntry) {
     return null;
@@ -179,62 +199,27 @@ export function WeightTrendCard({
     : formatWeightSourceLabel(trend.latestEntry.source, isIos);
 
   const bowelStrip = computeBowelStripLayout({
-    points: chartPoints,
+    points: seriesPoints,
     bowelCountsByDate,
     chartWidth,
     baseHeight: CHART_HEIGHT,
     basePadBottom: PAD_BOTTOM,
     padLeft: PAD_LEFT,
     padRight: PAD_RIGHT,
+    extendToDate: resolvedTodayDate,
   });
 
-  const chartGeometry = (() => {
-    if (chartPoints.length < 2 || chartWidth <= PAD_LEFT + PAD_RIGHT + 20) return null;
-    const firstDate = chartPoints[0]!.date;
-    const lastDate = chartPoints[chartPoints.length - 1]!.date;
-    const totalDays = Math.max(1, daysBetweenDateKeys(firstDate, lastDate));
-
-    const allWeights = chartPoints.flatMap((pt) => [pt.scaleWeightKg, pt.trendWeightKg]);
-    const rawMin = Math.min(...allWeights);
-    const rawMax = Math.max(...allWeights);
-    const pad = Math.max(0.4, (rawMax - rawMin) * 0.18);
-    const minKg = rawMin - pad;
-    const maxKg = rawMax + pad;
-    const spanKg = Math.max(0.5, maxKg - minKg);
-
-    const innerW = chartWidth - PAD_LEFT - PAD_RIGHT;
-    const innerH = bowelStrip.chartHeight - PAD_TOP - bowelStrip.padBottom;
-
-    const toX = (date: string) => PAD_LEFT + (daysBetweenDateKeys(firstDate, date) / totalDays) * innerW;
-    const toY = (kg: number) => PAD_TOP + (1 - (kg - minKg) / spanKg) * innerH;
-
-    const coords = chartPoints.map((pt) => ({
-      date: pt.date,
-      x: toX(pt.date),
-      scaleY: toY(pt.scaleWeightKg),
-      trendY: toY(pt.trendWeightKg),
-    }));
-
-    const trendPath = coords
-      .map((pt, idx) => `${idx === 0 ? "M" : "L"}${pt.x.toFixed(1)},${pt.trendY.toFixed(1)}`)
-      .join(" ");
-
-    const topY = toY(rawMax);
-    const bottomY = toY(rawMin);
-    const showBottomAxis = bottomY - topY >= 16;
-
-    return {
-      coords,
-      trendPath,
-      minLabel: rawMin.toFixed(1),
-      maxLabel: rawMax.toFixed(1),
-      topY,
-      bottomY,
-      showBottomAxis,
-      firstDateLabel: formatShortDate(firstDate),
-      lastDateLabel: formatShortDate(lastDate),
-    };
-  })();
+  const chartGeometry = computeTrendChartGeometry({
+    points: seriesPoints,
+    chartWidth,
+    chartHeight: bowelStrip.chartHeight,
+    padTop: PAD_TOP,
+    padBottom: bowelStrip.padBottom,
+    padLeft: PAD_LEFT,
+    padRight: PAD_RIGHT,
+    formatAxisLabel: (val) => val.toFixed(1),
+    extendToDate: resolvedTodayDate,
+  });
 
   return (
     <Card style={st.card}>
@@ -347,13 +332,17 @@ export function WeightTrendCard({
         </View>
       ) : null}
 
-      {chartPoints.length >= 2 ? (
+      {seriesPoints.length >= 2 ? (
         <View
           style={st.chartWrap}
           accessible
-          accessibilityLabel={`Weight trend chart from ${formatShortDate(chartPoints[0]!.date)} to ${formatShortDate(
-            chartPoints[chartPoints.length - 1]!.date,
-          )}, latest trend ${trend.latestTrendKg.toFixed(1)} kilograms${
+          accessibilityLabel={`Weight trend chart from ${formatShortDate(seriesPoints[0]!.date)} to ${formatShortDate(
+            seriesPoints[seriesPoints.length - 1]!.date,
+          )}${
+            seriesPoints[seriesPoints.length - 1]!.date < resolvedTodayDate
+              ? `, carried forward to ${formatShortDate(resolvedTodayDate)}`
+              : ""
+          }, latest trend ${trend.latestTrendKg.toFixed(1)} kilograms${
             bowelStrip.hasStrip
               ? `, bowel logs on ${bowelStrip.dots.length} ${bowelStrip.dots.length === 1 ? "day" : "days"}`
               : ""
@@ -396,7 +385,7 @@ export function WeightTrendCard({
                 ) : null}
 
                 {chartGeometry.coords.map((pt) => (
-                  <Circle key={pt.date} cx={pt.x} cy={pt.scaleY} r={3} fill={c.textSubtle} opacity={0.65} />
+                  <Circle key={pt.date} cx={pt.x} cy={pt.rawY} r={3} fill={c.textSubtle} opacity={0.65} />
                 ))}
 
                 <Path
@@ -408,9 +397,13 @@ export function WeightTrendCard({
                   strokeLinejoin="round"
                 />
 
+                {chartGeometry.carryForward ? (
+                  <CarryForwardLineSvg carryForward={chartGeometry.carryForward} color={c.primary} />
+                ) : null}
+
                 <Circle
-                  cx={chartGeometry.coords[chartGeometry.coords.length - 1]!.x}
-                  cy={chartGeometry.coords[chartGeometry.coords.length - 1]!.trendY}
+                  cx={chartGeometry.lastCoord.x}
+                  cy={chartGeometry.lastCoord.trendY}
                   r={4.5}
                   fill={c.primary}
                   stroke={c.surface}
@@ -434,7 +427,8 @@ export function WeightTrendCard({
                 <SvgText
                   x={chartWidth - PAD_RIGHT}
                   y={bowelStrip.chartHeight - 4}
-                  fill={c.textSubtle}
+                  fill={chartGeometry.carryForward ? c.primary : c.textSubtle}
+                  fontWeight={chartGeometry.carryForward ? "600" : "400"}
                   fontSize={10}
                   textAnchor="end"
                 >
@@ -455,6 +449,14 @@ export function WeightTrendCard({
                     Scale weight
                   </Text>
                 </View>
+                {chartGeometry.carryForward ? (
+                  <View style={st.legendItem}>
+                    <CarryForwardLegendSwatch color={c.primary} />
+                    <Text variant="caption" color="textMuted">
+                      Carried forward
+                    </Text>
+                  </View>
+                ) : null}
                 {bowelStrip.hasStrip ? (
                   <View style={st.legendItem}>
                     <View style={[st.legendDot, { backgroundColor: BOWEL_DOT_COLOR }]} />
@@ -481,6 +483,7 @@ export function WeightTrendCard({
         weightEntries={weightEntries}
         bowelWeightCorrelation={bowelWeightCorrelation}
         bowelCountsByDate={bowelCountsByDate}
+        todayDate={resolvedTodayDate}
         onPressManage={onPressManage}
       />
     </Card>

@@ -222,7 +222,80 @@ describe("trendDetails", () => {
       assert.equal(geom.coords[0]!.x, 48);
       assert.equal(geom.lastCoord.x, 288);
       assert.equal(geom.showBottomAxis, true);
+      assert.equal(geom.lastDateLabel, "28 Dec");
+      assert.equal(geom.carryForward, null);
       assert.ok(geom.trendPath.startsWith("M48.0,"));
+    });
+
+    test("extends x-axis and computes carryForward when extendToDate > lastDate (worked example)", () => {
+      const workedPts = [
+        makePoint("2026-11-22", 88.2, "health-connect", 88.0),
+        makePoint("2026-12-29", 85.5, "health-connect", 85.6),
+      ];
+      // padLeft = 48, padRight = 12, chartWidth = 460 -> innerW = 400
+      // 2026-11-22 to 2026-12-29 = 37 days; 2026-11-22 to 2027-01-01 = 40 days
+      const geom = computeTrendChartGeometry({
+        points: workedPts,
+        chartWidth: 460,
+        chartHeight: 172,
+        padTop: 16,
+        padBottom: 24,
+        padLeft: 48,
+        padRight: 12,
+        formatAxisLabel: (v) => `${v.toFixed(1)} kg`,
+        extendToDate: "2027-01-01",
+      });
+
+      assert.ok(geom);
+      assert.equal(geom.lastDateLabel, "1 Jan");
+      assert.equal(geom.coords[0]!.x, 48);
+      assert.equal(geom.lastCoord.x, 48 + (37 / 40) * 400);
+      assert.deepEqual(geom.carryForward, {
+        x1: geom.lastCoord.x,
+        x2: 448,
+        y: geom.lastCoord.trendY,
+      });
+    });
+
+    test("does not carry forward when extendToDate equals or precedes lastDate", () => {
+      const base = computeTrendChartGeometry({
+        points: pts,
+        chartWidth: 300,
+        chartHeight: 172,
+        padTop: 16,
+        padBottom: 24,
+        padLeft: 48,
+        padRight: 12,
+        formatAxisLabel: (v) => `${v.toFixed(1)} kg`,
+      });
+      const sameDay = computeTrendChartGeometry({
+        points: pts,
+        chartWidth: 300,
+        chartHeight: 172,
+        padTop: 16,
+        padBottom: 24,
+        padLeft: 48,
+        padRight: 12,
+        formatAxisLabel: (v) => `${v.toFixed(1)} kg`,
+        extendToDate: "2026-12-28",
+      });
+      const earlierDay = computeTrendChartGeometry({
+        points: pts,
+        chartWidth: 300,
+        chartHeight: 172,
+        padTop: 16,
+        padBottom: 24,
+        padLeft: 48,
+        padRight: 12,
+        formatAxisLabel: (v) => `${v.toFixed(1)} kg`,
+        extendToDate: "2026-12-25",
+      });
+
+      assert.ok(base);
+      assert.deepEqual(sameDay, base);
+      assert.deepEqual(earlierDay, base);
+      assert.equal(sameDay?.carryForward, null);
+      assert.equal(earlierDay?.carryForward, null);
     });
 
     test("hides bottom axis when all values are identical", () => {
@@ -410,6 +483,71 @@ describe("trendDetails", () => {
       assert.equal(active.padBottom, 24 + BOWEL_STRIP_HEIGHT);
       assert.equal(active.stripY, 172 + BOWEL_STRIP_HEIGHT - BOWEL_STRIP_BASELINE_OFFSET);
       assert.equal(active.dots.length, 1);
+    });
+
+    test("computeBowelStripLayout extends window to extendToDate, aligns dots, and ignores dots after extendToDate", () => {
+      const pts = [makePoint("2026-11-22", 88.2), makePoint("2026-12-29", 85.5)];
+      // innerW = 460 - 48 - 12 = 400; 2026-11-22..2027-01-01 = 40 days -> 10px/day
+      const layout = computeBowelStripLayout({
+        points: pts,
+        bowelCountsByDate: {
+          "2026-12-29": 1, // day 37 -> x = 48 + 370 = 418
+          "2026-12-30": 2, // day 38 -> x = 48 + 380 = 428 (between lastDate and extendToDate)
+          "2027-01-01": 1, // day 40 -> x = 48 + 400 = 448 (at extendToDate)
+          "2027-01-02": 3, // after extendToDate -> ignored
+        },
+        chartWidth: 460,
+        baseHeight: 172,
+        basePadBottom: 24,
+        padLeft: 48,
+        padRight: 12,
+        extendToDate: "2027-01-01",
+      });
+
+      assert.equal(layout.hasStrip, true);
+      assert.deepEqual(layout.dots, [
+        { date: "2026-12-29", x: 418, count: 1 },
+        { date: "2026-12-30", x: 428, count: 2 },
+        { date: "2027-01-01", x: 448, count: 1 },
+      ]);
+      assert.deepEqual(layout.radii, getBowelDotRadii(400, 40));
+    });
+
+    test("computeBowelStripLayout ignores extendToDate when extendToDate <= lastDate", () => {
+      const pts = [makePoint("2026-12-20", 86.0), makePoint("2026-12-28", 85.1)];
+      const counts = { "2026-12-24": 1, "2026-12-29": 2 };
+      const base = computeBowelStripLayout({
+        points: pts,
+        bowelCountsByDate: counts,
+        chartWidth: 320,
+        baseHeight: 172,
+        basePadBottom: 24,
+        padLeft: 48,
+        padRight: 12,
+      });
+      const sameDay = computeBowelStripLayout({
+        points: pts,
+        bowelCountsByDate: counts,
+        chartWidth: 320,
+        baseHeight: 172,
+        basePadBottom: 24,
+        padLeft: 48,
+        padRight: 12,
+        extendToDate: "2026-12-28",
+      });
+      const earlierDay = computeBowelStripLayout({
+        points: pts,
+        bowelCountsByDate: counts,
+        chartWidth: 320,
+        baseHeight: 172,
+        basePadBottom: 24,
+        padLeft: 48,
+        padRight: 12,
+        extendToDate: "2026-12-25",
+      });
+
+      assert.deepEqual(sameDay, base);
+      assert.deepEqual(earlierDay, base);
     });
   });
 });

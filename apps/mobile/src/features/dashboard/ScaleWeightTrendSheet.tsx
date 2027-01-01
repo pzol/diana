@@ -1,6 +1,6 @@
 import { useMemo, useState } from "react";
 import { ScrollView, View } from "react-native";
-import type { BowelWeightCorrelation, DateKey, WeightEntry } from "@diana/contracts";
+import { toDateKey, type BowelWeightCorrelation, type DateKey, type WeightEntry } from "@diana/contracts";
 import { computeWeightTrend, roundWeightKg } from "@/lib/weightSync";
 import { Button, Sheet, Text, themedStyles, useColors, radius, space } from "@/ui";
 import { formatShortDate, formatSignedKg } from "./formatters";
@@ -49,6 +49,7 @@ export function ScaleWeightTrendSheet({
   weightEntries,
   bowelWeightCorrelation,
   bowelCountsByDate,
+  todayDate,
   onPressManage,
 }: {
   visible: boolean;
@@ -56,10 +57,12 @@ export function ScaleWeightTrendSheet({
   weightEntries: readonly WeightEntry[];
   bowelWeightCorrelation?: BowelWeightCorrelation;
   bowelCountsByDate?: Readonly<Record<DateKey, number>>;
+  todayDate?: DateKey;
   onPressManage: () => void;
 }) {
   const st = useSt();
   const c = useColors();
+  const resolvedTodayDate = todayDate ?? toDateKey(new Date());
   const [range, setRange] = useState<TrendRangeDays>(30);
   const [selectedDate, setSelectedDate] = useState<DateKey | null>(null);
 
@@ -104,9 +107,9 @@ export function ScaleWeightTrendSheet({
   const lastPoint = chartPoints[chartPoints.length - 1];
   const chartAccessibilityLabel =
     firstPoint && lastPoint
-      ? `Scale weight chart from ${formatShortDate(firstPoint.date)} to ${formatShortDate(
-          lastPoint.date,
-        )}, latest trend ${trend.latestTrendKg.toFixed(1)} kilograms`
+      ? `Scale weight chart from ${formatShortDate(firstPoint.date)} to ${formatShortDate(lastPoint.date)}${
+          lastPoint.date < resolvedTodayDate ? `, carried forward to ${formatShortDate(resolvedTodayDate)}` : ""
+        }, latest trend ${trend.latestTrendKg.toFixed(1)} kilograms`
       : "Scale weight chart";
 
   const handlePressManage = () => {
@@ -174,6 +177,7 @@ export function ScaleWeightTrendSheet({
           formatValue={formatKgValue}
           formatDelta={formatSignedKg}
           bowelCountsByDate={bowelCountsByDate}
+          extendToDate={resolvedTodayDate}
         />
 
         {selectedGapDays !== undefined && selectedGapDays >= 2 ? (

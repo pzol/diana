@@ -58,6 +58,12 @@ export type TrendHistoryItem = {
   source: WeightSource;
 };
 
+export type TrendChartCarryForward = {
+  x1: number;
+  x2: number;
+  y: number;
+};
+
 type TrendChartGeometry = {
   coords: { date: DateKey; x: number; rawY: number; trendY: number }[];
   lastCoord: { date: DateKey; x: number; rawY: number; trendY: number };
@@ -69,7 +75,12 @@ type TrendChartGeometry = {
   showBottomAxis: boolean;
   firstDateLabel: string;
   lastDateLabel: string;
+  carryForward: TrendChartCarryForward | null;
 };
+
+function resolveAxisEndDate(lastDate: DateKey, extendToDate?: DateKey): DateKey {
+  return extendToDate && extendToDate > lastDate ? extendToDate : lastDate;
+}
 
 export function getSignedDeltaColor(delta: number | null): "textMuted" | "primary" | "warning" {
   const safe = delta !== null && Math.abs(delta) < 0.05 ? 0 : delta;
@@ -158,9 +169,20 @@ export function computeTrendChartGeometry(params: {
   padRight: number;
   clampMinZero?: boolean;
   formatAxisLabel: (val: number) => string;
+  extendToDate?: DateKey;
 }): TrendChartGeometry | null {
-  const { points, chartWidth, chartHeight, padTop, padBottom, padLeft, padRight, clampMinZero, formatAxisLabel } =
-    params;
+  const {
+    points,
+    chartWidth,
+    chartHeight,
+    padTop,
+    padBottom,
+    padLeft,
+    padRight,
+    clampMinZero,
+    formatAxisLabel,
+    extendToDate,
+  } = params;
   const firstPoint = points[0];
   const lastPoint = points[points.length - 1];
   if (!firstPoint || !lastPoint || points.length < 2 || chartWidth <= padLeft + padRight + 20) {
@@ -169,7 +191,8 @@ export function computeTrendChartGeometry(params: {
 
   const firstDate = firstPoint.date;
   const lastDate = lastPoint.date;
-  const totalDays = Math.max(1, daysBetweenDateKeys(firstDate, lastDate));
+  const axisEndDate = resolveAxisEndDate(lastDate, extendToDate);
+  const totalDays = Math.max(1, daysBetweenDateKeys(firstDate, axisEndDate));
 
   const allValues = points.flatMap((pt) => [pt.value, pt.trend]);
   const rawMin = Math.min(...allValues);
@@ -204,6 +227,15 @@ export function computeTrendChartGeometry(params: {
   const topY = toY(rawMax);
   const bottomY = toY(rawMin);
 
+  const carryForward: TrendChartCarryForward | null =
+    axisEndDate > lastDate
+      ? {
+          x1: lastCoord.x,
+          x2: padLeft + innerW,
+          y: lastCoord.trendY,
+        }
+      : null;
+
   return {
     coords,
     lastCoord,
@@ -214,7 +246,8 @@ export function computeTrendChartGeometry(params: {
     bottomY,
     showBottomAxis: bottomY - topY >= 16,
     firstDateLabel: formatShortDate(firstDate),
-    lastDateLabel: formatShortDate(lastDate),
+    lastDateLabel: formatShortDate(axisEndDate),
+    carryForward,
   };
 }
 
@@ -286,16 +319,18 @@ export function computeBowelStripLayout(params: {
   basePadBottom: number;
   padLeft: number;
   padRight: number;
+  extendToDate?: DateKey;
 }): BowelStripLayout {
-  const { points, bowelCountsByDate, chartWidth, baseHeight, basePadBottom, padLeft, padRight } = params;
+  const { points, bowelCountsByDate, chartWidth, baseHeight, basePadBottom, padLeft, padRight, extendToDate } = params;
   const firstPoint = points[0];
   const lastPoint = points[points.length - 1];
+  const axisEndDate = lastPoint ? resolveAxisEndDate(lastPoint.date, extendToDate) : undefined;
   const dots =
-    firstPoint && lastPoint && points.length >= 2
+    firstPoint && axisEndDate && points.length >= 2
       ? computeBowelStripDots({
           bowelCountsByDate,
           firstDate: firstPoint.date,
-          lastDate: lastPoint.date,
+          lastDate: axisEndDate,
           chartWidth,
           padLeft,
           padRight,
@@ -305,7 +340,7 @@ export function computeBowelStripLayout(params: {
   const extraHeight = hasStrip ? BOWEL_STRIP_HEIGHT : 0;
   const chartHeight = baseHeight + extraHeight;
   const padBottom = basePadBottom + extraHeight;
-  const totalDays = firstPoint && lastPoint ? Math.max(1, daysBetweenDateKeys(firstPoint.date, lastPoint.date)) : 1;
+  const totalDays = firstPoint && axisEndDate ? Math.max(1, daysBetweenDateKeys(firstPoint.date, axisEndDate)) : 1;
   const innerWidth = Math.max(0, chartWidth - padLeft - padRight);
 
   return {
