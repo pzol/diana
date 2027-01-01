@@ -1,5 +1,10 @@
 # Changelog
 
+## Build 77 — unpushed
+
+- Upgraded **AI Food Photo Review** for multi-photo meals: added per-photo dish scaling tucked behind a compact `•••` menu on each photo header (with live calorie subtotals, active scale badges, expanded `¼×`–`2×` presets, and custom `×…` multipliers), added swipe-to-delete with an **Undo** bar on individual recognized items, and made every photo thumbnail open the swipeable photo gallery.
+- Fixed **AI Food Photo** missing alcohol values on alcoholic drinks (such as sangria, wine, beer, and cocktails) by requiring `alcohol` and `fiber` in the AI recognition schema and adding an automatic English/Polish `% ABV` fallback that populates alcohol grams and eliminates false macro mismatch warnings.
+
 ## Build 76 — 2026-12-31
 
 - Added an optional **Body fat (%)** field whenever you log weight manually—both in the Quick Add **Log weight** sheet and in **More & Settings → Weight & Health Connect**—saving manual body fat % readings alongside your weigh-in (with automatic cloud sync and Dashboard trend tracking).
