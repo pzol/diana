@@ -108,3 +108,4 @@
 0228-api-and-mobile-food-log-location-places	Food log location tagging with Google Places lookup	[api, mobile, contracts, location, google-places, food-log, timeline, privacy, sync, ux]	0228-api-and-mobile-food-log-location-places.md
 0229-api-diagnostics-anonymous-active-users	Count not-logged-in users in active users and show their user ID in the diagnostics user list	[api, contracts, diagnostics, analytics, auth, sqlite]	0229-api-diagnostics-anonymous-active-users.md
 0230-api-ai-food-photo-alcohol-enforcement	AI Food Photo — Require Alcohol & Fiber in Schema and Backfill ABV Fallback	[api, contracts, ai-photo, alcohol, nutrition, bugfix]	0230-api-ai-food-photo-alcohol-enforcement.md
+0231-api-and-mobile-ai-photo-venue-hint	AI Food Photo — Restaurant Venue as a Recognition Hint	[api, mobile, contracts, ai-photo, location, google-places, nutrition]	0231-api-and-mobile-ai-photo-venue-hint.md
