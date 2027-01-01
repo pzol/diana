@@ -2,6 +2,7 @@
 
 ## Build 79 — unpushed
 
+- Fixed Vercel production builds of the API by excluding test files and CLI scripts from the Next.js build TypeScript config (`apps/api/tsconfig.build.json`).
 - Tuned **AI Food Photo** portion estimates to assume a typical single restaurant plate holds about `450–750 g` of food (up from `350–550 g`), so full bowls are no longer under-estimated.
 
 ## Build 78 — 2027-01-01
