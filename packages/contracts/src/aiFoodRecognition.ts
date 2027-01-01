@@ -25,6 +25,8 @@ const AI_MAX_ITEMS = 20;
 const AI_MAX_ITEM_NAME_LENGTH = 120;
 const AI_MAX_ITEM_NOTES_LENGTH = 160;
 const AI_MAX_ESTIMATED_GRAMS = 5000;
+/** Most food one photo of a meal can realistically show; alcoholic drinks are not counted. */
+export const AI_MEAL_MAX_TOTAL_GRAMS = 1500;
 const AI_MAX_KCAL_PER_100G = 900;
 const AI_MAX_SINGLE_MACRO_PER_100G = 100;
 const AI_MAX_MACRO_SUM_PER_100G = 105;
@@ -337,6 +339,34 @@ export function normalizeAiRecognizedItems(rawItems: readonly RawAiItemInput[]):
   }
 
   return normalized;
+}
+
+export interface AiMealTotalCap {
+  items: AiRecognizedFoodItem[];
+  /** The food total in grams before scaling; absent when the meal was within the cap. */
+  scaledFromGrams?: number;
+}
+
+/**
+ * Scales food items down proportionally when their total exceeds what one photo of a meal can
+ * realistically hold. Alcoholic drinks are left as they are and do not count towards the total.
+ */
+export function capAiMealTotalGrams(
+  items: readonly AiRecognizedFoodItem[],
+  maxGrams: number = AI_MEAL_MAX_TOTAL_GRAMS,
+): AiMealTotalCap {
+  const isDrink = (item: AiRecognizedFoodItem) => (item.per100g.alcohol ?? 0) > 0;
+  const foodGrams = items.reduce((sum, item) => (isDrink(item) ? sum : sum + item.estimatedGrams), 0);
+  if (foodGrams <= maxGrams) {
+    return { items: [...items] };
+  }
+  const factor = maxGrams / foodGrams;
+  return {
+    items: items.map((item) =>
+      isDrink(item) ? item : { ...item, estimatedGrams: Math.max(1, Math.round(item.estimatedGrams * factor)) },
+    ),
+    scaledFromGrams: foodGrams,
+  };
 }
 
 export interface RawAiNutritionLabelInput {

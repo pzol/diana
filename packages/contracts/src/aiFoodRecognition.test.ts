@@ -27,7 +27,9 @@ import {
   AiPendingCreditRequestSchema,
   AiRecognizedFoodItemSchema,
   AiUsageSummarySchema,
+  AI_MEAL_MAX_TOTAL_GRAMS,
   DiagnosticsAiCreditRequestActionSchema,
+  capAiMealTotalGrams,
   computeAiProfitSummary,
   computeAtwaterWarning,
   normalizeAiConfidence,
@@ -1299,5 +1301,50 @@ describe("AI food photo recognition contracts", () => {
     assert.equal(AiCreditsBalanceResponseSchema.safeParse(baseBalance).success, true);
     assert.equal(AiCreditsBalanceResponseSchema.safeParse({ ...baseBalance, pendingRequest: null }).success, true);
     assert.equal(AiCreditsBalanceResponseSchema.safeParse({ ...baseBalance, pendingRequest: pending }).success, true);
+  });
+});
+
+describe("capAiMealTotalGrams", () => {
+  const food = (name: string, estimatedGrams: number, alcohol = 0) => ({
+    name,
+    estimatedGrams,
+    per100g: { kcal: 100, protein: 5, fat: 2, carbs: 14, alcohol },
+    confidence: "medium" as const,
+  });
+
+  it("leaves a meal within the cap unchanged", () => {
+    const items = [food("Chicken", 150), food("Rice", 200)];
+    const result = capAiMealTotalGrams(items);
+    assert.deepEqual(result.items, items);
+    assert.equal(result.scaledFromGrams, undefined);
+  });
+
+  it("scales food down proportionally to the cap and reports the original total", () => {
+    const result = capAiMealTotalGrams([food("Pasta", 2000), food("Salad", 1000)]);
+    assert.equal(result.scaledFromGrams, 3000);
+    assert.deepEqual(
+      result.items.map((item) => item.estimatedGrams),
+      [1000, 500],
+    );
+    assert.equal(
+      result.items.reduce((sum, item) => sum + item.estimatedGrams, 0),
+      AI_MEAL_MAX_TOTAL_GRAMS,
+    );
+  });
+
+  it("neither counts nor scales alcoholic drinks", () => {
+    const beer = food("Beer", 1000, 3.9);
+    const withinCap = capAiMealTotalGrams([food("Burger", 1200), beer]);
+    assert.equal(withinCap.scaledFromGrams, undefined);
+
+    const overCap = capAiMealTotalGrams([food("Platter", 3000), beer]);
+    assert.equal(overCap.scaledFromGrams, 3000);
+    assert.equal(overCap.items[0]?.estimatedGrams, AI_MEAL_MAX_TOTAL_GRAMS);
+    assert.equal(overCap.items[1], beer);
+  });
+
+  it("never scales an item below 1 g", () => {
+    const result = capAiMealTotalGrams([food("Roast", 4999), food("Herb", 1)]);
+    assert.equal(result.items[1]?.estimatedGrams, 1);
   });
 });

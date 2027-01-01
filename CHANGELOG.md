@@ -1,5 +1,9 @@
 # Changelog
 
+## Build 78 — unpushed
+
+- Made **AI Food Photo** portion weights more realistic: the AI now estimates the whole plate's weight first and splits it across the items (keeping garnishes, sauces and dips small), and if a photo's food still adds up to more than `1500 g`, the weights are scaled down proportionally with a warning to check them.
+
 ## Build 77 — 2027-01-01
 
 - Extended the Dashboard **Weight & Trend** chart and **Scale Weight** detail chart to **today** with a horizontal dotted **Carried forward** line from your last known `7d Trend (EMA)` weight whenever your latest weigh-in is older than today, keeping stats based solely on actual weigh-ins while aligning recent bowel-log dots up to today.

@@ -158,6 +158,7 @@ describe("aiGateway", () => {
     expect(promptText).toContain("alcohol");
     expect(promptText).toContain("sangria");
     expect(promptText).toContain("7*A");
+    expect(promptText).toContain("total weight of food actually visible");
     expect(requestBody.generationConfig.responseSchema.properties.items.items.properties.per100g.required).toEqual([
       "kcal",
       "protein",
@@ -212,6 +213,47 @@ describe("aiGateway", () => {
     expect(computeGeminiCostUsd("gemini-4-hydrogen", 1000, 500, 0)).toBe(0.003);
   });
 
+  it("scales an implausibly heavy meal down to the cap and warns first", async () => {
+    const geminiItems = [
+      { name: "Pasta", estimatedGrams: 2000, per100g: { kcal: 150, protein: 5, fat: 3, carbs: 26 }, confidence: "low" },
+      { name: "Salad", estimatedGrams: 1000, per100g: { kcal: 20, protein: 1, fat: 0, carbs: 4 }, confidence: "low" },
+    ];
+    const mockFetch: typeof fetch = vi.fn(
+      async () =>
+        new Response(
+          JSON.stringify({
+            candidates: [
+              {
+                content: {
+                  parts: [
+                    {
+                      text: JSON.stringify({
+                        mealTitle: "Pasta",
+                        confidence: "low",
+                        warnings: ["Hidden oil likely."],
+                        items: geminiItems,
+                      }),
+                    },
+                  ],
+                },
+              },
+            ],
+          }),
+          { status: 200, headers: { "Content-Type": "application/json" } },
+        ),
+    );
+
+    const result = await recognizeFoodWithGemini(
+      { imageBase64: SAMPLE_IMAGE_BASE64, mimeType: "image/jpeg", locale: "en" },
+      { fetchImpl: mockFetch },
+    );
+
+    expect(result.items.map((item) => item.estimatedGrams)).toEqual([1000, 500]);
+    expect(result.warnings).toEqual([
+      "Portions scaled down from 3000 g to 1500 g in total – check the weights.",
+      "Hidden oil likely.",
+    ]);
+  });
   it("maps HTTP 429 to 429 AI_RATE_LIMITED", async () => {
     const mockFetch: typeof fetch = vi.fn(async () => new Response("rate limited", { status: 429 }));
 

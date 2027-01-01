@@ -2,6 +2,8 @@ import {
   normalizeAiConfidence,
   normalizeAiNutritionLabel,
   normalizeAiRecognizedItems,
+  capAiMealTotalGrams,
+  AI_MEAL_MAX_TOTAL_GRAMS,
   type AiConfidence,
   type AiFoodPhotoRequest,
   type AiNutritionLabelRequest,
@@ -210,6 +212,8 @@ function buildNutritionPrompt(locale?: "pl" | "en", note?: string): string {
     "You are a nutrition analysis assistant for a calorie and macro tracking app.",
     "Analyze the food photo and return an itemized breakdown of each visible food component.",
     langInstruction,
+    "Estimate portions top-down, not item by item. First judge the total weight of food actually visible, using the plate, bowl, cutlery or hands for scale: a typical single restaurant plate or bowl holds about 350–550 g of food in total, a light plate less, a large or shared platter more. Then split that total among the components by the share of the plate each one visibly covers and its height, so the estimatedGrams of all items add up to that realistic total.",
+    "Keep components that cover only a small part of the plate small: garnishes, sauces, dips, dressings and toppings are usually 5–30 g each. Fold tiny garnishes (herbs, seeds, a drizzle) into the item they sit on rather than listing them separately.",
     "For each item, estimate a realistic portion weight in grams (estimatedGrams) and accurate nutritional values per 100g (kcal, protein, fat, carbs, fiber, alcohol) consistent with Atwater factors (4*P + 9*F + 4*C + 7*A ≈ kcal). Estimate dietary fiber in grams per 100g (use 0 for pure animal foods, oils, and fats without plant ingredients). Always populate per100g.alcohol (pure ethanol in grams per 100g): use 0 for non-alcoholic foods and drinks; for any alcoholic beverage (wine, sangria, beer, cider, cocktails, spirits) compute from ABV% × 0.789 (e.g. 5% beer ≈ 3.9 g/100g, 7% sangria ≈ 5.5 g/100g, 13% wine ≈ 10.3 g/100g) and ensure kcal includes 7 kcal/g from alcohol.",
     "Also estimate glycemicIndex as an integer from 0 to 100 for each item (use 0 for zero-carb foods like meat, fish, eggs, and oils; omit if genuinely uncertain).",
     "Include short notes when helpful (e.g. estimated cooking oil, dressing, or preparation assumptions).",
@@ -454,7 +458,7 @@ export async function recognizeFoodWithGemini(
     throw new AiGatewayError("AI service returned an unexpected items structure.", 502, "AI_UPSTREAM_ERROR", usage);
   }
 
-  const items = normalizeAiRecognizedItems(rawObj.items as RawAiItemInput[]);
+  const { items, scaledFromGrams } = capAiMealTotalGrams(normalizeAiRecognizedItems(rawObj.items as RawAiItemInput[]));
 
   const fallbackTitle = request.locale === "pl" ? "Rozpoznany posiłek" : "Recognized meal";
   const mealTitle =
@@ -470,6 +474,14 @@ export async function recognizeFoodWithGemini(
         warnings.push(w.trim().slice(0, 200));
       }
     }
+  }
+  if (scaledFromGrams !== undefined) {
+    warnings.unshift(
+      request.locale === "pl"
+        ? `Porcje zmniejszono z ${scaledFromGrams} g do ${AI_MEAL_MAX_TOTAL_GRAMS} g łącznie – sprawdź wagi.`
+        : `Portions scaled down from ${scaledFromGrams} g to ${AI_MEAL_MAX_TOTAL_GRAMS} g in total – check the weights.`,
+    );
+    warnings.splice(10);
   }
 
   return {
