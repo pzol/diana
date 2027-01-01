@@ -1,7 +1,7 @@
 ---
 id: 0178-mobile-macro-compliance-top-food-contributors
 title: Macro Compliance — Tap-to-Inspect Top Contributing Foods
-status: spec
+status: built
 created: 2027-01-01
 updated: 2027-01-01
 owner: pzol
@@ -102,12 +102,40 @@ No material cost. Pure client-side mobile feature (`apps/mobile`) reusing alread
 
 ## Requirements
 
-_To be written in Stage 2 (`build`)._
+1. **Pure contributor aggregation & ranking (`macroContributors.ts`):**
+   - Filters to eaten entries (`entry.status !== "planned"`) whose `date` falls within the requested scope:
+     - **Window scope (`7d` / `30d` / `90d`):** Uses the exact compliance-counted logged dates from `computeMacroCompliance` (ending yesterday, excluding today and `partial`/`fasting` flagged days).
+     - **Selected day scope (`7d` / `30d`):** Uses the selected date (including today if today's bar is selected), summing that day's eaten entries and that day's target (`getTargetsForDate` / `resolveFiberTarget`).
+     - **Selected week bucket scope (`90d`):** Uses the logged compliance-counted dates inside the selected 7-day bucket (`startDateKey..endDateKey`), summing those logged days' eaten entries and targets.
+   - Groups entries by normalized identity (`normalizePolish(name)` + optional `normalizePolish(brand)`, falling back to `foodId` if name normalizes empty), preserving display `name` and `brand`.
+   - Excludes foods with `<= 0` grams of the selected macro (`protein`, `fat`, `carbs`, or `fiber`).
+   - Ranks descending by `totalGrams` (tie-breakers: higher `totalKcal`, higher `logCount`, alphabetical `name`).
+   - Computes per-food metrics: `totalGrams`, `avgPerLoggedDay`, `avgPerLogGrams`, `shareOfIntakePct`, `shareOfTargetPct`, `logCount`, `daysLogged`, `totalFoodGrams`, and `earliestHour` (for single-day display).
+   - Computes summary totals: `loggedDays`, `totalMacroGrams`, `avgMacroGrams`, `avgTargetGrams`, `totalTargetGrams`, `pctOfTarget`, `topNCount`, `topNGrams`, `topNSharePct`, and `totalFoodCount` — never dividing by zero when intake or target is `0`.
+2. **Tappable Macro Compliance headers (`WeeklyMacrosChart.tsx`):**
+   - In **Rows** mode, each macro row header (`Protein`, `Fat`, `Carbs`, `Fiber`) is wrapped in a `Tappable` with a subtle trailing chevron (`Icon name="chevronRight"`) and descriptive accessibility label (including average, target, compliance % or `"no data"`, and EFSA status); tapping opens `MacroContributorsSheet` for that macro in the active window.
+   - Tapping bars in the SVG chart continues to select the day/week slot without opening the sheet.
+   - In **Stacked `%`** mode, the `Caloric Split (%)` header is wrapped in a `Tappable` with a subtle trailing chevron; tapping opens `MacroContributorsSheet` (defaulting to `protein`).
+3. **`MacroContributorsSheet` UI (`MacroContributorsSheet.tsx`):**
+   - Uses `@/ui` primitives (`Sheet`, `Tappable`, `Text`, `Icon`, `Button`, `themedStyles`, `useColors`, `radius`, `space`).
+   - Resets active macro to the tapped macro, scope to `"window"`, and expanded state to `false` whenever opened.
+   - Includes a 4-pill macro switcher (`Protein`, `Fat`, `Carbs`, `Fiber`), a 2-segment scope toggle (`Last Nd` vs. selected slot title when a slot is available), a hero summary card showing intake vs. target, compliance % pill, and top-N share sentence, and the ranked list of food contributor cards with proportional bars, `% intake`, `% target`, and frequency/serving metadata.
+   - Shows top 10 foods by default with a `"Show all N foods"` / `"Show top 10 foods"` toggle when `items.length > 10`.
+   - When in selected-day or selected-bucket scope and `onSelectDate` is provided, shows an `"Open <date> in Food Log"` button that closes the sheet and navigates to `openDateKey`.
+   - Renders a clear empty state when there are no logged days or no foods with `> 0g` of the selected macro in the active scope.
 
 ## Implementation plan
 
-_To be written in Stage 2 (`build`)._
+- [x] **Slice 1 — Pure macro contributor aggregation & ranking helpers + unit tests**
+  - Files: `apps/mobile/src/features/dashboard/macroContributors.ts`, `apps/mobile/src/features/dashboard/macroContributors.test.ts`
+  - Interfaces: `MacroContributorScope`, `MacroContributorItem`, `MacroContributorSummary`, `buildContributorFoodKey`, `extractMacroGrams`, `computeMacroContributors`.
+- [x] **Slice 2 — `MacroContributorsSheet` UI & `WeeklyMacrosChart` tap wiring**
+  - Files: `apps/mobile/src/features/dashboard/MacroContributorsSheet.tsx`, `apps/mobile/src/features/dashboard/WeeklyMacrosChart.tsx`
+  - Interfaces: `MacroContributorsSheet`, tappable macro row headers in Rows mode and `Caloric Split (%)` header in Stacked `%` mode, wired to `MacroContributorsSheet` state and `onSelectDate`.
 
 ## Shipped
 
-_To be filled in Stage 4 (`built`)._
+- Added pure macro contributor aggregation and ranking helpers (`computeMacroContributors`, `buildContributorFoodKey`, `extractMacroGrams`) in `apps/mobile/src/features/dashboard/macroContributors.ts` with 1:1 daily subtotal parity against `computeMacroCompliance`, normalized Polish `(name, brand)` grouping, quick-add placeholder portion omission, 0 kcal single-day support, and unit + 200-run `fast-check` property tests in `apps/mobile/src/features/dashboard/macroContributors.test.ts`.
+- Extracted shared macro label/color/tone helpers into `apps/mobile/src/features/dashboard/macroChartTheme.ts`.
+- Built `MacroContributorsSheet` (`apps/mobile/src/features/dashboard/MacroContributorsSheet.tsx`) with a 4-pill macro switcher (`Protein`, `Fat`, `Carbs`, `Fiber`), compliance window vs. selected-bar scope toggle, hero summary card, ranked contributor list with proportional bars and 1-decimal per-day/per-log averages, `"Show all N foods"` toggle, empty states, and `"Open <date> in Food Log"` shortcut.
+- Made each macro row header (Rows mode) and the `Caloric Split (%)` header (Stacked `%` mode) in `apps/mobile/src/features/dashboard/WeeklyMacrosChart.tsx` tappable with a trailing chevron, expanded hit target, and full screen-reader announcements while preserving bar-selection gestures.
