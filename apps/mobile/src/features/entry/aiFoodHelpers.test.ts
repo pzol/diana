@@ -5,40 +5,50 @@ import {
   AI_PORTION_SCALE_PRESETS,
   aiItemsToStagedMealItems,
   appendBatchPhotos,
+  applyGroupPortionScale,
   applyScaleToNewItems,
   applyWholeMealPortionScale,
   buildBatchMealTitle,
   buildEditableAiItems,
   buildHiddenCalorieEditableItem,
   buildMultiPhotoEditableItems,
+  buildReviewGalleryPhotos,
   buildSelectedBatchMealTitle,
+  buildUniformGroupScales,
   collectSelectedBatchStoragePhotos,
   computeDownscaleResize,
   computeEditableItemMacros,
   computeInitialExpandedAiItemIds,
   countInvalidSelectedAiItems,
+  deriveUniformGroupScale,
   formatCreditsRemainingCaption,
   formatHiddenCalorieChipLabel,
+  formatPortionScaleLabel,
   formatWholeMealScaleHelper,
   getEditableAiItemValidationError,
   getReviewAppendPhotoStatus,
   groupEditableItemsByPhoto,
   hasEnoughCreditsForBatch,
   HIDDEN_CALORIE_PRESETS,
+  isCustomPortionScale,
   isEditableAiItemExpanded,
   mapStagedItemsToCanonicalPhotos,
   MAX_AI_BATCH_PHOTOS,
   mergeBatchRecognitionResults,
+  parseCustomPortionScale,
   pickBoundedPictureSize,
   pickDefaultBatchPhotoIdForManualItem,
   pickPrimaryReviewPhoto,
   reconcileExpandedAiItemIdsOnSelectToggle,
   remainingBatchPhotoSlots,
   removeBatchPhoto,
+  removeEditableAiItemAt,
   resolveAiSheetView,
   resolvePhotoDimensions,
+  restoreEditableAiItem,
   shouldAutoExpandEditableAiItem,
   shouldDeleteSourcePhotoUri,
+  summarizePhotoGroup,
   summarizeSelectedAiItems,
   toggleEditableAiItemSelected,
   updateBatchPhotoNote,
@@ -833,10 +843,17 @@ describe("aiFoodHelpers", () => {
   });
 
   describe("whole-meal portion scaler (Spec 0160)", () => {
-    it("populates baselineGrams in buildEditableAiItems and exposes all 5 scale presets", () => {
+    it("populates baselineGrams in buildEditableAiItems and exposes all 6 scale presets", () => {
       assert.deepEqual(
-        AI_PORTION_SCALE_PRESETS.map((p) => p.value),
-        [0.25, 0.5, 0.75, 1, 1.25],
+        AI_PORTION_SCALE_PRESETS.map((p) => ({ value: p.value, label: p.label })),
+        [
+          { value: 0.25, label: "¼×" },
+          { value: 0.5, label: "½×" },
+          { value: 0.75, label: "¾×" },
+          { value: 1, label: "1×" },
+          { value: 1.5, label: "1.5×" },
+          { value: 2, label: "2×" },
+        ],
       );
       const rows = buildEditableAiItems(SAMPLE_ITEMS);
       assert.equal(rows[0]?.baselineGrams, 180);
@@ -1330,10 +1347,182 @@ describe("aiFoodHelpers", () => {
         assert.equal(formatWholeMealScaleHelper(Number.POSITIVE_INFINITY), "Check an item to scale");
       });
 
-      it("returns 'Scales all N' for positive counts", () => {
+      it("returns 'Scales all N' for positive counts and 'Mixed · N items' when isMixed", () => {
         assert.equal(formatWholeMealScaleHelper(1), "Scales all 1");
         assert.equal(formatWholeMealScaleHelper(4), "Scales all 4");
         assert.equal(formatWholeMealScaleHelper(2.9), "Scales all 2");
+        assert.equal(formatWholeMealScaleHelper(10, true), "Mixed · 10 items");
+        assert.equal(formatWholeMealScaleHelper(1, true), "Mixed · 1 item");
+        assert.equal(formatWholeMealScaleHelper(0, true), "Check an item to scale");
+      });
+    });
+  });
+
+  describe("per-photo scaling, custom multiplier, delete/undo & gallery helpers (Spec 0177)", () => {
+    describe("parseCustomPortionScale", () => {
+      it("parses valid numbers with dot or comma and rounds to 2 decimals", () => {
+        assert.equal(parseCustomPortionScale("0.1"), 0.1);
+        assert.equal(parseCustomPortionScale("10"), 10);
+        assert.equal(parseCustomPortionScale("0.3333"), 0.33);
+        assert.equal(parseCustomPortionScale("1,5"), 1.5);
+        assert.equal(parseCustomPortionScale("  2,756 "), 2.76);
+        assert.equal(parseCustomPortionScale("3"), 3);
+      });
+
+      it("rejects empty, non-numeric, and out-of-range inputs", () => {
+        for (const raw of ["", "   ", "abc", "0", "0.09", "-1", "10.01", "100", "NaN", "Infinity", "1.5x"]) {
+          assert.equal(parseCustomPortionScale(raw), null, `Expected null for "${raw}"`);
+        }
+      });
+    });
+
+    describe("isCustomPortionScale & formatPortionScaleLabel", () => {
+      it("distinguishes presets from custom multipliers within epsilon", () => {
+        for (const preset of AI_PORTION_SCALE_PRESETS) {
+          assert.equal(isCustomPortionScale(preset.value), false);
+          assert.equal(formatPortionScaleLabel(preset.value), preset.label);
+        }
+        assert.equal(isCustomPortionScale(0.5005), false);
+        assert.equal(isCustomPortionScale(null), false);
+        assert.equal(isCustomPortionScale(Number.NaN), false);
+
+        assert.equal(isCustomPortionScale(0.33), true);
+        assert.equal(isCustomPortionScale(3), true);
+        assert.equal(formatPortionScaleLabel(0.33), "0.33×");
+        assert.equal(formatPortionScaleLabel(3), "3×");
+        assert.equal(formatPortionScaleLabel(1.25), "1.25×");
+      });
+    });
+
+    describe("applyGroupPortionScale", () => {
+      it("scales only checked items belonging to the target batchPhotoId losslessly", () => {
+        const items = buildMultiPhotoEditableItems([
+          { batchPhotoId: "p1", items: [SAMPLE_ITEMS[0]!, SAMPLE_ITEMS[1]!] },
+          { batchPhotoId: "p2", items: [SAMPLE_ITEMS[0]!] },
+        ]);
+        // Uncheck second item in p1
+        const mixedSelection = [items[0]!, { ...items[1]!, selected: false }, items[2]!];
+
+        const halvedP1 = applyGroupPortionScale(mixedSelection, "p1", 0.5);
+        assert.equal(halvedP1[0]?.gramsText, "90");
+        assert.equal(halvedP1[0]?.baselineGrams, 180);
+        // Unchecked item in p1 untouched
+        assert.equal(halvedP1[1], mixedSelection[1]);
+        // Other photo group p2 untouched
+        assert.equal(halvedP1[2], mixedSelection[2]);
+
+        // Scaling p1 back to 2x uses baselineGrams (180 -> 360) with zero drift
+        const doubledP1 = applyGroupPortionScale(halvedP1, "p1", 2);
+        assert.equal(doubledP1[0]?.gramsText, "360");
+        assert.equal(doubledP1[2]?.gramsText, "180");
+
+        // Invalid multiplier returns shallow copy unchanged
+        const invalid = applyGroupPortionScale(doubledP1, "p1", 0);
+        assert.deepEqual(invalid, doubledP1);
+      });
+    });
+
+    describe("deriveUniformGroupScale", () => {
+      it("returns the common scale when all photo groups match and null when mixed or empty", () => {
+        assert.equal(deriveUniformGroupScale([], {}), null);
+        assert.equal(deriveUniformGroupScale(["p1", "p2"], {}), 1);
+        assert.equal(deriveUniformGroupScale(["p1", "p2"], { p1: 0.5, p2: 0.5 }), 0.5);
+        assert.equal(deriveUniformGroupScale(["p1", "p2"], { p1: 0.5, p2: 1 }), null);
+        assert.equal(deriveUniformGroupScale(["p1", "p2"], { p1: 0.5, p2: null }), null);
+        assert.equal(deriveUniformGroupScale(["p1"], { p1: 0.33 }), 0.33);
+      });
+    });
+
+    describe("summarizePhotoGroup", () => {
+      it("computes checked count and kcal for a photo group", () => {
+        const items = buildEditableAiItems(SAMPLE_ITEMS);
+        const full = summarizePhotoGroup(items);
+        assert.deepEqual(full, { checkedCount: 2, kcal: 492 });
+
+        const withUnchecked = [{ ...items[0]!, selected: false }, items[1]!];
+        assert.deepEqual(summarizePhotoGroup(withUnchecked), { checkedCount: 1, kcal: 195 });
+
+        const allUnchecked = items.map((item) => ({ ...item, selected: false }));
+        assert.deepEqual(summarizePhotoGroup(allUnchecked), { checkedCount: 0, kcal: 0 });
+      });
+    });
+
+    describe("buildUniformGroupScales", () => {
+      it("populates both scale maps for all recognized photo IDs including empty groups", () => {
+        const result = buildUniformGroupScales(["p1", "p2", "p3"], 2);
+        assert.deepEqual(result.groupScales, { p1: 2, p2: 2, p3: 2 });
+        assert.deepEqual(result.appliedGroupScales, { p1: 2, p2: 2, p3: 2 });
+        assert.equal(deriveUniformGroupScale(["p1", "p2", "p3"], result.groupScales), 2);
+      });
+    });
+
+    describe("removeEditableAiItemAt & restoreEditableAiItem", () => {
+      it("removes an item and restores it at its exact previous index without duplicating", () => {
+        const items = buildMultiPhotoEditableItems([
+          { batchPhotoId: "p1", items: [SAMPLE_ITEMS[0]!, SAMPLE_ITEMS[1]!] },
+          { batchPhotoId: "p2", items: [SAMPLE_ITEMS[0]!] },
+        ]);
+
+        const missing = removeEditableAiItemAt(items, "non-existent");
+        assert.equal(missing.removed, null);
+        assert.equal(missing.items.length, 3);
+
+        const { items: afterRemove, removed } = removeEditableAiItemAt(items, items[1]!.id);
+        assert.ok(removed);
+        assert.equal(removed.index, 1);
+        assert.equal(removed.item.id, items[1]!.id);
+        assert.deepEqual(
+          afterRemove.map((i) => i.id),
+          [items[0]!.id, items[2]!.id],
+        );
+
+        const restored = restoreEditableAiItem(afterRemove, removed);
+        assert.deepEqual(
+          restored.map((i) => i.id),
+          items.map((i) => i.id),
+        );
+
+        // Restoring again does not duplicate
+        const deduped = restoreEditableAiItem(restored, removed);
+        assert.equal(deduped.length, 3);
+
+        // Restoring when index exceeds current length clamps to end
+        const clamped = restoreEditableAiItem([], { item: removed.item, index: 99 });
+        assert.deepEqual(
+          clamped.map((i) => i.id),
+          [removed.item.id],
+        );
+      });
+    });
+
+    describe("buildReviewGalleryPhotos", () => {
+      it("orders gallery photos by photoNumber, skips empty base64, and preserves storage dimensions", () => {
+        const batchPhotos: AiBatchPhoto[] = [
+          {
+            id: "p3",
+            imageBase64: "img-3",
+            note: "",
+            storagePhoto: { imageBase64: "s3", width: 800, height: 600, mimeType: "image/jpeg" },
+          },
+          { id: "p1", imageBase64: "img-1", note: "" },
+          { id: "pEmpty", imageBase64: "   ", note: "" },
+          { id: "p2", imageBase64: "img-2", note: "" },
+        ];
+        const photoMetaById = {
+          p1: { photoNumber: 1, mealTitle: "Sangria", imageBase64: "meta-1" },
+          p2: { photoNumber: 2, mealTitle: "Beef Tacos", imageBase64: "meta-2" },
+          p3: { photoNumber: 3, mealTitle: "Chicken Taco", imageBase64: "meta-3" },
+        };
+
+        const gallery = buildReviewGalleryPhotos(batchPhotos, photoMetaById);
+        assert.deepEqual(
+          gallery.map((p) => ({ id: p.id, imageBase64: p.imageBase64, width: p.width, height: p.height })),
+          [
+            { id: "p1", imageBase64: "meta-1", width: 0, height: 0 },
+            { id: "p2", imageBase64: "meta-2", width: 0, height: 0 },
+            { id: "p3", imageBase64: "meta-3", width: 800, height: 600 },
+          ],
+        );
       });
     });
   });

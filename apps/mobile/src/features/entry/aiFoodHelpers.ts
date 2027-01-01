@@ -7,6 +7,7 @@ import {
   type AiConfidence,
   type AiRecognizedFoodItem,
   type FoodItem,
+  type FoodPhoto,
   type Macros,
 } from "@diana/contracts";
 import { stripPhotoId, type StagedMealItem } from "../../store/foodLogEngine";
@@ -224,11 +225,39 @@ export const AI_PORTION_SCALE_PRESETS = [
   { value: 0.25, label: "¼×" },
   { value: 0.5, label: "½×" },
   { value: 0.75, label: "¾×" },
-  { value: 1, label: "1× Full" },
-  { value: 1.25, label: "1.25×" },
+  { value: 1, label: "1×" },
+  { value: 1.5, label: "1.5×" },
+  { value: 2, label: "2×" },
 ] as const;
 
-export type AiPortionScale = (typeof AI_PORTION_SCALE_PRESETS)[number]["value"];
+export const CUSTOM_PORTION_SCALE_MIN = 0.1;
+export const CUSTOM_PORTION_SCALE_MAX = 10;
+const PORTION_SCALE_EPSILON = 0.001;
+
+export function isSamePortionScale(a: number, b: number): boolean {
+  return Math.abs(a - b) <= PORTION_SCALE_EPSILON;
+}
+
+export function parseCustomPortionScale(raw: string): number | null {
+  const normalized = raw.trim().replace(",", ".");
+  if (!normalized) return null;
+  const parsed = Number(normalized);
+  if (!Number.isFinite(parsed) || parsed < CUSTOM_PORTION_SCALE_MIN || parsed > CUSTOM_PORTION_SCALE_MAX) {
+    return null;
+  }
+  return Math.round(parsed * 100) / 100;
+}
+
+export function isCustomPortionScale(scale: number | null): boolean {
+  if (scale === null || !Number.isFinite(scale)) return false;
+  return !AI_PORTION_SCALE_PRESETS.some((preset) => Math.abs(preset.value - scale) <= PORTION_SCALE_EPSILON);
+}
+
+export function formatPortionScaleLabel(scale: number): string {
+  const preset = AI_PORTION_SCALE_PRESETS.find((p) => Math.abs(p.value - scale) <= PORTION_SCALE_EPSILON);
+  if (preset) return preset.label;
+  return `${Number(scale.toFixed(2))}×`;
+}
 
 export const HIDDEN_CALORIE_PRESETS = [
   {
@@ -399,6 +428,103 @@ export function applyWholeMealPortionScale(
     return [...items];
   }
   return items.map((item) => (item.selected ? scaleEditableItemFromBaseline(item, multiplier) : item));
+}
+
+export function applyGroupPortionScale(
+  items: readonly EditableAiFoodItem[],
+  batchPhotoId: string,
+  multiplier: number,
+): EditableAiFoodItem[] {
+  if (!Number.isFinite(multiplier) || multiplier <= 0) {
+    return [...items];
+  }
+  return items.map((item) =>
+    item.selected && (item.batchPhotoId ?? "") === batchPhotoId
+      ? scaleEditableItemFromBaseline(item, multiplier)
+      : item,
+  );
+}
+
+export function deriveUniformGroupScale(
+  photoIds: readonly string[],
+  groupScales: Readonly<Record<string, number | null>>,
+): number | null {
+  if (photoIds.length === 0) return null;
+  let first: number | null = null;
+  for (const photoId of photoIds) {
+    const scale = photoId in groupScales ? groupScales[photoId]! : 1;
+    if (scale === null || !Number.isFinite(scale)) return null;
+    if (first === null) {
+      first = scale;
+    } else if (Math.abs(scale - first) > PORTION_SCALE_EPSILON) {
+      return null;
+    }
+  }
+  return first;
+}
+
+export function buildUniformGroupScales(
+  photoIds: readonly string[],
+  scale: number,
+): { groupScales: Record<string, number | null>; appliedGroupScales: Record<string, number> } {
+  const groupScales: Record<string, number | null> = {};
+  const appliedGroupScales: Record<string, number> = {};
+  for (const id of photoIds) {
+    groupScales[id] = scale;
+    appliedGroupScales[id] = scale;
+  }
+  return { groupScales, appliedGroupScales };
+}
+
+export function summarizePhotoGroup(items: readonly EditableAiFoodItem[]): {
+  checkedCount: number;
+  kcal: number;
+} {
+  let checkedCount = 0;
+  let kcal = 0;
+
+  for (const item of items) {
+    if (!item.selected) continue;
+    checkedCount += 1;
+    const grams = parseEditableGrams(item.gramsText);
+    if (grams <= 0 || !item.name.trim()) continue;
+    kcal += computeEditableItemMacros(item).kcal;
+  }
+
+  return {
+    checkedCount,
+    kcal: roundKcal(kcal),
+  };
+}
+
+export type RemovedEditableAiItem = {
+  item: EditableAiFoodItem;
+  index: number;
+};
+
+export function removeEditableAiItemAt(
+  items: readonly EditableAiFoodItem[],
+  id: string,
+): { items: EditableAiFoodItem[]; removed: RemovedEditableAiItem | null } {
+  const index = items.findIndex((item) => item.id === id);
+  if (index === -1) {
+    return { items: [...items], removed: null };
+  }
+  return {
+    items: [...items.slice(0, index), ...items.slice(index + 1)],
+    removed: { item: items[index]!, index },
+  };
+}
+
+export function restoreEditableAiItem(
+  items: readonly EditableAiFoodItem[],
+  removed: RemovedEditableAiItem,
+): EditableAiFoodItem[] {
+  if (items.some((item) => item.id === removed.item.id)) {
+    return [...items];
+  }
+  const clampedIndex = Math.min(Math.max(0, Math.floor(removed.index)), items.length);
+  return [...items.slice(0, clampedIndex), removed.item, ...items.slice(clampedIndex)];
 }
 
 export function applyScaleToNewItems(
@@ -1035,7 +1161,39 @@ export function getReviewAppendPhotoStatus(
   return { canAppend: true, unavailableLabel: null };
 }
 
-export function formatWholeMealScaleHelper(checkedItemCount: number): string {
+export function buildReviewGalleryPhotos(
+  batchPhotos: readonly AiBatchPhoto[],
+  photoMetaById: Readonly<Record<string, AiPhotoReviewMeta>>,
+): FoodPhoto[] {
+  const entries: { photoNumber: number; fallbackIndex: number; photo: FoodPhoto }[] = [];
+
+  for (let i = 0; i < batchPhotos.length; i += 1) {
+    const batchPhoto = batchPhotos[i]!;
+    const meta = photoMetaById[batchPhoto.id];
+    const imageBase64 = (meta?.imageBase64 || batchPhoto.imageBase64).trim();
+    if (!imageBase64) continue;
+    entries.push({
+      photoNumber: meta ? meta.photoNumber : i + 1,
+      fallbackIndex: i,
+      photo: {
+        id: batchPhoto.id,
+        date: "",
+        mimeType: batchPhoto.storagePhoto?.mimeType ?? "image/jpeg",
+        imageBase64,
+        width: batchPhoto.storagePhoto?.width ?? 0,
+        height: batchPhoto.storagePhoto?.height ?? 0,
+        createdAt: "",
+      },
+    });
+  }
+
+  entries.sort((a, b) => a.photoNumber - b.photoNumber || a.fallbackIndex - b.fallbackIndex);
+  return entries.map((entry) => entry.photo);
+}
+
+export function formatWholeMealScaleHelper(checkedItemCount: number, isMixed = false): string {
   const count = Number.isFinite(checkedItemCount) ? Math.max(0, Math.floor(checkedItemCount)) : 0;
-  return count <= 0 ? "Check an item to scale" : `Scales all ${count}`;
+  if (count <= 0) return "Check an item to scale";
+  if (isMixed) return `Mixed · ${count} ${count === 1 ? "item" : "items"}`;
+  return `Scales all ${count}`;
 }

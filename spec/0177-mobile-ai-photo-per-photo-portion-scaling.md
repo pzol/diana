@@ -1,7 +1,7 @@
 ---
 id: 0177-mobile-ai-photo-per-photo-portion-scaling
 title: AI Photo Review — Per-Photo Overflow Scaling, Swipe-to-Delete & Photo Gallery
-status: spec
+status: built
 created: 2027-01-01
 updated: 2027-01-01
 owner: pzol
@@ -74,14 +74,14 @@ Upgrade `AiFoodPhotoSheet` Review (`apps/mobile/src/features/entry/AiFoodPhotoSh
    - Deleting an item removes it from Review immediately (updating group subtotals, whole-meal totals, and `Log Now` count) and shows an **Undo** bar directly above the footer (`Removed "<name>" · [Undo]`).
    - Tapping **Undo** restores the item at its exact previous index with its exact edited grams, baseline, and selection state intact. Deleting another item replaces the undo target; closing or retaking clears it.
 4. **Tap any photo thumbnail to open a swipeable photo gallery:**
-   - Tapping the top Review summary thumbnail OR any `Photo N` group header thumbnail opens the full-screen swipeable photo gallery lightbox starting at the tapped photo (`Photo N of M`, caption/meal title, swipe left/right between all captured batch photos, dot indicators, and close button).
+   - Tapping the top Review summary thumbnail OR any `Photo N` group header thumbnail opens the full-screen swipeable `FoodPhotoLightbox` starting at the tapped photo (`N / M` counter, meal title, swipe left/right between all captured batch photos, dot indicators, and close button).
 
 #### Worked Example
 
 - User scans 3 photos: Photo 1 (Sangria Pitcher, `314 kcal`), Photo 2 (2 Shredded Beef Tacos, `797 kcal`), Photo 3 (Grilled Chicken Taco, `209 kcal`).
 - User taps **`•••`** on Photo 2 → taps **`½×`** → Photo 2's 5 rows halve losslessly (`55→27.5g`, `170→85g`, `60→30g`, `70→35g`, `50→25g`), header shows `½× · 399 kcal`, top scaler reads `Mixed · 10 items`.
 - User swipes left on *Mexican crema / sour cream dip* and taps **Delete** → item disappears, Photo 2 subtotal drops to `337 kcal`, bottom snackbar shows `Removed "Mexican crema / sour cream dip" · [Undo]`. Tapping **Undo** restores it in place (`30 g · 62 kcal`, Photo 2 back to `399 kcal`).
-- User taps the thumbnail on **Photo 2** → swipeable gallery opens at `Photo 2 of 3`, allowing left/right swipes to inspect Photo 1 and Photo 3.
+- User taps the thumbnail on **Photo 2** → swipeable gallery opens at `2 / 3`, allowing left/right swipes to inspect Photo 1 and Photo 3.
 
 ### What it costs
 
@@ -89,12 +89,34 @@ No material cost. Pure client-side mobile UX change (`apps/mobile`); zero API, c
 
 ## Requirements
 
-<!-- Filled in at Stage 2 (build). -->
+1. **Expanded portion multipliers & custom `×…` input:**
+   - `AI_PORTION_SCALE_PRESETS` contains `0.25` (`¼×`), `0.5` (`½×`), `0.75` (`¾×`), `1` (`1×`), `1.5` (`1.5×`), and `2` (`2×`).
+   - A custom multiplier parser accepts decimal values in `[0.1, 10]` (`.` or `,` decimal separators, rounded to 2 decimal places) and rejects invalid/out-of-range inputs cleanly.
+   - Both the top Whole Meal Scale card and per-photo scale trays support all 6 presets plus the inline `×…` custom chip (displaying the active custom multiplier like `0.33×` when active).
+2. **Per-photo lossless scaling hidden behind `•••` menu:**
+   - When `reviewPhotoGroups.length > 1`, each photo group header stays a single compact row displaying the photo thumbnail, `Photo N · <mealTitle>`, live checked-item kcal subtotal, a tappable active-scale pill (`½×`, `2×`, `0.33×`) whenever that group's scale ≠ `1`, and a compact `•••` button.
+   - Tapping `•••` (or the active scale pill) toggles a collapsible scale tray directly beneath that photo group header; opening one group's tray closes any other open group tray.
+   - Scaling a photo group updates only checked items in that group losslessly from their `1×` `baselineGrams`; other photo groups remain unchanged.
+   - Tapping Whole Meal Scale applies uniformly to all photo groups; scaling an individual group clears the top Whole Meal Scale highlight (`Mixed · N items`) until all groups share the same scale again.
+   - Manually editing an item's grams normalizes its `baselineGrams` using its own group's active scale and clears only that group's preset highlight. Re-checking an item re-applies its own group's active scale. Groups with 0 checked items disable their scale chips.
+   - Single-photo reviews (`reviewPhotoGroups.length === 1`) keep only the top Whole Meal Scale card.
+3. **Swipe-to-delete item rows with timed Undo:**
+   - Each AI Review item card is wrapped in `SwipeToDeleteRow` (disabled only while that row is expanded for editing so text selection isn't fought by horizontal gestures).
+   - Deleting an item removes it immediately from Review, updates group & whole-meal totals, and triggers a timed Undo snackbar (`useTimedUndo`) directly above the Review footer (`Removed "<name>" · Undo`).
+   - Tapping **Undo** restores the item at its exact previous index with its exact edited grams, baseline, and selection state. Retaking, closing, or switching views clears pending undo state.
+4. **Tap any photo thumbnail to open swipeable photo gallery:**
+   - Tapping the top Review summary thumbnail OR any `Photo N` group header thumbnail opens `FoodPhotoLightbox` in inline multi-photo gallery mode (`photos` = all Review batch photos with image data, `initialIndex` = tapped photo's index), supporting left/right swiping between all photos in the batch.
 
 ## Implementation plan
 
-<!-- Filled in at Stage 2 (build). -->
+- [x] **Slice 1 — Pure scaling, custom multiplier, group subtotal, swipe-delete/undo, and gallery helpers + unit tests**
+  - Files: `apps/mobile/src/features/entry/aiFoodHelpers.ts`, `apps/mobile/src/features/entry/aiFoodHelpers.test.ts`
+  - Interfaces: Update `AI_PORTION_SCALE_PRESETS` (6 presets: `0.25..2`), add `parseCustomPortionScale`, `formatPortionScaleLabel`, `isCustomPortionScale`, `applyGroupPortionScale`, `deriveUniformGroupScale`, `summarizePhotoGroup`, `formatWholeMealScaleHelper` (mixed-state support), `removeEditableAiItemAt` / `restoreEditableAiItem`, and `buildReviewGalleryPhotos`. Keep `applyWholeMealPortionScale` backwards-compatible.
+- [x] **Slice 2 — `AiFoodPhotoSheet` UI wiring: `•••` per-photo scale tray, custom `×…` bar, `SwipeToDeleteRow` + `useTimedUndo`, and multi-photo `FoodPhotoLightbox` gallery**
+  - Files: `apps/mobile/src/features/entry/AiFoodPhotoSheet.tsx`
+  - Interfaces: Replace single `appliedScale`/`portionScale` with per-group scale state (`groupScales`, `openScaleMenuPhotoId`, `customScaleTarget` + input text), wire `•••` overflow button + collapsible scale tray + live group kcal subtotal + active scale pill on multi-photo headers, wrap collapsed item cards in `SwipeToDeleteRow` with `useTimedUndo` snackbar above `reviewFooter`, and make every photo thumbnail open multi-photo `FoodPhotoLightbox` at that photo's index.
 
 ## Shipped
 
-<!-- Filled in at Stage 4 (built). -->
+- Expanded `AI_PORTION_SCALE_PRESETS` in `apps/mobile/src/features/entry/aiFoodHelpers.ts` to 6 presets (`¼×`, `½×`, `¾×`, `1×`, `1.5×`, `2×`) and added lossless per-group scaling, custom multiplier parsing (`0.1`–`10`), uniform/mixed scale derivation, group subtotal summaries, uniform scale map builder, swipe-delete/undo restore helpers, and multi-photo gallery builders, backed by 74 unit tests in `aiFoodHelpers.test.ts`.
+- Updated `apps/mobile/src/features/entry/AiFoodPhotoSheet.tsx` to add per-photo `•••` overflow scale trays (with tappable emerald active-scale pills and live kcal subtotals) on multi-photo headers, inline `×…` custom multiplier inputs, `SwipeToDeleteRow` (`cornerRadius={radius.lg}`, opaque card surface) with timed `Undo` snackbar above the footer, and tappable photo thumbnails opening inline multi-photo `FoodPhotoLightbox` at the tapped photo.
