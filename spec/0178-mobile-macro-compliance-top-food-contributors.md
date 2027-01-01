@@ -1,7 +1,8 @@
 ---
 id: 0178-mobile-macro-compliance-top-food-contributors
 title: Macro Compliance — Tap-to-Inspect Top Contributing Foods
-status: built
+status: release
+build: 77
 created: 2027-01-01
 updated: 2027-01-01
 owner: pzol

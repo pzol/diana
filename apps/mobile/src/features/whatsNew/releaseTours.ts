@@ -143,6 +143,41 @@ export const RELEASE_TOURS: Readonly<Record<number, readonly WhatsNewTourSlide[]
       },
     },
   ],
+  77: [
+    {
+      id: "build-77-weight-carry-forward",
+      badge: "Dashboard",
+      title: "Weight Graph Continues to Today",
+      body: "When your latest weigh-in is from an earlier day, your weight trend chart now carries your last known 7d EMA trend forward to today with a dotted line and keeps recent bowel dots aligned.",
+      icon: "dashboard",
+      action: {
+        label: "View Dashboard",
+        target: "dashboard",
+      },
+    },
+    {
+      id: "build-77-macro-contributors",
+      badge: "Dashboard",
+      title: "Tap Any Macro for Top Foods",
+      body: "Tap Protein, Fat, Carbs, Fiber, or Caloric Split on your Macro Compliance card to inspect which foods drove your 7d, 30d, or 90d intake — or zoom into any selected day.",
+      icon: "sparkle",
+      action: {
+        label: "Open Dashboard",
+        target: "dashboard",
+      },
+    },
+    {
+      id: "build-77-ai-photo-review",
+      badge: "AI Snap",
+      title: "Per-Photo Scaling, Swipe Undo & Drink Alcohol",
+      body: "Scale individual photos from the ••• menu, swipe to remove recognized items with quick Undo, open full swipeable photo galleries, and get accurate alcohol grams on wine, beer, and cocktails.",
+      icon: "camera",
+      action: {
+        label: "Try AI Snap",
+        target: "ai-snap",
+      },
+    },
+  ],
 };
 
 function extractSlideTitle(body: string, build: number): string {

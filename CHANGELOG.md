@@ -1,6 +1,6 @@
 # Changelog
 
-## Build 77 — unpushed
+## Build 77 — 2027-01-01
 
 - Extended the Dashboard **Weight & Trend** chart and **Scale Weight** detail chart to **today** with a horizontal dotted **Carried forward** line from your last known `7d Trend (EMA)` weight whenever your latest weigh-in is older than today, keeping stats based solely on actual weigh-ins while aligning recent bowel-log dots up to today.
 - Added tap-to-inspect **Macro Contributors** drill-down on the Dashboard **Macro Compliance** card: tap any macro header (**Protein**, **Fat**, **Carbs**, **Fiber**, or **Caloric Split %**) to see the ranked foods that contributed most across your active `7d` / `30d` / `90d` compliance window or for the currently selected day/week bar, with `% of intake`, `% of target`, log frequency, and a shortcut to open that day in the Food Log.

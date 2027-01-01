@@ -1,7 +1,8 @@
 ---
 id: 0230-api-ai-food-photo-alcohol-enforcement
 title: AI Food Photo — Require Alcohol & Fiber in Schema and Backfill ABV Fallback
-status: built
+status: release
+build: 77
 created: 2027-01-01
 updated: 2027-01-01
 owner: pzol

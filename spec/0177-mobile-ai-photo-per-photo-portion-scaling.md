@@ -1,7 +1,8 @@
 ---
 id: 0177-mobile-ai-photo-per-photo-portion-scaling
 title: AI Photo Review — Per-Photo Overflow Scaling, Swipe-to-Delete & Photo Gallery
-status: built
+status: release
+build: 77
 created: 2027-01-01
 updated: 2027-01-01
 owner: pzol

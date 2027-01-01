@@ -1,7 +1,8 @@
 ---
 id: 0179-mobile-weight-graph-dotted-carry-forward
 title: Weight Graph Dotted Carry-Forward Line to Today
-status: built
+status: release
+build: 77
 created: 2027-01-01
 updated: 2027-01-01
 owner: pzol
