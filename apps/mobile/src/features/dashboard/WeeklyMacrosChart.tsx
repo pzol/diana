@@ -18,8 +18,10 @@ import {
   type FoodEntry,
   type MacroMetricCompliance,
 } from "@diana/contracts";
-import { Card, Heading, Tappable, Text, themedStyles, useColors, radius, space } from "@/ui";
+import { Card, Heading, Icon, Tappable, Text, themedStyles, useColors, radius, space } from "@/ui";
 import { EFSA_FIBER_AI_G, evaluateCarbsEfsaBadge, evaluateFiberEfsaBadge, type EuGuidelineBadge } from "./euGuidelines";
+import { complianceToneColors, MACRO_OPTIONS, macroAccentColor } from "./macroChartTheme";
+import { MacroContributorsSheet, type MacroContributorSlotOption } from "./MacroContributorsSheet";
 import {
   buildWeeklyMacroBuckets,
   complianceTone,
@@ -33,7 +35,6 @@ import {
   macroGramComplianceTone,
   resolveMacroWindowConfig,
   topRoundedRectPath,
-  type ComplianceTone,
   type MacroKind,
   type MacroWindow,
 } from "./weeklyMacrosMath";
@@ -57,6 +58,8 @@ const WINDOW_OPTIONS: readonly MacroWindow[] = [7, 30, 90];
 type ChartSlot = {
   id: string;
   dateKey: DateKey;
+  startDateKey: DateKey;
+  endDateKey: DateKey;
   openDateKey: DateKey;
   inspectorTitle: string;
   badgeText: string | null;
@@ -222,6 +225,8 @@ const useSt = themedStyles((c) => ({
     alignItems: "center",
     justifyContent: "space-between",
     gap: space.xs,
+    minHeight: 34,
+    paddingVertical: 3,
   },
   rowHeaderLeft: {
     flexDirection: "row",
@@ -229,6 +234,12 @@ const useSt = themedStyles((c) => ({
     gap: 6,
     flexShrink: 1,
     minWidth: 0,
+  },
+  rowHeaderRight: {
+    flexDirection: "row",
+    alignItems: "center",
+    gap: 4,
+    flexShrink: 0,
   },
   avgPill: {
     backgroundColor: c.surfaceMuted,
@@ -342,19 +353,6 @@ function formatWeekRange(startKey: DateKey, endKey: DateKey): string {
   return `${s.getDate()} ${sMonth} – ${e.getDate()} ${eMonth}`;
 }
 
-function toneColors(tone: ComplianceTone, c: ReturnType<typeof useColors>) {
-  switch (tone) {
-    case "success":
-      return { bg: c.successBg, border: c.success, text: "success" as const };
-    case "warning":
-      return { bg: c.warningBg, border: c.warning, text: "warning" as const };
-    case "danger":
-      return { bg: c.dangerBg, border: c.danger, text: "danger" as const };
-    case "neutral":
-      return { bg: c.surfaceMuted, border: c.border, text: "textSubtle" as const };
-  }
-}
-
 export function WeeklyMacrosChart({
   entries,
   targets,
@@ -375,6 +373,7 @@ export function WeeklyMacrosChart({
   const [windowDays, setWindowDays] = useState<MacroWindow>(30);
   const [mode, setMode] = useState<MacroGraphMode>("rows");
   const [selection, setSelection] = useState<{ anchor: DateKey; window: MacroWindow; idx: number } | null>(null);
+  const [contributorsMacro, setContributorsMacro] = useState<MacroKind | null>(null);
   const [rowChartWidth, setRowChartWidth] = useState(300);
   const [stackChartWidth, setStackChartWidth] = useState(320);
 
@@ -414,6 +413,8 @@ export function WeeklyMacrosChart({
       return buckets.map((b, idx) => ({
         id: `${b.startDateKey}-${b.endDateKey}`,
         dateKey: b.endDateKey,
+        startDateKey: b.startDateKey,
+        endDateKey: b.endDateKey,
         openDateKey: b.lastLoggedDateKey ?? b.endDateKey,
         inspectorTitle: formatWeekRange(b.startDateKey, b.endDateKey),
         badgeText:
@@ -442,6 +443,8 @@ export function WeeklyMacrosChart({
       return {
         id: pt.dateKey,
         dateKey: pt.dateKey,
+        startDateKey: pt.dateKey,
+        endDateKey: pt.dateKey,
         openDateKey: pt.dateKey,
         inspectorTitle: formatSelectedDate(pt.dateKey),
         badgeText: isToday ? "TODAY" : null,
@@ -475,9 +478,23 @@ export function WeeklyMacrosChart({
   const safeIdx = Math.max(0, Math.min(slots.length - 1, rawIdx));
   const selectedSlot = slots[safeIdx];
 
+  const contributorSelectedSlot: MacroContributorSlotOption | null = useMemo(() => {
+    if (!selectedSlot) return null;
+    return {
+      title: selectedSlot.inspectorTitle,
+      scope:
+        windowDays === 90
+          ? { kind: "bucket", startDateKey: selectedSlot.startDateKey, endDateKey: selectedSlot.endDateKey }
+          : { kind: "day", dateKey: selectedSlot.dateKey },
+      openDateKey: selectedSlot.openDateKey,
+      isToday: selectedSlot.isToday,
+      dayFlag: selectedSlot.dayFlag,
+    };
+  }, [selectedSlot, windowDays]);
+
   const overallPfcPct = computePfcOverallGramCompliancePct(compliance, compliance.loggedDays);
   const overallTone = overallPfcPct === null ? "neutral" : complianceTone(overallPfcPct, compliance.loggedDays);
-  const overallPalette = toneColors(overallTone, c);
+  const overallPalette = complianceToneColors(overallTone, c);
 
   const dayMeta7 = useMemo(() => {
     if (windowDays !== 7) return [];
@@ -519,53 +536,33 @@ export function WeeklyMacrosChart({
     efsaBadge: EuGuidelineBadge | null;
   }[] = useMemo(() => {
     const slotLoggedMask = slots.map((s) => s.hasData);
-    const pVals = slots.map((s) => s.protein);
-    const fVals = slots.map((s) => s.fat);
-    const cVals = slots.map((s) => s.carbs);
-    const fiVals = slots.map((s) => s.fiber);
-    return [
-      {
-        kind: "protein",
-        label: "Protein",
-        color: c.protein,
-        target: compliance.protein.target,
-        values: pVals,
-        emaValues: windowDays === 30 ? computeMacroEmaSeries(pVals, slotLoggedMask, 7) : [],
-        metric: compliance.protein,
-        efsaBadge: null,
-      },
-      {
-        kind: "fat",
-        label: "Fat",
-        color: c.fat,
-        target: compliance.fat.target,
-        values: fVals,
-        emaValues: windowDays === 30 ? computeMacroEmaSeries(fVals, slotLoggedMask, 7) : [],
-        metric: compliance.fat,
-        efsaBadge: null,
-      },
-      {
-        kind: "carbs",
-        label: "Carbs",
-        color: c.carbs,
-        target: compliance.carbs.target,
-        values: cVals,
-        emaValues: windowDays === 30 ? computeMacroEmaSeries(cVals, slotLoggedMask, 7) : [],
-        metric: compliance.carbs,
-        efsaBadge: carbsEfsaBadge,
-      },
-      {
-        kind: "fiber",
-        label: "Fiber",
-        color: c.fiber,
-        target: compliance.fiber.target,
-        values: fiVals,
-        emaValues: windowDays === 30 ? computeMacroEmaSeries(fiVals, slotLoggedMask, 7) : [],
-        metric: compliance.fiber,
-        efsaBadge: fiberEfsaBadge,
-      },
-    ];
-  }, [c.protein, c.fat, c.carbs, c.fiber, slots, windowDays, compliance, carbsEfsaBadge, fiberEfsaBadge]);
+    const valuesByKind: Record<MacroKind, number[]> = {
+      protein: slots.map((s) => s.protein),
+      fat: slots.map((s) => s.fat),
+      carbs: slots.map((s) => s.carbs),
+      fiber: slots.map((s) => s.fiber),
+    };
+    const efsaByKind: Record<MacroKind, EuGuidelineBadge | null> = {
+      protein: null,
+      fat: null,
+      carbs: carbsEfsaBadge,
+      fiber: fiberEfsaBadge,
+    };
+    return MACRO_OPTIONS.map(({ kind, label }) => {
+      const vals = valuesByKind[kind];
+      const metric = compliance[kind];
+      return {
+        kind,
+        label,
+        color: macroAccentColor(kind, c),
+        target: metric.target,
+        values: vals,
+        emaValues: windowDays === 30 ? computeMacroEmaSeries(vals, slotLoggedMask, 7) : [],
+        metric,
+        efsaBadge: efsaByKind[kind],
+      };
+    });
+  }, [c, slots, windowDays, compliance, carbsEfsaBadge, fiberEfsaBadge]);
 
   const handleSelectSlot = (idx: number) => {
     setSelection({ anchor: endDateKey, window: windowDays, idx });
@@ -816,8 +813,8 @@ export function WeeklyMacrosChart({
               compliance.loggedDays,
               row.target,
             );
-            const rowPalette = toneColors(rowTone, c);
-            const efsaPalette = row.efsaBadge ? toneColors(row.efsaBadge.tone, c) : null;
+            const rowPalette = complianceToneColors(rowTone, c);
+            const efsaPalette = row.efsaBadge ? complianceToneColors(row.efsaBadge.tone, c) : null;
             const showFiberEfsaLine = row.kind === "fiber" && Math.round(row.target) !== EFSA_FIBER_AI_G;
             const efsaFiberY = showFiberEfsaLine ? yFor(EFSA_FIBER_AI_G) : 0;
             const efsaLabelY = showFiberEfsaLine
@@ -836,9 +833,26 @@ export function WeeklyMacrosChart({
                     .join(" ")
                 : "";
 
+            const hasRowCompliance = compliance.loggedDays > 0 && row.target > 0;
+            const efsaA11yNote = row.efsaBadge
+              ? row.kind === "carbs"
+                ? `, ${row.efsaBadge.label.replace(" ✓", "")} of energy, ${
+                    row.efsaBadge.tone === "success" ? "within" : "outside"
+                  } EFSA 45 to 60 percent recommendation`
+                : `, ${row.efsaBadge.tone === "success" ? "meets" : "below"} EFSA 25 grams per day recommendation`
+              : "";
+            const rowHeaderA11yLabel = `${row.label}, average ${formatGrams(row.metric.avg)} of ${formatGrams(row.target)} grams, ${
+              hasRowCompliance ? `${row.metric.avgPctOfTarget}% of target` : "no data"
+            }${efsaA11yNote}. Inspect top contributing foods`;
+
             return (
               <View key={row.kind} style={st.rowCard}>
-                <View style={st.rowHeader}>
+                <Tappable
+                  label={rowHeaderA11yLabel}
+                  hitSlop={{ top: 6, left: 6, right: 6, bottom: 2 }}
+                  onPress={() => setContributorsMacro(row.kind)}
+                  style={st.rowHeader}
+                >
                   <View style={st.rowHeaderLeft}>
                     <View style={[st.dot, { backgroundColor: row.color }]} />
                     <Text variant="smallStrong">{row.label}</Text>
@@ -852,19 +866,7 @@ export function WeeklyMacrosChart({
                       </Text>
                     </View>
                     {row.efsaBadge && efsaPalette ? (
-                      <View
-                        accessible
-                        accessibilityLabel={
-                          row.kind === "carbs"
-                            ? `Carbs ${row.efsaBadge.label.replace(" ✓", "")} of energy, ${
-                                row.efsaBadge.tone === "success" ? "within" : "outside"
-                              } EFSA 45 to 60 percent recommendation`
-                            : `Fiber ${
-                                row.efsaBadge.tone === "success" ? "meets" : "below"
-                              } EFSA 25 grams per day recommendation`
-                        }
-                        style={[st.efsaPill, { backgroundColor: efsaPalette.bg, borderColor: efsaPalette.border }]}
-                      >
+                      <View style={[st.efsaPill, { backgroundColor: efsaPalette.bg, borderColor: efsaPalette.border }]}>
                         <Text
                           variant="caption"
                           style={{ fontWeight: "700" }}
@@ -877,12 +879,17 @@ export function WeeklyMacrosChart({
                       </View>
                     ) : null}
                   </View>
-                  <View style={[st.compliancePill, { backgroundColor: rowPalette.bg, borderColor: rowPalette.border }]}>
-                    <Text variant="caption" style={{ fontWeight: "700" }} color={rowPalette.text} tabular>
-                      {compliance.loggedDays > 0 && row.target > 0 ? `${row.metric.avgPctOfTarget}%` : "—"}
-                    </Text>
+                  <View style={st.rowHeaderRight}>
+                    <View
+                      style={[st.compliancePill, { backgroundColor: rowPalette.bg, borderColor: rowPalette.border }]}
+                    >
+                      <Text variant="caption" style={{ fontWeight: "700" }} color={rowPalette.text} tabular>
+                        {hasRowCompliance ? `${row.metric.avgPctOfTarget}%` : "—"}
+                      </Text>
+                    </View>
+                    <Icon name="chevronRight" size={14} color="textSubtle" />
                   </View>
-                </View>
+                </Tappable>
 
                 <View
                   style={st.rowChartWrap}
@@ -1095,7 +1102,12 @@ export function WeeklyMacrosChart({
         </View>
       ) : (
         <View style={st.rowCard}>
-          <View style={st.rowHeader}>
+          <Tappable
+            label="Caloric Split (%). Inspect top foods contributing to macro compliance"
+            hitSlop={{ top: 6, left: 6, right: 6, bottom: 2 }}
+            onPress={() => setContributorsMacro("protein")}
+            style={st.rowHeader}
+          >
             <View style={st.rowHeaderLeft}>
               <Text variant="smallStrong">Caloric Split (%)</Text>
               {targetSplit.totalKcal > 0 ? (
@@ -1106,7 +1118,8 @@ export function WeeklyMacrosChart({
                 </View>
               ) : null}
             </View>
-          </View>
+            <Icon name="chevronRight" size={14} color="textSubtle" />
+          </Tappable>
 
           <View
             style={st.stackChartWrap}
@@ -1420,6 +1433,18 @@ export function WeeklyMacrosChart({
           </>
         )}
       </View>
+      <MacroContributorsSheet
+        visible={contributorsMacro !== null}
+        onClose={() => setContributorsMacro(null)}
+        initialMacro={contributorsMacro ?? "protein"}
+        entries={entries}
+        targets={targets}
+        windowDays={windowDays}
+        complianceEndDateKey={windowConfig.complianceEndDateKey}
+        dayFlags={dayFlags}
+        selectedSlot={contributorSelectedSlot}
+        onSelectDate={onSelectDate}
+      />
     </Card>
   );
 }
