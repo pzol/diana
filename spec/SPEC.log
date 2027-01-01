@@ -75,7 +75,7 @@
 0174-mobile-new-permission-launch-onboarding	Next-Launch Permission Onboarding Prompt & New-Permission Rule	[mobile, permissions, onboarding, whats-new, settings, privacy, ux, rules]	0174-mobile-new-permission-launch-onboarding.md
 0175-mobile-add-food-location-toggle	Food Log Location UX — Add-Food Toggle, Hour Actions & Open in Google Maps	[mobile, add-food, location, places, timeline, maps, ux, privacy]	0175-mobile-add-food-location-toggle.md
 0176-mobile-manual-weight-body-fat	Optional Body Fat % Entry When Logging Weight	[mobile, weight, body-fat, entry, settings, dashboard, ux]	0176-mobile-manual-weight-body-fat.md
-0177-mobile-ai-photo-per-photo-portion-scaling	AI Photo Review — Per-Photo Dish Scaling & Expanded Portion Multipliers	[mobile, ai-photo, review, food-log, scaling, ux]	0177-mobile-ai-photo-per-photo-portion-scaling.md
+0177-mobile-ai-photo-per-photo-portion-scaling	AI Photo Review — Per-Photo Overflow Scaling, Swipe-to-Delete & Photo Gallery	[mobile, ai-photo, review, food-log, scaling, gallery, ux]	0177-mobile-ai-photo-per-photo-portion-scaling.md
 0201-api-and-mobile-record-sync	Idempotent record-level sync backend (Turso / SQLite) and Xenia-style mobile sync queue	[api, mobile, contracts, sync, turso, sqlite, tailscale]	0201-api-and-mobile-record-sync.md
 0202-google-auth-and-owner-binding	Google Sign-In authentication and binding ownerId to Google accounts	[api, mobile, contracts, auth, google, sync]	0202-google-auth-and-owner-binding.md
 0203-apple-auth-and-owner-binding	Sign in with Apple authentication and ownerId binding alongside Google Sign-In	[api, mobile, contracts, auth, apple, ios, sync]	0203-apple-auth-and-owner-binding.md
@@ -105,3 +105,4 @@
 0227-api-diagnostics-top-session-patterns	Show top 10 user session journey patterns with user counts and per-step time on diagnostics	[api, contracts, diagnostics, analytics, sessions, sqlite]	0227-api-diagnostics-top-session-patterns.md
 0228-api-and-mobile-food-log-location-places	Food log location tagging with Google Places lookup	[api, mobile, contracts, location, google-places, food-log, timeline, privacy, sync, ux]	0228-api-and-mobile-food-log-location-places.md
 0229-api-diagnostics-anonymous-active-users	Count not-logged-in users in active users and show their user ID in the diagnostics user list	[api, contracts, diagnostics, analytics, auth, sqlite]	0229-api-diagnostics-anonymous-active-users.md
+0230-api-ai-food-photo-alcohol-enforcement	AI Food Photo — Require Alcohol & Fiber in Schema and Backfill ABV Fallback	[api, contracts, ai-photo, alcohol, nutrition, bugfix]	0230-api-ai-food-photo-alcohol-enforcement.md

@@ -1,92 +1,87 @@
 ---
 id: 0177-mobile-ai-photo-per-photo-portion-scaling
-title: AI Photo Review — Per-Photo Dish Scaling & Expanded Portion Multipliers
+title: AI Photo Review — Per-Photo Overflow Scaling, Swipe-to-Delete & Photo Gallery
 status: spec
 created: 2027-01-01
 updated: 2027-01-01
 owner: pzol
-tags: [mobile, ai-photo, review, food-log, scaling, ux]
+tags: [mobile, ai-photo, review, food-log, scaling, gallery, ux]
 ---
 
-# AI Photo Review — Per-Photo Dish Scaling & Expanded Portion Multipliers
+# AI Photo Review — Per-Photo Overflow Scaling, Swipe-to-Delete & Photo Gallery
 
 ADRs: [ADR-0001](./ADR-0001-monorepo-and-local-first-data.md)
-Related specs: [0160-mobile-ai-photo-review-scaler-hidden-calories.md](./0160-mobile-ai-photo-review-scaler-hidden-calories.md), [0165-mobile-ai-photo-review-compact-rows-and-polish.md](./0165-mobile-ai-photo-review-compact-rows-and-polish.md), [0142-mobile-ai-multi-photo-capture-and-notes.md](./0142-mobile-ai-multi-photo-capture-and-notes.md)
+Related specs: [0160-mobile-ai-photo-review-scaler-hidden-calories.md](./0160-mobile-ai-photo-review-scaler-hidden-calories.md), [0165-mobile-ai-photo-review-compact-rows-and-polish.md](./0165-mobile-ai-photo-review-compact-rows-and-polish.md), [0142-mobile-ai-multi-photo-capture-and-notes.md](./0142-mobile-ai-multi-photo-capture-and-notes.md), [0170-mobile-timeline-share-individual-meal.md](./0170-mobile-timeline-share-individual-meal.md)
 
 ## Brief
 
 ### Why
 
-- **Multi-photo AI reviews only allow scaling the entire meal at once, not an individual dish.** When a meal includes several photos—such as a shared pitcher of sangria (Photo 1), a plate of two shredded beef tacos (Photo 2), and a single grilled chicken taco (Photo 3)—eating one of the two beef tacos (`½×`) or a third of the pitcher (`⅓×`) forces the user to manually recalculate and edit grams on every ingredient row (shells, beef, crema, lettuce, guacamole) one by one.
-- **Current preset multipliers top out at `1.25×` and omit common dish multiples and fractions.** Users who eat two of a photographed dish (e.g. two grilled chicken tacos, `2×`) or split a dish three ways (`⅓×`) have no quick way to scale a whole dish without manual per-ingredient math.
-- **Per-photo calorie subtotals are invisible while adjusting portions.** When scrolling through a multi-photo review, users cannot see how many calories a single photo/dish contributes or how scaling that dish changes its total without scrolling back to the top summary card.
+- **Multi-photo AI reviews only allow scaling the entire meal at once, not an individual dish.** When a meal includes several photos—such as a shared pitcher of sangria (Photo 1), a plate of two shredded beef tacos (Photo 2), and a single grilled chicken taco (Photo 3)—eating one of the two beef tacos (`½×`) or a third of the pitcher (`⅓×`) forces the user to manually recalculate and edit grams on every ingredient row one by one.
+- **Current preset multipliers top out at `1.25×` and omit common dish multiples and fractions.** Users who eat two of a photographed dish (`2×`) or split a pitcher three ways (`0.33×`) have no quick way to scale a whole dish without manual per-ingredient math.
+- **Always-visible per-photo scale bars would clutter multi-photo reviews, item removal lacks fast swipe-to-delete with undo, and group photo thumbnails cannot open a gallery.** Users need compact headers that hide per-photo scaling behind a `•••` menu, fast swipe-left deletion with an Undo snackbar on unwanted items, and a tappable swipeable photo gallery when tapping any photo thumbnail in Review.
 
 ### What
 
-Add **per-photo (per-dish) lossless portion scaling** and **expanded multipliers (`¼× · ½× · ¾× · 1× · 1.5× · 2×` + custom `×`)** to `AiFoodPhotoSheet` Review (`apps/mobile/src/features/entry/AiFoodPhotoSheet.tsx` and `apps/mobile/src/features/entry/aiFoodHelpers.ts`), keeping the change pure client-side mobile UX with zero API or contract changes:
+Upgrade `AiFoodPhotoSheet` Review (`apps/mobile/src/features/entry/AiFoodPhotoSheet.tsx` and `apps/mobile/src/features/entry/aiFoodHelpers.ts`) with four tightly integrated, client-side UX improvements (zero API or contract changes):
 
 ```text
 ┌──────────────────────────────────────────────────────────┐
-│ ┌─ WHOLE MEAL SCALE ─────────────────── Scales all 18 ─┐ │
-│ │ [ ¼× ] [ ½× ] [ ¾× ] [● 1× ] [ 1.5× ] [ 2× ] [ ×… ]  │ │
+│ ┌─ WHOLE MEAL SCALE ────────────────── Mixed · 10 items┐ │
+│ │ [ ¼× ] [ ½× ] [ ¾× ] [ 1× ] [ 1.5× ] [ 2× ] [ ×… ]   │ │
 │ └──────────────────────────────────────────────────────┘ │
 │                                                          │
-│ [thumb] Photo 1 · Red Sangria Pitcher        314 kcal    │
-│   [ ¼× ] [ ½× ] [ ¾× ] [● 1× ] [ 1.5× ] [ 2× ] [ ×… ]   │
-│   ┌────────────────────────────────────────────────────┐ │
-│   │ [✓] Red sangria              350 g · 263 kcal [Ed▾]│ │
-│   │ [✓] Orange & Lemon Slices     50 g ·  21 kcal [Ed▾]│ │
-│   │ [✓] Mixed Berries             60 g ·  30 kcal [Ed▾]│ │
-│   └────────────────────────────────────────────────────┘ │
+│ [🍷⤢] Photo 1 · Red Sangria Pitcher     314 kcal  [•••]  │
+│   [✓] Red sangria          350 g · 263 kcal       [Ed ▾] │
+│   [✓] Orange & Lemon Slices 50 g ·  21 kcal       [Ed ▾] │
+│   [✓] Mixed Berries         60 g ·  30 kcal       [Ed ▾] │
 │                                                          │
-│ [thumb] Photo 2 · Shredded Beef Tacos    ½× · 399 kcal   │
-│   [ ¼× ] [● ½× ] [ ¾× ] [ 1× ] [ 1.5× ] [ 2× ] [ ×… ]   │
-│   ┌────────────────────────────────────────────────────┐ │
-│   │ [✓] Crispy corn taco shells  27.5 g · 130 kcal [Ed▾]│ │
-│   │ [✓] Shredded beef in chili     85 g · 156 kcal [Ed▾]│ │
-│   │ [✓] Mexican crema dip          30 g ·  62 kcal [Ed▾]│ │
-│   │ [✓] Shredded lettuce & radish  35 g ·   7 kcal [Ed▾]│ │
-│   │ [✓] Guacamole                  25 g ·  45 kcal [Ed▾]│ │
-│   └────────────────────────────────────────────────────┘ │
+│ [🌮⤢] Photo 2 · Shredded Beef Tacos [½×] 399 kcal [•••]  │
+│ ┌─ SCALE PHOTO 2 · 5 ITEMS ────────────────────── Done ┐ │
+│ │ [ ¼× ] [● ½× ] [ ¾× ] [ 1× ] [ 1.5× ] [ 2× ] [ ×… ]  │ │
+│ └──────────────────────────────────────────────────────┘ │
+│   [✓] Crispy corn taco shells 27.5 g · 130 kcal   [Ed ▾] │
+│   [✓] Shredded beef in chili    85 g · 155 kcal   [Ed ▾] │
+│   [← swiped row: Mexican crema …       ][ 🗑 Delete ]    │
 │                                                          │
-│ [thumb] Photo 3 · Grilled Chicken Taco   2× · 418 kcal   │
-│   [ ¼× ] [ ½× ] [ ¾× ] [ 1× ] [ 1.5× ] [● 2× ] [ ×… ]   │
-│   ┌────────────────────────────────────────────────────┐ │
-│   │ [✓] Corn Tortilla              70 g · 152 kcal [Ed▾]│ │
-│   │ [✓] Grilled Seasoned Chicken  140 g · 266 kcal [Ed▾]│ │
-│   └────────────────────────────────────────────────────┘ │
+│ [🌯⤢] Photo 3 · Grilled Chicken Taco    209 kcal  [•••]  │
+│   [✓] Corn Tortilla             35 g ·  76 kcal   [Ed ▾] │
+│   [✓] Grilled Seasoned Chicken  70 g · 133 kcal   [Ed ▾] │
+├──────────────────────────────────────────────────────────┤
+│ Removed "Mexican crema / sour cream dip"        [ Undo ] │
+│ [ 📷 Retake ]  [        + Add to Meal Plate            ] │
+│ [             ✓ Log Now (10 · 922 kcal)                ] │
 └──────────────────────────────────────────────────────────┘
 ```
 
-1. **Per-photo portion scaler on every multi-photo group:**
-   - Whenever Review contains more than one photo group (`reviewPhotoGroups.length > 1`), each photo group header renders:
-     - The existing photo thumbnail and `Photo N · <mealTitle>`.
-     - A live right-aligned subtotal of checked items in that group (e.g., `797 kcal`, or `½× · 399 kcal` when scaled away from `1×`).
-     - A compact single-row scale chip bar directly beneath the group header (`¼×`, `½×`, `¾×`, `1×`, `1.5×`, `2×`, and a compact `×…` custom chip) that scales **only checked items belonging to that photo group**.
-   - Single-photo reviews (`reviewPhotoGroups.length === 1`) keep only the top Whole Meal Scale card (upgraded with the same expanded presets and custom `×…` chip) so the screen never duplicates scaler controls.
-2. **Lossless per-group baseline math & interaction with Whole Meal Scale:**
-   - Each photo group tracks its own active scale (default `1`) independently from every other group, always computing scaled grams from each item's `1×` `baselineGrams` (`round(baselineGrams × scale, 1)`, clamped to `[0.1, 5000]`). Switching `1× → ½× → 2× → 1×` on any dish is completely lossless.
-   - Tapping a **Whole Meal Scale** preset or custom multiplier applies that scale uniformly across **all** photo groups (overriding individual group scales so every group highlights the chosen multiplier).
-   - Changing one photo group's scale leaves all other photo groups untouched and clears the top Whole Meal Scale active highlight while groups have mixed scales; if all groups converge on the same scale, the top Whole Meal Scale highlights that scale again.
-   - Manually editing an individual item's grams updates that item's `baselineGrams` normalized by **its own photo group's** active scale, and clears only that group's (and the top whole-meal) preset highlight—other photo groups retain their active preset highlights.
-   - Unchecking and re-checking an item re-applies **its own photo group's** active scale; if all items in a photo group are unchecked, that group's scale chips disable with muted styling.
-   - Appending a new photo via `+ Photo` initializes the new photo group at `1×` (or at the uniform whole-meal scale if all existing groups share a non-`1×` whole-meal scale).
-3. **Expanded presets + inline custom multiplier (`×…`):**
-   - Presets across both Whole Meal Scale and per-photo scalers are: `¼× (0.25)`, `½× (0.5)`, `¾× (0.75)`, `1× (1)`, `1.5× (1.5)`, `2× (2)`.
-   - Tapping `×…` opens a compact inline numeric input (e.g. `0.33` for ⅓ of a pitcher, `3` for 3 tacos; valid range `0.1`–`10`, supporting `,` or `.` decimal separators) with an **Apply** action. While a custom non-preset multiplier is active, the `×…` chip highlights and displays the active multiplier (e.g. `0.33×` or `3×`).
+1. **Per-photo portion scaler hidden behind `•••` menu:**
+   - Whenever Review contains more than one photo group (`reviewPhotoGroups.length > 1`), each photo group header stays a single compact row showing:
+     - Tappable photo thumbnail (`Photo N`).
+     - `Photo N · <mealTitle>` (`numberOfLines={1}`).
+     - Right-aligned live checked-item calorie subtotal (e.g. `314 kcal`), prefixed by a tappable emerald active-scale pill (`½×`, `2×`, `0.33×`, etc.) whenever that group's scale is not `1×`.
+     - Compact **`•••`** overflow button.
+   - Tapping **`•••`** (or the active scale pill) toggles a sleek collapsible scale tray directly below that photo group header (`Scale Photo N · K items` + `Done` + `¼× · ½× · ¾× · 1× · 1.5× · 2× · ×…`). Opening one group's menu closes any other open group menu so the list stays tidy.
+   - Single-photo reviews (`reviewPhotoGroups.length === 1`) keep only the top Whole Meal Scale card (upgraded with the same expanded presets and custom `×…` chip).
+2. **Expanded multipliers (`¼× · ½× · ¾× · 1× · 1.5× · 2×` + custom `×…`) & lossless baseline math:**
+   - Presets across both Whole Meal Scale and per-photo scale trays are `0.25`, `0.5`, `0.75`, `1`, `1.5`, `2`, plus an inline `×…` custom multiplier chip accepting `0.1`–`10` (`.` or `,` decimals, e.g. `0.33` or `3`).
+   - Each photo group tracks its own scale independently, computing grams losslessly from each item's `1×` `baselineGrams` (`round(baselineGrams × scale, 1)`, clamped `[0.1, 5000]`).
+   - Tapping Whole Meal Scale applies uniformly to all photo groups; scaling an individual group leaves other groups untouched and clears the Whole Meal Scale active highlight while groups have mixed scales (`Mixed · N items`).
+   - Manually editing an item's grams updates its `baselineGrams` normalized by its own photo group's active scale and clears only that group's preset highlight.
+   - Re-checking an unchecked item re-applies its own photo group's active scale; groups with 0 checked items disable their scale chips with muted styling.
+   - Appending a new photo via `+ Photo` initializes the new photo group at `1×` (or the uniform whole-meal scale if all existing groups share one).
+3. **Swipe-to-delete on AI Review item rows with Undo:**
+   - Swiping an item row left reveals a red **Delete** action (using `react-native-gesture-handler` `ReanimatedSwipeable` / `Swipeable` consistent with existing swipe-to-delete rows in Diana).
+   - Deleting an item removes it from Review immediately (updating group subtotals, whole-meal totals, and `Log Now` count) and shows an **Undo** bar directly above the footer (`Removed "<name>" · [Undo]`).
+   - Tapping **Undo** restores the item at its exact previous index with its exact edited grams, baseline, and selection state intact. Deleting another item replaces the undo target; closing or retaking clears it.
+4. **Tap any photo thumbnail to open a swipeable photo gallery:**
+   - Tapping the top Review summary thumbnail OR any `Photo N` group header thumbnail opens the full-screen swipeable photo gallery lightbox starting at the tapped photo (`Photo N of M`, caption/meal title, swipe left/right between all captured batch photos, dot indicators, and close button).
 
 #### Worked Example
 
-- User scans 3 photos at a Mexican restaurant:
-  - **Photo 1 · Red Sangria Pitcher** (`350 g` sangria + `50 g` citrus + `60 g` berries = `314 kcal` at `1×`).
-  - **Photo 2 · Shredded Beef Tacos** (`55 g` 2 shells + `170 g` beef + `60 g` crema + `70 g` lettuce + `50 g` guac = `797 kcal` at `1×`).
-  - **Photo 3 · Grilled Chicken Taco** (`35 g` tortilla + `70 g` chicken = `209 kcal` at `1×`).
-- User drank a third of the pitcher, ate 1 of the 2 beef tacos, and ate 2 grilled chicken tacos:
-  - On **Photo 1**, user taps `×…`, enters `0.33`, and taps **Apply** → sangria `115.5 g`, citrus `16.5 g`, berries `19.8 g`; Photo 1 header shows `0.33× · 104 kcal`.
-  - On **Photo 2**, user taps `½×` → shells `27.5 g`, beef `85 g`, crema `30 g`, lettuce `35 g`, guac `25 g`; Photo 2 header shows `½× · 399 kcal`.
-  - On **Photo 3**, user taps `2×` → tortilla `70 g`, chicken `140 g`; Photo 3 header shows `2× · 418 kcal`.
-  - Top Whole Meal Scale highlight clears (mixed scales across groups), and `Log Now` immediately updates to the exact combined total (`921 kcal`).
-  - If the user taps `1×` on **Photo 2**, all 5 beef-taco rows restore their exact original `1×` weights (`55 g, 170 g, 60 g, 70 g, 50 g`) with zero rounding drift, while Photo 1 stays at `0.33×` and Photo 3 stays at `2×`.
+- User scans 3 photos: Photo 1 (Sangria Pitcher, `314 kcal`), Photo 2 (2 Shredded Beef Tacos, `797 kcal`), Photo 3 (Grilled Chicken Taco, `209 kcal`).
+- User taps **`•••`** on Photo 2 → taps **`½×`** → Photo 2's 5 rows halve losslessly (`55→27.5g`, `170→85g`, `60→30g`, `70→35g`, `50→25g`), header shows `½× · 399 kcal`, top scaler reads `Mixed · 10 items`.
+- User swipes left on *Mexican crema / sour cream dip* and taps **Delete** → item disappears, Photo 2 subtotal drops to `337 kcal`, bottom snackbar shows `Removed "Mexican crema / sour cream dip" · [Undo]`. Tapping **Undo** restores it in place (`30 g · 62 kcal`, Photo 2 back to `399 kcal`).
+- User taps the thumbnail on **Photo 2** → swipeable gallery opens at `Photo 2 of 3`, allowing left/right swipes to inspect Photo 1 and Photo 3.
 
 ### What it costs
 
