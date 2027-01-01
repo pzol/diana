@@ -1,5 +1,9 @@
 # Changelog
 
+## Build 79 — unpushed
+
+- Tuned **AI Food Photo** portion estimates to assume a typical single restaurant plate holds about `450–750 g` of food (up from `350–550 g`), so full bowls are no longer under-estimated.
+
 ## Build 78 — 2027-01-01
 
 - Made **AI Food Photo** portion weights more realistic: the AI now estimates the whole plate's weight first and splits it across the items (keeping garnishes, sauces and dips small), and if a photo's food still adds up to more than `1500 g`, the weights are scaled down proportionally with a warning to check them.
