@@ -1,4 +1,5 @@
 import { z } from "zod";
+import { inferMissingAlcoholFromAbv } from "./alcoholEstimation";
 import { ALCOHOL_KCAL_PER_GRAM, roundKcal, roundMacro, roundSalt } from "./nutrition";
 import { DateKeySchema, GlycemicIndexSchema, type Macros, MacrosSchema } from "./schemas";
 
@@ -296,6 +297,7 @@ export function normalizeAiRecognizedItems(rawItems: readonly RawAiItemInput[]):
 
     const fiber = isFiniteNonNegative(rawMacros.fiber) ? roundMacro(Math.min(100, rawMacros.fiber)) : undefined;
     const alcohol = isFiniteNonNegative(rawMacros.alcohol) ? roundMacro(Math.min(100, rawMacros.alcohol)) : undefined;
+    const notes = typeof raw.notes === "string" ? raw.notes.trim().slice(0, AI_MAX_ITEM_NOTES_LENGTH) : "";
     const per100g: Macros = {
       kcal,
       protein,
@@ -304,14 +306,24 @@ export function normalizeAiRecognizedItems(rawItems: readonly RawAiItemInput[]):
       ...(fiber !== undefined ? { fiber } : {}),
       ...(alcohol !== undefined ? { alcohol } : {}),
     };
+    const inferredAlcohol = inferMissingAlcoholFromAbv({
+      name,
+      notes,
+      kcal,
+      protein,
+      fat,
+      carbs,
+      ...(alcohol !== undefined ? { alcohol } : {}),
+    });
+    if (inferredAlcohol !== undefined) {
+      per100g.alcohol = inferredAlcohol;
+    }
     const atwaterWarning = computeAtwaterWarning(per100g);
 
     const glycemicIndex =
       typeof raw.glycemicIndex === "number" && Number.isFinite(raw.glycemicIndex)
         ? Math.min(100, Math.max(0, Math.round(raw.glycemicIndex)))
         : undefined;
-
-    const notes = typeof raw.notes === "string" ? raw.notes.trim().slice(0, AI_MAX_ITEM_NOTES_LENGTH) : "";
 
     normalized.push({
       name,
