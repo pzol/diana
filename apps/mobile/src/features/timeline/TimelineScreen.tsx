@@ -23,6 +23,9 @@ import {
   formatHour,
   formatKcal,
   getBristolCategory,
+  getMedalDefinition,
+  getSeasonPatina,
+  getSeasonalMedalDisplay,
   getTargetsForDate,
   parseDateKey,
   roundMacro,
@@ -41,6 +44,8 @@ import { track } from "@/features/analytics";
 import { toJpegDataUri } from "@/features/entry/aiPhotoPrepCore";
 import { BowelLogSheet, type BowelLogSheetSaveInput } from "@/features/bowel/BowelLogSheet";
 import { bristolBucketColors, bristolCategoryLabel } from "@/features/bowel/bowelColors";
+import { MedalArtwork } from "@/features/medals/MedalArtwork";
+import { findMealMedalAwardForSlot } from "@/features/medals/medalDisplayHelpers";
 import { EditMealSheet, type EditMealDraft } from "@/features/plan/EditMealSheet";
 import { type HealthTabKey } from "@/features/shared/CompactHealthTabs";
 import { confirmDestructiveAction } from "@/features/shared/confirmDestructiveAction";
@@ -79,6 +84,7 @@ import {
   type RepeatDayOption,
 } from "@/store/foodLogEngine";
 import { foodLogActions, getFoodLogStateSnapshot, useFoodLog } from "@/store/foodLogStore";
+import { mealMedalsUiActions } from "@/store/mealMedalsUiStore";
 import {
   Badge,
   Button,
@@ -367,6 +373,17 @@ const useSt = themedStyles((c) => ({
     flexShrink: 1,
   },
   hourLocationPillTappable: {
+    borderColor: c.primaryTint,
+    backgroundColor: c.primarySoft,
+  },
+  hourMedalPin: {
+    flexDirection: "row",
+    alignItems: "center",
+    gap: 4,
+    paddingHorizontal: space.xs,
+    paddingVertical: 2,
+    borderRadius: radius.pill,
+    borderWidth: 1,
     borderColor: c.primaryTint,
     backgroundColor: c.primarySoft,
   },
@@ -1426,6 +1443,15 @@ export function TimelineScreen() {
                 const hourGroups = items.length > 0 ? groupHourEntriesByMealLabel(items) : [];
                 const photosByGroupKey = groupHourPhotosByMealGroup(hourGroups, hourPhotos);
                 const hourLocationDisplay = resolveHourLocationDisplay(items);
+                const hourMedalAward =
+                  state.showMealMedals && items.length > 0
+                    ? findMealMedalAwardForSlot(state.mealMedals.awards, selectedDate, hour)
+                    : null;
+                const hourMedalDef = hourMedalAward ? getMedalDefinition(hourMedalAward.medalId) : null;
+                const hourMedalDisplay = hourMedalAward
+                  ? getSeasonalMedalDisplay(hourMedalAward.medalId, hourMedalAward.seasonKey)
+                  : null;
+                const hourMedalPatina = hourMedalAward ? getSeasonPatina(hourMedalAward.seasonKey) : null;
                 const isCurrentHour = selectedDate === todayKey && hour === currentHour;
                 const inferredCopySuggestion =
                   !selectionMode && items.length === 0 ? inferredMealCopyByHour.get(hour) : undefined;
@@ -1491,6 +1517,26 @@ export function TimelineScreen() {
                                   label={`${formatKcal(hourTotals?.kcal ?? 0)} kcal`}
                                   tone={plannedInHour.length === items.length ? "warning" : "primary"}
                                 />
+                                {hourMedalAward && hourMedalDef && hourMedalDisplay && hourMedalPatina ? (
+                                  <Tappable
+                                    label={`View ${hourMedalDisplay.name} medal`}
+                                    disabled={selectionMode}
+                                    onPress={() => mealMedalsUiActions.openMedalReveal(hourMedalAward.id)}
+                                    style={st.hourMedalPin}
+                                  >
+                                    <MedalArtwork
+                                      shape={hourMedalDef.shape}
+                                      tier={hourMedalAward.tier}
+                                      patina={hourMedalPatina.id}
+                                      icon={hourMedalDisplay.icon}
+                                      isRare={hourMedalAward.rarity === "rare"}
+                                      size={18}
+                                    />
+                                    <Text variant="caption" color="primary" numberOfLines={1}>
+                                      {hourMedalDisplay.name}
+                                    </Text>
+                                  </Tappable>
+                                ) : null}
                                 {hourLocationDisplay.headerLocation ? (
                                   <LocationPill
                                     location={hourLocationDisplay.headerLocation}

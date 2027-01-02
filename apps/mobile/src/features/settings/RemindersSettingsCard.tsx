@@ -771,6 +771,28 @@ export function RemindersSettingsCard() {
         ) : null}
       </Card>
 
+      <Card style={st.card}>
+        <View style={st.rowBetween}>
+          <View style={st.rowText}>
+            <Heading level={3}>Comeback nudges (1d · 3d · 5d · 8d · 13d)</Heading>
+            <Text variant="small" color="textMuted">
+              Zero-guilt Fibonacci reminders after &gt;24h without a food log. Respects Quiet Hours and Fasting days,
+              and auto-pauses after 13 days until you return.
+            </Text>
+          </View>
+          <Switch
+            value={preferences.inactivityComeback.enabled}
+            onValueChange={(enabled) =>
+              void commitPreferences((prev) => ({
+                ...prev,
+                inactivityComeback: { ...prev.inactivityComeback, enabled },
+              }))
+            }
+            trackColor={{ false: c.borderStrong, true: c.primary }}
+          />
+        </View>
+      </Card>
+
       {Platform.OS !== "web" ? (
         <Card style={st.card}>
           <View style={st.rowBetween}>

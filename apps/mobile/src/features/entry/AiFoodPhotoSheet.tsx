@@ -87,8 +87,10 @@ import {
   remainingBatchPhotoSlots,
   removeBatchPhoto,
   removeEditableAiItemAt,
+  removeReviewPhoto,
   resolveAiSheetView,
   restoreEditableAiItem,
+  restoreReviewPhoto,
   shouldDeleteSourcePhotoUri,
   summarizePhotoGroup,
   summarizeSelectedAiItems,
@@ -105,6 +107,7 @@ import {
   type EditableAiFoodItem,
   type HiddenCaloriePresetKey,
   type RemovedEditableAiItem,
+  type RemovedReviewPhoto,
 } from "./aiFoodHelpers";
 import { preparePhotoForAiUpload, preparePhotoForStorage, type PreparedStoragePhoto } from "./aiPhotoPrep";
 import { toJpegDataUri } from "./aiPhotoPrepCore";
@@ -319,6 +322,17 @@ const useSt = themedStyles((c) => ({
     gap: space.xs,
     borderColor: c.primaryTint,
     backgroundColor: c.surfaceElevated,
+  },
+  groupScaleTrayDivider: {
+    height: 1,
+    backgroundColor: c.border,
+    marginTop: space.xs,
+  },
+  groupScaleTrayRemoveBtn: {
+    flexDirection: "row",
+    alignItems: "center",
+    gap: space.xs,
+    paddingVertical: space.xs,
   },
   customScaleRow: {
     flexDirection: "row",
@@ -561,6 +575,9 @@ type ViewState =
 
 type ReviewSnapshot = Extract<ViewState, { kind: "review" }>;
 
+type ReviewUndoTarget =
+  { kind: "item"; removed: RemovedEditableAiItem } | { kind: "photo"; removed: RemovedReviewPhoto };
+
 export type AiFoodPhotoSheetProps = {
   visible: boolean;
   ownerId?: string | null;
@@ -627,7 +644,7 @@ function AiFoodPhotoSheetContent({
   const [expandedItemIds, setExpandedItemIds] = useState<Record<string, boolean>>({});
   const [reviewLightboxIndex, setReviewLightboxIndex] = useState<number | null>(null);
   const [appendReviewSnapshot, setAppendReviewSnapshot] = useState<ReviewSnapshot | null>(null);
-  const { undoItem, scheduleUndo, clearUndo } = useTimedUndo<RemovedEditableAiItem>();
+  const { undoItem, scheduleUndo, clearUndo } = useTimedUndo<ReviewUndoTarget>();
   const [viewState, setViewState] = useState<ViewState>(() =>
     creditsRemaining === 0 ? { kind: "out_of_credits" } : { kind: "camera" },
   );
@@ -1426,20 +1443,102 @@ function AiFoodPhotoSheetContent({
       delete next[id];
       return next;
     });
-    scheduleUndo(removed);
+    scheduleUndo({ kind: "item", removed });
   };
 
-  const handleUndoDeleteReviewItem = () => {
-    if (!undoItem) return;
-    const target = undoItem;
-    clearUndo();
+  const handleRemoveReviewPhoto = (batchPhotoId: string) => {
+    if (viewState.kind !== "review" || reviewPhotoGroups.length <= 1) return;
+    const result = removeReviewPhoto(
+      {
+        items: viewState.items,
+        batchPhotos: viewState.batchPhotos,
+        photoMetaById: viewState.photoMetaById,
+        failedPhotos: viewState.failedPhotos,
+        groupScales,
+        appliedGroupScales,
+      },
+      batchPhotoId,
+    );
+    if (!result.removed) return;
+
     setViewState((prev) => {
       if (prev.kind !== "review") return prev;
       return {
         ...prev,
-        items: restoreEditableAiItem(prev.items, target),
+        items: result.items,
+        batchPhotos: result.batchPhotos,
+        photoMetaById: result.photoMetaById,
+        failedPhotos: result.failedPhotos,
+        mealTitle: result.mealTitle,
       };
     });
+    setBatchPhotos(result.batchPhotos);
+    setGroupScales(result.groupScales);
+    setAppliedGroupScales(result.appliedGroupScales);
+    setOpenScaleMenuPhotoId((prev) => (prev === batchPhotoId ? null : prev));
+    if (customScaleTarget === batchPhotoId) {
+      setCustomScaleTarget(null);
+      setCustomScaleText("");
+    }
+    setReviewLightboxIndex(null);
+    if (result.removed.removedItems.length > 0) {
+      const removedIds = new Set(result.removed.removedItems.map((entry) => entry.item.id));
+      setExpandedItemIds((prev) => {
+        let changed = false;
+        const next: Record<string, boolean> = {};
+        for (const [key, val] of Object.entries(prev)) {
+          if (removedIds.has(key)) {
+            changed = true;
+          } else {
+            next[key] = val;
+          }
+        }
+        return changed ? next : prev;
+      });
+    }
+    scheduleUndo({ kind: "photo", removed: result.removed });
+  };
+
+  const handleUndoReviewRemoval = () => {
+    if (!undoItem) return;
+    const target = undoItem;
+    clearUndo();
+    if (target.kind === "item") {
+      setViewState((prev) => {
+        if (prev.kind !== "review") return prev;
+        return {
+          ...prev,
+          items: restoreEditableAiItem(prev.items, target.removed),
+        };
+      });
+      return;
+    }
+    if (viewState.kind !== "review") return;
+    const restored = restoreReviewPhoto(
+      {
+        items: viewState.items,
+        batchPhotos: viewState.batchPhotos,
+        photoMetaById: viewState.photoMetaById,
+        failedPhotos: viewState.failedPhotos,
+        groupScales,
+        appliedGroupScales,
+      },
+      target.removed,
+    );
+    setViewState((prev) => {
+      if (prev.kind !== "review") return prev;
+      return {
+        ...prev,
+        items: restored.items,
+        batchPhotos: restored.batchPhotos,
+        photoMetaById: restored.photoMetaById,
+        failedPhotos: restored.failedPhotos,
+        mealTitle: restored.mealTitle,
+      };
+    });
+    setBatchPhotos(restored.batchPhotos);
+    setGroupScales(restored.groupScales);
+    setAppliedGroupScales(restored.appliedGroupScales);
   };
 
   const handleAddHiddenCalorie = (presetKey: HiddenCaloriePresetKey) => {
@@ -1620,12 +1719,20 @@ function AiFoodPhotoSheetContent({
         {undoItem ? (
           <View style={st.undoBar}>
             <Text variant="small" color="text" numberOfLines={1} style={{ flex: 1 }}>
-              Removed &ldquo;{undoItem.item.name.trim() || "item"}&rdquo;
+              Removed &ldquo;
+              {undoItem.kind === "item"
+                ? undoItem.removed.item.name.trim() || "item"
+                : `Photo ${undoItem.removed.photoNumber} · ${undoItem.removed.mealTitle}`}
+              &rdquo;
             </Text>
             <Tappable
-              label={`Undo removing ${undoItem.item.name.trim() || "item"}`}
+              label={
+                undoItem.kind === "item"
+                  ? `Undo removing ${undoItem.removed.item.name.trim() || "item"}`
+                  : `Undo removing photo ${undoItem.removed.photoNumber}`
+              }
               hitSlop={6}
-              onPress={handleUndoDeleteReviewItem}
+              onPress={handleUndoReviewRemoval}
               style={st.undoBtn}
             >
               <Text variant="smallStrong" color="primary">
@@ -2156,8 +2263,8 @@ function AiFoodPhotoSheetContent({
                       <Tappable
                         label={
                           isScaleTrayOpen
-                            ? `Close scale options for photo ${group.photoNumber}`
-                            : `Scale options for photo ${group.photoNumber}`
+                            ? `Close options for photo ${group.photoNumber}`
+                            : `Options for photo ${group.photoNumber}`
                         }
                         expanded={isScaleTrayOpen}
                         hitSlop={6}
@@ -2194,6 +2301,18 @@ function AiFoodPhotoSheetContent({
                       scopeLabel: `photo ${group.photoNumber}`,
                       onSelectScale: (scale) => handleApplyGroupScale(group.batchPhotoId, scale),
                     })}
+                    <View style={st.groupScaleTrayDivider} />
+                    <Tappable
+                      label={`Remove photo ${group.photoNumber}`}
+                      hitSlop={6}
+                      onPress={() => handleRemoveReviewPhoto(group.batchPhotoId)}
+                      style={st.groupScaleTrayRemoveBtn}
+                    >
+                      <Icon name="trash" size={16} color="danger" />
+                      <Text variant="smallStrong" color="danger">
+                        Remove photo
+                      </Text>
+                    </Tappable>
                   </Card>
                 ) : null}
 

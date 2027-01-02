@@ -4,10 +4,12 @@ import {
   ALCOHOL_KCAL_PER_GRAM,
   alcoholGramsToStandardDrinks,
   buildWeeklyReviewSummary,
+  computeWeeklyMedalSummary,
   DEFAULT_STANDARD_DRINK_GRAMS,
   DEFAULT_WEEKLY_FOCUS_NUTRI_MIN_GRADE,
   formatKcal,
   getCompletedWeekRange,
+  getLeagueForXp,
   LeaderboardAliasSchema,
   roundKcal,
   shiftDateKey,
@@ -31,6 +33,8 @@ import {
 } from "@diana/contracts";
 import { useAuthSession } from "@/lib/auth/authStore";
 import { syncLeaderboardMe } from "@/lib/leaderboardClient";
+import { useFoodLog } from "@/store/foodLogStore";
+import { mealMedalsUiActions } from "@/store/mealMedalsUiStore";
 import {
   Badge,
   Button,
@@ -284,6 +288,19 @@ const useSt = themedStyles((c) => ({
     borderRadius: radius.md,
     backgroundColor: c.successBg,
   },
+  medalsStripCard: {
+    gap: space.sm,
+  },
+  medalsStatsRow: {
+    flexDirection: "row",
+    alignItems: "center",
+    justifyContent: "space-between",
+    gap: space.sm,
+  },
+  medalsStatBlock: {
+    flex: 1,
+    gap: 2,
+  },
 }));
 
 function iconForStamp(id: WeeklyReviewStampId): IconName {
@@ -364,6 +381,7 @@ export function WeeklyReviewSheet({
   const st = useSt();
   const c = useColors();
   const authSession = useAuthSession();
+  const { state: foodLogState } = useFoodLog();
   const currentOwnerId = authSession.user?.ownerId ?? null;
   const [weekOffset, setWeekOffset] = useState(0);
   const [selectedDayKey, setSelectedDayKey] = useState<DateKey | null>(null);
@@ -543,6 +561,25 @@ export function WeeklyReviewSheet({
       ? roundKcal(effectiveSelectedDay.eatenKcal - effectiveSelectedDay.targetKcal)
       : null;
 
+  const weeklyMedals = useMemo(
+    () =>
+      foodLogState.showMealMedals
+        ? computeWeeklyMedalSummary(foodLogState.mealMedals, summary.startDate, summary.endDate)
+        : null,
+    [foodLogState.mealMedals, foodLogState.showMealMedals, summary.endDate, summary.startDate],
+  );
+  const currentLeague = useMemo(
+    () => (foodLogState.showMealMedals ? getLeagueForXp(foodLogState.mealMedals.totalXp) : null),
+    [foodLogState.mealMedals.totalXp, foodLogState.showMealMedals],
+  );
+
+  const handleOpenTrophyCase = () => {
+    onClose();
+    setTimeout(() => {
+      mealMedalsUiActions.openTrophyCase();
+    }, 250);
+  };
+
   return (
     <Sheet visible={visible} onClose={onClose} title="Weekly Review" subtitle={rangeTitle} variant="bottom">
       <ScrollView contentContainerStyle={st.scrollContent} showsVerticalScrollIndicator={false}>
@@ -617,6 +654,37 @@ export function WeeklyReviewSheet({
             </View>
           ) : null}
         </Card>
+
+        {weeklyMedals && currentLeague ? (
+          <Card style={st.medalsStripCard}>
+            <View style={st.rowBetween}>
+              <Text variant="caption" color="textMuted">
+                MEDALS &amp; XP THIS WEEK
+              </Text>
+              <Badge label={currentLeague.name} tone="primary" />
+            </View>
+            <View style={st.medalsStatsRow}>
+              <View style={st.medalsStatBlock}>
+                <Text variant="bodyStrong" tabular>
+                  {weeklyMedals.medalsWon} {weeklyMedals.medalsWon === 1 ? "medal" : "medals"} · +
+                  {weeklyMedals.xpEarned.toLocaleString("en-US")} XP
+                </Text>
+                <Text variant="caption" color="textMuted" tabular>
+                  {weeklyMedals.unseenCount > 0
+                    ? `${weeklyMedals.unseenCount} unseen in your Trophy Case`
+                    : `${foodLogState.mealMedals.totalXp.toLocaleString("en-US")} lifetime Collector XP`}
+                </Text>
+              </View>
+              <Button
+                title="Open Trophy Case"
+                variant="secondary"
+                size="sm"
+                icon="sparkle"
+                onPress={handleOpenTrophyCase}
+              />
+            </View>
+          </Card>
+        ) : null}
 
         <Card style={st.sectionCard}>
           <View style={st.rowBetween}>

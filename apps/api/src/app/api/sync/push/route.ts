@@ -1,5 +1,6 @@
 import {
   FoodPhotoSchema,
+  MealMedalSyncPayloadSchema,
   SYNC_MAX_BATCH_BYTES,
   SyncPushRequestSchema,
   SyncPushResponseSchema,
@@ -11,13 +12,13 @@ import { withOtelRoute } from "@/lib/otel";
 import { checkRateLimit, rateLimitedResponse } from "@/lib/rateLimit";
 import { applySyncPush, DeletedOwnerError, getDefaultSyncDb } from "@/lib/syncDb";
 
-interface FoodPhotoValidationIssue {
+interface SyncPayloadValidationIssue {
   path: Array<string | number>;
   message: string;
 }
 
-function validateFoodPhotoUpserts(records: SyncPushRequest["records"]): FoodPhotoValidationIssue[] {
-  const issues: FoodPhotoValidationIssue[] = [];
+function validateFoodPhotoUpserts(records: SyncPushRequest["records"]): SyncPayloadValidationIssue[] {
+  const issues: SyncPayloadValidationIssue[] = [];
 
   for (let i = 0; i < records.length; i += 1) {
     const rec = records[i];
@@ -53,6 +54,34 @@ function validateFoodPhotoUpserts(records: SyncPushRequest["records"]): FoodPhot
         path: ["records", i, "dateKey"],
         message: "Food photo record dateKey must match payload date",
       });
+    }
+  }
+
+  return issues;
+}
+
+function validateMealMedalUpserts(records: SyncPushRequest["records"]): SyncPayloadValidationIssue[] {
+  const issues: SyncPayloadValidationIssue[] = [];
+
+  for (let i = 0; i < records.length; i += 1) {
+    const rec = records[i];
+    if (!rec || rec.entityType !== "meal_medal" || rec.op !== "upsert") {
+      continue;
+    }
+
+    const medalParsed = MealMedalSyncPayloadSchema.safeParse(rec.payload);
+    if (!medalParsed.success) {
+      for (const issue of medalParsed.error.issues) {
+        issues.push({
+          path: [
+            "records",
+            i,
+            "payload",
+            ...issue.path.map((segment) => (typeof segment === "symbol" ? String(segment) : segment)),
+          ],
+          message: issue.message,
+        });
+      }
     }
   }
 
@@ -129,6 +158,19 @@ export async function POST(request: Request) {
             ok: false,
             error: "Invalid food_photo payload",
             issues: foodPhotoIssues,
+          },
+          400,
+          request,
+        );
+      }
+
+      const mealMedalIssues = validateMealMedalUpserts(parsed.data.records);
+      if (mealMedalIssues.length > 0) {
+        return jsonWithCors(
+          {
+            ok: false,
+            error: "Invalid meal_medal payload",
+            issues: mealMedalIssues,
           },
           400,
           request,

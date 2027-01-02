@@ -1,3 +1,4 @@
+import { DIANA_API_VERSION } from "@diana/contracts";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { POST as nearbyPost } from "./nearby/route";
 import { POST as searchPost } from "./search/route";
@@ -23,7 +24,7 @@ describe("POST /api/places/nearby and /api/places/search routes", () => {
     });
     const resNearby = await nearbyPost(reqNearby);
     expect(resNearby.status).toBe(401);
-    expect(resNearby.headers.get("X-Diana-Api-Version")).toBe("3");
+    expect(resNearby.headers.get("X-Diana-Api-Version")).toBe(String(DIANA_API_VERSION));
 
     const reqSearch = new Request("http://localhost:8000/api/places/search", {
       method: "POST",
@@ -32,7 +33,7 @@ describe("POST /api/places/nearby and /api/places/search routes", () => {
     });
     const resSearch = await searchPost(reqSearch);
     expect(resSearch.status).toBe(401);
-    expect(resSearch.headers.get("X-Diana-Api-Version")).toBe("3");
+    expect(resSearch.headers.get("X-Diana-Api-Version")).toBe(String(DIANA_API_VERSION));
   });
 
   it("returns 429 after exceeding the places rate limit", async () => {

@@ -3,8 +3,10 @@ import fs from "node:fs";
 import path from "node:path";
 import { createClient, type Client, type InStatement, type InValue, type Row } from "@libsql/client";
 import {
+  MealMedalSyncPayloadSchema,
   SyncEntityTypeSchema,
   SyncOperationSchema,
+  mergeMealMedalStates,
   type SyncEntityType,
   type SyncPullResponse,
   type SyncPushRequest,
@@ -382,6 +384,7 @@ export async function applySyncPush(client: Client, req: SyncPushRequest): Promi
       const key = syncRecordKey(record.entityType, record.recordId);
       const existingRow = existingRows.get(key);
       let effectivePayload = record.op === "delete" ? null : (record.payload ?? {});
+      let mergedMealMedal = false;
       if (
         record.op === "upsert" &&
         record.entityType === "preferences" &&
@@ -392,7 +395,8 @@ export async function applySyncPush(client: Client, req: SyncPushRequest): Promi
       ) {
         const needsAiPhotoPref = typeof effectivePayload.storeAiFoodPhotos !== "boolean";
         const needsLocationPref = typeof effectivePayload.logFoodLocation !== "boolean";
-        if (needsAiPhotoPref || needsLocationPref) {
+        const needsMealMedalsPref = typeof effectivePayload.showMealMedals !== "boolean";
+        if (needsAiPhotoPref || needsLocationPref || needsMealMedalsPref) {
           const existingPayload = parsePayloadJson(existingRow.payloadJson);
           const preserved: Record<string, unknown> = {};
           if (needsAiPhotoPref && typeof existingPayload.storeAiFoodPhotos === "boolean") {
@@ -401,6 +405,9 @@ export async function applySyncPush(client: Client, req: SyncPushRequest): Promi
           if (needsLocationPref && typeof existingPayload.logFoodLocation === "boolean") {
             preserved.logFoodLocation = existingPayload.logFoodLocation;
           }
+          if (needsMealMedalsPref && typeof existingPayload.showMealMedals === "boolean") {
+            preserved.showMealMedals = existingPayload.showMealMedals;
+          }
           if (Object.keys(preserved).length > 0) {
             effectivePayload = {
               ...effectivePayload,
@@ -408,16 +415,35 @@ export async function applySyncPush(client: Client, req: SyncPushRequest): Promi
             };
           }
         }
+      } else if (
+        record.op === "upsert" &&
+        record.entityType === "meal_medal" &&
+        effectivePayload !== null &&
+        existingRow &&
+        existingRow.op !== "delete" &&
+        existingRow.payloadJson !== null
+      ) {
+        const existingParsed = MealMedalSyncPayloadSchema.safeParse(parsePayloadJson(existingRow.payloadJson));
+        const incomingParsed = MealMedalSyncPayloadSchema.safeParse(effectivePayload);
+        if (existingParsed.success && incomingParsed.success) {
+          effectivePayload = mergeMealMedalStates(existingParsed.data, incomingParsed.data);
+          mergedMealMedal = true;
+        }
       }
       const payloadJson = effectivePayload === null ? null : JSON.stringify(effectivePayload);
       const dateKey = record.dateKey ?? null;
+      let effectiveClientUpdatedAt = record.updatedAt;
 
       if (existingRow) {
         const cmp = compareTimestamps(existingRow.clientUpdatedAt, record.updatedAt);
         if (cmp > 0) {
-          ignoredStale += 1;
-          ackedMutationIds.push(record.mutationId);
-          continue;
+          if (mergedMealMedal && payloadJson !== existingRow.payloadJson) {
+            effectiveClientUpdatedAt = existingRow.clientUpdatedAt;
+          } else {
+            ignoredStale += 1;
+            ackedMutationIds.push(record.mutationId);
+            continue;
+          }
         }
         if (
           cmp === 0 &&
@@ -453,7 +479,7 @@ export async function applySyncPush(client: Client, req: SyncPushRequest): Promi
           record.op,
           dateKey,
           payloadJson,
-          record.updatedAt,
+          effectiveClientUpdatedAt,
           serverSeq,
           req.deviceId,
           serverTime,
@@ -461,7 +487,7 @@ export async function applySyncPush(client: Client, req: SyncPushRequest): Promi
       });
 
       existingRows.set(key, {
-        clientUpdatedAt: record.updatedAt,
+        clientUpdatedAt: effectiveClientUpdatedAt,
         op: record.op,
         dateKey,
         payloadJson,

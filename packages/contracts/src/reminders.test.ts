@@ -3,8 +3,10 @@ import { describe, it } from "node:test";
 import * as fc from "fast-check";
 import { shiftDateKey } from "./nutrition";
 import {
+  DEFAULT_INACTIVITY_COMEBACK_REMINDER,
   DEFAULT_REMINDER_PREFERENCES,
   DEFAULT_WEEKLY_REVIEW_REMINDER,
+  FIBONACCI_COMEBACK_OFFSET_HOURS,
   REMINDER_ID_PREFIX,
   ReminderPreferencesSchema,
   buildWeeklyReviewNotificationCopy,
@@ -55,10 +57,11 @@ describe("ReminderPreferencesSchema", () => {
     assert.equal(parsed.morningWeighIn.hour, 8);
   });
 
-  it("backfills default weeklyReview when parsing legacy saved preferences without it", () => {
-    const { weeklyReview: _omitted, ...legacy } = DEFAULT_REMINDER_PREFERENCES;
+  it("backfills default weeklyReview and inactivityComeback when parsing legacy saved preferences", () => {
+    const { weeklyReview: _omitted, inactivityComeback: _omittedComeback, ...legacy } = DEFAULT_REMINDER_PREFERENCES;
     const parsed = ReminderPreferencesSchema.parse(legacy);
     assert.deepEqual(parsed.weeklyReview, { enabled: true, weekday: 1, hour: 8, minute: 30 });
+    assert.deepEqual(parsed.inactivityComeback, DEFAULT_INACTIVITY_COMEBACK_REMINDER);
   });
 
   it("rejects out-of-range weekday, hour, minute, or too many manual hours", () => {
@@ -429,6 +432,7 @@ describe("planLocalReminders", () => {
       weeklyCheckIn: { ...DEFAULT_REMINDER_PREFERENCES.weeklyCheckIn, enabled: false },
       eveningCloseOut: { ...DEFAULT_REMINDER_PREFERENCES.eveningCloseOut, enabled: false },
       morningWeighIn: { ...DEFAULT_REMINDER_PREFERENCES.morningWeighIn, enabled: false },
+      inactivityComeback: { enabled: false },
       mealNudge: { enabled: true, mode: "manual", manualHours: [8] },
     };
     const planned = planLocalReminders({
@@ -749,6 +753,85 @@ describe("planLocalReminders", () => {
       personalBests: [{ kind: "weight-90d-low", label: "90D Low" }],
     });
     assert.match(milestone.title, /1,300-day streak/);
+
+    // Optional medalNote appends unseen seasonal medal cue without altering base copy when omitted
+    const withMedals = buildWeeklyReviewNotificationCopy(null, { unseenMedalCount: 2, seasonLabel: "Q1 '27" });
+    assert.match(withMedals.body, /2 unseen Q1 '27 medals waiting/);
+    const withZeroMedals = buildWeeklyReviewNotificationCopy(null, { unseenMedalCount: 0, seasonLabel: "Q1 '27" });
+    assert.equal(withZeroMedals.body, fallback.body);
+  });
+
+  it("schedules Fibonacci inactivity-comeback nudges (+26h, +3d, +5d, +8d, +13d), shifts past quiet hours, and suppresses fasting days", () => {
+    assert.deepEqual(FIBONACCI_COMEBACK_OFFSET_HOURS, [26, 72, 120, 192, 312]);
+    const now = new Date(2027, 0, 2, 13, 0, 0, 0);
+    const prefs = enabledPrefs({
+      quietHours: { startHour: 22, startMinute: 0, endHour: 7, endMinute: 0 },
+      weeklyCheckIn: { ...DEFAULT_REMINDER_PREFERENCES.weeklyCheckIn, enabled: false },
+      weeklyReview: { ...DEFAULT_REMINDER_PREFERENCES.weeklyReview, enabled: false },
+      mealNudge: { ...DEFAULT_REMINDER_PREFERENCES.mealNudge, enabled: false },
+      eveningCloseOut: { ...DEFAULT_REMINDER_PREFERENCES.eveningCloseOut, enabled: false },
+      morningWeighIn: { ...DEFAULT_REMINDER_PREFERENCES.morningWeighIn, enabled: false },
+      inactivityComeback: { enabled: true },
+    });
+
+    // Anchor at 21:00 -> +26h lands at 23:00 (quiet hours) -> shifted to 07:00 next morning
+    const anchor = new Date(2027, 0, 2, 21, 0, 0, 0);
+    const planned = planLocalReminders({
+      now,
+      preferences: prefs,
+      entries: [],
+      dayFlags: { "2027-01-05": "fasting" }, // +72h lands on 2027-01-05 -> suppressed
+      targetKcal: 2000,
+      weightEntries: [],
+      lastFoodLogAtIso: anchor.toISOString(),
+      mealMedalsSummary: { xpToNextLeague: 320, seasonLabel: "Q1 '27", unseenMedalCount: 1 },
+    });
+
+    assert.equal(planned.length, 4);
+    assert.ok(planned.every((r) => r.kind === "inactivity-comeback" && r.route === "/food-log"));
+    const firstTrigger = new Date(planned[0]!.triggerAtIso);
+    assert.equal(firstTrigger.getHours(), 7);
+    assert.equal(firstTrigger.getMinutes(), 0);
+    // +120h (step 2) includes XP-to-next-league cue
+    const step120 = planned.find((r) => r.id.includes(".120h."));
+    assert.ok(step120);
+    assert.match(step120.title, /320 XP to your next hidden league/);
+
+    // When mealMedalsSummary is null/undefined (medals disabled), 1d and 13d nudges use medal-free zero-guilt copy
+    const noMedals = planLocalReminders({
+      now,
+      preferences: prefs,
+      entries: [],
+      dayFlags: {},
+      targetKcal: 2000,
+      weightEntries: [],
+      lastFoodLogAtIso: anchor.toISOString(),
+      mealMedalsSummary: null,
+    });
+    assert.equal(noMedals.length, 5);
+    const step26 = noMedals.find((r) => r.id.includes(".26h."));
+    const step312 = noMedals.find((r) => r.id.includes(".312h."));
+    assert.ok(step26 && step312);
+    assert.doesNotMatch(step26.body, /medal/i);
+    assert.doesNotMatch(step312.body, /medal/i);
+
+    // A fasting day on or after the latest food log date (<= today) resets the comeback clock from that fasting day
+    const lastFood = new Date(2027, 0, 1, 18, 0, 0, 0);
+    const nowOnJan3 = new Date(2027, 0, 3, 10, 0, 0, 0);
+    const afterFasting = planLocalReminders({
+      now: nowOnJan3,
+      preferences: prefs,
+      entries: [],
+      dayFlags: { "2027-01-03": "fasting" },
+      targetKcal: 2000,
+      weightEntries: [],
+      lastFoodLogAtIso: lastFood.toISOString(),
+      mealMedalsSummary: null,
+    });
+    // Without fasting reset, +26h would have been Jan 2 (past) and +72h would be Jan 4 18:00.
+    // With fasting on Jan 3 as latest activity (23:59), +26h is Jan 5 01:59 -> shifted to Jan 5 07:00!
+    assert.equal(afterFasting.length, 5);
+    assert.ok(afterFasting[0]!.id.endsWith(".26h.2027-01-05"));
   });
 });
 
@@ -791,6 +874,9 @@ describe("property invariants", () => {
       enabled: fc.boolean(),
       hour: hourArb,
       minute: minuteArb,
+    }),
+    inactivityComeback: fc.record({
+      enabled: fc.boolean(),
     }),
   });
 
@@ -922,6 +1008,11 @@ describe("property invariants", () => {
               assert.ok(eatenTodayKcal < targetKcal * 0.65);
             } else if (item.kind === "morning-weighin") {
               assert.equal(weightDates.has(datePart), false);
+            } else if (item.kind === "inactivity-comeback") {
+              assert.equal(preferences.inactivityComeback.enabled, true);
+              assert.equal(item.route, "/food-log");
+              const triggerDateKey = item.id.split(".").at(-1) as DateKey;
+              assert.notEqual(dayFlags[triggerDateKey], "fasting");
             }
           }
         },

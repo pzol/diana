@@ -7,6 +7,7 @@ import {
   DIANA_API_VERSION_HEADER,
   DIANA_MIN_API_VERSION,
   DIANA_REQUIRED_API_VERSION_HEADER,
+  MEAL_MEDALS_REQUIRED_API_VERSION,
   PLACES_REQUIRED_API_VERSION,
   PUSH_TOKENS_REQUIRED_API_VERSION,
   isApiVersionUnsupported,
@@ -16,9 +17,10 @@ import {
 describe("apiVersion contracts", () => {
   test("exports expected constants", () => {
     assert.equal(DIANA_MIN_API_VERSION, 1);
-    assert.equal(DIANA_API_VERSION, 3);
+    assert.equal(DIANA_API_VERSION, 4);
     assert.equal(PUSH_TOKENS_REQUIRED_API_VERSION, 2);
     assert.equal(PLACES_REQUIRED_API_VERSION, 3);
+    assert.equal(MEAL_MEDALS_REQUIRED_API_VERSION, 4);
     assert.equal(DIANA_API_VERSION_HEADER, "X-Diana-Api-Version");
     assert.equal(DIANA_REQUIRED_API_VERSION_HEADER, "X-Diana-Required-Api-Version");
     assert.equal(API_VERSION_UNSUPPORTED_CODE, "api_version_unsupported");
@@ -71,5 +73,10 @@ describe("apiVersion contracts", () => {
     assert.equal(isApiVersionUnsupported(3, 2), true);
     assert.equal(isApiVersionUnsupported(3, 3), false);
     assert.equal(isApiVersionUnsupported(3, 4), false);
+
+    assert.equal(isApiVersionUnsupported(4, null), true);
+    assert.equal(isApiVersionUnsupported(4, 3), true);
+    assert.equal(isApiVersionUnsupported(4, 4), false);
+    assert.equal(isApiVersionUnsupported(4, 5), false);
   });
 });

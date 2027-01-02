@@ -188,6 +188,25 @@ export function PreferencesSettingsCard() {
           />
         </View>
       </Card>
+
+      <Card style={st.sectionCard}>
+        <Heading level={3}>Meal Medals &amp; Celebrations</Heading>
+
+        <View style={st.rowBetween}>
+          <View style={{ flex: 1 }}>
+            <Text variant="bodyStrong">Show meal medals &amp; celebrations</Text>
+            <Text variant="small" color="textMuted">
+              Show surprise meal medal toasts, seasonal album progress, and Collector XP. Turning this off hides
+              celebrations without deleting your Vault.
+            </Text>
+          </View>
+          <Switch
+            value={state.showMealMedals}
+            onValueChange={(value) => foodLogActions.setShowMealMedals(value)}
+            trackColor={{ false: c.borderStrong, true: c.primary }}
+          />
+        </View>
+      </Card>
     </>
   );
 }

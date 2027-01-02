@@ -8,7 +8,13 @@ import {
   FoodEntrySchema,
   FoodPhotoSchema,
 } from "./schemas";
-import { SYNC_SCHEMA_VERSION, SyncEntityTypeSchema, SyncPushRequestSchema, SyncRecordEnvelopeSchema } from "./sync";
+import {
+  SYNC_ENTITY_CAPS,
+  SYNC_SCHEMA_VERSION,
+  SyncEntityTypeSchema,
+  SyncPushRequestSchema,
+  SyncRecordEnvelopeSchema,
+} from "./sync";
 
 describe("sync contracts", () => {
   test("rejects upsert without payload and invalid timestamps", () => {
@@ -159,5 +165,21 @@ describe("sync contracts", () => {
     assert.equal(FoodEntrySchema.safeParse({ ...baseEntry, photoId: "photo-123" }).success, true);
     assert.equal(FoodEntrySchema.safeParse({ ...baseEntry, photoId: "" }).success, false);
     assert.equal(FoodEntrySchema.safeParse({ ...baseEntry, photoId: "p".repeat(161) }).success, false);
+  });
+
+  test("accepts meal_medal entity type with meal_medal sync capability", () => {
+    assert.equal(SyncEntityTypeSchema.safeParse("meal_medal").success, true);
+    assert.equal(SYNC_ENTITY_CAPS.meal_medal, "meal_medal");
+
+    const upsert = SyncRecordEnvelopeSchema.safeParse({
+      mutationId: "mut-medal-1",
+      ownerId: "user-abc",
+      entityType: "meal_medal",
+      recordId: "state",
+      op: "upsert",
+      updatedAt: "2027-01-02T12:00:00.000Z",
+      payload: { version: 1, totalXp: 30 },
+    });
+    assert.equal(upsert.success, true);
   });
 });

@@ -2,10 +2,16 @@ import {
   computeDynamicTdee,
   DEFAULT_WEEKLY_CHECK_IN_PREFERENCES,
   evaluateWeeklyCheckIn,
+  formatSeasonLabel,
+  getLeagueForXp,
+  getSeasonKey,
   getTargetsForDate,
   getWeeklyCheckInNotificationSummary,
+  parseDateKey,
   planLocalReminders,
   toDateKey,
+  type FoodEntry,
+  type ReminderMealMedalsSummary,
 } from "@diana/contracts";
 import { reconcileLocalReminders } from "@/lib/localReminders";
 import { buildWeeklyReviewSummariesForReminders } from "@/lib/reminderReconcilerCore";
@@ -17,6 +23,42 @@ const RECONCILE_DEBOUNCE_MS = 250;
 
 let debounceTimer: ReturnType<typeof setTimeout> | null = null;
 let latestState: FoodLogState | null = null;
+
+function resolveLastEatenFoodLogAtIso(entries: readonly FoodEntry[]): string | null {
+  let latestMs: number | null = null;
+  let latestIso: string | null = null;
+
+  for (const entry of entries) {
+    if (entry.status === "planned") continue;
+    let ms: number | null = null;
+    let iso: string | null = null;
+
+    if (entry.loggedAt) {
+      const parsed = Date.parse(entry.loggedAt);
+      if (Number.isFinite(parsed)) {
+        ms = parsed;
+        iso = entry.loggedAt;
+      }
+    }
+
+    if (ms === null) {
+      const synthesized = parseDateKey(entry.date);
+      synthesized.setHours(entry.hour, 0, 0, 0);
+      const synthesizedMs = synthesized.getTime();
+      if (Number.isFinite(synthesizedMs)) {
+        ms = synthesizedMs;
+        iso = synthesized.toISOString();
+      }
+    }
+
+    if (ms !== null && iso !== null && (latestMs === null || ms > latestMs)) {
+      latestMs = ms;
+      latestIso = iso;
+    }
+  }
+
+  return latestIso;
+}
 
 async function runReconciliation(state: FoodLogState): Promise<void> {
   try {
@@ -59,6 +101,14 @@ async function runReconciliation(state: FoodLogState): Promise<void> {
       weeklyReviewClaims: state.weeklyReviewClaims,
       lastDismissedReviewWeekKey: state.lastDismissedReviewWeekKey,
     });
+    const lastFoodLogAtIso = resolveLastEatenFoodLogAtIso(state.entries);
+    const mealMedalsSummary: ReminderMealMedalsSummary | null = state.showMealMedals
+      ? {
+          xpToNextLeague: getLeagueForXp(state.mealMedals.totalXp).xpToNextLeague,
+          seasonLabel: formatSeasonLabel(getSeasonKey(todayKey)),
+          unseenMedalCount: state.mealMedals.awards.filter((award) => !award.seenAt).length,
+        }
+      : null;
     const planned = planLocalReminders({
       now,
       preferences,
@@ -70,6 +120,8 @@ async function runReconciliation(state: FoodLogState): Promise<void> {
       weeklyCheckInCompletedThisWeek: checkInEval.status === "not-due" && checkInEval.reason === "already-completed",
       weeklyReviewSummaries,
       weeklyReviewCompletedWeekKey,
+      lastFoodLogAtIso,
+      mealMedalsSummary,
     });
     await reconcileLocalReminders(planned);
   } catch {

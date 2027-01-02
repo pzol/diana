@@ -12,6 +12,8 @@ import {
   HealthPreferencesSchema,
   isValidCalendarDateKey,
   LeanBodyMassEntrySchema,
+  MealMedalSyncPayloadSchema,
+  mergeMealMedalStates,
   normalizeDashboardLayout,
   NutriScoreSystemSchema,
   RecipeSchema,
@@ -56,6 +58,7 @@ const PreferencesPayloadSchema = z.object({
   showBowelTracking: z.boolean().optional(),
   storeAiFoodPhotos: z.boolean().optional(),
   logFoodLocation: z.boolean().optional(),
+  showMealMedals: z.boolean().optional(),
   dashboardLayout: z.unknown().optional(),
   hiddenMealSignatures: z.array(z.string()).optional(),
   dayFlags: DayLogFlagsMapSchema.optional(),
@@ -183,6 +186,8 @@ export function applyServerSyncRecords(
   let showBowelTracking = prev.showBowelTracking;
   let storeAiFoodPhotos = prev.storeAiFoodPhotos;
   let logFoodLocation = prev.logFoodLocation;
+  let showMealMedals = prev.showMealMedals;
+  let mealMedals = prev.mealMedals;
   let dashboardLayout = prev.dashboardLayout;
   let hiddenMealSignatures = prev.hiddenMealSignatures;
   let dayFlags = prev.dayFlags;
@@ -195,7 +200,7 @@ export function applyServerSyncRecords(
 
   for (const rec of serverRecords) {
     const key = `${rec.entityType}:${rec.recordId}`;
-    if (pendingKeys.has(key)) continue;
+    if (rec.entityType !== "meal_medal" && pendingKeys.has(key)) continue;
 
     switch (rec.entityType) {
       case "food_entry": {
@@ -411,6 +416,9 @@ export function applyServerSyncRecords(
             if (parsed.data.logFoodLocation !== undefined) {
               logFoodLocation = parsed.data.logFoodLocation;
             }
+            if (parsed.data.showMealMedals !== undefined) {
+              showMealMedals = parsed.data.showMealMedals;
+            }
             if (parsed.data.dashboardLayout !== undefined) {
               const rawLayout = parsed.data.dashboardLayout;
               if (rawLayout !== null && typeof rawLayout === "object" && !Array.isArray(rawLayout)) {
@@ -480,6 +488,16 @@ export function applyServerSyncRecords(
         }
         break;
       }
+      case "meal_medal": {
+        if (rec.op === "upsert" && rec.payload) {
+          const parsed = MealMedalSyncPayloadSchema.safeParse(rec.payload);
+          if (parsed.success) {
+            mealMedals = mergeMealMedalStates(mealMedals, parsed.data);
+            appliedCount += 1;
+          }
+        }
+        break;
+      }
     }
   }
 
@@ -535,6 +553,8 @@ export function applyServerSyncRecords(
     showBowelTracking,
     storeAiFoodPhotos,
     logFoodLocation,
+    showMealMedals,
+    mealMedals,
     dashboardLayout,
     hiddenMealSignatures,
     dayFlags,

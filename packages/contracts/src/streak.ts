@@ -31,6 +31,7 @@ export type AlcoholFreeStreakStartSource = "custom" | "first-alcohol" | "none";
 
 export type AlcoholFreeStreakSummary = {
   currentStreak: number;
+  currentStreakStart: DateKey | null;
   longestStreak: number;
   longestStreakStart: DateKey | null;
   longestStreakEnd: DateKey | null;
@@ -198,6 +199,7 @@ export function computeAlcoholFreeStreak(
   if (effectiveStartDate === null) {
     return {
       currentStreak: 0,
+      currentStreakStart: null,
       longestStreak: 0,
       longestStreakStart: null,
       longestStreakEnd: null,
@@ -278,12 +280,14 @@ export function computeAlcoholFreeStreak(
   // Current streak walking backward from endDateKey (with today grace rule when today is unlogged).
   const todayHasAlcohol = (totalsByDate.get(endDateKey)?.alcohol ?? 0) > 0;
   let currentStreak = 0;
+  let currentStreakStart: DateKey | null = null;
   if (!todayHasAlcohol) {
     const todayIsPending = !alcoholFreeDates.has(endDateKey) && !exemptDates.has(endDateKey);
     let cursor = todayIsPending ? shiftDateKey(endDateKey, -1) : endDateKey;
     while (alcoholFreeDates.has(cursor) || exemptDates.has(cursor)) {
       if (alcoholFreeDates.has(cursor)) {
         currentStreak += 1;
+        currentStreakStart = cursor;
       }
       cursor = shiftDateKey(cursor, -1);
     }
@@ -291,6 +295,7 @@ export function computeAlcoholFreeStreak(
 
   return {
     currentStreak,
+    currentStreakStart,
     longestStreak,
     longestStreakStart,
     longestStreakEnd,

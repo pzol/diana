@@ -1,4 +1,8 @@
 import {
+  DIANA_API_VERSION_HEADER,
+  isApiVersionUnsupported,
+  MEAL_MEDALS_REQUIRED_API_VERSION,
+  parseApiVersionHeader,
   SYNC_SCHEMA_VERSION,
   SyncEntityTypeSchema,
   SyncPullResponseSchema,
@@ -143,6 +147,8 @@ export class SyncEngine {
   private lastSyncedCount = 0;
   private lastPulledCount = 0;
   private pulling = false;
+  private serverApiVersion: number | null = null;
+  private mealMedalPushDeferred = false;
 
   private listeners = new Set<() => void>();
   private cachedStatus: SyncClientStatus | null = null;
@@ -174,6 +180,33 @@ export class SyncEngine {
 
   getLastServerSeq(): number {
     return this.lastServerSeq;
+  }
+
+  getServerApiVersion(): number | null {
+    return this.serverApiVersion;
+  }
+
+  private recordServerApiVersion(res: Response): void {
+    const parsed = parseApiVersionHeader(res.headers?.get?.(DIANA_API_VERSION_HEADER));
+    if (parsed !== null) {
+      this.serverApiVersion = parsed;
+      if (!isApiVersionUnsupported(MEAL_MEDALS_REQUIRED_API_VERSION, parsed)) {
+        this.mealMedalPushDeferred = false;
+      }
+    }
+  }
+
+  private isMealMedalServerSupported(): boolean {
+    if (this.mealMedalPushDeferred) {
+      return false;
+    }
+    if (
+      this.serverApiVersion !== null &&
+      isApiVersionUnsupported(MEAL_MEDALS_REQUIRED_API_VERSION, this.serverApiVersion)
+    ) {
+      return false;
+    }
+    return true;
   }
 
   private resolveAuthToken(): string | undefined {
@@ -306,6 +339,8 @@ export class SyncEngine {
     this.lastServerSeq = 0;
     this.grantedCaps = new Set();
     this.ownerReadFailed = false;
+    this.serverApiVersion = null;
+    this.mealMedalPushDeferred = false;
 
     await this.queue.clear({ throwOnError: true });
 
@@ -584,18 +619,31 @@ export class SyncEngine {
       let shouldBackoff = false;
       let retryAfterMs = 0;
       let totalAcked = 0;
+      let onlyDeferredRemaining = false;
 
       while (this.queue.size > 0) {
         if (!this.isOnline()) break;
         const batchCap = this.batchLimitOverride ?? MAX_BATCH_RECORDS;
-        const rawCandidates = this.queue.peekBatch(batchCap);
+        const deferMealMedals = !this.isMealMedalServerSupported();
+        const peekCount = deferMealMedals ? Math.max(batchCap + 1, 2) : batchCap;
+        const rawCandidates = this.queue.peekBatch(peekCount);
         if (rawCandidates.length === 0) break;
 
-        let candidates: SyncRecordEnvelope[] = rawCandidates;
+        let filteredCandidates: SyncRecordEnvelope[] = rawCandidates;
+        if (deferMealMedals) {
+          filteredCandidates = rawCandidates.filter((rec) => rec.entityType !== "meal_medal").slice(0, batchCap);
+          if (filteredCandidates.length === 0) {
+            onlyDeferredRemaining = true;
+            shouldScheduleNext = false;
+            break;
+          }
+        }
+
+        let candidates: SyncRecordEnvelope[] = filteredCandidates;
         if (this.opts.resolveFoodPhotoPayload) {
           const staleMutationIds: string[] = [];
           const hydrated: SyncRecordEnvelope[] = [];
-          for (const rec of rawCandidates) {
+          for (const rec of filteredCandidates) {
             if (isDeferredPhotoRecord(rec)) {
               const resolved = this.opts.resolveFoodPhotoPayload(rec.recordId);
               if (resolved === null) {
@@ -666,6 +714,7 @@ export class SyncEngine {
 
           if (controller.signal.aborted || flushEpoch !== this.ownerEpoch) break;
 
+          this.recordServerApiVersion(res);
           this.lastStatus = res.status;
 
           if (res.ok) {
@@ -697,6 +746,18 @@ export class SyncEngine {
               this.opts.onSyncError?.({ direction: "push", statusCode: res.status });
               shouldBackoff = true;
             }
+          } else if (
+            res.status === 400 &&
+            records.some((r) => r.entityType === "meal_medal") &&
+            isApiVersionUnsupported(MEAL_MEDALS_REQUIRED_API_VERSION, this.serverApiVersion)
+          ) {
+            // Forward-safe fallback: older un-updated API rejected `meal_medal`. Defer `meal_medal`
+            // in the local outbox without erroring and immediately retry pushing all other records.
+            this.mealMedalPushDeferred = true;
+            this.batchLimitOverride = null;
+            this.consecutiveFailures = 0;
+            this.lastError = null;
+            retrySplitImmediately = true;
           } else if (isPermanentPayloadRejection(res.status)) {
             const detail = await res.text().catch(() => "");
             this.lastError = detail.trim()
@@ -768,7 +829,12 @@ export class SyncEngine {
 
       if (shouldBackoff && this.queue.size > 0 && !opts.keepalive) {
         this.scheduleBackoff(retryAfterMs);
-      } else if (shouldScheduleNext && this.queue.size > 0 && (!opts.keepalive || !this.webHidden)) {
+      } else if (
+        !onlyDeferredRemaining &&
+        shouldScheduleNext &&
+        this.queue.size > 0 &&
+        (!opts.keepalive || !this.webHidden)
+      ) {
         this.scheduleFlush();
       }
     })();
@@ -850,6 +916,7 @@ export class SyncEngine {
           { cap: "recipe", catchUpEntities: ["recipe"] },
           { cap: "bowel_entry", catchUpEntities: ["bowel_entry", "preferences"] },
           { cap: "food_photo", catchUpEntities: ["food_photo", "food_entry", "preferences"] },
+          { cap: "meal_medal", catchUpEntities: ["meal_medal"] },
         ];
         const syncCapsParam = SYNC_CAPABILITIES.map((c) => c.cap).join(",");
 
@@ -858,8 +925,13 @@ export class SyncEngine {
         const catchUpEntities = Array.from(new Set(missingCaps.flatMap((c) => c.catchUpEntities)));
         const catchUpCollected: SyncServerRecord[] = [];
         let catchUpHasMore = false;
+        let skippedMealMedalCap = false;
 
         for (const entityType of catchUpEntities) {
+          if (entityType === "meal_medal" && !this.isMealMedalServerSupported()) {
+            skippedMealMedalCap = true;
+            continue;
+          }
           let entityCursor = 0;
           let entityHasMore = true;
           let entityPages = 0;
@@ -871,7 +943,18 @@ export class SyncEngine {
             const entityUrl = `${baseUrl}/api/sync/pull?ownerId=${encodeURIComponent(pullOwnerId)}&entityType=${encodeURIComponent(entityType)}&sinceSeq=${entityCursor}&limit=500`;
             const entityRes = await this.fetchWithTimeout(entityUrl, { method: "GET", headers }, entityController);
             if (pullEpoch !== this.ownerEpoch) return { pulled: 0, serverSeq: this.lastServerSeq };
+            this.recordServerApiVersion(entityRes);
             if (!entityRes.ok) {
+              if (
+                entityType === "meal_medal" &&
+                entityRes.status === 400 &&
+                isApiVersionUnsupported(MEAL_MEDALS_REQUIRED_API_VERSION, this.serverApiVersion)
+              ) {
+                this.mealMedalPushDeferred = true;
+                skippedMealMedalCap = true;
+                entityHasMore = false;
+                break;
+              }
               this.lastStatus = entityRes.status;
               this.lastError = `Pull HTTP ${entityRes.status}`;
               if (isAuthExpiredStatus(entityRes.status)) {
@@ -916,6 +999,7 @@ export class SyncEngine {
           const pullUrl = `${baseUrl}/api/sync/pull?ownerId=${encodeURIComponent(pullOwnerId)}&sinceSeq=${cursor}&limit=500&syncCaps=${encodeURIComponent(syncCapsParam)}`;
           const pullRes = await this.fetchWithTimeout(pullUrl, { method: "GET", headers }, pullController);
           if (pullEpoch !== this.ownerEpoch) return { pulled: 0, serverSeq: this.lastServerSeq };
+          this.recordServerApiVersion(pullRes);
           if (!pullRes.ok) {
             this.lastStatus = pullRes.status;
             this.lastError = `Pull HTTP ${pullRes.status}`;
@@ -970,8 +1054,15 @@ export class SyncEngine {
         }
         if (pullEpoch !== this.ownerEpoch) return { pulled: 0, serverSeq: this.lastServerSeq };
         if (!hasMore && !catchUpHasMore) {
-          const capsToPersist =
+          const rawCapsToPersist =
             initialCursor === 0 ? SYNC_CAPABILITIES.map((c) => c.cap) : missingCaps.map((c) => c.cap);
+          const mealMedalSupported =
+            !skippedMealMedalCap &&
+            !this.mealMedalPushDeferred &&
+            !isApiVersionUnsupported(MEAL_MEDALS_REQUIRED_API_VERSION, this.serverApiVersion);
+          const capsToPersist = mealMedalSupported
+            ? rawCapsToPersist
+            : rawCapsToPersist.filter((cap) => cap !== "meal_medal");
           for (const cap of capsToPersist) {
             await this.persistStoredCap(pullOwnerId, cap);
             if (pullEpoch !== this.ownerEpoch) return { pulled: 0, serverSeq: this.lastServerSeq };

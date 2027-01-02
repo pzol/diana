@@ -1,6 +1,7 @@
 import {
   DEFAULT_REMINDER_PREFERENCES,
   EveningCloseOutReminderSchema,
+  InactivityComebackReminderSchema,
   MealNudgeReminderSchema,
   MorningWeighInReminderSchema,
   ReminderPreferencesSchema,
@@ -37,6 +38,7 @@ export function parsePersistedReminders(raw: string | null): ReminderPreferences
     const mealNudge = MealNudgeReminderSchema.safeParse(obj.mealNudge);
     const eveningCloseOut = EveningCloseOutReminderSchema.safeParse(obj.eveningCloseOut);
     const morningWeighIn = MorningWeighInReminderSchema.safeParse(obj.morningWeighIn);
+    const inactivityComeback = InactivityComebackReminderSchema.safeParse(obj.inactivityComeback);
 
     return {
       enabled: typeof obj.enabled === "boolean" ? obj.enabled : DEFAULT_REMINDER_PREFERENCES.enabled,
@@ -46,6 +48,9 @@ export function parsePersistedReminders(raw: string | null): ReminderPreferences
       mealNudge: mealNudge.success ? mealNudge.data : DEFAULT_REMINDER_PREFERENCES.mealNudge,
       eveningCloseOut: eveningCloseOut.success ? eveningCloseOut.data : DEFAULT_REMINDER_PREFERENCES.eveningCloseOut,
       morningWeighIn: morningWeighIn.success ? morningWeighIn.data : DEFAULT_REMINDER_PREFERENCES.morningWeighIn,
+      inactivityComeback: inactivityComeback.success
+        ? inactivityComeback.data
+        : DEFAULT_REMINDER_PREFERENCES.inactivityComeback,
     };
   } catch {
     return DEFAULT_REMINDER_PREFERENCES;

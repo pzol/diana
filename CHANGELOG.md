@@ -2,6 +2,8 @@
 
 ## Build 79 — unpushed
 
+- Added **Surprise Meal Medals, Quarterly Seasons, Collector XP & Hidden Leagues**: whole meals now have a ~20% pity-curved chance to award contextual SVG medals (plus a guaranteed Day-1 *First Plate* starter medal and permanent Veteran Founder Seal), with quarterly seasonal albums, Bronze-to-Prismatic upgrades, permanent Vault, visible endless Collector XP across 5 pillars (Medals, Clean Eating Nutri-Score A/B, High-Fiber Days, Steps/Activity tiers, and opt-in Alcohol-Free Streak milestones), 15 hidden named leagues + endless *Ascendant* ranks, a live *"Fastest Ways to Earn XP"* Coach, 1-tap **Share this meal** from the Reveal Card, Fibonacci (`1d/3d/5d/8d/13d`) inactivity comeback nudges, cross-device sync, and a Settings toggle to opt out.
+- Added **Remove photo** inside each photo's `•••` menu during multi-photo **AI Food Photo Review**, letting you drop an unwanted photo and its recognized items in one tap with a timed **Undo** bar to restore everything cleanly.
 - Fixed Vercel production builds of the API by excluding test files and CLI scripts from the Next.js build TypeScript config (`apps/api/tsconfig.build.json`).
 - Tuned **AI Food Photo** portion estimates to assume a typical single restaurant plate holds about `450–750 g` of food (up from `350–550 g`), so full bowls are no longer under-estimated.
 

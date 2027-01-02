@@ -1,11 +1,12 @@
-import type {
-  DateKey,
-  DayLogFlag,
-  SyncEntityType,
-  SyncRecordEnvelope,
-  WeeklyCheckInPreferences,
-  WeeklyReviewClaimRecord,
-  WeeklyReviewFocusRecord,
+import {
+  MEAL_MEDAL_SYNC_RECORD_ID,
+  type DateKey,
+  type DayLogFlag,
+  type SyncEntityType,
+  type SyncRecordEnvelope,
+  type WeeklyCheckInPreferences,
+  type WeeklyReviewClaimRecord,
+  type WeeklyReviewFocusRecord,
 } from "@diana/contracts";
 import type { FoodLogState } from "../../store/foodLogEngine";
 
@@ -27,6 +28,7 @@ type SyncPreferencesPayload = {
   showBowelTracking: boolean;
   storeAiFoodPhotos: boolean;
   logFoodLocation: boolean;
+  showMealMedals: boolean;
   dashboardLayout: FoodLogState["dashboardLayout"];
   hiddenMealSignatures: string[];
   dayFlags: Record<DateKey, DayLogFlag>;
@@ -81,6 +83,7 @@ function extractPreferences(state: FoodLogState): SyncPreferencesPayload {
     showBowelTracking: state.showBowelTracking,
     storeAiFoodPhotos: state.storeAiFoodPhotos,
     logFoodLocation: state.logFoodLocation,
+    showMealMedals: state.showMealMedals,
     dashboardLayout: {
       order: [...state.dashboardLayout.order],
       hidden: [...state.dashboardLayout.hidden],
@@ -100,6 +103,20 @@ function extractPreferences(state: FoodLogState): SyncPreferencesPayload {
 
 function toPayload(value: object): Record<string, unknown> {
   return { ...(value as Record<string, unknown>) };
+}
+
+function hasMealMedalData(medalState: FoodLogState["mealMedals"]): boolean {
+  return (
+    medalState.totalXp > 0 ||
+    medalState.starterClaimed ||
+    medalState.awards.length > 0 ||
+    medalState.rolledSlotKeys.length > 0 ||
+    medalState.fiberBonusDates.length > 0 ||
+    Object.keys(medalState.activityBonusByDate).length > 0 ||
+    medalState.alcoholQuarterlyClaims.length > 0 ||
+    medalState.alcoholRunClaims.length > 0 ||
+    medalState.legacyFounderSeal !== null
+  );
 }
 
 function diffCollection<T extends { id: string }>(
@@ -268,6 +285,21 @@ export function diffFoodLogState(
     });
   }
 
+  if (
+    !deepEqual(prev.mealMedals, next.mealMedals) &&
+    (hasMealMedalData(prev.mealMedals) || hasMealMedalData(next.mealMedals))
+  ) {
+    records.push({
+      mutationId: makeMutationId(),
+      ownerId,
+      entityType: "meal_medal",
+      recordId: MEAL_MEDAL_SYNC_RECORD_ID,
+      op: "upsert",
+      updatedAt: nowIso,
+      payload: toPayload(next.mealMedals),
+    });
+  }
+
   return records;
 }
 
@@ -425,6 +457,18 @@ export function snapshotAllSyncRecords(
     payload: toPayload(extractPreferences(state)),
   });
 
+  if (hasMealMedalData(state.mealMedals)) {
+    records.push({
+      mutationId: makeMutationId(),
+      ownerId,
+      entityType: "meal_medal",
+      recordId: MEAL_MEDAL_SYNC_RECORD_ID,
+      op: "upsert",
+      updatedAt: nowIso,
+      payload: toPayload(state.mealMedals),
+    });
+  }
+
   return records;
 }
 
@@ -439,6 +483,7 @@ export function hasSyncableUserData(state: FoodLogState): boolean {
     state.savedMeals.length > 0 ||
     state.customFoods.length > 0 ||
     state.recipes.length > 0 ||
-    state.goalPlan !== undefined
+    state.goalPlan !== undefined ||
+    hasMealMedalData(state.mealMedals)
   );
 }

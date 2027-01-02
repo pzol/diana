@@ -470,4 +470,34 @@ describe("createFoodLogRuntime", () => {
     assert.equal(state.weightEntries.length, 0);
     assert.equal(persistedPayloads.length, 0, "concurrent commit must not re-persist old state after wipe");
   });
+
+  it("didHydrateCleanly is false on read failure/corrupt JSON and resetStateWithoutSync supports post-delete override", async () => {
+    const failed = makeHarness(() => Promise.reject(new Error("read failed")));
+    await failed.runtime.hydrate();
+    assert.equal(failed.runtime.didHydrateCleanly(), false);
+    assert.equal(failed.writes.length, 0);
+
+    const corrupt = makeHarness(() => Promise.resolve("{bad-json"));
+    await corrupt.runtime.hydrate();
+    assert.equal(corrupt.runtime.didHydrateCleanly(), false);
+    assert.equal(corrupt.writes.length, 0);
+
+    const ok = makeHarness(() => Promise.resolve(null));
+    await ok.runtime.hydrate();
+    assert.equal(ok.runtime.didHydrateCleanly(), true);
+
+    const base = createInitialFoodLogState();
+    const override: FoodLogState = {
+      ...base,
+      mealMedals: {
+        ...base.mealMedals,
+        founderSealChecked: true,
+        activatedAtDate: "2027-01-02",
+      },
+    };
+    await ok.runtime.resetStateWithoutSync(override);
+    assert.equal(ok.getState().mealMedals.founderSealChecked, true);
+    assert.equal(ok.getState().mealMedals.activatedAtDate, "2027-01-02");
+    assert.equal(ok.diffs.length, 0);
+  });
 });

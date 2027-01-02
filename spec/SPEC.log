@@ -78,6 +78,8 @@
 0177-mobile-ai-photo-per-photo-portion-scaling	AI Photo Review — Per-Photo Overflow Scaling, Swipe-to-Delete & Photo Gallery	[mobile, ai-photo, review, food-log, scaling, gallery, ux]	0177-mobile-ai-photo-per-photo-portion-scaling.md
 0178-mobile-macro-compliance-top-food-contributors	Macro Compliance — Tap-to-Inspect Top Contributing Foods	[mobile, dashboard, macro-compliance, analytics, ux]	0178-mobile-macro-compliance-top-food-contributors.md
 0179-mobile-weight-graph-dotted-carry-forward	Weight Graph Dotted Carry-Forward Line to Today	[mobile, dashboard, weight, chart, ux]	0179-mobile-weight-graph-dotted-carry-forward.md
+0180-mobile-ai-photo-review-remove-photo	AI Photo Review — Remove Photo from Per-Photo Overflow Menu	[mobile, ai-photo, review, food-log, ux]	0180-mobile-ai-photo-review-remove-photo.md
+0181-mobile-meal-medals	Surprise Meal Medals, Quarterly Seasons, Visible Collector XP & Endless Hidden Leagues	[mobile, api, contracts, gamification, food-log, timeline, nutri-score, fiber, activity, alcohol, reminders, notifications, friends, sync, ux]	0181-mobile-meal-medals.md
 0201-api-and-mobile-record-sync	Idempotent record-level sync backend (Turso / SQLite) and Xenia-style mobile sync queue	[api, mobile, contracts, sync, turso, sqlite, tailscale]	0201-api-and-mobile-record-sync.md
 0202-google-auth-and-owner-binding	Google Sign-In authentication and binding ownerId to Google accounts	[api, mobile, contracts, auth, google, sync]	0202-google-auth-and-owner-binding.md
 0203-apple-auth-and-owner-binding	Sign in with Apple authentication and ownerId binding alongside Google Sign-In	[api, mobile, contracts, auth, apple, ios, sync]	0203-apple-auth-and-owner-binding.md
