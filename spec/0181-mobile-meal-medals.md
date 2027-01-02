@@ -1,7 +1,8 @@
 ---
 id: 0181-mobile-meal-medals
 title: Surprise Meal Medals, Quarterly Seasons, Visible Collector XP & Endless Hidden Leagues
-status: built
+status: release
+build: 79
 created: 2027-01-02
 updated: 2027-01-02
 owner: pzol

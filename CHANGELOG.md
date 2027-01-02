@@ -1,6 +1,6 @@
 # Changelog
 
-## Build 79 — unpushed
+## Build 79 — 2027-01-02
 
 - Added **Surprise Meal Medals, Quarterly Seasons, Collector XP & Hidden Leagues**: whole meals now have a ~20% pity-curved chance to award contextual SVG medals (plus a guaranteed Day-1 *First Plate* starter medal and permanent Veteran Founder Seal), with quarterly seasonal albums, Bronze-to-Prismatic upgrades, permanent Vault, visible endless Collector XP across 5 pillars (Medals, Clean Eating Nutri-Score A/B, High-Fiber Days, Steps/Activity tiers, and opt-in Alcohol-Free Streak milestones), 15 hidden named leagues + endless *Ascendant* ranks, a live *"Fastest Ways to Earn XP"* Coach, 1-tap **Share this meal** from the Reveal Card, Fibonacci (`1d/3d/5d/8d/13d`) inactivity comeback nudges, cross-device sync, and a Settings toggle to opt out.
 - Added **Remove photo** inside each photo's `•••` menu during multi-photo **AI Food Photo Review**, letting you drop an unwanted photo and its recognized items in one tap with a timed **Undo** bar to restore everything cleanly.

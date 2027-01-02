@@ -1,7 +1,8 @@
 ---
 id: 0180-mobile-ai-photo-review-remove-photo
 title: AI Photo Review — Remove Photo from Per-Photo Overflow Menu
-status: built
+status: release
+build: 79
 created: 2027-01-02
 updated: 2027-01-02
 owner: pzol

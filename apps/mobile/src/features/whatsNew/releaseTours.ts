@@ -178,6 +178,41 @@ export const RELEASE_TOURS: Readonly<Record<number, readonly WhatsNewTourSlide[]
       },
     },
   ],
+  79: [
+    {
+      id: "build-79-meal-medals",
+      badge: "New",
+      title: "Surprise Meal Medals & Seasons",
+      body: "Whole meals now have a surprise chance to earn contextual medals with quarterly albums, Bronze-to-Prismatic upgrades, Collector XP, hidden leagues, and 1-tap meal sharing.",
+      icon: "sparkle",
+      action: {
+        label: "Open Food Log",
+        target: "food-log",
+      },
+    },
+    {
+      id: "build-79-ai-remove-photo",
+      badge: "AI Snap",
+      title: "Remove Photos in AI Review",
+      body: "Open the ••• menu on any photo in a multi-photo AI Review to drop an unwanted photo and its items in one tap, with timed Undo recovery.",
+      icon: "camera",
+      action: {
+        label: "Try AI Snap",
+        target: "ai-snap",
+      },
+    },
+    {
+      id: "build-79-ai-plate-portions",
+      badge: "AI Snap",
+      title: "More Accurate Full-Plate Portions",
+      body: "Tuned AI Food Photo estimates for full restaurant plates and bowls so generous meals are less likely to be under-estimated.",
+      icon: "bolt",
+      action: {
+        label: "Try AI Snap",
+        target: "ai-snap",
+      },
+    },
+  ],
 };
 
 function extractSlideTitle(body: string, build: number): string {
