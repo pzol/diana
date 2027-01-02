@@ -43,9 +43,11 @@ import {
   remainingBatchPhotoSlots,
   removeBatchPhoto,
   removeEditableAiItemAt,
+  removeReviewPhoto,
   resolveAiSheetView,
   resolvePhotoDimensions,
   restoreEditableAiItem,
+  restoreReviewPhoto,
   shouldAutoExpandEditableAiItem,
   shouldDeleteSourcePhotoUri,
   summarizePhotoGroup,
@@ -1524,6 +1526,326 @@ describe("aiFoodHelpers", () => {
           ],
         );
       });
+    });
+  });
+
+  describe("removeReviewPhoto & restoreReviewPhoto (Spec 0180)", () => {
+    function buildThreePhotoState() {
+      const batchPhotos: AiBatchPhoto[] = [
+        { id: "p1", imageBase64: "img-1", note: "pitcher" },
+        { id: "p2", imageBase64: "img-2", note: "tacos" },
+        { id: "p3", imageBase64: "img-3", note: "chicken" },
+      ];
+      const photoMetaById = {
+        p1: { photoNumber: 1, mealTitle: "Sangria Pitcher", imageBase64: "meta-1" },
+        p2: { photoNumber: 2, mealTitle: "Shredded Beef Tacos", imageBase64: "meta-2" },
+        p3: { photoNumber: 3, mealTitle: "Grilled Chicken Taco", imageBase64: "meta-3" },
+      };
+      const rawItems = buildMultiPhotoEditableItems([
+        { batchPhotoId: "p1", items: [SAMPLE_ITEMS[0]!] },
+        { batchPhotoId: "p2", items: [SAMPLE_ITEMS[0]!, SAMPLE_ITEMS[1]!] },
+        { batchPhotoId: "p3", items: [SAMPLE_ITEMS[1]!] },
+      ]);
+      // Scale p2 to 0.5x and uncheck p2's second item, plus edit p2's first item grams
+      const scaledItems = applyGroupPortionScale(rawItems, "p2", 0.5);
+      const items = [
+        scaledItems[0]!,
+        updateEditableItemGramsWithBaseline(scaledItems[1]!, "110", 0.5),
+        { ...scaledItems[2]!, selected: false },
+        scaledItems[3]!,
+      ];
+      const groupScales: Record<string, number | null> = { p1: 1, p2: 0.5, p3: 1 };
+      const appliedGroupScales: Record<string, number> = { p1: 1, p2: 0.5, p3: 1 };
+
+      return { items, batchPhotos, photoMetaById, groupScales, appliedGroupScales };
+    }
+
+    it("removes middle photo (2 of 3), re-numbers remaining photos, frees batch slot, cleans scales, and restores cleanly on undo", () => {
+      const initial = buildThreePhotoState();
+      assert.equal(deriveUniformGroupScale(["p1", "p2", "p3"], initial.groupScales), null);
+      assert.equal(remainingBatchPhotoSlots(initial.batchPhotos.length), 2);
+
+      const afterRemove = removeReviewPhoto(initial, "p2");
+      assert.ok(afterRemove.removed);
+      assert.equal(afterRemove.removed.batchPhotoId, "p2");
+      assert.equal(afterRemove.removed.photoNumber, 2);
+      assert.equal(afterRemove.removed.mealTitle, "Shredded Beef Tacos");
+      assert.equal(afterRemove.removed.batchPhotoIndex, 1);
+      assert.equal(afterRemove.removed.photo?.id, "p2");
+      assert.equal(afterRemove.removed.photoMeta?.photoNumber, 2);
+      assert.equal(afterRemove.removed.groupScale, 0.5);
+      assert.equal(afterRemove.removed.appliedGroupScale, 0.5);
+      assert.deepEqual(
+        afterRemove.removed.removedItems.map((entry) => ({ id: entry.item.id, index: entry.index })),
+        [
+          { id: initial.items[1]!.id, index: 1 },
+          { id: initial.items[2]!.id, index: 2 },
+        ],
+      );
+
+      // Items of p2 removed; p1 and p3 items remain
+      assert.deepEqual(
+        afterRemove.items.map((item) => item.id),
+        [initial.items[0]!.id, initial.items[3]!.id],
+      );
+      // batchPhotos drops from 3 to 2 (freeing a batch slot)
+      assert.deepEqual(
+        afterRemove.batchPhotos.map((p) => p.id),
+        ["p1", "p3"],
+      );
+      assert.equal(remainingBatchPhotoSlots(afterRemove.batchPhotos.length), 3);
+      // Photo 3 re-numbers to Photo 2
+      assert.equal(afterRemove.photoMetaById.p1?.photoNumber, 1);
+      assert.equal(afterRemove.photoMetaById.p2, undefined);
+      assert.equal(afterRemove.photoMetaById.p3?.photoNumber, 2);
+      // Scales cleaned up; remaining photos are now uniform 1x
+      assert.deepEqual(afterRemove.groupScales, { p1: 1, p3: 1 });
+      assert.deepEqual(afterRemove.appliedGroupScales, { p1: 1, p3: 1 });
+      assert.equal(deriveUniformGroupScale(["p1", "p3"], afterRemove.groupScales), 1);
+      // Meal title updated
+      assert.equal(afterRemove.mealTitle, "Sangria Pitcher + Grilled Chicken Taco");
+
+      // Edit p1's item before undoing p2 removal to verify edits on other photos are preserved
+      const editedAfterRemove = {
+        ...afterRemove,
+        items: [updateEditableItemGrams(afterRemove.items[0]!, "250"), afterRemove.items[1]!],
+      };
+
+      const restored = restoreReviewPhoto(editedAfterRemove, afterRemove.removed);
+      // Photo returns at original index
+      assert.deepEqual(
+        restored.batchPhotos.map((p) => p.id),
+        ["p1", "p2", "p3"],
+      );
+      // Photo numbers restored to 1, 2, 3
+      assert.equal(restored.photoMetaById.p1?.photoNumber, 1);
+      assert.equal(restored.photoMetaById.p2?.photoNumber, 2);
+      assert.equal(restored.photoMetaById.p3?.photoNumber, 3);
+      // All removed items return at exact original indices with edits, baseline, and selection preserved
+      assert.deepEqual(
+        restored.items.map((item) => item.id),
+        initial.items.map((item) => item.id),
+      );
+      assert.equal(restored.items[0]?.gramsText, "250");
+      assert.equal(restored.items[1]?.gramsText, "110");
+      assert.equal(restored.items[1]?.baselineGrams, 220);
+      assert.equal(restored.items[2]?.selected, false);
+      // Scales restored
+      assert.deepEqual(restored.groupScales, { p1: 1, p2: 0.5, p3: 1 });
+      assert.deepEqual(restored.appliedGroupScales, { p1: 1, p2: 0.5, p3: 1 });
+      assert.equal(restored.mealTitle, "Sangria Pitcher, Shredded Beef Tacos, Grilled Chicken Taco");
+    });
+
+    it("removes first photo (1 of 2), re-numbers remaining photo to 1, and restores both in original order", () => {
+      const batchPhotos: AiBatchPhoto[] = [
+        { id: "p1", imageBase64: "img-1", note: "" },
+        { id: "p2", imageBase64: "img-2", note: "" },
+      ];
+      const photoMetaById = {
+        p1: { photoNumber: 1, mealTitle: "Tomato soup", imageBase64: "meta-1" },
+        p2: { photoNumber: 2, mealTitle: "Grilled salmon", imageBase64: "meta-2" },
+      };
+      const items = buildMultiPhotoEditableItems([
+        { batchPhotoId: "p1", items: [SAMPLE_ITEMS[0]!] },
+        { batchPhotoId: "p2", items: [SAMPLE_ITEMS[1]!] },
+      ]);
+      const state = {
+        items,
+        batchPhotos,
+        photoMetaById,
+        groupScales: { p1: null, p2: 1.5 } as Record<string, number | null>,
+        appliedGroupScales: { p1: 1, p2: 1.5 },
+      };
+
+      const afterRemove = removeReviewPhoto(state, "p1");
+      assert.ok(afterRemove.removed);
+      assert.equal(afterRemove.removed.photoNumber, 1);
+      assert.equal(afterRemove.removed.batchPhotoIndex, 0);
+      assert.equal(afterRemove.removed.groupScale, null);
+      assert.deepEqual(
+        afterRemove.batchPhotos.map((p) => p.id),
+        ["p2"],
+      );
+      assert.equal(afterRemove.photoMetaById.p2?.photoNumber, 1);
+      assert.equal(afterRemove.mealTitle, "Grilled salmon");
+
+      const restored = restoreReviewPhoto(afterRemove, afterRemove.removed);
+      assert.deepEqual(
+        restored.batchPhotos.map((p) => p.id),
+        ["p1", "p2"],
+      );
+      assert.equal(restored.photoMetaById.p1?.photoNumber, 1);
+      assert.equal(restored.photoMetaById.p2?.photoNumber, 2);
+      assert.deepEqual(
+        restored.items.map((item) => item.id),
+        items.map((item) => item.id),
+      );
+      assert.deepEqual(restored.groupScales, { p1: null, p2: 1.5 });
+      assert.deepEqual(restored.appliedGroupScales, { p1: 1, p2: 1.5 });
+      assert.equal(restored.mealTitle, "Tomato soup + Grilled salmon");
+    });
+
+    it("returns removed: null without mutating state for an unknown batchPhotoId", () => {
+      const initial = buildThreePhotoState();
+      const result = removeReviewPhoto(initial, "does-not-exist");
+
+      assert.equal(result.removed, null);
+      assert.deepEqual(result.items, initial.items);
+      assert.deepEqual(result.batchPhotos, initial.batchPhotos);
+      assert.deepEqual(result.photoMetaById, initial.photoMetaById);
+      assert.deepEqual(result.groupScales, initial.groupScales);
+      assert.deepEqual(result.appliedGroupScales, initial.appliedGroupScales);
+      assert.equal(result.mealTitle, "Sangria Pitcher, Shredded Beef Tacos, Grilled Chicken Taco");
+      // Shallow copies, not the same references
+      assert.notEqual(result.items, initial.items);
+      assert.notEqual(result.batchPhotos, initial.batchPhotos);
+      assert.notEqual(result.photoMetaById, initial.photoMetaById);
+    });
+
+    it("is idempotent when restoreReviewPhoto is called after photo and items already exist", () => {
+      const initial = buildThreePhotoState();
+      const afterRemove = removeReviewPhoto(initial, "p2");
+      assert.ok(afterRemove.removed);
+
+      const restoredOnce = restoreReviewPhoto(afterRemove, afterRemove.removed);
+      const restoredTwice = restoreReviewPhoto(restoredOnce, afterRemove.removed);
+
+      assert.deepEqual(restoredTwice.batchPhotos, restoredOnce.batchPhotos);
+      assert.deepEqual(restoredTwice.photoMetaById, restoredOnce.photoMetaById);
+      assert.deepEqual(restoredTwice.items, restoredOnce.items);
+      assert.deepEqual(restoredTwice.groupScales, restoredOnce.groupScales);
+      assert.deepEqual(restoredTwice.appliedGroupScales, restoredOnce.appliedGroupScales);
+      assert.equal(restoredTwice.mealTitle, restoredOnce.mealTitle);
+    });
+
+    it("excludes the removed photo from collectSelectedBatchStoragePhotos", () => {
+      const initial = buildThreePhotoState();
+      const withStorage = {
+        ...initial,
+        batchPhotos: initial.batchPhotos.map((p) => ({
+          ...p,
+          storagePhoto: {
+            imageBase64: `stored-${p.id}`,
+            mimeType: "image/jpeg" as const,
+            width: 800,
+            height: 600,
+            sizeBytes: 1234,
+          },
+        })),
+      };
+
+      const afterRemove = removeReviewPhoto(withStorage, "p2");
+      const storagePhotos = collectSelectedBatchStoragePhotos(afterRemove.items, afterRemove.batchPhotos);
+      assert.deepEqual(Object.keys(storagePhotos).sort(), ["p1", "p3"]);
+      assert.equal(storagePhotos.p2, undefined);
+    });
+
+    it("preserves batch-position numbering and failedPhotos indices on remove + retry merge (failed photo first)", () => {
+      const batchPhotos: AiBatchPhoto[] = [
+        { id: "pA", imageBase64: "img-a", note: "" },
+        { id: "pB", imageBase64: "img-b", note: "" },
+        { id: "pC", imageBase64: "img-c", note: "" },
+      ];
+      const photoMetaById = {
+        pB: { photoNumber: 2, mealTitle: "Tacos", imageBase64: "meta-b" },
+        pC: { photoNumber: 3, mealTitle: "Salad", imageBase64: "meta-c" },
+      };
+      const failedPhotos = [{ photo: batchPhotos[0]!, index: 0, reason: "error" as const, message: "Timeout" }];
+      const items = buildMultiPhotoEditableItems([
+        { batchPhotoId: "pB", items: [SAMPLE_ITEMS[0]!] },
+        { batchPhotoId: "pC", items: [SAMPLE_ITEMS[1]!] },
+      ]);
+
+      const afterRemove = removeReviewPhoto(
+        {
+          items,
+          batchPhotos,
+          photoMetaById,
+          failedPhotos,
+          groupScales: { pB: 1, pC: 1 },
+          appliedGroupScales: { pB: 1, pC: 1 },
+        },
+        "pB",
+      );
+
+      assert.deepEqual(
+        afterRemove.batchPhotos.map((p) => p.id),
+        ["pA", "pC"],
+      );
+      // pA is failed at index 0 (Photo 1); pC must be Photo 2 (not Photo 1)
+      assert.equal(afterRemove.failedPhotos[0]?.index, 0);
+      assert.equal(afterRemove.photoMetaById.pC?.photoNumber, 2);
+
+      // Retrying pA at its failed index (0) produces unique photo numbers 1 and 2
+      const retried = mergeBatchRecognitionResults({
+        batchPhotos: afterRemove.batchPhotos,
+        newlyRecognized: [
+          {
+            batchPhotoId: afterRemove.failedPhotos[0]!.photo.id,
+            photoNumber: afterRemove.failedPhotos[0]!.index + 1,
+            mealTitle: "Soup",
+            imageBase64: "meta-a",
+            items: [SAMPLE_ITEMS[0]!],
+            warnings: [],
+          },
+        ],
+        failedPhotos: [],
+        existing: {
+          items: afterRemove.items,
+          warnings: [],
+          photoMetaById: afterRemove.photoMetaById,
+          batchPhotos: afterRemove.batchPhotos,
+        },
+      });
+      assert.equal(retried.photoMetaById.pA?.photoNumber, 1);
+      assert.equal(retried.photoMetaById.pC?.photoNumber, 2);
+    });
+
+    it("updates failedPhotos index and restores original numbering on undo when removing a photo before a failed photo", () => {
+      const batchPhotos: AiBatchPhoto[] = [
+        { id: "pA", imageBase64: "img-a", note: "" },
+        { id: "pB", imageBase64: "img-b", note: "" },
+        { id: "pC", imageBase64: "img-c", note: "" },
+      ];
+      const photoMetaById = {
+        pA: { photoNumber: 1, mealTitle: "Soup", imageBase64: "meta-a" },
+        pC: { photoNumber: 3, mealTitle: "Salad", imageBase64: "meta-c" },
+      };
+      const failedPhotos = [{ photo: batchPhotos[1]!, index: 1, reason: "error" as const, message: "Timeout" }];
+      const items = buildMultiPhotoEditableItems([
+        { batchPhotoId: "pA", items: [SAMPLE_ITEMS[0]!] },
+        { batchPhotoId: "pC", items: [SAMPLE_ITEMS[1]!] },
+      ]);
+
+      const afterRemove = removeReviewPhoto(
+        {
+          items,
+          batchPhotos,
+          photoMetaById,
+          failedPhotos,
+          groupScales: { pA: 1, pC: 1 },
+          appliedGroupScales: { pA: 1, pC: 1 },
+        },
+        "pA",
+      );
+      assert.ok(afterRemove.removed);
+      assert.deepEqual(
+        afterRemove.batchPhotos.map((p) => p.id),
+        ["pB", "pC"],
+      );
+      // pB moved from index 1 -> 0 (Photo 1); pC moved from Photo 3 -> Photo 2
+      assert.equal(afterRemove.failedPhotos[0]?.index, 0);
+      assert.equal(afterRemove.photoMetaById.pC?.photoNumber, 2);
+
+      // Undo restores pA=1, pB failed at index 1 (Photo 2), pC=3
+      const restored = restoreReviewPhoto(afterRemove, afterRemove.removed);
+      assert.deepEqual(
+        restored.batchPhotos.map((p) => p.id),
+        ["pA", "pB", "pC"],
+      );
+      assert.equal(restored.photoMetaById.pA?.photoNumber, 1);
+      assert.equal(restored.failedPhotos[0]?.index, 1);
+      assert.equal(restored.photoMetaById.pC?.photoNumber, 3);
     });
   });
 });

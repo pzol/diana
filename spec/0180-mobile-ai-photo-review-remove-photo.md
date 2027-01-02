@@ -1,7 +1,7 @@
 ---
 id: 0180-mobile-ai-photo-review-remove-photo
 title: AI Photo Review — Remove Photo from Per-Photo Overflow Menu
-status: spec
+status: built
 created: 2027-01-02
 updated: 2027-01-02
 owner: pzol
@@ -48,7 +48,7 @@ Add a **Remove photo** action inside the per-photo `•••` overflow tray on 
 2. **Immediate removal with clean state reconciliation:**
    - Tapping **Remove photo** immediately:
      - Removes all `EditableAiFoodItem` rows belonging to that photo from Review.
-     - Removes the photo from `viewState.batchPhotos`, `batchPhotos`, and `viewState.photoMetaById`, re-numbering remaining `photoMetaById` entries (`1..N`) so `Photo N` headers and gallery indices stay contiguous.
+     - Removes the photo from `viewState.batchPhotos`, `batchPhotos`, and `viewState.photoMetaById`, re-indexing remaining `photoMetaById` entries (`1..batchPhotos.length`, including failed photos) and `failedPhotos[].index` by batch position so `Photo N` headers, failed-photo retry indices, and gallery indices stay consistent.
      - Removes that photo's scale entries from `groupScales` / `appliedGroupScales`, closes the open `•••` tray (and custom scale input if open for that photo), and clears `expandedItemIds` for its removed items.
      - Updates whole-meal totals, `mealTitle`, `uniformScale` / mixed state, primary summary thumbnail, gallery photos, and frees a `+ Photo` batch slot against `MAX_AI_BATCH_PHOTOS`.
      - Excludes the removed photo from saved/synced `storagePhotosById` when the user taps **Log Now** or **Add to Meal Plate**.
@@ -70,12 +70,29 @@ No material cost. Pure client-side mobile UX change (`apps/mobile`); zero API, c
 
 ## Requirements
 
-_To be written in Stage 2 (`build`)._
+1. **Remove photo action inside the per-photo `•••` tray (multi-photo Review):**
+   - When `reviewPhotoGroups.length > 1` and a photo's `•••` tray is expanded, render a destructive **Remove photo** action row (trash icon + danger label, separated from the scale controls by a hairline divider) inside that tray.
+   - Single-photo reviews (`reviewPhotoGroups.length === 1`) continue to omit the per-photo `•••` menu; discarding the sole photo remains handled by **Retake**.
+2. **Pure removal & undo-restore state helpers:**
+   - Removing a photo by `batchPhotoId` removes all `EditableAiFoodItem` rows with that `batchPhotoId`, removes the photo from `batchPhotos` and `photoMetaById`, re-indexes remaining `photoMetaById` entries (`1..batchPhotos.length`) and `failedPhotos[].index` by batch position, and removes that photo's entries from `groupScales` and `appliedGroupScales`.
+   - Recomputes `mealTitle` from the remaining items/metadata (`buildSelectedBatchMealTitle`) and returns a `RemovedReviewPhoto` payload capturing the removed photo, its original `batchPhotos` index, its original `photoMeta`, its removed items with their original indices, and its `groupScale` / `appliedGroupScale`.
+   - Restoring from `RemovedReviewPhoto` reinserts the photo at its original `batchPhotos` index (clamped), restores its `photoMeta` and re-numbers all `photoMetaById` entries (`1..N`) in original order, reinserts all removed items at their exact previous indices (preserving edits, baselines, and selection state), and restores its `groupScale` / `appliedGroupScale` without clobbering edits on other photos.
+   - Removing a photo with an unknown `batchPhotoId` is a safe no-op returning `removed: null`.
+3. **Sheet UI reconciliation & timed Undo snackbar:**
+   - Tapping **Remove photo** immediately updates `viewState` (items, `batchPhotos`, `photoMetaById`, `mealTitle`), syncs `batchPhotos` state, updates `groupScales` / `appliedGroupScales`, closes `openScaleMenuPhotoId` and `customScaleTarget` if targeting the removed photo, closes `reviewLightboxIndex` if open, removes deleted item IDs from `expandedItemIds`, and schedules the timed Undo snackbar (`Removed "Photo N · <mealTitle>" · Undo`).
+   - Tapping **Undo** restores the photo, its items, and its scales cleanly; scaling, appending a photo, retaking, or closing clears pending undo; deleting an item or removing another photo replaces the pending undo target.
+   - Logging or adding to meal plate excludes the removed photo from `storagePhotosById`, and removing a photo frees a slot against `MAX_AI_BATCH_PHOTOS` for `+ Photo`.
 
 ## Implementation plan
 
-_To be written in Stage 2 (`build`)._
+- [x] **Slice 1 — Pure review-photo removal & undo-restore helpers + unit tests**
+  - Files: `apps/mobile/src/features/entry/aiFoodHelpers.ts`, `apps/mobile/src/features/entry/aiFoodHelpers.test.ts`
+  - Interfaces: Add `RemovedReviewPhoto` type, `removeReviewPhoto` and `restoreReviewPhoto` pure helpers (handling `items`, `batchPhotos`, `photoMetaById` re-numbering, `groupScales`, `appliedGroupScales`, and `mealTitle`), plus unit tests covering multi-photo removal, contiguous re-numbering, exact-index undo restore, scale restoration, unknown-id no-op, and freeing batch slots.
+- [x] **Slice 2 — `AiFoodPhotoSheet` UI wiring: `Remove photo` action in `•••` tray + unified timed Undo snackbar**
+  - Files: `apps/mobile/src/features/entry/AiFoodPhotoSheet.tsx`
+  - Interfaces: Generalize `useTimedUndo` to a `ReviewUndoTarget` union (`item` | `photo`), add `handleRemoveReviewPhoto` and update `handleUndoReviewRemoval`, render the divider + destructive **Remove photo** row inside `groupScaleTray` when `isScaleTrayOpen`, and update the Undo snackbar copy/accessibility label for both removed items and removed photos.
 
 ## Shipped
 
-_To be filled in Stage 4 (`built`)._
+- Added `RemovedReviewPhoto`, `removeReviewPhoto`, `restoreReviewPhoto`, and shared batch-position re-indexing (`reindexBatchPhotoPositions`) in `apps/mobile/src/features/entry/aiFoodHelpers.ts`, keeping `photoMetaById[*].photoNumber` and `failedPhotos[*].index` synchronized across photo removal, failed-photo retry, and undo restore, backed by 7 unit tests in `apps/mobile/src/features/entry/aiFoodHelpers.test.ts`.
+- Updated `apps/mobile/src/features/entry/AiFoodPhotoSheet.tsx` to render a destructive **Remove photo** action row below a hairline divider inside each photo group's `•••` overflow tray on multi-photo AI Reviews (with updated `Options for photo N` accessibility label), generalized `useTimedUndo` to handle both removed items and removed photos with one-tap restoration, and saved the UI preview at [0180-ai-photo-review-remove-photo.png](./assets/0180-ai-photo-review-remove-photo.png).
