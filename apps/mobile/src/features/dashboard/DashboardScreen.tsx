@@ -17,6 +17,9 @@ import {
   formatHour,
   formatKcal,
   getCompletedWeekRange,
+  getLeagueForXp,
+  getSeasonKey,
+  getSeasonPatina,
   getTargetsForDate,
   parseDateKey,
   shiftDateKey,
@@ -24,6 +27,8 @@ import {
   type DateKey,
 } from "@diana/contracts";
 import { track } from "@/features/analytics";
+import { MedalArtwork } from "@/features/medals/MedalArtwork";
+import { formatCompactXp } from "@/features/medals/medalDisplayHelpers";
 import { MealInsightsSheet, type MealInsightsData } from "@/features/shared/MealInsightsSheet";
 import { MacroGapSheet } from "@/features/timeline/MacroGapSheet";
 import { MacroSummaryCard } from "@/features/timeline/MacroSummaryCard";
@@ -31,6 +36,7 @@ import { computeWeightTrend } from "@/lib/weightSync";
 import { useActivityStore } from "@/store/activityStore";
 import { dayMacros } from "@/store/foodLogEngine";
 import { foodLogActions, useFoodLog } from "@/store/foodLogStore";
+import { mealMedalsUiActions } from "@/store/mealMedalsUiStore";
 import { useWeeklyCheckInStore, weeklyCheckInStoreActions } from "@/store/weeklyCheckInStore";
 import {
   Badge,
@@ -143,6 +149,24 @@ const useSt = themedStyles((c) => ({
     flexWrap: "wrap",
     gap: space.xs,
   },
+  trophyPill: {
+    flexDirection: "row",
+    alignItems: "center",
+    gap: 5,
+    paddingHorizontal: space.sm,
+    paddingVertical: 5,
+    borderRadius: radius.pill,
+    borderWidth: 1,
+    borderColor: c.primaryTint,
+    backgroundColor: c.primarySoft,
+    position: "relative",
+  },
+  trophyUnreadDot: {
+    width: 7,
+    height: 7,
+    borderRadius: radius.pill,
+    backgroundColor: c.warning,
+  },
 }));
 
 export function DashboardScreen() {
@@ -175,6 +199,12 @@ export function DashboardScreen() {
     () => computeLoggingStreak(state.entries, state.dayFlags, todayKey),
     [state.entries, state.dayFlags, todayKey],
   );
+  const medalLeague = useMemo(() => getLeagueForXp(state.mealMedals.totalXp), [state.mealMedals.totalXp]);
+  const hasUnseenMedal = useMemo(
+    () => state.mealMedals.awards.some((a) => a.seenAt === null),
+    [state.mealMedals.awards],
+  );
+  const currentSeasonPatina = useMemo(() => getSeasonPatina(getSeasonKey(todayKey)), [todayKey]);
   const todayTotals = useMemo(() => dayMacros({ entries: state.entries }, todayKey), [state.entries, todayKey]);
   const latestCompletedWeek = useMemo(() => getCompletedWeekRange(todayKey, 0), [todayKey]);
   const latestWeeklyReview = useMemo(
@@ -770,6 +800,33 @@ export function DashboardScreen() {
           </Text>
         </View>
         <View style={{ flexDirection: "row", alignItems: "center", gap: space.xs }}>
+          {state.showMealMedals ? (
+            <Tappable
+              label={`Meal Medals: ${medalLeague.name}, ${formatCompactXp(state.mealMedals.totalXp)}${hasUnseenMedal ? ", new unseen medal" : ""}. Tap to open Trophy Case.`}
+              onPress={() => mealMedalsUiActions.openTrophyCase()}
+              style={st.trophyPill}
+            >
+              <MedalArtwork
+                shape="league-crest"
+                tier={
+                  medalLeague.index >= 12
+                    ? "prismatic"
+                    : medalLeague.index >= 7
+                      ? "gold"
+                      : medalLeague.index >= 3
+                        ? "silver"
+                        : "bronze"
+                }
+                patina={currentSeasonPatina.id}
+                icon="★"
+                size={18}
+              />
+              <Text variant="smallStrong" color="primary" tabular>
+                {formatCompactXp(state.mealMedals.totalXp)}
+              </Text>
+              {hasUnseenMedal ? <View style={st.trophyUnreadDot} /> : null}
+            </Tappable>
+          ) : null}
           <LoggingStreakPill streak={loggingStreak} onPress={() => setStreakSheetOpen(true)} />
           <IconButton
             icon="history"

@@ -14,6 +14,7 @@ export const MEAL_INFERENCE_MAX_HOURS = 3;
 export const MEAL_INFERENCE_MIN_SECONDARY_DAY_RATIO = 0.25;
 export const MEAL_NUDGE_OFFSET_MINUTES = 30;
 export const DEFAULT_REMINDER_HORIZON_DAYS = 7;
+export const FIBONACCI_COMEBACK_OFFSET_HOURS = [26, 72, 120, 192, 312] as const;
 
 export const WeekdaySchema = z.number().int().min(0).max(6);
 export type Weekday = z.infer<typeof WeekdaySchema>;
@@ -74,6 +75,15 @@ export const MorningWeighInReminderSchema = z.object({
 });
 export type MorningWeighInReminder = z.infer<typeof MorningWeighInReminderSchema>;
 
+export const InactivityComebackReminderSchema = z.object({
+  enabled: z.boolean(),
+});
+export type InactivityComebackReminder = z.infer<typeof InactivityComebackReminderSchema>;
+
+export const DEFAULT_INACTIVITY_COMEBACK_REMINDER: InactivityComebackReminder = {
+  enabled: true,
+};
+
 export const ReminderPreferencesSchema = z.object({
   enabled: z.boolean(),
   quietHours: ReminderQuietHoursSchema,
@@ -82,6 +92,7 @@ export const ReminderPreferencesSchema = z.object({
   mealNudge: MealNudgeReminderSchema,
   eveningCloseOut: EveningCloseOutReminderSchema,
   morningWeighIn: MorningWeighInReminderSchema,
+  inactivityComeback: InactivityComebackReminderSchema.default(DEFAULT_INACTIVITY_COMEBACK_REMINDER),
 });
 export type ReminderPreferences = z.infer<typeof ReminderPreferencesSchema>;
 
@@ -115,6 +126,7 @@ export const DEFAULT_REMINDER_PREFERENCES: ReminderPreferences = {
     hour: 8,
     minute: 0,
   },
+  inactivityComeback: DEFAULT_INACTIVITY_COMEBACK_REMINDER,
 };
 
 export const ReminderKindSchema = z.enum([
@@ -123,6 +135,7 @@ export const ReminderKindSchema = z.enum([
   "meal-nudge",
   "evening-closeout",
   "morning-weighin",
+  "inactivity-comeback",
 ]);
 export type ReminderKind = z.infer<typeof ReminderKindSchema>;
 
@@ -149,6 +162,12 @@ export type LastLoggedMealSummary = {
   hour: Hour;
 };
 
+export type ReminderMealMedalsSummary = {
+  xpToNextLeague: number | null;
+  seasonLabel: string;
+  unseenMedalCount: number;
+};
+
 export type PlanLocalRemindersInput = {
   now: Date;
   preferences: ReminderPreferences;
@@ -162,6 +181,8 @@ export type PlanLocalRemindersInput = {
   weeklyReviewSummary?: WeeklyReviewSummary | null;
   weeklyReviewSummaries?: Readonly<Record<DateKey, WeeklyReviewSummary>>;
   weeklyReviewCompletedWeekKey?: DateKey | null;
+  lastFoodLogAtIso?: string | null;
+  mealMedalsSummary?: ReminderMealMedalsSummary | null;
 };
 
 /**
@@ -172,15 +193,27 @@ export type PlanLocalRemindersInput = {
  * 4. Solid week (3–6 days logged)
  * 5. Fallback teaser when `summary` is null or < 3 days logged
  */
-export function buildWeeklyReviewNotificationCopy(summary: WeeklyReviewSummary | null): {
+export function buildWeeklyReviewNotificationCopy(
+  summary: WeeklyReviewSummary | null,
+  medalNote?: { unseenMedalCount: number; seasonLabel: string } | null,
+): {
   title: string;
   body: string;
 } {
-  if (!summary || summary.loggedDays < 3) {
+  const withMedalCue = (copy: { title: string; body: string }): { title: string; body: string } => {
+    if (!medalNote || medalNote.unseenMedalCount <= 0) return copy;
+    const medalWord = medalNote.unseenMedalCount === 1 ? "medal" : "medals";
     return {
+      title: copy.title,
+      body: `${copy.body} Plus ${medalNote.unseenMedalCount} unseen ${medalNote.seasonLabel} ${medalWord} waiting.`,
+    };
+  };
+
+  if (!summary || summary.loggedDays < 3) {
+    return withMedalCue({
       title: "📊 Your Weekly Recap is ready",
       body: "See your earned stamps, weekly balance, and pick next week's focus.",
-    };
+    });
   }
 
   const stampCount = summary.stamps.length;
@@ -193,10 +226,10 @@ export function buildWeeklyReviewNotificationCopy(summary: WeeklyReviewSummary |
       summary.weightTrendDeltaKg !== null
         ? ` and ${summary.weightTrendDeltaKg > 0 ? "+" : ""}${summary.weightTrendDeltaKg.toFixed(1)} kg on 7d EMA`
         : "";
-    return {
+    return withMedalCue({
       title: `🏆 ${milestoneFormatted}-day streak${stampCount > 0 ? ` + ${stampCount} ${stampLabel} unlocked!` : " unlocked!"}`,
       body: `${summary.countedDays}/7 logged${weightNote}. Tap to claim your milestone stamp.`,
-    };
+    });
   }
 
   // 2. Focus won or personal best
@@ -213,10 +246,10 @@ export function buildWeeklyReviewNotificationCopy(summary: WeeklyReviewSummary |
       summary.overallMacroCompliancePct !== null ? `hit ${summary.overallMacroCompliancePct}% macros, ` : "";
     const stampPart = stampCount > 0 ? `and earned ${stampCount} ${stampLabel}.` : "and your recap is ready.";
     const lead = focusWon ? "You beat last week's focus, " : "Standout week — ";
-    return {
+    return withMedalCue({
       title,
       body: `${lead}${macroPart}${stampPart}`,
-    };
+    });
   }
 
   // 3. Perfect 7/7 week (>= 80% macros)
@@ -225,20 +258,20 @@ export function buildWeeklyReviewNotificationCopy(summary: WeeklyReviewSummary |
     summary.overallMacroCompliancePct !== null &&
     summary.overallMacroCompliancePct >= 80
   ) {
-    return {
+    return withMedalCue({
       title: `🔥 Perfect 7/7 week · ${summary.overallMacroCompliancePct}% macros`,
       body: `${stampCount > 0 ? `${stampCount} weekly ${stampLabel}` : "Your weekly recap"} ready to claim. See your #1 lever for next week →`,
-    };
+    });
   }
 
   // 4. Solid week (3–6 days logged, or 7/7 with < 80% macros)
   const bestDayPart = summary.bestDay
     ? `Best day: ${WEEKDAY_SHORT_LABELS[weekdayIndexFromDateKey(summary.bestDay.dateKey)] ?? summary.bestDay.dateKey} (${summary.bestDay.compliancePct}%). `
     : "";
-  return {
+  return withMedalCue({
     title: `Your Weekly Recap is ready (${summary.loggedDays}/7 days)`,
     body: `${bestDayPart}Claim your stamps & set next week's focus.`,
-  };
+  });
 }
 
 export function isMinuteInQuietHours(hour: number, minute: number, quietHours: ReminderQuietHours): boolean {
@@ -250,6 +283,89 @@ export function isMinuteInQuietHours(hour: number, minute: number, quietHours: R
     return t >= start && t < end;
   }
   return t >= start || t < end;
+}
+
+function shiftOutOfQuietHours(date: Date, quietHours: ReminderQuietHours): Date {
+  const hour = date.getHours();
+  const minute = date.getMinutes();
+  if (!isMinuteInQuietHours(hour, minute, quietHours)) {
+    return date;
+  }
+  const shifted = new Date(date.getTime());
+  const start = quietHours.startHour * 60 + quietHours.startMinute;
+  const end = quietHours.endHour * 60 + quietHours.endMinute;
+  const t = hour * 60 + minute;
+  if (start > end && t >= start) {
+    shifted.setDate(shifted.getDate() + 1);
+  }
+  shifted.setHours(quietHours.endHour, quietHours.endMinute, 0, 0);
+  return shifted;
+}
+
+function buildInactivityComebackCopy(
+  stepIndex: number,
+  medalSummary: ReminderMealMedalsSummary | null | undefined,
+): { title: string; body: string } {
+  const xpNote =
+    medalSummary && medalSummary.xpToNextLeague !== null && medalSummary.xpToNextLeague > 0
+      ? `${medalSummary.xpToNextLeague.toLocaleString("en-US")} XP to your next hidden league`
+      : null;
+  switch (stepIndex) {
+    case 0:
+      return medalSummary
+        ? {
+            title: "✨ Your next meal is primed",
+            body: "Log a quick meal for a surprise medal roll — or mark Fasting if you're taking a break.",
+          }
+        : {
+            title: "Ready for your next meal?",
+            body: "Log a quick meal whenever you're ready — or mark Fasting if you're taking a break.",
+          };
+    case 1:
+      return {
+        title: "Quick 10-second check-in",
+        body: "Snap a meal photo or quick-add your next plate to keep your rhythm going.",
+      };
+    case 2:
+      return {
+        title: xpNote ? `✨ ${xpNote}` : "Ready for a fresh plate?",
+        body: xpNote
+          ? `${xpNote} — snap a meal photo to jump back in.`
+          : "No guilt, no reset — log any meal when you're ready.",
+      };
+    case 3:
+      return {
+        title: medalSummary
+          ? `${medalSummary.seasonLabel} album is waiting`
+          : "Your food log is ready whenever you are",
+        body: "Log one meal today to pick right back up where you left off.",
+      };
+    default:
+      return {
+        title: "Taking a break? We'll pause nudges",
+        body: "We'll stay quiet until you log your next meal — come back anytime.",
+      };
+  }
+}
+
+function resolveLastFoodLogMs(
+  lastFoodLogAtIso: string | null | undefined,
+  entries: ReadonlyArray<ReminderFoodEntry>,
+): number | null {
+  if (lastFoodLogAtIso) {
+    const parsed = Date.parse(lastFoodLogAtIso);
+    if (Number.isFinite(parsed)) return parsed;
+  }
+  let latestMs: number | null = null;
+  for (const entry of entries) {
+    if (entry.status === "planned") continue;
+    if (!entry.loggedAt) continue;
+    const ms = Date.parse(entry.loggedAt);
+    if (Number.isFinite(ms) && (latestMs === null || ms > latestMs)) {
+      latestMs = ms;
+    }
+  }
+  return latestMs;
 }
 
 /**
@@ -559,7 +675,7 @@ export function planLocalReminders(input: PlanLocalRemindersInput): PlannedRemin
         }
         const reviewHour = Math.floor(reviewMinutes / 60);
         const reviewMinute = reviewMinutes % 60;
-        const copy = buildWeeklyReviewNotificationCopy(summaryForDate);
+        const copy = buildWeeklyReviewNotificationCopy(summaryForDate, input.mealMedalsSummary);
         maybePush(dateKey, reviewHour, reviewMinute, {
           id: `${REMINDER_ID_PREFIX}weekly-review.${dateKey}`,
           kind: "weekly-review",
@@ -626,6 +742,47 @@ export function planLocalReminders(input: PlanLocalRemindersInput): PlannedRemin
         body: "Log your morning weight to keep your trend and burn estimate up to date.",
         route: "/",
       });
+    }
+  }
+
+  // 5. Fibonacci Inactivity Comeback Nudges (+26h, +3d, +5d, +8d, +13d)
+  if (preferences.inactivityComeback.enabled) {
+    const lastFoodMs = resolveLastFoodLogMs(input.lastFoodLogAtIso, entries);
+    if (lastFoodMs !== null) {
+      let anchorMs = lastFoodMs;
+      const lastFoodDateKey = toDateKey(new Date(lastFoodMs));
+      let latestFastingDateKey: DateKey | null = null;
+      for (const [dateKey, flag] of Object.entries(dayFlags)) {
+        if (flag !== "fasting") continue;
+        if (dateKey > todayKey) continue;
+        if (dateKey >= lastFoodDateKey && (latestFastingDateKey === null || dateKey > latestFastingDateKey)) {
+          latestFastingDateKey = dateKey as DateKey;
+        }
+      }
+      if (latestFastingDateKey !== null) {
+        const fastingAnchorMs = buildLocalTriggerDate(latestFastingDateKey, 23, 59).getTime();
+        if (fastingAnchorMs > anchorMs) {
+          anchorMs = fastingAnchorMs;
+        }
+      }
+
+      for (let i = 0; i < FIBONACCI_COMEBACK_OFFSET_HOURS.length; i += 1) {
+        const offsetHours = FIBONACCI_COMEBACK_OFFSET_HOURS[i]!;
+        const rawTrigger = new Date(anchorMs + offsetHours * 3_600_000);
+        const trigger = shiftOutOfQuietHours(rawTrigger, preferences.quietHours);
+        if (trigger.getTime() <= nowMs) continue;
+        const triggerDateKey = toDateKey(trigger);
+        if (dayFlags[triggerDateKey] === "fasting") continue;
+        const copy = buildInactivityComebackCopy(i, input.mealMedalsSummary);
+        planned.push({
+          id: `${REMINDER_ID_PREFIX}inactivity-comeback.${offsetHours}h.${triggerDateKey}`,
+          kind: "inactivity-comeback",
+          triggerAtIso: trigger.toISOString(),
+          title: copy.title,
+          body: copy.body,
+          route: "/food-log",
+        });
+      }
     }
   }
 

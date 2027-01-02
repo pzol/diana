@@ -18,6 +18,7 @@ export const SyncEntityTypeSchema = z.enum([
   "daily_targets",
   "goal_plan",
   "preferences",
+  "meal_medal",
 ]);
 export type SyncEntityType = z.infer<typeof SyncEntityTypeSchema>;
 
@@ -38,6 +39,7 @@ export const SYNC_ENTITY_CAPS = {
   daily_targets: null,
   goal_plan: null,
   preferences: null,
+  meal_medal: "meal_medal",
 } as const satisfies Record<SyncEntityType, string | null>;
 
 export const SyncOperationSchema = z.enum(["upsert", "delete"]);

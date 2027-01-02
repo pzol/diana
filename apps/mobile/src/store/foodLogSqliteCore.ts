@@ -454,6 +454,8 @@ function hasMetaChanged(prev: FoodLogState | null, next: FoodLogState): boolean 
     prev.showBowelTracking !== next.showBowelTracking ||
     prev.storeAiFoodPhotos !== next.storeAiFoodPhotos ||
     prev.logFoodLocation !== next.logFoodLocation ||
+    prev.showMealMedals !== next.showMealMedals ||
+    prev.mealMedals !== next.mealMedals ||
     prev.dashboardLayout !== next.dashboardLayout ||
     prev.bowelEntries !== next.bowelEntries ||
     prev.weightEntries !== next.weightEntries ||

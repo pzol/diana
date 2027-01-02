@@ -16,6 +16,7 @@ import {
   DEFAULT_STANDARD_DRINK_GRAMS,
   DEFAULT_STORE_AI_FOOD_PHOTOS,
   parseMacroFactorCsv,
+  parseMealMedalStateDefensive,
   POLISH_FOOD_STAPLES,
   shiftDateKey,
   sumMacros,
@@ -57,8 +58,11 @@ import {
   deleteSavedMeal,
   dismissWeeklyReview,
   eatenMacros,
+  ensureVeteranFounderSeal,
   entriesByHour,
   entriesForDate,
+  evaluateActivityXpForDate,
+  evaluateMealMedalsForSave,
   extractFrequentMeals,
   extractSimilarTimeMealBundles,
   getInferredMealCopySuggestions,
@@ -3117,5 +3121,285 @@ describe("foodLogEngine", () => {
     const cleared = setEntriesLocation(withLoc, ["e-loc-1"], undefined);
     assert.equal(cleared.entries[0]?.location, undefined);
     assert.equal(setEntriesLocation(cleared, ["e-loc-1"], undefined), cleared);
+  });
+});
+
+describe("foodLogEngine meal medals (Spec 0181)", () => {
+  const highProteinFood: FoodItem = {
+    id: "medal-test-chicken",
+    name: "Grilled Chicken Breast",
+    source: "custom",
+    per100g: { kcal: 165, protein: 31, fat: 3.6, carbs: 0, fiber: 0 },
+    servings: [{ id: "g", label: "g", grams: 1 }],
+    defaultServingId: "g",
+    defaultAmount: 200,
+  };
+
+  const highFiberFood: FoodItem = {
+    id: "medal-test-lentils",
+    name: "Lentil & Chia Power Bowl",
+    source: "custom",
+    per100g: { kcal: 220, protein: 14, fat: 4, carbs: 32, fiber: 15 },
+    servings: [{ id: "g", label: "g", grams: 1 }],
+    defaultServingId: "g",
+    defaultAmount: 200,
+  };
+
+  const beerFood: FoodItem = {
+    id: "medal-test-beer",
+    name: "Craft IPA",
+    source: "custom",
+    per100g: { kcal: 45, protein: 0.4, fat: 0, carbs: 3.5, alcohol: 4.5 },
+    servings: [{ id: "g", label: "g", grams: 1 }],
+    defaultServingId: "g",
+    defaultAmount: 500,
+  };
+
+  test("truncates long 200-char food names safely and parses cleanly via parseMealMedalStateDefensive", () => {
+    const longNameFood: FoodItem = {
+      ...highProteinFood,
+      id: "medal-test-long-name",
+      name: "A".repeat(200),
+    };
+    const logged = logFoodItem(createInitialFoodLogState(), {
+      food: longNameFood,
+      date: "2027-01-02",
+      hour: 12,
+      amount: 200,
+    });
+    const res = evaluateMealMedalsForSave(logged.state, {
+      date: "2027-01-02",
+      hour: 12,
+      todayKey: "2027-01-02",
+      nowIso: "2027-01-02T12:15:00.000Z",
+      randomFn: () => 0.1,
+    });
+
+    assert.ok(res.award);
+    assert.ok((res.award.mealLabel?.length ?? 0) <= 120);
+    const reparsed = parseMealMedalStateDefensive(JSON.parse(JSON.stringify(res.state.mealMedals)));
+    assert.equal(reparsed.awards.length, 1);
+    assert.equal(reparsed.awards[0]?.id, res.award.id);
+  });
+
+  test("anti-farm slot key: deleting and re-logging the same hour never rolls twice", () => {
+    const logged1 = logFoodItem(createInitialFoodLogState(), {
+      food: highProteinFood,
+      date: "2027-01-02",
+      hour: 13,
+      amount: 200,
+      id: "entry-farm-1",
+    });
+    const eval1 = evaluateMealMedalsForSave(logged1.state, {
+      date: "2027-01-02",
+      hour: 13,
+      todayKey: "2027-01-02",
+      nowIso: "2027-01-02T13:00:00.000Z",
+      randomFn: () => 0.0,
+    });
+    assert.ok(eval1.award);
+
+    // Delete and re-log the exact same date + hour
+    const deleted = deleteEntries(eval1.state, ["entry-farm-1"]);
+    const logged2 = logFoodItem(deleted, {
+      food: highProteinFood,
+      date: "2027-01-02",
+      hour: 13,
+      amount: 250,
+      id: "entry-farm-2",
+    });
+    const eval2 = evaluateMealMedalsForSave(logged2.state, {
+      date: "2027-01-02",
+      hour: 13,
+      todayKey: "2027-01-02",
+      nowIso: "2027-01-02T13:10:00.000Z",
+      randomFn: () => 0.0,
+    });
+    assert.equal(eval2.award, null);
+    assert.equal(eval2.xpGained, 0);
+    assert.equal(eval2.state.mealMedals.awards.length, 1);
+  });
+
+  test("evaluates alcohol streak as of today so logging on a past drinking day never double-pays milestones", () => {
+    // 5 consecutive alcohol-free days: 2027-01-02..2027-01-06, with a beer on 2027-01-01
+    let state = setAlcoholTrackingStartDate(createInitialFoodLogState(), "2027-01-01");
+    state = logFoodItem(state, { food: beerFood, date: "2027-01-01", hour: 20, amount: 500 }).state;
+    for (const day of ["2027-01-02", "2027-01-03", "2027-01-04", "2027-01-05", "2027-01-06"] as const) {
+      state = logFoodItem(state, { food: highProteinFood, date: day, hour: 12, amount: 200 }).state;
+    }
+
+    // Evaluate on today (2027-01-06): 5-day streak claims 3d quarterly milestone once
+    const evalToday = evaluateMealMedalsForSave(state, {
+      date: "2027-01-06",
+      hour: 12,
+      todayKey: "2027-01-06",
+      nowIso: "2027-01-06T12:00:00.000Z",
+      randomFn: () => 0.99,
+    });
+    assert.ok(evalToday.state.mealMedals.alcoholQuarterlyClaims.includes("2027-Q1:3"));
+    const xpAfterToday = evalToday.state.mealMedals.totalXp;
+    const runIdAfterToday = evalToday.state.mealMedals.alcoholCurrentRunId;
+    assert.equal(runIdAfterToday, "run:2027-01-02");
+
+    // Now log a meal on past drinking day 2027-01-01 while today is still 2027-01-06
+    const loggedPast = logFoodItem(evalToday.state, {
+      food: highProteinFood,
+      date: "2027-01-01",
+      hour: 12,
+      amount: 200,
+    });
+    const evalPast = evaluateMealMedalsForSave(loggedPast.state, {
+      date: "2027-01-01",
+      hour: 12,
+      todayKey: "2027-01-06",
+      nowIso: "2027-01-06T12:30:00.000Z",
+      randomFn: () => 0.99,
+    });
+    // Must not wipe alcoholCurrentRunId or double-pay any alcohol milestone XP
+    assert.equal(evalPast.state.mealMedals.alcoholCurrentRunId, "run:2027-01-02");
+    assert.equal(evalPast.state.mealMedals.totalXp, xpAfterToday);
+  });
+
+  test("ensureVeteranFounderSeal marks new users checked without seal and grants veterans a seal once", () => {
+    // Brand-new user with 0 entries
+    const newUser = ensureVeteranFounderSeal(createInitialFoodLogState(), "2027-01-02T09:00:00.000Z", "2027-01-02");
+    assert.equal(newUser.mealMedals.founderSealChecked, true);
+    assert.equal(newUser.mealMedals.activatedAtDate, "2027-01-02");
+    assert.equal(newUser.mealMedals.legacyFounderSeal, null);
+
+    // Even after logging entries later, re-running ensureVeteranFounderSeal never retroactively grants a seal
+    const afterLogging = logFoodItem(newUser, {
+      food: highProteinFood,
+      date: "2027-01-02",
+      hour: 12,
+      amount: 200,
+    }).state;
+    const rechecked = ensureVeteranFounderSeal(afterLogging, "2027-01-03T09:00:00.000Z", "2027-01-03");
+    assert.equal(rechecked, afterLogging);
+    assert.equal(rechecked.mealMedals.legacyFounderSeal, null);
+
+    // Veteran user with historical entries before feature activation
+    let veteran = createInitialFoodLogState();
+    veteran = logFoodItem(veteran, { food: highProteinFood, date: "2026-11-01", hour: 12, amount: 200 }).state;
+    veteran = logFoodItem(veteran, { food: highProteinFood, date: "2026-11-02", hour: 12, amount: 200 }).state;
+    const sealed = ensureVeteranFounderSeal(veteran, "2027-01-02T09:00:00.000Z", "2027-01-02");
+    assert.equal(sealed.mealMedals.founderSealChecked, true);
+    assert.equal(sealed.mealMedals.activatedAtDate, "2027-01-02");
+    assert.equal(sealed.mealMedals.legacyFounderSeal?.historicalLoggedDays, 2);
+    // Idempotent on second call
+    assert.equal(ensureVeteranFounderSeal(sealed, "2027-01-03T09:00:00.000Z", "2027-01-03"), sealed);
+  });
+
+  test("evaluateActivityXpForDate gates pre-activation dates, delta-upgrades tiers, and reports leaguePromoted", () => {
+    let state = ensureVeteranFounderSeal(createInitialFoodLogState(), "2027-01-10T08:00:00.000Z", "2027-01-10");
+    // Seed totalXp just below Home Regular (500 XP)
+    state = {
+      ...state,
+      mealMedals: {
+        ...state.mealMedals,
+        totalXp: 490,
+      },
+    };
+
+    // Historical date before activatedAtDate awards 0 XP
+    const beforeActivation = evaluateActivityXpForDate(state, {
+      date: "2027-01-09",
+      steps: 19_000,
+      nowIso: "2027-01-10T08:05:00.000Z",
+    });
+    assert.equal(beforeActivation.xpGained, 0);
+    assert.equal(beforeActivation.leaguePromoted, null);
+
+    // Date on activatedAtDate awards Active (+10 XP) and crosses 500 XP -> Home Regular promotion
+    const activeRes = evaluateActivityXpForDate(state, {
+      date: "2027-01-10",
+      steps: 8_500,
+      nowIso: "2027-01-10T12:00:00.000Z",
+    });
+    assert.equal(activeRes.xpGained, 10);
+    assert.equal(activeRes.state.mealMedals.totalXp, 500);
+    assert.equal(activeRes.leaguePromoted?.name, "Home Regular");
+
+    // Same day upgraded to Epic (18,000+ steps) awards only the delta (+25 XP = 35 - 10)
+    const epicRes = evaluateActivityXpForDate(activeRes.state, {
+      date: "2027-01-10",
+      steps: 18_500,
+      nowIso: "2027-01-10T20:00:00.000Z",
+    });
+    assert.equal(epicRes.xpGained, 25);
+    assert.equal(epicRes.state.mealMedals.totalXp, 525);
+    assert.equal(epicRes.leaguePromoted, null);
+  });
+
+  test("attaches same-save High-Fiber Day XP onto the winning medal's xpBreakdown", () => {
+    const logged = logFoodItem(createInitialFoodLogState(), {
+      food: highFiberFood,
+      date: "2027-01-02",
+      hour: 12,
+      amount: 200, // 30g fiber >= 25g threshold
+    });
+    const res = evaluateMealMedalsForSave(logged.state, {
+      date: "2027-01-02",
+      hour: 12,
+      todayKey: "2027-01-02",
+      nowIso: "2027-01-02T12:00:00.000Z",
+      randomFn: () => 0.0,
+    });
+
+    assert.ok(res.award);
+    const fiberPill = res.award.xpBreakdown.find((item) => item.reason === "daily-fiber");
+    assert.ok(fiberPill, "winning award xpBreakdown must include same-save daily-fiber pill");
+    assert.equal(fiberPill.xp, 10);
+    assert.equal(res.award.xpAwarded, res.xpGained);
+    assert.equal(res.state.mealMedals.totalXp, res.xpGained);
+  });
+
+  test("alcohol-free run ID stays anchored on unlogged today and partial bridging days (no double payout)", () => {
+    let state = setShowAlcohol(createInitialFoodLogState(), true);
+    state = setAlcoholTrackingStartDate(state, "2026-10-01");
+    // Log 65 consecutive alcohol-free days: 2026-10-01 .. 2026-12-04 (65 days)
+    for (let i = 0; i < 65; i += 1) {
+      const date = shiftDateKey("2026-10-01", i);
+      state = logFoodItem(state, { food: highFiberFood, date, hour: 12, amount: 100 }).state;
+    }
+
+    // 1. Evaluate on 2026-12-04 (today logged): pays 60d + PB + quarterly milestones
+    const day65 = evaluateMealMedalsForSave(state, {
+      date: "2026-12-04",
+      hour: 12,
+      todayKey: "2026-12-04",
+      nowIso: "2026-12-04T12:00:00.000Z",
+      randomFn: () => 0.99,
+    });
+    const xpAfterDay65 = day65.state.mealMedals.totalXp;
+    assert.ok(day65.state.mealMedals.alcoholRunClaims.includes("run:2026-10-01:60"));
+
+    // 2. Next morning (2026-12-05, today unlogged yet): add a snack to yesterday (2026-12-04)
+    const withYesterdaySnack = logFoodItem(day65.state, {
+      food: highFiberFood,
+      date: "2026-12-04",
+      hour: 20,
+      amount: 50,
+    }).state;
+    const unloggedTodayRes = evaluateMealMedalsForSave(withYesterdaySnack, {
+      date: "2026-12-04",
+      hour: 20,
+      todayKey: "2026-12-05",
+      nowIso: "2026-12-05T08:00:00.000Z",
+      randomFn: () => 0.99,
+    });
+    assert.equal(unloggedTodayRes.state.mealMedals.totalXp, xpAfterDay65);
+
+    // 3. Mark 2026-12-05 as partial (bridging day), then log 2026-12-06 normally
+    let bridged = setDayFlag(unloggedTodayRes.state, "2026-12-05", "partial");
+    bridged = logFoodItem(bridged, { food: highFiberFood, date: "2026-12-06", hour: 12, amount: 100 }).state;
+    const afterBridgeRes = evaluateMealMedalsForSave(bridged, {
+      date: "2026-12-06",
+      hour: 12,
+      todayKey: "2026-12-06",
+      nowIso: "2026-12-06T12:00:00.000Z",
+      randomFn: () => 0.99,
+    });
+    assert.equal(afterBridgeRes.state.mealMedals.totalXp, xpAfterDay65);
   });
 });

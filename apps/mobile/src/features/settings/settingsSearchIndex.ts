@@ -258,6 +258,15 @@ export const SETTINGS_SEARCH_ITEMS: readonly SettingsSearchItem[] = [
     icon: "settings",
     keywords: ["bowel", "bristol", "stool", "scale", "gut", "digestion", "poop", "ibs", "health"],
   },
+  {
+    id: "prefs-meal-medals",
+    title: "Meal Medals & Celebrations",
+    section: "Optional Trackers",
+    description: "Show surprise meal medal toasts, seasonal album progress, and Collector XP",
+    route: "/settings/preferences",
+    icon: "settings",
+    keywords: ["medals", "trophies", "xp", "leagues", "celebrations", "gamification", "vault", "seasons"],
+  },
 
   // 6. Health & Allergies
   {
@@ -387,6 +396,15 @@ export const SETTINGS_SEARCH_ITEMS: readonly SettingsSearchItem[] = [
     route: "/settings/reminders",
     icon: "bell",
     keywords: ["morning", "weigh-in", "weighin", "weight", "scale", "reminder"],
+  },
+  {
+    id: "reminders-comeback-nudges",
+    title: "Comeback nudges",
+    section: "Reminders & Notifications",
+    description: "Zero-guilt Fibonacci reminders (1d, 3d, 5d, 8d, 13d) after >24h without a food log",
+    route: "/settings/reminders",
+    icon: "bell",
+    keywords: ["inactivity", "comeback", "fibonacci", "reminders", "nudges", "pause"],
   },
   {
     id: "reminders-upcoming",

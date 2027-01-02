@@ -15,8 +15,10 @@ import {
   isValidCalendarDateKey,
   LeaderboardAliasSchema,
   LeanBodyMassEntrySchema,
+  MEAL_MEDAL_SYNC_RECORD_ID,
   normalizeDashboardLayout,
   NutriScoreSystemSchema,
+  parseMealMedalStateDefensive,
   RecentFoodSchema,
   RecipeSchema,
   SavedMealSchema,
@@ -29,6 +31,7 @@ import {
   type AllergenId,
   type BodyFatEntry,
   type BowelEntry,
+  type DailyActivityEntry,
   type DailyTargets,
   type DashboardCardId,
   type DashboardLayout,
@@ -41,7 +44,9 @@ import {
   type GoalPlan,
   type HealthProfileId,
   type Hour,
+  type LeagueProgress,
   type LeanBodyMassEntry,
+  type MealMedalAward,
   type NutriScoreSystem,
   type ParsedMacroFactorRow,
   type Recipe,
@@ -72,6 +77,7 @@ import { markDeepLinkDateSelection, resolveActivationDates } from "./activeDate"
 import { activityStoreActions, getActivitySnapshot, subscribeActivityStore } from "./activityStore";
 import { createFoodLogRuntime } from "./foodLogRuntime";
 import { createNativeFoodLogPersistence } from "./foodLogSqlite";
+import { mealMedalsUiActions } from "./mealMedalsUiStore";
 import { setWeeklyCheckInLocalChangeHandler, weeklyCheckInStoreActions } from "./weeklyCheckInStore";
 import {
   addCopiedEntries as engineAddCopiedEntries,
@@ -90,9 +96,13 @@ import {
   deleteRecipe as engineDeleteRecipe,
   deleteSavedMeal as engineDeleteSavedMeal,
   dismissWeeklyReview as engineDismissWeeklyReview,
+  ensureVeteranFounderSeal as engineEnsureVeteranFounderSeal,
+  evaluateActivityXpForDate as engineEvaluateActivityXpForDate,
+  evaluateMealMedalsForSave as engineEvaluateMealMedalsForSave,
   hideFrequentMeal as engineHideFrequentMeal,
   importMacroFactorRows as engineImportMacroFactorRows,
   importSharedMeal as engineImportSharedMeal,
+  markMealMedalSeen as engineMarkMealMedalSeen,
   prepareMacroFactorImportAsync as enginePrepareMacroFactorImportAsync,
   removeFoodPhoto as engineRemoveFoodPhoto,
   removeFrequentMeals as engineRemoveFrequentMeals,
@@ -133,6 +143,7 @@ import {
   setShowGlycemicIndex as engineSetShowGlycemicIndex,
   setShowAlcohol as engineSetShowAlcohol,
   setShowBowelTracking as engineSetShowBowelTracking,
+  setShowMealMedals as engineSetShowMealMedals,
   setStandardDrinkGrams as engineSetStandardDrinkGrams,
   setStoreAiFoodPhotos as engineSetStoreAiFoodPhotos,
   setAlcoholTrackingStartDate as engineSetAlcoholTrackingStartDate,
@@ -210,6 +221,8 @@ function parsePersistedStateDefensively(rawJson: unknown): FoodLogState | null {
   );
   const parsedLeaderboardAlias = LeaderboardAliasSchema.safeParse(obj.leaderboardAlias);
   const parsedLeaderboardOwnerId = z.string().trim().min(1).safeParse(obj.leaderboardOwnerId);
+  const parsedMealMedals =
+    obj.mealMedals !== undefined ? parseMealMedalStateDefensive(obj.mealMedals) : base.mealMedals;
 
   return {
     ...base,
@@ -243,6 +256,8 @@ function parsePersistedStateDefensively(rawJson: unknown): FoodLogState | null {
     showBowelTracking: typeof obj.showBowelTracking === "boolean" ? obj.showBowelTracking : base.showBowelTracking,
     storeAiFoodPhotos: typeof obj.storeAiFoodPhotos === "boolean" ? obj.storeAiFoodPhotos : base.storeAiFoodPhotos,
     logFoodLocation: typeof obj.logFoodLocation === "boolean" ? obj.logFoodLocation : base.logFoodLocation,
+    showMealMedals: typeof obj.showMealMedals === "boolean" ? obj.showMealMedals : base.showMealMedals,
+    mealMedals: parsedMealMedals,
     dashboardLayout: normalizeDashboardLayout(obj.dashboardLayout),
     bowelEntries: filterValidItems(obj.bowelEntries, BowelEntrySchema),
     weightEntries: filterValidItems(obj.weightEntries, WeightEntrySchema),
@@ -344,6 +359,12 @@ export function syncFoodLogWidget(): void {
 
 subscribeActivityStore(() => {
   refreshFoodLogWidget();
+  if (!snapshot.loading && runtime.didHydrateCleanly()) {
+    const entries = getActivitySnapshot().entries;
+    if (entries.length > 0) {
+      foodLogActions.syncActivityXp(entries);
+    }
+  }
 });
 
 const nativePersistence = createNativeFoodLogPersistence({
@@ -435,10 +456,17 @@ setFoodPhotoPayloadResolver((photoId) => {
  * back into the outbound sync queue.
  */
 export function applyPulledSyncRecords(records: readonly SyncServerRecord[], pendingKeys: ReadonlySet<string>): number {
-  const prevWeeklyCheckIn = snapshot.state.weeklyCheckIn;
+  const prevState = snapshot.state;
+  const prevWeeklyCheckIn = prevState.weeklyCheckIn;
   const applied = runtime.applyPulledSyncRecords(records, pendingKeys);
-  if (applied > 0 && snapshot.state.weeklyCheckIn && snapshot.state.weeklyCheckIn !== prevWeeklyCheckIn) {
-    void weeklyCheckInStoreActions.applySyncedPreferences(snapshot.state.weeklyCheckIn);
+  if (applied > 0) {
+    if (snapshot.state.weeklyCheckIn && snapshot.state.weeklyCheckIn !== prevWeeklyCheckIn) {
+      void weeklyCheckInStoreActions.applySyncedPreferences(snapshot.state.weeklyCheckIn);
+    }
+    const mealMedalPendingKey = `meal_medal:${MEAL_MEDAL_SYNC_RECORD_ID}`;
+    if (pendingKeys.has(mealMedalPendingKey) && snapshot.state.mealMedals !== prevState.mealMedals) {
+      enqueueStateDiff({ ...snapshot.state, mealMedals: prevState.mealMedals }, snapshot.state);
+    }
   }
   return applied;
 }
@@ -447,7 +475,19 @@ export async function hydrateFoodLog(): Promise<void> {
   await activityStoreActions.hydrate().catch(() => {
     // Non-fatal: activity cache hydration errors never block food log hydration.
   });
-  return runtime.hydrate();
+  await runtime.hydrate();
+  if (!runtime.didHydrateCleanly()) {
+    return;
+  }
+  if (!snapshot.state.mealMedals.founderSealChecked) {
+    const nowIso = new Date().toISOString();
+    const todayDate = toDateKey(new Date());
+    commit((prev) => engineEnsureVeteranFounderSeal(prev, nowIso, todayDate));
+  }
+  const activityEntries = getActivitySnapshot().entries;
+  if (activityEntries.length > 0) {
+    foodLogActions.syncActivityXp(activityEntries);
+  }
 }
 
 export async function resetLocalFoodLogForAccountDeletion(): Promise<void> {
@@ -455,11 +495,21 @@ export async function resetLocalFoodLogForAccountDeletion(): Promise<void> {
   const epoch = liveActivityEpoch;
   resetWidgetPayloadCache("liveActivity");
   resetWidgetPayloadCache("widget");
+  mealMedalsUiActions.resetMealMedalsUi();
 
   const today = toDateKey(new Date());
   snapshot = { ...snapshot, todayDate: today, selectedDate: today };
 
-  await runtime.resetStateWithoutSync();
+  const base = createInitialFoodLogState();
+  const postDeleteState: FoodLogState = {
+    ...base,
+    mealMedals: {
+      ...base.mealMedals,
+      founderSealChecked: true,
+      activatedAtDate: today,
+    },
+  };
+  await runtime.resetStateWithoutSync(postDeleteState);
 
   liveActivityChain = liveActivityChain
     .then(async () => {
@@ -547,18 +597,110 @@ function triggerLocationCaptureForNewEntries(
 function commitCopyWithIds(runCopy: (prev: FoodLogState) => { state: FoodLogState; createdIds: string[] }): string[] {
   let createdEntries: FoodEntry[] = [];
   let prevEntries: FoodEntry[] = [];
+  let winningAward: MealMedalAward | null = null;
+  let leaguePromoted: LeagueProgress | null = null;
+  const nowIso = new Date().toISOString();
   commit(
     (prev) => {
       prevEntries = prev.entries;
       const res = runCopy(prev);
       const idSet = new Set(res.createdIds);
       createdEntries = res.state.entries.filter((e) => idSet.has(e.id));
-      return res.state;
+      const slots = collectEatenSlots(createdEntries);
+      if (slots.length === 0) return res.state;
+      const medalRes = evaluateSlotsInState(res.state, slots, nowIso);
+      winningAward = medalRes.award;
+      leaguePromoted = medalRes.leaguePromoted;
+      return medalRes.state;
     },
-    (prev) => (createdEntries.length > 0 ? engineRestoreEntries(prev, createdEntries) : runCopy(prev).state),
+    (prev) => {
+      const base = createdEntries.length > 0 ? engineRestoreEntries(prev, createdEntries) : runCopy(prev).state;
+      const slots = collectEatenSlots(createdEntries);
+      return slots.length > 0 ? evaluateSlotsInState(base, slots, nowIso).state : base;
+    },
   );
+  notifyMedalAwardIfEnabled(winningAward, leaguePromoted, snapshot.state);
   triggerLocationCaptureForNewEntries(createdEntries, prevEntries);
   return createdEntries.map((e) => e.id);
+}
+
+type MedalEvaluationSlot = {
+  date: DateKey;
+  hour: Hour;
+  aiMealGroupId?: string | null;
+  isAiPhoto?: boolean;
+  isRecipe?: boolean;
+  hasLocation?: boolean;
+};
+
+function collectEatenSlots(
+  entries: readonly FoodEntry[],
+  overrides?: { isAiPhoto?: boolean; isRecipe?: boolean },
+): MedalEvaluationSlot[] {
+  const byKey = new Map<string, MedalEvaluationSlot>();
+  for (const entry of entries) {
+    if ((entry.status ?? "eaten") !== "eaten") continue;
+    const entryIsAiPhoto = overrides?.isAiPhoto === true || entry.aiRecognized === true || entry.photoId !== undefined;
+    const aiGroupId = entryIsAiPhoto ? (entry.mealId ?? entry.photoId ?? null) : null;
+    const key = aiGroupId ? `ai:${entry.date}:${aiGroupId}` : `hour:${entry.date}:${entry.hour}`;
+    const existing = byKey.get(key);
+    const entryIsRecipe = overrides?.isRecipe === true || entry.foodId.startsWith("recipe:");
+    const entryHasLocation = entry.location !== undefined;
+    if (existing) {
+      if (entryIsAiPhoto) existing.isAiPhoto = true;
+      if (entryIsRecipe) existing.isRecipe = true;
+      if (entryHasLocation) existing.hasLocation = true;
+    } else {
+      byKey.set(key, {
+        date: entry.date,
+        hour: entry.hour,
+        ...(aiGroupId ? { aiMealGroupId: aiGroupId } : {}),
+        ...(entryIsAiPhoto ? { isAiPhoto: true } : {}),
+        ...(entryIsRecipe ? { isRecipe: true } : {}),
+        ...(entryHasLocation ? { hasLocation: true } : {}),
+      });
+    }
+  }
+  return Array.from(byKey.values());
+}
+
+function evaluateSlotsInState(
+  state: FoodLogState,
+  slots: readonly MedalEvaluationSlot[],
+  nowIso: string,
+): { state: FoodLogState; award: MealMedalAward | null; leaguePromoted: LeagueProgress | null } {
+  let nextState = state;
+  let winningAward: MealMedalAward | null = null;
+  let leaguePromoted: LeagueProgress | null = null;
+  const todayKey = toDateKey(new Date());
+  for (const slot of slots) {
+    const res = engineEvaluateMealMedalsForSave(nextState, {
+      ...slot,
+      todayKey,
+      nowIso,
+    });
+    nextState = res.state;
+    if (res.award) {
+      winningAward = res.award;
+    }
+    if (res.leaguePromoted) {
+      leaguePromoted = res.leaguePromoted;
+    }
+  }
+  return { state: nextState, award: winningAward, leaguePromoted };
+}
+
+function notifyMedalAwardIfEnabled(
+  award: MealMedalAward | null,
+  leaguePromoted: LeagueProgress | null,
+  state: FoodLogState,
+): void {
+  if (!state.showMealMedals) return;
+  if (award) {
+    mealMedalsUiActions.showMedalToast(award, leaguePromoted?.name, state.mealMedals.totalXp);
+  } else if (leaguePromoted) {
+    mealMedalsUiActions.showLeaguePromotionToast(leaguePromoted.name, state.mealMedals.totalXp);
+  }
 }
 
 export const foodLogActions = {
@@ -576,12 +718,18 @@ export const foodLogActions = {
   }) {
     let createdEntry: FoodEntry | undefined;
     let prevEntries: FoodEntry[] = [];
+    let winningAward: MealMedalAward | null = null;
+    let leaguePromoted: LeagueProgress | null = null;
     commit((prev) => {
       prevEntries = prev.entries;
       const res = engineLogFoodItem(prev, input);
       createdEntry = res.entry;
-      return res.state;
+      const medalRes = evaluateSlotsInState(res.state, collectEatenSlots([res.entry]), res.entry.loggedAt);
+      winningAward = medalRes.award;
+      leaguePromoted = medalRes.leaguePromoted;
+      return medalRes.state;
     });
+    notifyMedalAwardIfEnabled(winningAward, leaguePromoted, snapshot.state);
     if (createdEntry) {
       if (input.skipLocationCapture) {
         markLocationManuallyEdited([createdEntry.id]);
@@ -602,12 +750,24 @@ export const foodLogActions = {
   }) {
     let createdEntries: FoodEntry[] = [];
     let prevEntries: FoodEntry[] = [];
+    let winningAward: MealMedalAward | null = null;
+    let leaguePromoted: LeagueProgress | null = null;
     commit((prev) => {
       prevEntries = prev.entries;
       const res = engineLogMealBatch(prev, input);
       createdEntries = res.entries;
-      return res.state;
+      if (res.entries.length === 0) return res.state;
+      const isAiPhoto = Boolean(input.photoId || (input.photos && input.photos.length > 0));
+      const medalRes = evaluateSlotsInState(
+        res.state,
+        collectEatenSlots(res.entries, { isAiPhoto }),
+        res.entries[0]!.loggedAt,
+      );
+      winningAward = medalRes.award;
+      leaguePromoted = medalRes.leaguePromoted;
+      return medalRes.state;
     });
+    notifyMedalAwardIfEnabled(winningAward, leaguePromoted, snapshot.state);
     const skippedIds: string[] = [];
     const forcedEntries: FoodEntry[] = [];
     const defaultEligibleEntries: FoodEntry[] = [];
@@ -699,10 +859,38 @@ export const foodLogActions = {
     return planned;
   },
   confirmEntriesEaten(entryIds: readonly string[]) {
-    commit((prev) => engineConfirmEntriesEaten(prev, entryIds));
+    let winningAward: MealMedalAward | null = null;
+    let leaguePromoted: LeagueProgress | null = null;
+    const nowIso = new Date().toISOString();
+    commit((prev) => {
+      const idSet = new Set(entryIds);
+      const previouslyPlannedIds = new Set(
+        prev.entries.filter((e) => idSet.has(e.id) && e.status === "planned").map((e) => e.id),
+      );
+      const next = engineConfirmEntriesEaten(prev, entryIds);
+      if (previouslyPlannedIds.size === 0) return next;
+      const confirmedEntries = next.entries.filter((e) => previouslyPlannedIds.has(e.id));
+      const medalRes = evaluateSlotsInState(next, collectEatenSlots(confirmedEntries), nowIso);
+      winningAward = medalRes.award;
+      leaguePromoted = medalRes.leaguePromoted;
+      return medalRes.state;
+    });
+    notifyMedalAwardIfEnabled(winningAward, leaguePromoted, snapshot.state);
   },
   confirmHourEaten(date: DateKey, hour: Hour) {
-    commit((prev) => engineConfirmHourEaten(prev, date, hour));
+    let winningAward: MealMedalAward | null = null;
+    let leaguePromoted: LeagueProgress | null = null;
+    const nowIso = new Date().toISOString();
+    commit((prev) => {
+      const hadPlanned = prev.entries.some((e) => e.date === date && e.hour === hour && e.status === "planned");
+      const next = engineConfirmHourEaten(prev, date, hour);
+      if (!hadPlanned) return next;
+      const medalRes = evaluateSlotsInState(next, [{ date, hour }], nowIso);
+      winningAward = medalRes.award;
+      leaguePromoted = medalRes.leaguePromoted;
+      return medalRes.state;
+    });
+    notifyMedalAwardIfEnabled(winningAward, leaguePromoted, snapshot.state);
   },
   updateEntry(entryId: string, patch: Parameters<typeof engineUpdateEntry>[2]) {
     commit((prev) => engineUpdateEntry(prev, entryId, patch));
@@ -722,10 +910,20 @@ export const foodLogActions = {
   addCopiedEntries(entries: readonly FoodEntry[]): string[] {
     if (entries.length === 0) return [];
     let prevEntries: FoodEntry[] = [];
+    let winningAward: MealMedalAward | null = null;
+    let leaguePromoted: LeagueProgress | null = null;
+    const nowIso = new Date().toISOString();
     commit((prev) => {
       prevEntries = prev.entries;
-      return engineAddCopiedEntries(prev, entries);
+      const next = engineAddCopiedEntries(prev, entries);
+      const slots = collectEatenSlots(entries);
+      if (slots.length === 0) return next;
+      const medalRes = evaluateSlotsInState(next, slots, nowIso);
+      winningAward = medalRes.award;
+      leaguePromoted = medalRes.leaguePromoted;
+      return medalRes.state;
     });
+    notifyMedalAwardIfEnabled(winningAward, leaguePromoted, snapshot.state);
     triggerLocationCaptureForNewEntries(entries, prevEntries);
     return entries.map((e) => e.id);
   },
@@ -765,16 +963,42 @@ export const foodLogActions = {
   logRecipe(input: LogRecipeInput): FoodEntry[] {
     let createdEntries: FoodEntry[] = [];
     let prevEntries: FoodEntry[] = [];
+    let winningAward: MealMedalAward | null = null;
+    let leaguePromoted: LeagueProgress | null = null;
+    const nowIso = new Date().toISOString();
     commit(
       (prev) => {
         prevEntries = prev.entries;
         const res = engineLogRecipe(prev, input);
         createdEntries = res.entries;
-        return res.state;
+        if (res.entries.length === 0) return res.state;
+        const medalRes = evaluateSlotsInState(
+          res.state,
+          collectEatenSlots(res.entries, { isRecipe: true }),
+          res.entries[0]?.loggedAt ?? nowIso,
+        );
+        winningAward = medalRes.award;
+        leaguePromoted = medalRes.leaguePromoted;
+        return medalRes.state;
       },
-      (prev) =>
-        createdEntries.length > 0 ? engineRestoreEntries(prev, createdEntries) : engineLogRecipe(prev, input).state,
+      (prev) => {
+        if (createdEntries.length > 0) {
+          const restored = engineRestoreEntries(prev, createdEntries);
+          const slots = collectEatenSlots(createdEntries, { isRecipe: true });
+          return slots.length > 0
+            ? evaluateSlotsInState(restored, slots, createdEntries[0]?.loggedAt ?? nowIso).state
+            : restored;
+        }
+        const res = engineLogRecipe(prev, input);
+        if (res.entries.length === 0) return res.state;
+        return evaluateSlotsInState(
+          res.state,
+          collectEatenSlots(res.entries, { isRecipe: true }),
+          res.entries[0]?.loggedAt ?? nowIso,
+        ).state;
+      },
     );
+    notifyMedalAwardIfEnabled(winningAward, leaguePromoted, snapshot.state);
     triggerLocationCaptureForNewEntries(createdEntries, prevEntries);
     return createdEntries;
   },
@@ -800,13 +1024,25 @@ export const foodLogActions = {
     let summary = { entryCount: 0, saved: false };
     let createdEntries: FoodEntry[] = [];
     let prevEntries: FoodEntry[] = [];
+    let winningAward: MealMedalAward | null = null;
+    let leaguePromoted: LeagueProgress | null = null;
+    const nowIso = new Date().toISOString();
     commit((prev) => {
       prevEntries = prev.entries;
       const res = engineImportSharedMeal(prev, input);
       createdEntries = res.entries;
       summary = { entryCount: res.entries.length, saved: Boolean(res.savedMeal) };
-      return res.state;
+      if (input.mode !== "eaten" || res.entries.length === 0) return res.state;
+      const medalRes = evaluateSlotsInState(
+        res.state,
+        collectEatenSlots(res.entries),
+        res.entries[0]?.loggedAt ?? nowIso,
+      );
+      winningAward = medalRes.award;
+      leaguePromoted = medalRes.leaguePromoted;
+      return medalRes.state;
     });
+    notifyMedalAwardIfEnabled(winningAward, leaguePromoted, snapshot.state);
     triggerLocationCaptureForNewEntries(createdEntries, prevEntries);
     return summary;
   },
@@ -842,6 +1078,61 @@ export const foodLogActions = {
   },
   setShowBowelTracking(enabled: boolean) {
     commit((prev) => engineSetShowBowelTracking(prev, enabled));
+  },
+  setShowMealMedals(enabled: boolean) {
+    commit((prev) => engineSetShowMealMedals(prev, enabled));
+  },
+  markMealMedalSeen(awardId: string) {
+    const nowIso = new Date().toISOString();
+    commit((prev) => engineMarkMealMedalSeen(prev, awardId, nowIso));
+  },
+  syncActivityXp(entries: readonly DailyActivityEntry[]) {
+    if (entries.length === 0) return;
+    const nowIso = new Date().toISOString();
+    const activatedAtDate = snapshot.state.mealMedals.activatedAtDate;
+    const eligibleEntries = entries.filter(
+      (entry) =>
+        (entry.steps != null || entry.activeKcal != null) &&
+        (activatedAtDate === null || entry.date >= activatedAtDate),
+    );
+    if (eligibleEntries.length === 0) return;
+
+    let changed = false;
+    let probe = snapshot.state;
+    for (const entry of eligibleEntries) {
+      const res = engineEvaluateActivityXpForDate(probe, {
+        date: entry.date,
+        steps: entry.steps,
+        activeKcal: entry.activeKcal,
+        nowIso,
+      });
+      if (res.state !== probe) {
+        probe = res.state;
+        changed = true;
+      }
+    }
+    if (!changed) return;
+
+    let leaguePromoted: LeagueProgress | null = null;
+    commit((prev) => {
+      let next = prev;
+      for (const entry of eligibleEntries) {
+        const res = engineEvaluateActivityXpForDate(next, {
+          date: entry.date,
+          steps: entry.steps,
+          activeKcal: entry.activeKcal,
+          nowIso,
+        });
+        next = res.state;
+        if (res.leaguePromoted) {
+          leaguePromoted = res.leaguePromoted;
+        }
+      }
+      return next;
+    });
+    if (leaguePromoted) {
+      notifyMedalAwardIfEnabled(null, leaguePromoted, snapshot.state);
+    }
   },
   setDashboardLayout(layout: DashboardLayout) {
     commit((prev) => engineSetDashboardLayout(prev, layout));

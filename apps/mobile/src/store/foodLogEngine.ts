@@ -1,15 +1,21 @@
 import {
+  aggregateMealNutriScoreInput,
   ALLERGEN_IDS,
+  appendHabitXpToAward,
   BAKERS_DEFAULT_OIL_PER_100G,
   BAKERS_DEFAULT_SALT_PER_100G,
   BAKERS_DEFAULT_SUGAR_PER_100G,
   BAKERS_DEFAULT_YEAST_PER_100G,
   compareBowelEntries,
+  computeAlcoholFreeStreak,
   computeBakersDough,
   computeEntryNutrition,
   computeGoalPlan,
+  computeMealGlycemicSummary,
+  computeMealNutriScore,
   computeRecipeNutrition,
   computeTotalGrams,
+  createInitialMealMedalState,
   DEFAULT_DAILY_TARGETS,
   DEFAULT_DASHBOARD_LAYOUT,
   DEFAULT_HEALTH_PREFERENCES,
@@ -19,10 +25,18 @@ import {
   DEFAULT_SHOW_GLYCEMIC_INDEX,
   DEFAULT_STANDARD_DRINK_GRAMS,
   DEFAULT_STORE_AI_FOOD_PHOTOS,
+  ensureLegacyFounderSeal,
+  evaluateAlcoholStreakXp,
+  evaluateDailyActivityXp,
+  evaluateDailyFiberXp,
+  evaluateMealMedalRoll,
+  getSeasonKey,
+  getTargetsForDate,
   HEALTH_PROFILE_IDS,
   HealthPreferencesSchema,
   inferUsualMealHours,
   isValidCalendarDateKey,
+  isWholeMealEligible,
   moveDashboardCard as moveDashboardCardLayout,
   normalizeDashboardLayout,
   normalizeGlycemicIndex,
@@ -66,8 +80,11 @@ import {
   type HealthProfileId,
   type Hour,
   type IngredientMetadataSource,
+  type LeagueProgress,
   type LeanBodyMassEntry,
   type Macros,
+  type MealMedalAward,
+  type MealMedalState,
   type NovaGroup,
   type NutriScoreSystem,
   type ParsedMacroFactorRow,
@@ -83,6 +100,7 @@ import {
   type WeeklyReviewFocusRecord,
   type WeeklyReviewStampId,
   type WeightEntry,
+  type XpBreakdownItem,
 } from "@diana/contracts";
 import { mergeBodyFatEntries, mergeLeanBodyMassEntries, roundBodyFatPct } from "../lib/bodyCompositionSync";
 import { mergeWeightEntries, roundWeightKg, type WeightReplaceWindow } from "../lib/weightSync";
@@ -113,6 +131,8 @@ export type FoodLogState = {
   showBowelTracking: boolean;
   storeAiFoodPhotos: boolean;
   logFoodLocation: boolean;
+  showMealMedals: boolean;
+  mealMedals: MealMedalState;
   dashboardLayout: DashboardLayout;
   bowelEntries: BowelEntry[];
   weightEntries: WeightEntry[];
@@ -163,6 +183,8 @@ export function createInitialFoodLogState(): FoodLogState {
     showBowelTracking: DEFAULT_SHOW_BOWEL_TRACKING,
     storeAiFoodPhotos: DEFAULT_STORE_AI_FOOD_PHOTOS,
     logFoodLocation: DEFAULT_LOG_FOOD_LOCATION,
+    showMealMedals: true,
+    mealMedals: createInitialMealMedalState(),
     dashboardLayout: normalizeDashboardLayout(DEFAULT_DASHBOARD_LAYOUT),
     bowelEntries: [],
     weightEntries: [],
@@ -3303,4 +3325,329 @@ export function moveDashboardCard(
 
 export function resetDashboardLayout(state: FoodLogState): FoodLogState {
   return setDashboardLayout(state, DEFAULT_DASHBOARD_LAYOUT);
+}
+
+// ---------------------------------------------------------------------------
+// Meal Medals & Collector XP Engine (Spec 0181)
+// ---------------------------------------------------------------------------
+
+export function setShowMealMedals(state: FoodLogState, value: boolean): FoodLogState {
+  if (state.showMealMedals === value) return state;
+  return {
+    ...state,
+    showMealMedals: value,
+  };
+}
+
+export type EvaluateMealMedalsForSaveInput = {
+  date: DateKey;
+  hour: Hour;
+  todayKey?: DateKey;
+  aiMealGroupId?: string | null;
+  isAiPhoto?: boolean;
+  isRecipe?: boolean;
+  hasLocation?: boolean;
+  isNewFood30d?: boolean;
+  isHabitualCombo?: boolean;
+  nowIso: string;
+  randomFn?: () => number;
+};
+
+export type EvaluateMealMedalsForSaveResult = {
+  state: FoodLogState;
+  award: MealMedalAward | null;
+  xpGained: number;
+  leaguePromoted: LeagueProgress | null;
+};
+
+function buildSlotComboSignature(entries: readonly FoodEntry[]): string {
+  return Array.from(new Set(entries.map((e) => e.foodId)))
+    .sort()
+    .join("|");
+}
+
+function countWholeMealsOnDate(dayEatenEntries: readonly FoodEntry[]): number {
+  const bySlot = new Map<string, FoodEntry[]>();
+  for (const entry of dayEatenEntries) {
+    const key = entry.mealId ? `meal:${entry.mealId}` : `hour:${entry.hour}`;
+    const list = bySlot.get(key);
+    if (list) {
+      list.push(entry);
+    } else {
+      bySlot.set(key, [entry]);
+    }
+  }
+  let count = 0;
+  for (const slotEntries of bySlot.values()) {
+    const kcal = slotEntries.reduce((sum, e) => sum + e.kcal, 0);
+    const distinctItemCount = new Set(slotEntries.map((e) => e.foodId)).size;
+    const isAiPhoto = slotEntries.some((e) => e.aiRecognized === true || e.photoId !== undefined);
+    if (isWholeMealEligible({ kcal, distinctItemCount, isAiPhoto })) {
+      count += 1;
+    }
+  }
+  return count;
+}
+
+function detectNovelFood30d(
+  allEntries: readonly FoodEntry[],
+  slotEntries: readonly FoodEntry[],
+  date: DateKey,
+): boolean {
+  const windowStart = shiftDateKey(date, -30);
+  const windowEnd = shiftDateKey(date, -1);
+  const recentFoodIds = new Set<string>();
+  for (const entry of allEntries) {
+    if ((entry.status ?? "eaten") !== "eaten") continue;
+    if (entry.date >= windowStart && entry.date <= windowEnd) {
+      recentFoodIds.add(entry.foodId);
+    }
+  }
+  return slotEntries.some((entry) => !recentFoodIds.has(entry.foodId));
+}
+
+function detectHabitualCombo(
+  allEntries: readonly FoodEntry[],
+  slotEntries: readonly FoodEntry[],
+  date: DateKey,
+): boolean {
+  const targetSig = buildSlotComboSignature(slotEntries);
+  if (!targetSig) return false;
+  const priorSlots = new Map<string, FoodEntry[]>();
+  for (const entry of allEntries) {
+    if ((entry.status ?? "eaten") !== "eaten") continue;
+    if (entry.date >= date) continue;
+    const key = entry.mealId ? `${entry.date}:meal:${entry.mealId}` : `${entry.date}:hour:${entry.hour}`;
+    const list = priorSlots.get(key);
+    if (list) {
+      list.push(entry);
+    } else {
+      priorSlots.set(key, [entry]);
+    }
+  }
+  let matches = 0;
+  for (const entries of priorSlots.values()) {
+    if (buildSlotComboSignature(entries) === targetSig) {
+      matches += 1;
+      if (matches >= 2) return true;
+    }
+  }
+  return false;
+}
+
+export function evaluateMealMedalsForSave(
+  state: FoodLogState,
+  input: EvaluateMealMedalsForSaveInput,
+): EvaluateMealMedalsForSaveResult {
+  const dayEatenEntries = state.entries.filter((e) => e.date === input.date && (e.status ?? "eaten") === "eaten");
+  const trimmedGroupId = input.aiMealGroupId?.trim() || null;
+  let slotEntries = trimmedGroupId
+    ? dayEatenEntries.filter((e) => e.mealId === trimmedGroupId)
+    : dayEatenEntries.filter((e) => e.hour === input.hour);
+  if (trimmedGroupId && slotEntries.length === 0) {
+    slotEntries = dayEatenEntries.filter((e) => e.hour === input.hour);
+  }
+  if (slotEntries.length === 0) {
+    return { state, award: null, xpGained: 0, leaguePromoted: null };
+  }
+
+  let kcal = 0;
+  let protein = 0;
+  let fat = 0;
+  let carbs = 0;
+  let fiber = 0;
+  for (const entry of slotEntries) {
+    kcal += entry.kcal;
+    protein += entry.protein;
+    fat += entry.fat;
+    carbs += entry.carbs;
+    fiber += entry.fiber ?? 0;
+  }
+
+  const distinctItemCount = new Set(slotEntries.map((e) => e.foodId)).size;
+  const isAiPhoto = input.isAiPhoto ?? slotEntries.some((e) => e.aiRecognized === true || e.photoId !== undefined);
+  const isCustomRecipe = input.isRecipe ?? slotEntries.some((e) => e.foodId.startsWith("recipe:"));
+  const hasLocation = input.hasLocation ?? slotEntries.some((e) => e.location !== undefined);
+  const hasNovelFood30d = input.isNewFood30d ?? detectNovelFood30d(state.entries, slotEntries, input.date);
+  const isSignatureDish = input.isHabitualCombo ?? detectHabitualCombo(state.entries, slotEntries, input.date);
+  const wholeMealsTodayCount = countWholeMealsOnDate(dayEatenEntries);
+
+  const nutriInput = aggregateMealNutriScoreInput(slotEntries);
+  const effectiveNutriSystem = state.nutriScoreSystem === "off" ? DEFAULT_NUTRI_SCORE_SYSTEM : state.nutriScoreSystem;
+  const nutriScoreGrade = computeMealNutriScore(nutriInput, effectiveNutriSystem)?.grade ?? null;
+  const glycemicLoad = computeMealGlycemicSummary(slotEntries)?.mealGL ?? null;
+  const mealLabel = slotEntries.find((e) => e.mealLabel)?.mealLabel ?? slotEntries[0]?.name;
+
+  const rollRes = evaluateMealMedalRoll({
+    state: state.mealMedals,
+    date: input.date,
+    hour: input.hour,
+    aiMealGroupId: trimmedGroupId,
+    kcal,
+    protein,
+    fat,
+    carbs,
+    fiber,
+    distinctItemCount,
+    rawIngredientCount: distinctItemCount,
+    isAiPhoto,
+    isCustomRecipe,
+    hasLocation,
+    hasNovelFood30d,
+    isSignatureDish,
+    wholeMealsTodayCount,
+    nutriScoreGrade,
+    glycemicLoad,
+    mealLabel,
+    loggedAtIso: input.nowIso,
+    ...(input.randomFn ? { randomFn: input.randomFn } : {}),
+  });
+
+  let nextMedalState = rollRes.state;
+  let totalXpGained = rollRes.xpGained;
+  let leaguePromoted: LeagueProgress | null = rollRes.leaguePromoted;
+  const sameSaveHabitBreakdown: XpBreakdownItem[] = [];
+
+  // Daily High-Fiber bonus (once per calendar date)
+  const dayFiberGrams = dayEatenEntries.reduce((sum, e) => sum + (e.fiber ?? 0), 0);
+  const dayFiberTarget = getTargetsForDate(input.date, state.targets).fiber ?? null;
+  const fiberRes = evaluateDailyFiberXp(nextMedalState, {
+    date: input.date,
+    totalFiberGrams: dayFiberGrams,
+    fiberGoalGrams: dayFiberTarget,
+    nowIso: input.nowIso,
+  });
+  nextMedalState = fiberRes.state;
+  totalXpGained += fiberRes.xpGained;
+  if (fiberRes.xpGained > 0) {
+    sameSaveHabitBreakdown.push({
+      reason: "daily-fiber",
+      label: "High-Fiber Day",
+      xp: fiberRes.xpGained,
+    });
+  }
+  if (fiberRes.leaguePromoted) {
+    leaguePromoted = fiberRes.leaguePromoted;
+  }
+
+  // Alcohol-free streak milestones (opt-in, evaluated as of today so past edits never double-pay)
+  if (state.showAlcohol) {
+    const isoDatePart = input.nowIso.slice(0, 10);
+    const asOfDate: DateKey =
+      input.todayKey ??
+      (isValidCalendarDateKey(isoDatePart) ? (isoDatePart as DateKey) : toDateKey(new Date(input.nowIso)));
+    const alcSummary = computeAlcoholFreeStreak(
+      state.entries,
+      state.dayFlags,
+      asOfDate,
+      state.alcoholTrackingStartDate,
+    );
+    const prevAlcSummary = computeAlcoholFreeStreak(
+      state.entries,
+      state.dayFlags,
+      shiftDateKey(asOfDate, -1),
+      state.alcoholTrackingStartDate,
+    );
+    const streakStartDate = alcSummary.currentStreakStart;
+    const alcRes = evaluateAlcoholStreakXp(nextMedalState, {
+      date: asOfDate,
+      currentStreak: alcSummary.currentStreak,
+      previousLongestStreak: prevAlcSummary.longestStreak,
+      seasonKey: getSeasonKey(asOfDate),
+      showAlcohol: state.showAlcohol,
+      nowIso: input.nowIso,
+      streakStartDate,
+    });
+    nextMedalState = alcRes.state;
+    totalXpGained += alcRes.xpGained;
+    if (alcRes.breakdown.length > 0) {
+      sameSaveHabitBreakdown.push(...alcRes.breakdown);
+    }
+    if (alcRes.leaguePromoted) {
+      leaguePromoted = alcRes.leaguePromoted;
+    }
+  }
+
+  let finalAward = rollRes.award;
+  if (finalAward && sameSaveHabitBreakdown.length > 0) {
+    nextMedalState = appendHabitXpToAward(nextMedalState, finalAward.id, sameSaveHabitBreakdown);
+    finalAward = nextMedalState.awards.find((a) => a.id === finalAward!.id) ?? finalAward;
+  }
+
+  if (nextMedalState === state.mealMedals) {
+    return { state, award: finalAward, xpGained: totalXpGained, leaguePromoted };
+  }
+
+  return {
+    state: {
+      ...state,
+      mealMedals: nextMedalState,
+    },
+    award: finalAward,
+    xpGained: totalXpGained,
+    leaguePromoted,
+  };
+}
+
+export function evaluateActivityXpForDate(
+  state: FoodLogState,
+  input: {
+    date: DateKey;
+    steps?: number | null;
+    activeKcal?: number | null;
+    nowIso: string;
+  },
+): {
+  state: FoodLogState;
+  xpGained: number;
+  leaguePromoted: LeagueProgress | null;
+} {
+  const res = evaluateDailyActivityXp(state.mealMedals, input);
+  if (res.state === state.mealMedals) {
+    return { state, xpGained: 0, leaguePromoted: null };
+  }
+  return {
+    state: {
+      ...state,
+      mealMedals: res.state,
+    },
+    xpGained: res.xpGained,
+    leaguePromoted: res.leaguePromoted,
+  };
+}
+
+export function ensureVeteranFounderSeal(state: FoodLogState, nowIso: string, todayDateKey?: DateKey): FoodLogState {
+  if (state.mealMedals.founderSealChecked) {
+    return state;
+  }
+  const distinctDates = new Set<DateKey>();
+  for (const entry of state.entries) {
+    if ((entry.status ?? "eaten") === "eaten") {
+      distinctDates.add(entry.date);
+    }
+  }
+  const nextMedals = ensureLegacyFounderSeal(state.mealMedals, distinctDates.size, nowIso, todayDateKey);
+  if (nextMedals === state.mealMedals) {
+    return state;
+  }
+  return {
+    ...state,
+    mealMedals: nextMedals,
+  };
+}
+
+export function markMealMedalSeen(state: FoodLogState, awardId: string, nowIso?: string): FoodLogState {
+  const target = state.mealMedals.awards.find((a) => a.id === awardId);
+  if (!target || target.seenAt !== null) {
+    return state;
+  }
+  const timestamp = nowIso ?? new Date().toISOString();
+  return {
+    ...state,
+    mealMedals: {
+      ...state.mealMedals,
+      awards: state.mealMedals.awards.map((a) => (a.id === awardId ? { ...a, seenAt: timestamp } : a)),
+      updatedAt: timestamp,
+    },
+  };
 }

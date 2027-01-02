@@ -1,7 +1,7 @@
 ---
 id: 0181-mobile-meal-medals
 title: Surprise Meal Medals, Quarterly Seasons, Visible Collector XP & Endless Hidden Leagues
-status: spec
+status: built
 created: 2027-01-02
 updated: 2027-01-02
 owner: pzol
@@ -114,12 +114,65 @@ Calibrated via 1,300-day Monte Carlo (`~3,550 XP/quarter` for a balanced steady 
 
 ## Requirements
 
-_To be written in Stage 2 (build)._
+1. **Guaranteed Day-1 Starter Medal & Whole-Meal Pity Curve**
+   - Saving a user's first-ever eaten food entry (even a single manually entered item) guarantees the *First Plate* starter medal (`+10 XP` + `+20 XP` discovery) once per account.
+   - Subsequent rolls trigger only when a meal slot (`date:hour` or `aiMealGroupId`) reaches `>= 200 kcal`, `>= 2` distinct items, or is logged via AI Food Photo.
+   - Each meal slot rolls at most once (persisted anti-farm key); editing, deleting, or re-logging in that slot never re-rolls. Daily surprise drops are capped at `2` per calendar date.
+   - Pity curve probabilities by eligible meals since last win: `[0%, 8%, 16%, 25%, 40%, 65%, 100%]` (hard-capping dry spells at 7 eligible meals).
+
+2. **20-Medal Contextual Catalog, Quarterly Seasons, Tiers & Vault**
+   - All 20 seasonal medals across 4 themed sets (*Macro Mastery*, *Kitchen Craft*, *Time & Place*, *Wildcards & Rare Finds*) are reachable without enabling optional features (alternate everyday triggers for Location, Recipes, and AI Photo).
+   - Every winning roll performs a `6%` rare check (*Golden Whisk*, *Midnight Legend*, *Four-Leaf Plate*); non-rare wins weight undiscovered seasonal medals `3x` higher than owned ones and fall back to adherence-neutral Wildcards.
+   - Seasons partition by calendar quarter (`YYYY-Q1`…`YYYY-Q4`) with distinct seasonal mint patinas and rotating seasonal specials; closed quarters archive permanently in the Vault (`18/20` Gold Seal, `20/20` Perfect Sweep).
+   - Per-season duplicate counts upgrade material tiers (`1x` Bronze, `3x` Silver, `7x` Gold, `12x` Prismatic Foil); lifetime counts persist across quarters and award a Prestige Star (`★`) every `+25` wins.
+   - Existing veterans receive a permanent **Legacy Founder Seal** in the Vault based on historical logged days without backfilling the active quarter album.
+
+3. **Visible Endless Collector XP, 5-Pillar Bonuses & 15 Hidden Named Leagues**
+   - Collector XP is always visible and never resets: `+10` common medal, `+30` rare medal, `+20` new seasonal discovery, `+50` seasonal tier-up, `+80` lifetime `25x` prestige star, `+100` Gold Seal (`18/20`), `+150` Perfect Sweep (`20/20`).
+   - Clean Eating bonus on winning `>= 300 kcal` meals: `+10 XP` (Nutri-Score A) or `+5 XP` (Nutri-Score B).
+   - High-Fiber Day bonus: `+10 XP` once per calendar date when daily fiber reaches `max(25g, fiberGoalGrams)` (idempotent per date).
+   - Tiered Daily Activity bonus: delta-upgrading per date when HealthKit/Health Connect data reaches Active (`8,000` steps or `400` active kcal → `+10 XP`), High-Activity (`12,000` steps or `650` active kcal → `+20 XP` total), or Epic (`18,000` steps or `1,000` active kcal → `+35 XP` total).
+   - Alcohol-Free Streak milestones (only when `showAlcohol` is enabled): `3d (+15)`, `7d (+30)`, `14d (+50)`, `30d (+100)` each max once per quarter; `60d (+150)`, `90d (+200)`, `180d (+350)`, `365d (+600)`, every `+90d` past `365d` (`+250`) once per streak run; plus `+50 XP` Personal Best strictly once per streak run when exceeding previous longest streak (`>= 7d`).
+   - 15 named leagues (`Taster` at `0` through `Celestial` at `42,000`) plus endless `Ascendant I, II, III…` every `+3,800 XP`; fog-of-war UI reveals only the current league and a locked `???` next crest.
+
+4. **Tactile UX, 1-Tap Meal Share, Fibonacci Comeback Nudges & Settings**
+   - Non-blocking Timeline save toast with haptic and `[Unwrap]` CTA; dismissing/ignoring still persists the medal and XP.
+   - Reveal Card displays physical SVG medallion, XP breakdown, tier progress, next hidden league bar, and a secondary **Share this meal** button reusing `0220`/`0223` (meal items only; medals/XP/health stay private).
+   - Trophy Case shows current League Crest, Lifetime XP, live *"Fastest Ways to Earn XP"* coach items, 20-slot Season Grid with `???` silhouettes, and Quarter Vault + Legacy Founder Seal switcher.
+   - `planLocalReminders` adds `inactivity-comeback` Fibonacci triggers at `+26h`, `+3d`, `+5d`, `+8d`, `+13d` after `lastFoodLogAt` (shifted past Quiet Hours, suppressed on Fasting days, reset on any eaten log, auto-paused after `13d`), with an independent toggle in Reminders Settings.
+   - Weekly Review (`0123`) displays a *"Medals & XP this week"* strip and can mention unseen seasonal medals/league milestones in its Monday notification.
+   - Settings provides a *"Meal Medals & Celebrations"* opt-out toggle (default on).
+
+5. **Offline-First Persistence, Backwards-Compatible Sync & Forward-Safe API Version Check**
+   - All medal rolls, XP calculations, and bonuses run 100% locally offline.
+   - `meal_medal` is added to `SyncEntityTypeSchema` with `SYNC_ENTITY_CAPS.meal_medal = "meal_medal"`; `POST /api/sync/push` scopes validation strictly to `meal_medal` upserts so legacy clients remain unaffected.
+   - `DIANA_API_VERSION` is bumped to `4` (`MEAL_MEDALS_REQUIRED_API_VERSION = 4`); mobile guards `meal_medal` sync with `requiredApiVersion` so newer builds against older un-updated APIs continue syncing food logs cleanly and defer medal sync with no raw errors.
 
 ## Implementation plan
 
-_To be written in Stage 2 (build)._
+- [x] **Slice 1 — Contracts: Meal Medal Catalog, Drop Engine, Collector XP, Leagues, Reminders & Sync Schemas**
+  - `Files`: `packages/contracts/src/mealMedals.ts`, `packages/contracts/src/mealMedals.test.ts`, `packages/contracts/src/apiVersion.ts`, `packages/contracts/src/apiVersion.test.ts`, `packages/contracts/src/sync.ts`, `packages/contracts/src/sync.test.ts`, `packages/contracts/src/reminders.ts`, `packages/contracts/src/reminders.test.ts`, `packages/contracts/src/index.ts`.
+  - `Interfaces`: `MEAL_MEDAL_CATALOG`, `MEDAL_LEAGUES`, `MEDAL_PITY_CURVE`, `MealMedalStateSchema`, `MealMedalAwardSchema`, `MealMedalSyncPayloadSchema`, `evaluateMealMedalRoll`, `evaluateDailyFiberXp`, `evaluateDailyActivityXp`, `evaluateAlcoholStreakXp`, `computeLegacyFounderSeal`, `computeNextBonusCoachItems`, `computeWeeklyMedalSummary`, `DIANA_API_VERSION = 4`, `MEAL_MEDALS_REQUIRED_API_VERSION = 4`, `SyncEntityTypeSchema` (`"meal_medal"`), `SYNC_ENTITY_CAPS.meal_medal`, `ReminderKindSchema` (`"inactivity-comeback"`), `planLocalReminders` Fibonacci scheduling.
+
+- [x] **Slice 2 — API: Additive `meal_medal` Sync Validation & Backwards-Compat Tests**
+  - `Files`: `apps/api/src/app/api/sync/push/route.ts`, `apps/api/src/app/api/sync/push/route.test.ts`, `apps/api/src/app/api/sync/pull/route.test.ts`.
+  - `Interfaces`: Scoped `validateMealMedalUpserts` in `POST /api/sync/push`, `syncCaps` filtering for `meal_medal` in `GET /api/sync/pull`, and `X-Diana-Api-Version: 4` response verification.
+
+- [x] **Slice 3 — Mobile Store, Offline Medal Engine & Forward-Safe Sync**
+  - `Files`: `apps/mobile/src/store/foodLogEngine.ts`, `apps/mobile/src/store/foodLogStore.ts`, `apps/mobile/src/store/mealMedalsUiStore.ts`, `apps/mobile/src/lib/sync/syncDiff.ts`, `apps/mobile/src/lib/sync/syncPull.ts`, `apps/mobile/src/lib/sync/syncEngine.ts`, `apps/mobile/src/lib/sync/sync.test.ts`, `apps/mobile/src/store/foodLogEngine.test.ts`.
+  - `Interfaces`: `showMealMedals` preference & `mealMedals` state in `FoodLogState`, automatic roll & XP evaluation on eaten food saves and activity syncs, `mealMedalsUiStore` for non-blocking toast / reveal / trophy-case UI state, `meal_medal` diff/pull merge, and forward-safe `MEAL_MEDALS_REQUIRED_API_VERSION` deferral in `SyncEngine`.
+
+- [x] **Slice 4 — Mobile Reminders, Weekly Review Tie-In & Settings**
+  - `Files`: `apps/mobile/src/lib/reminderReconciler.ts`, `apps/mobile/src/lib/reminderReconcilerCore.ts`, `apps/mobile/src/features/settings/RemindersSettingsCard.tsx`, `apps/mobile/src/features/settings/PreferencesSettingsCard.tsx`, `apps/mobile/src/features/settings/settingsSearchIndex.ts`, `apps/mobile/src/features/dashboard/WeeklyReviewSheet.tsx`.
+  - `Interfaces`: Wire `inactivityComeback` toggle and `lastFoodLogAt` / medal context into `reminderReconciler`, add *"Meal Medals & Celebrations"* toggle in `PreferencesSettingsCard` + search index, and render the *"Medals & XP this week"* strip in `WeeklyReviewSheet`.
+
+- [x] **Slice 5 — Mobile UI: SVG Medallions, Save Toast, Tactile Reveal Card, 1-Tap Meal Share, Trophy Case & Coach**
+  - `Files`: `apps/mobile/src/features/medals/MedalArtwork.tsx`, `apps/mobile/src/features/medals/MedalRevealSheet.tsx`, `apps/mobile/src/features/medals/MedalToastBanner.tsx`, `apps/mobile/src/features/medals/TrophyCaseSheet.tsx`, `apps/mobile/src/features/medals/medalDisplayHelpers.ts`, `apps/mobile/src/features/medals/medalDisplayHelpers.test.ts`, `apps/mobile/src/features/timeline/TimelineScreen.tsx`, `apps/mobile/src/features/dashboard/DashboardScreen.tsx`.
+  - `Interfaces`: `MedalArtwork` (vector shapes, finishes, seasonal patinas, league crests), `MedalToastBanner`, `MedalRevealSheet` (with 1-tap `Share this meal` reusing `ShareMealSheet`/`shareMealBundle`), `TrophyCaseSheet` (League header, Lifetime XP, Coach card, 20-slot Season Grid, Quarter Vault & Founder Seal), plus Timeline meal pin and Dashboard entry point.
 
 ## Shipped
 
-_To be filled in Stage 4 (built)._
+- Implemented the **Meal Medals & Collector XP** domain engine in `@diana/contracts` (`packages/contracts/src/mealMedals.ts`, `streak.ts`, `reminders.ts`, `sync.ts`, `apiVersion.ts`), including the guaranteed Day-1 *First Plate* starter medal, 20-medal contextual catalog with alternate everyday triggers, 7-step pity curve (`0% → 100%`) with anti-farm slot keys and 2/day cap, 6% rare rolls, quarterly seasons/patinas/tiers & lifetime `25×` prestige stars, Legacy Founder Seal, 5-pillar Collector XP (medals, Nutri-Score A/B on 300+ kcal wins, High-Fiber Day, delta-upgrading Steps/Activity, opt-in Alcohol-Free Streak milestones anchored to `currentStreakStart`), 15 hidden named leagues (`Taster` → `Celestial`) + endless `Ascendant I, II, III…`, live Coach & Weekly Medal summaries, deterministic CRDT `mergeMealMedalStates`, defensive state parsing, Fibonacci (`1d/3d/5d/8d/13d`) `inactivity-comeback` reminders, `meal_medal` sync capability, and `DIANA_API_VERSION = 4`.
+- Added strictly scoped `meal_medal` upsert validation, server-side CRDT `meal_medal` merge, `showMealMedals` legacy preference preservation, and `syncCaps=meal_medal` pull gating in `apps/api` (`apps/api/src/app/api/sync/push/route.ts`, `apps/api/src/lib/syncDb.ts`).
+- Wired offline-first medal & habit XP evaluation, veteran Founder Seal & pre-activation activity gating, `didHydrateCleanly()` storage guards, post-delete reset, and forward-safe API v3 deferral in `apps/mobile` (`apps/mobile/src/store/`, `apps/mobile/src/lib/sync/`).
+- Built the custom SVG **MedalArtwork**, non-blocking **MedalToastBanner** (with promotion-only toast support), spring-animated **MedalRevealSheet** with 1-tap **Share this meal** (`0220`/`0223`), **TrophyCaseSheet** with live *"Fastest Ways to Earn XP"* Coach & Vault switcher, Timeline medal pins, Dashboard Trophy Case pill, Weekly Review *"Medals & XP this week"* strip, Fibonacci Comeback Nudges toggle, and **Meal Medals & Celebrations** Settings opt-out.

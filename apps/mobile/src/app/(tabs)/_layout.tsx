@@ -3,6 +3,7 @@ import * as Haptics from "expo-haptics";
 import { router } from "expo-router";
 import { Tabs, type BottomTabBarProps } from "expo-router/js-tabs";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
+import { MealMedalsHost } from "@/features/medals/MealMedalsHost";
 import { openAddFoodModal } from "@/store/addFoodModalStore";
 import { getTabBadgeCounts, useNotificationsStore } from "@/store/notificationsStore";
 import { openQuickAddMenu } from "@/store/quickAddMenuStore";
@@ -167,11 +168,14 @@ const renderTabBar = (props: BottomTabBarProps) => <DianaTabBar {...props} />;
 
 export default function TabsLayout() {
   return (
-    <Tabs tabBar={renderTabBar} screenOptions={{ headerShown: false }}>
-      <Tabs.Screen name="index" options={{ title: "Dashboard" }} />
-      <Tabs.Screen name="food-log" options={{ title: "Food Log" }} />
-      <Tabs.Screen name="plan" options={{ title: "Prep" }} />
-      <Tabs.Screen name="more" options={{ title: "More" }} />
-    </Tabs>
+    <>
+      <Tabs tabBar={renderTabBar} screenOptions={{ headerShown: false }}>
+        <Tabs.Screen name="index" options={{ title: "Dashboard" }} />
+        <Tabs.Screen name="food-log" options={{ title: "Food Log" }} />
+        <Tabs.Screen name="plan" options={{ title: "Prep" }} />
+        <Tabs.Screen name="more" options={{ title: "More" }} />
+      </Tabs>
+      <MealMedalsHost />
+    </>
   );
 }

@@ -2,7 +2,11 @@ import assert from "node:assert/strict";
 import { describe, it } from "node:test";
 import {
   BAKERS_RECIPE_TEMPLATES,
+  createInitialMealMedalState,
   DEFAULT_DASHBOARD_CARD_ORDER,
+  DIANA_API_VERSION_HEADER,
+  evaluateMealMedalRoll,
+  MEAL_MEDAL_SYNC_RECORD_ID,
   SyncPushRequestSchema,
   SyncRecordEnvelopeSchema,
   type BodyFatEntry,
@@ -1802,7 +1806,10 @@ describe("SyncEngine self-push fast-forward and pull cooldown", () => {
     const storage = createMemoryStorage();
     storage.data.set(OWNER_ID_KEY, OWNER);
     storage.data.set(SEQ_KEY, String(startSeq));
-    storage.data.set(`${SYNC_CAPS_KEY}.${OWNER}`, JSON.stringify(["recipe", "bowel_entry", "food_photo"]));
+    storage.data.set(
+      `${SYNC_CAPS_KEY}.${OWNER}`,
+      JSON.stringify(["recipe", "bowel_entry", "food_photo", "meal_medal"]),
+    );
     const server = { seq: push.serverSeq, pullCode: 200, invalidPull: false };
     const clock = { ms: Date.parse("2026-12-26T08:00:00.000Z") };
     const calls = { status: 0, pullSince: [] as string[] };
@@ -1958,7 +1965,10 @@ describe("SyncEngine self-push fast-forward and pull cooldown", () => {
     const storage = createMemoryStorage();
     storage.data.set(OWNER_ID_KEY, OWNER);
     storage.data.set(SEQ_KEY, "10");
-    storage.data.set(`${SYNC_CAPS_KEY}.${OWNER}`, JSON.stringify(["recipe", "bowel_entry", "food_photo"]));
+    storage.data.set(
+      `${SYNC_CAPS_KEY}.${OWNER}`,
+      JSON.stringify(["recipe", "bowel_entry", "food_photo", "meal_medal"]),
+    );
     const pullSince: string[] = [];
     const timestamp = "2026-12-26T08:00:00.000Z";
     let now = Date.parse(timestamp);
@@ -2443,7 +2453,7 @@ describe("SyncEngine.resetForAccountDeletion", () => {
 
     assert.equal(seenUrls.length, 1);
     const pullUrl = new URL(seenUrls[0]!);
-    assert.equal(pullUrl.searchParams.get("syncCaps"), "recipe,bowel_entry,food_photo");
+    assert.equal(pullUrl.searchParams.get("syncCaps"), "recipe,bowel_entry,food_photo,meal_medal");
     assert.equal(res.pulled, 1);
     assert.equal(res.serverSeq, 2);
     assert.equal(appliedRecords.length, 1);
@@ -2461,7 +2471,7 @@ describe("SyncEngine.resetForAccountDeletion", () => {
     const ownerId = "owner-upgraded";
     storage.data.set(OWNER_ID_KEY, ownerId);
     storage.data.set(`${LAST_SERVER_SEQ_KEY}.${ownerId}`, "2");
-    storage.data.set(`${SYNC_CAPS_KEY}.${ownerId}`, JSON.stringify(["bowel_entry", "food_photo"]));
+    storage.data.set(`${SYNC_CAPS_KEY}.${ownerId}`, JSON.stringify(["bowel_entry", "food_photo", "meal_medal"]));
 
     const preUpgradeRecipe: StandardRecipe = {
       kind: "standard",
@@ -2515,7 +2525,7 @@ describe("SyncEngine.resetForAccountDeletion", () => {
           });
         }
         assert.equal(parsed.searchParams.get("sinceSeq"), "2");
-        assert.equal(parsed.searchParams.get("syncCaps"), "recipe,bowel_entry,food_photo");
+        assert.equal(parsed.searchParams.get("syncCaps"), "recipe,bowel_entry,food_photo,meal_medal");
         return Response.json({
           ownerId,
           serverSeq: 2,
@@ -2545,6 +2555,7 @@ describe("SyncEngine.resetForAccountDeletion", () => {
     assert.deepEqual(JSON.parse(storage.data.get(`${SYNC_CAPS_KEY}.${ownerId}`) ?? "[]"), [
       "bowel_entry",
       "food_photo",
+      "meal_medal",
       "recipe",
     ]);
 
@@ -2562,7 +2573,7 @@ describe("SyncEngine.resetForAccountDeletion", () => {
     const ownerId = "owner-upgraded-bowel";
     storage.data.set(OWNER_ID_KEY, ownerId);
     storage.data.set(`${LAST_SERVER_SEQ_KEY}.${ownerId}`, "5");
-    storage.data.set(`${SYNC_CAPS_KEY}.${ownerId}`, JSON.stringify(["recipe", "food_photo"]));
+    storage.data.set(`${SYNC_CAPS_KEY}.${ownerId}`, JSON.stringify(["recipe", "food_photo", "meal_medal"]));
 
     const preUpgradeBowel = {
       id: "bowel-pre-upgrade",
@@ -2630,7 +2641,7 @@ describe("SyncEngine.resetForAccountDeletion", () => {
           });
         }
         assert.equal(parsed.searchParams.get("sinceSeq"), "5");
-        assert.equal(parsed.searchParams.get("syncCaps"), "recipe,bowel_entry,food_photo");
+        assert.equal(parsed.searchParams.get("syncCaps"), "recipe,bowel_entry,food_photo,meal_medal");
         return Response.json({
           ownerId,
           serverSeq: 5,
@@ -2660,6 +2671,7 @@ describe("SyncEngine.resetForAccountDeletion", () => {
     assert.deepEqual(JSON.parse(storage.data.get(`${SYNC_CAPS_KEY}.${ownerId}`) ?? "[]"), [
       "recipe",
       "food_photo",
+      "meal_medal",
       "bowel_entry",
     ]);
 
@@ -3360,7 +3372,7 @@ describe("SyncEngine offline gating", () => {
     const ownerId = "owner-cap-upgrade";
     await storage.setItem(OWNER_ID_KEY, ownerId);
     await storage.setItem(`${LAST_SERVER_SEQ_KEY}.${ownerId}`, "42");
-    await storage.setItem(`${SYNC_CAPS_KEY}.${ownerId}`, JSON.stringify(["recipe", "bowel_entry"]));
+    await storage.setItem(`${SYNC_CAPS_KEY}.${ownerId}`, JSON.stringify(["recipe", "bowel_entry", "meal_medal"]));
 
     const requestedUrls: string[] = [];
     const engine = new SyncEngine({
@@ -3387,7 +3399,7 @@ describe("SyncEngine offline gating", () => {
 
     const incrementalUrl = requestedUrls.find((u) => u.includes("syncCaps="));
     assert.ok(incrementalUrl);
-    assert.equal(new URL(incrementalUrl).searchParams.get("syncCaps"), "recipe,bowel_entry,food_photo");
+    assert.equal(new URL(incrementalUrl).searchParams.get("syncCaps"), "recipe,bowel_entry,food_photo,meal_medal");
 
     const storedCaps = JSON.parse((await storage.getItem(`${SYNC_CAPS_KEY}.${ownerId}`)) ?? "[]") as string[];
     assert.equal(storedCaps.includes("food_photo"), true);
@@ -4043,5 +4055,245 @@ describe("SyncEngine offline gating", () => {
     assert.equal(engine.getQueueSize(), 0);
     assert.equal(fetchCalls, 3);
     engine.dispose();
+  });
+
+  it("diffs, snapshots, and merges meal_medal state across devices cleanly", () => {
+    const empty = createInitialFoodLogState();
+    const rolled = evaluateMealMedalRoll({
+      state: createInitialMealMedalState(),
+      date: "2027-01-02",
+      hour: 13,
+      kcal: 620,
+      protein: 45,
+      fat: 18,
+      carbs: 68,
+      fiber: 11,
+      distinctItemCount: 3,
+      nutriScoreGrade: "A",
+      loggedAtIso: "2027-01-02T13:05:00.000Z",
+      randomFn: () => 0.1,
+    });
+    const withMedals: FoodLogState = {
+      ...empty,
+      showMealMedals: false,
+      mealMedals: rolled.state,
+    };
+
+    assert.equal(hasSyncableUserData(withMedals), true);
+    const diff = diffFoodLogState(empty, withMedals, "owner-medal", "2027-01-02T13:05:00.000Z", makeCounterId("mm"));
+    const medalRec = diff.find((r) => r.entityType === "meal_medal");
+    assert.ok(medalRec && medalRec.op === "upsert" && medalRec.recordId === MEAL_MEDAL_SYNC_RECORD_ID);
+
+    const snap = snapshotAllSyncRecords(withMedals, "owner-medal", "2027-01-02T13:05:00.000Z", makeCounterId("snap"));
+    assert.equal(
+      snap.some((r) => r.entityType === "meal_medal"),
+      true,
+    );
+
+    const serverRecords: SyncServerRecord[] = diff.map((r, i) => ({
+      ownerId: "owner-medal",
+      entityType: r.entityType,
+      recordId: r.recordId,
+      op: r.op,
+      dateKey: r.dateKey ?? null,
+      payload: r.payload ?? null,
+      clientUpdatedAt: r.updatedAt,
+      serverSeq: i + 1,
+      deviceId: "dev-a",
+      updatedAt: r.updatedAt,
+    }));
+
+    const pulled = applyServerSyncRecords(createInitialFoodLogState(), serverRecords);
+    assert.equal(pulled.state.showMealMedals, false);
+    assert.equal(pulled.state.mealMedals.awards.length, 1);
+    assert.equal(pulled.state.mealMedals.totalXp, rolled.state.totalXp);
+  });
+
+  it("merges incoming server meal_medal with pending local meal_medal without dropping either device's awards or XP", () => {
+    // Device A earned starter medal at 08:00 locally (still pending in outbox).
+    const devARoll = evaluateMealMedalRoll({
+      state: createInitialMealMedalState(),
+      date: "2027-01-02",
+      hour: 8,
+      kcal: 550,
+      protein: 38,
+      fat: 16,
+      carbs: 62,
+      fiber: 8,
+      distinctItemCount: 3,
+      nutriScoreGrade: "A",
+      loggedAtIso: "2027-01-02T08:05:00.000Z",
+      randomFn: () => 0.0,
+    });
+    const localState: FoodLogState = {
+      ...createInitialFoodLogState(),
+      mealMedals: devARoll.state,
+    };
+
+    // Device B (on server) earned a different seasonal medal at 13:00 after starter was already claimed.
+    const devBBase = {
+      ...createInitialMealMedalState(),
+      starterClaimed: true,
+      mealsSinceLastWin: 6,
+    };
+    const devBRoll = evaluateMealMedalRoll({
+      state: devBBase,
+      date: "2027-01-02",
+      hour: 13,
+      kcal: 640,
+      protein: 45,
+      fat: 20,
+      carbs: 68,
+      fiber: 12,
+      distinctItemCount: 3,
+      nutriScoreGrade: "A",
+      loggedAtIso: "2027-01-02T13:05:00.000Z",
+      randomFn: () => 0.2,
+    });
+    assert.ok(devARoll.award);
+    assert.ok(devBRoll.award);
+    assert.notEqual(devARoll.award.id, devBRoll.award.id);
+
+    const serverRec: SyncServerRecord = {
+      ownerId: "owner-two-device",
+      entityType: "meal_medal",
+      recordId: MEAL_MEDAL_SYNC_RECORD_ID,
+      op: "upsert",
+      dateKey: null,
+      payload: devBRoll.state as unknown as Record<string, unknown>,
+      clientUpdatedAt: "2027-01-02T13:05:00.000Z",
+      serverSeq: 12,
+      deviceId: "dev-b",
+      updatedAt: "2027-01-02T13:05:00.000Z",
+    };
+
+    // Even when meal_medal:state is in pendingKeys, pull MUST merge instead of skipping!
+    const pendingKeys = new Set<string>([`meal_medal:${MEAL_MEDAL_SYNC_RECORD_ID}`]);
+    const pulled = applyServerSyncRecords(localState, [serverRec], pendingKeys);
+
+    assert.equal(pulled.appliedCount, 1);
+    const mergedIds = pulled.state.mealMedals.awards.map((a) => a.id);
+    assert.ok(mergedIds.includes(devARoll.award.id), "local pending award must be preserved");
+    assert.ok(mergedIds.includes(devBRoll.award.id), "remote server award must be merged in");
+    assert.equal(pulled.state.mealMedals.awards.length, 2);
+    assert.equal(
+      pulled.state.mealMedals.totalXp,
+      devARoll.award.xpAwarded + devBRoll.award.xpAwarded,
+      "merged totalXp must equal the sum of both devices' awards",
+    );
+  });
+
+  it("defers meal_medal push & pull cleanly against an older API (v3) while continuing to sync food_entry", async () => {
+    const storage = createMemoryStorage();
+    const ownerId = "owner-forward-safe";
+    await storage.setItem(OWNER_ID_KEY, ownerId);
+    await storage.setItem(`${LAST_SERVER_SEQ_KEY}.${ownerId}`, "5");
+    await storage.setItem(`${SYNC_CAPS_KEY}.${ownerId}`, JSON.stringify(["recipe", "bowel_entry", "food_photo"]));
+
+    let serverApiVersion = 3;
+    const pushedTypes: string[][] = [];
+
+    const engine = new SyncEngine({
+      storage,
+      serverUrl: () => "https://diana.example",
+      platform: "ios",
+      randomUUID: makeCounterId("fs"),
+      fetchFn: async (input, init) => {
+        const url = typeof input === "string" ? input : input instanceof URL ? input.toString() : input.url;
+        const headers = {
+          "Content-Type": "application/json",
+          [DIANA_API_VERSION_HEADER]: String(serverApiVersion),
+        };
+        if (url.includes("/api/sync/pull")) {
+          const parsed = new URL(url);
+          if (parsed.searchParams.get("entityType") === "meal_medal" && serverApiVersion < 4) {
+            return new Response(JSON.stringify({ ok: false, error: "Invalid entityType query parameter" }), {
+              status: 400,
+              headers,
+            });
+          }
+          return new Response(
+            JSON.stringify({
+              ownerId,
+              serverSeq: 5,
+              hasMore: false,
+              records: [],
+            }),
+            { status: 200, headers },
+          );
+        }
+
+        const body = JSON.parse(String(init?.body)) as SyncPushRequest;
+        pushedTypes.push(body.records.map((r) => r.entityType));
+        if (serverApiVersion < 4 && body.records.some((r) => r.entityType === "meal_medal")) {
+          return new Response(JSON.stringify({ ok: false, error: "Invalid sync push payload" }), {
+            status: 400,
+            headers,
+          });
+        }
+        return new Response(
+          JSON.stringify({
+            ok: true,
+            ownerId,
+            serverSeq: 6,
+            applied: body.records.length,
+            ignoredStale: 0,
+            ackedMutationIds: body.records.map((r) => r.mutationId),
+            serverTime: "2027-01-02T13:10:00.000Z",
+          }),
+          { status: 200, headers },
+        );
+      },
+    });
+
+    await engine.init();
+    // 1. Pull against older v3 API: meal_medal catch-up gets 400, must skip gracefully with no error
+    const pullRes = await engine.pullIfNewer(() => 0, { force: true });
+    assert.equal(pullRes.serverSeq, 5);
+    assert.equal(engine.getStatus().lastError, null);
+    assert.equal(engine.getServerApiVersion(), 3);
+
+    // 2. Push mixed food_entry + meal_medal against older v3 API: food_entry syncs, meal_medal stays deferred
+    engine.enqueue([
+      makeEnvelope({ ownerId, entityType: "food_entry", recordId: "fe-1", mutationId: "m-fe-1" }),
+      makeEnvelope({
+        ownerId,
+        entityType: "meal_medal",
+        recordId: MEAL_MEDAL_SYNC_RECORD_ID,
+        mutationId: "m-mm-1",
+        payload: createInitialMealMedalState() as unknown as Record<string, unknown>,
+      }),
+    ]);
+    await engine.flush({ drainAll: true });
+    assert.deepEqual(pushedTypes, [["food_entry"]]);
+    assert.equal(engine.getQueueSize(), 1, "meal_medal record must remain safely deferred in queue");
+    assert.equal(engine.getStatus().lastError, null);
+
+    // 3. Once server upgrades to API v4, pull updates serverApiVersion and meal_medal flushes cleanly
+    serverApiVersion = 4;
+    await engine.pullIfNewer(() => 0, { force: true });
+    assert.equal(engine.getServerApiVersion(), 4);
+    await engine.flush({ drainAll: true });
+    assert.equal(engine.getQueueSize(), 0);
+    assert.deepEqual(pushedTypes[pushedTypes.length - 1], ["meal_medal"]);
+    engine.dispose();
+  });
+
+  it("fresh install founder check does not mark state as syncable user data or emit sync diff", () => {
+    const initial = createInitialFoodLogState();
+    const afterCheck: FoodLogState = {
+      ...initial,
+      mealMedals: {
+        ...initial.mealMedals,
+        founderSealChecked: true,
+        activatedAtDate: "2027-01-02",
+        updatedAt: "2027-01-02T12:00:00.000Z",
+      },
+    };
+    assert.equal(hasSyncableUserData(afterCheck), false);
+    assert.deepEqual(
+      diffFoodLogState(initial, afterCheck, "owner-fresh", "2027-01-02T12:00:00.000Z", makeCounterId("fresh")),
+      [],
+    );
   });
 });
