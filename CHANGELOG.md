@@ -2,6 +2,7 @@
 
 ## Build 79 — unpushed
 
+- Added **Remove photo** inside each photo's `•••` menu during multi-photo **AI Food Photo Review**, letting you drop an unwanted photo and its recognized items in one tap with a timed **Undo** bar to restore everything cleanly.
 - Fixed Vercel production builds of the API by excluding test files and CLI scripts from the Next.js build TypeScript config (`apps/api/tsconfig.build.json`).
 - Tuned **AI Food Photo** portion estimates to assume a typical single restaurant plate holds about `450–750 g` of food (up from `350–550 g`), so full bowls are no longer under-estimated.
 

@@ -527,6 +527,213 @@ export function restoreEditableAiItem(
   return [...items.slice(0, clampedIndex), removed.item, ...items.slice(clampedIndex)];
 }
 
+export type RemovedReviewPhoto = {
+  batchPhotoId: string;
+  photoNumber: number;
+  mealTitle: string;
+  photo: AiBatchPhoto | null;
+  batchPhotoIndex: number;
+  photoMeta: AiPhotoReviewMeta | null;
+  removedItems: RemovedEditableAiItem[];
+  groupScale?: number | null;
+  appliedGroupScale?: number;
+};
+
+type ReviewPhotoRemovalState = {
+  items: readonly EditableAiFoodItem[];
+  batchPhotos: readonly AiBatchPhoto[];
+  photoMetaById: Readonly<Record<string, AiPhotoReviewMeta>>;
+  failedPhotos?: readonly AiBatchFailedPhoto[];
+  groupScales: Readonly<Record<string, number | null>>;
+  appliedGroupScales: Readonly<Record<string, number>>;
+};
+
+type ReviewPhotoRemovalResult = {
+  items: EditableAiFoodItem[];
+  batchPhotos: AiBatchPhoto[];
+  photoMetaById: Record<string, AiPhotoReviewMeta>;
+  failedPhotos: AiBatchFailedPhoto[];
+  groupScales: Record<string, number | null>;
+  appliedGroupScales: Record<string, number>;
+  mealTitle: string;
+  removed: RemovedReviewPhoto | null;
+};
+
+type ReviewPhotoRestoreResult = Omit<ReviewPhotoRemovalResult, "removed">;
+
+function reindexBatchPhotoPositions(
+  batchPhotos: readonly AiBatchPhoto[],
+  photoMetaById: Readonly<Record<string, AiPhotoReviewMeta>>,
+  failedPhotos: readonly AiBatchFailedPhoto[],
+): {
+  photoMetaById: Record<string, AiPhotoReviewMeta>;
+  failedPhotos: AiBatchFailedPhoto[];
+} {
+  const indexByPhotoId = new Map<string, number>();
+  const nextPhotoMetaById: Record<string, AiPhotoReviewMeta> = {};
+
+  for (let i = 0; i < batchPhotos.length; i += 1) {
+    const id = batchPhotos[i]!.id;
+    indexByPhotoId.set(id, i);
+    const meta = photoMetaById[id];
+    if (meta) {
+      nextPhotoMetaById[id] = { ...meta, photoNumber: i + 1 };
+    }
+  }
+
+  let extraNumber = batchPhotos.length + 1;
+  const extraMetaEntries = Object.entries(photoMetaById)
+    .filter(([id]) => !(id in nextPhotoMetaById))
+    .sort(([, a], [, b]) => a.photoNumber - b.photoNumber);
+  for (const [id, meta] of extraMetaEntries) {
+    nextPhotoMetaById[id] = { ...meta, photoNumber: extraNumber };
+    extraNumber += 1;
+  }
+
+  const nextFailedPhotos = failedPhotos.map((failed) => {
+    const nextIndex = indexByPhotoId.get(failed.photo.id);
+    return nextIndex !== undefined && nextIndex !== failed.index ? { ...failed, index: nextIndex } : failed;
+  });
+
+  return { photoMetaById: nextPhotoMetaById, failedPhotos: nextFailedPhotos };
+}
+
+export function removeReviewPhoto(state: ReviewPhotoRemovalState, batchPhotoId: string): ReviewPhotoRemovalResult {
+  const failedPhotos = state.failedPhotos ?? [];
+  const batchPhotoIndex = state.batchPhotos.findIndex((photo) => photo.id === batchPhotoId);
+  const photoMeta = batchPhotoId in state.photoMetaById ? state.photoMetaById[batchPhotoId]! : null;
+  const hasMatchingItem = state.items.some((item) => item.batchPhotoId === batchPhotoId);
+
+  if (batchPhotoIndex === -1 && !photoMeta && !hasMatchingItem) {
+    return {
+      items: [...state.items],
+      batchPhotos: [...state.batchPhotos],
+      photoMetaById: { ...state.photoMetaById },
+      failedPhotos: [...failedPhotos],
+      groupScales: { ...state.groupScales },
+      appliedGroupScales: { ...state.appliedGroupScales },
+      mealTitle: buildSelectedBatchMealTitle(state.items, state.photoMetaById),
+      removed: null,
+    };
+  }
+
+  const nextItems: EditableAiFoodItem[] = [];
+  const removedItems: RemovedEditableAiItem[] = [];
+  for (let i = 0; i < state.items.length; i += 1) {
+    const item = state.items[i]!;
+    if (item.batchPhotoId === batchPhotoId) {
+      removedItems.push({ item, index: i });
+    } else {
+      nextItems.push(item);
+    }
+  }
+
+  const photo = batchPhotoIndex !== -1 ? state.batchPhotos[batchPhotoIndex]! : null;
+  const nextBatchPhotos =
+    batchPhotoIndex !== -1
+      ? [...state.batchPhotos.slice(0, batchPhotoIndex), ...state.batchPhotos.slice(batchPhotoIndex + 1)]
+      : [...state.batchPhotos];
+
+  const remainingMeta: Record<string, AiPhotoReviewMeta> = {};
+  for (const [id, meta] of Object.entries(state.photoMetaById)) {
+    if (id !== batchPhotoId) {
+      remainingMeta[id] = meta;
+    }
+  }
+  const { photoMetaById: nextPhotoMetaById, failedPhotos: nextFailedPhotos } = reindexBatchPhotoPositions(
+    nextBatchPhotos,
+    remainingMeta,
+    failedPhotos,
+  );
+
+  const nextGroupScales: Record<string, number | null> = { ...state.groupScales };
+  const hasGroupScale = batchPhotoId in state.groupScales;
+  const groupScale = hasGroupScale ? state.groupScales[batchPhotoId] : undefined;
+  delete nextGroupScales[batchPhotoId];
+
+  const nextAppliedGroupScales: Record<string, number> = { ...state.appliedGroupScales };
+  const hasAppliedGroupScale = batchPhotoId in state.appliedGroupScales;
+  const appliedGroupScale = hasAppliedGroupScale ? state.appliedGroupScales[batchPhotoId] : undefined;
+  delete nextAppliedGroupScales[batchPhotoId];
+
+  const removed: RemovedReviewPhoto = {
+    batchPhotoId,
+    photoNumber: photoMeta ? photoMeta.photoNumber : batchPhotoIndex !== -1 ? batchPhotoIndex + 1 : 1,
+    mealTitle: photoMeta?.mealTitle.trim() ? photoMeta.mealTitle.trim() : "AI Food Photo",
+    photo,
+    batchPhotoIndex,
+    photoMeta,
+    removedItems,
+    ...(hasGroupScale ? { groupScale } : {}),
+    ...(appliedGroupScale !== undefined ? { appliedGroupScale } : {}),
+  };
+
+  return {
+    items: nextItems,
+    batchPhotos: nextBatchPhotos,
+    photoMetaById: nextPhotoMetaById,
+    failedPhotos: nextFailedPhotos,
+    groupScales: nextGroupScales,
+    appliedGroupScales: nextAppliedGroupScales,
+    mealTitle: buildSelectedBatchMealTitle(nextItems, nextPhotoMetaById),
+    removed,
+  };
+}
+
+export function restoreReviewPhoto(
+  state: ReviewPhotoRemovalState,
+  removed: RemovedReviewPhoto,
+): ReviewPhotoRestoreResult {
+  const failedPhotos = state.failedPhotos ?? [];
+  let nextBatchPhotos = [...state.batchPhotos];
+  if (removed.photo && !nextBatchPhotos.some((photo) => photo.id === removed.photo!.id)) {
+    const rawIndex = removed.batchPhotoIndex >= 0 ? Math.floor(removed.batchPhotoIndex) : nextBatchPhotos.length;
+    const clampedIndex = Math.min(Math.max(0, rawIndex), nextBatchPhotos.length);
+    nextBatchPhotos = [
+      ...nextBatchPhotos.slice(0, clampedIndex),
+      removed.photo,
+      ...nextBatchPhotos.slice(clampedIndex),
+    ];
+  }
+
+  const combinedMeta: Record<string, AiPhotoReviewMeta> = { ...state.photoMetaById };
+  if (removed.photoMeta && !(removed.batchPhotoId in combinedMeta)) {
+    combinedMeta[removed.batchPhotoId] = removed.photoMeta;
+  }
+
+  const { photoMetaById: nextPhotoMetaById, failedPhotos: nextFailedPhotos } = reindexBatchPhotoPositions(
+    nextBatchPhotos,
+    combinedMeta,
+    failedPhotos,
+  );
+
+  const sortedRemovedItems = [...removed.removedItems].sort((a, b) => a.index - b.index);
+  let nextItems = [...state.items];
+  for (const entry of sortedRemovedItems) {
+    nextItems = restoreEditableAiItem(nextItems, entry);
+  }
+
+  const nextGroupScales: Record<string, number | null> = { ...state.groupScales };
+  if (removed.groupScale !== undefined) {
+    nextGroupScales[removed.batchPhotoId] = removed.groupScale;
+  }
+
+  const nextAppliedGroupScales: Record<string, number> = { ...state.appliedGroupScales };
+  if (removed.appliedGroupScale !== undefined) {
+    nextAppliedGroupScales[removed.batchPhotoId] = removed.appliedGroupScale;
+  }
+
+  return {
+    items: nextItems,
+    batchPhotos: nextBatchPhotos,
+    photoMetaById: nextPhotoMetaById,
+    failedPhotos: nextFailedPhotos,
+    groupScales: nextGroupScales,
+    appliedGroupScales: nextAppliedGroupScales,
+    mealTitle: buildSelectedBatchMealTitle(nextItems, nextPhotoMetaById),
+  };
+}
+
 export function applyScaleToNewItems(
   items: readonly EditableAiFoodItem[],
   newItemCount: number,
